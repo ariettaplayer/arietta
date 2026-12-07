@@ -21,6 +21,31 @@ ApplicationWindow {
     // the window's root item instead, they stay where they were in Qt 6.8, which counts that item
     // as having them already.
     Item { id: keysAway; objectName: "keysAway" }
+
+    // The keys on something a page does not show (below or above what is in view, or under the
+    // bar along the bottom): the page scrolls until it is shown. Tab went on to a field out of
+    // view, and nothing showed where the typing went. A list keeps its own row in view, so for
+    // something in a list it is the list that is shown; something large that is partly in view
+    // is left where it is, so that a click into a long text does not move it.
+    onActiveFocusItemChanged: showFocused(activeFocusItem)
+    function showFocused(item) {
+        if (!item || !item.visible) return
+        let shown = item
+        for (let p = item.parent; p; p = p.parent) {
+            if (p instanceof ListView || p instanceof GridView) { shown = p; continue }
+            if (!(p instanceof Flickable)) continue
+            const top = shown.mapToItem(p.contentItem, 0, 0).y, bottom = top + shown.height
+            const from = p.contentY, to = p.contentY + p.height
+            if (top >= from && bottom <= to) return
+            const room = 16
+            if (shown.height > p.height - 2 * room && bottom > from && top < to) return
+            let want = bottom + room > to ? bottom + room - p.height : from
+            if (top - room < want) want = top - room
+            const lowest = p.originY + Math.max(0, p.contentHeight - p.height)
+            p.contentY = Math.min(lowest, Math.max(p.originY, want))
+            return
+        }
+    }
     function keysOff() { keysAway.forceActiveFocus() }
     // Whether the keys are on something Tab reaches (or inside it: the row of a list).
     function keysOnAControl() {
@@ -362,6 +387,8 @@ ApplicationWindow {
                         selectedTextColor: Theme.night
                         font.pixelSize: Theme.normal
                         clip: true
+                        Keys.onPressed: event => searchEdit.keys(event)
+                        EditMenu { id: searchEdit }
                         // The search goes on as one types; with nothing typed, the page from before is back.
                         onTextChanged: {
                             if (text.trim().length > 0) {

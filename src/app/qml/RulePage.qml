@@ -100,6 +100,8 @@ Item {
                 wrapMode: TextEdit.Wrap
                 selectByMouse: true
                 onTextChanged: soon.restart()
+                Keys.onPressed: event => ruleEdit.keys(event)
+                EditMenu { id: ruleEdit }
                 // Enter keeps the rule; it is one line of thought, however long.
                 Keys.onReturnPressed: page.keep()
                 Keys.onEnterPressed: page.keep()

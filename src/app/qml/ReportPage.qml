@@ -12,6 +12,7 @@ import QtQuick.Layouts
 Item {
     id: page
     readonly property string heading: qsTr("Report about the output in use")
+    readonly property bool outputFree: !playback.playing || playback.paused
     Component.onCompleted: playback.makeReport()
 
     // A panel of text that can be read, selected and scrolled.
@@ -47,6 +48,8 @@ Item {
                 selectedTextColor: Theme.night
                 font.family: "monospace"
                 font.pixelSize: Theme.small
+                Keys.onPressed: event => panelEdit.keys(event)
+                EditMenu { id: panelEdit }
             }
         }
     }
@@ -99,20 +102,25 @@ Item {
             text: qsTr("A silent check: digital silence in every format and at every rate the output says it takes, about two seconds each, then what really happened "
                        + "(whether it opened, what the driver set the device to, how fast it took the samples). Arietta plays nothing meanwhile. Turn the volume down first all the same: "
                        + "a device that misreads a format can make noise of silence, and DSD silence read as PCM is a thump.")
-                  + (playback.playing ? " " + qsTr("Stop the music first: the check needs the output to itself.") : "")
         }
         RowLayout {
             spacing: 8
             visible: playback.checkable
+            // While music sounds the output is not free; paused, the music lets go of it for the check
+            // and stays where it was.
             TextButton {
                 text: qsTr("Check it")
-                enabledNow: !playback.checking && !playback.playing
+                enabledNow: !playback.checking && page.outputFree
                 onClicked: if (enabledNow) playback.checkOutput(false)
             }
             TextButton {
                 text: qsTr("With DSD too")
-                enabledNow: !playback.checking && !playback.playing
+                enabledNow: !playback.checking && page.outputFree
                 onClicked: if (enabledNow) playback.checkOutput(true)
+            }
+            Label2 {
+                visible: !playback.checking && !page.outputFree
+                text: qsTr("Pause or stop the music first: the check needs the output to itself.")
             }
             TextButton {
                 text: qsTr("Stop")

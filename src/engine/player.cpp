@@ -35,7 +35,7 @@ bool Player::moving_asked() {
 	if (stop_) return true;
 	std::lock_guard lock(mutex_);
 	for (const Request& r : requests_)
-		if (r.what != Request::Volume && r.what != Request::VolumeStep && r.what != Request::Level && r.what != Request::StopAfter) return true;
+		if (r.what != Request::Volume && r.what != Request::VolumeStep && r.what != Request::Level && r.what != Request::Settings && r.what != Request::StopAfter) return true;
 	return false;
 }
 
@@ -65,7 +65,8 @@ void Player::set_level(LevelMode mode, double target_lufs, bool also_dsd) {
 	post({Request::Level, 0});
 }
 
-// Another set of what changes the sound: what plays is opened anew at the place it is at.
+// Another set of what changes the sound: what plays is opened anew at the place it is at, if it
+// is made otherwise with it (Request::Settings).
 template <typename Change>
 void Player::change_processing(Change change) {
 	{
@@ -74,7 +75,7 @@ void Player::change_processing(Change change) {
 		change(*next);
 		processing_ = std::move(next);
 	}
-	post({Request::Level, 0});
+	post({Request::Settings, 0});
 }
 
 void Player::set_equaliser(std::shared_ptr<const EqProfile> profile) {
@@ -104,21 +105,21 @@ void Player::set_downmix_levels(const MixLevels& levels) {
 void Player::set_dsd_output(uint32_t dsd_rate, unsigned order) {
 	to_dsd_rate_ = dsd_rate;
 	to_dsd_order_ = order;
-	post({Request::Level, 0});
+	post({Request::Settings, 0});
 }
 
 void Player::set_resample_filter(ResampleFilter filter) {
 	filter_ = filter;
-	post({Request::Level, 0});
+	post({Request::Settings, 0});
 }
 
 void Player::set_upsampling(bool on) {
 	upsampling_ = on;
-	post({Request::Level, 0});
+	post({Request::Settings, 0});
 }
 
 void Player::set_stream_mode(StreamMode mode) {
-	if (stream_mode_.exchange(mode) != mode) post({Request::Level, 0});
+	if (stream_mode_.exchange(mode) != mode) post({Request::Settings, 0});
 }
 
 void Player::run(const std::vector<TrackRef>& tracks) {
@@ -154,6 +155,18 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	std::string said_of_core;         // the same for the core of DTS-HD handed over instead of the whole
 	std::shared_ptr<const Processing> stream_processing;   // what was switched on when the stream was opened (PCM streams)
 	uint64_t stream_conversion = 0;   // "everything as DSD", the filter and upsampling as they were set when the stream was opened (conversion_key)
+	StreamMode stream_streams = StreamMode::Auto;   // Dolby and DTS to a receiver or not, as it was set when the stream was opened
+	// Which of the settings that may change while it plays the stream uses: another value of one
+	// it does not use is taken on without opening it anew (made_otherwise).
+	struct Uses {
+		bool dsd_to_pcm = false;      // DSD is converted to PCM here, with the listener's filter and level
+		bool downmix = false;         // channels are mixed down here, at the listener's levels
+		bool rate_filter = false;     // a resampler, or the modulator of "everything as DSD", with the listener's filter
+		bool emphasised = false;      // a track mastered with pre-emphasis went into it
+		bool coded = false;           // a track of Dolby or DTS went into it (handed over, or decoded here)
+		AudioFormat audio;            // the audio as the listener's stages get it (after any mixing down)
+	} stream_uses;
+	bool opening_next = false;        // a track waits for the stream before it to play out, opened with the settings of that moment
 	bool soft_start = false;          // the audio that comes next starts in mid-music (after a seek): let it come up softly
 
 	// What is audible. Tracks that are queued in the output but not heard yet wait in `pending`.
@@ -307,6 +320,41 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		volume_db_.store(db);
 		if (events_.on_volume) events_.on_volume(db);
 	};
+	// Whether what plays would be made otherwise with the settings as they are now. A setting it
+	// does not use (the filter for DSD while PCM plays, the levels of a mix while nothing is mixed,
+	// pre-emphasis for music mastered without it, the receiver's streams for plain PCM, the
+	// resampling filter where nothing is resampled) is no reason to break into the music: it
+	// comes into force with the next stream that uses it.
+	// For a stream of PCM: whether `now` would make it otherwise than it was made (also asked when
+	// the next track is to go into it).
+	const auto pcm_made_otherwise = [&](const Processing& now) -> bool {
+		if (!stream_processing) return true;
+		const Processing& was = *stream_processing;
+		if (was.equaliser != now.equaliser || was.correction != now.correction) return true;
+		if (!(was.crossfeed == now.crossfeed) && crossfeed_suits(stream_uses.audio)) return true;
+		if (!(was.dsd_to_pcm == now.dsd_to_pcm) && stream_uses.dsd_to_pcm) return true;
+		if (!(was.downmix == now.downmix) && stream_uses.downmix) return true;
+		if (was.deemphasis != now.deemphasis && stream_uses.emphasised) return true;
+		// "Everything as DSD" and upsampling are about every stream of PCM; the filter only where
+		// the sample rate is changed.
+		constexpr uint64_t filter_bits = 0xFEu;
+		const uint64_t key = conversion_key();
+		if ((key & ~filter_bits) != (stream_conversion & ~filter_bits)) return true;
+		if ((key & filter_bits) != (stream_conversion & filter_bits) && stream_uses.rate_filter) return true;
+		return false;
+	};
+	const auto made_otherwise = [&]() -> bool {
+		if (!out_->is_open() || opening_next) return true;
+		const std::shared_ptr<const Processing> now = [&] {
+			std::lock_guard lock(mutex_);
+			return processing_;
+		}();
+		if (stream_mode_.load() != stream_streams && stream_uses.coded) return true;
+		if (stream_coded) return now->equaliser || now->correction || now->crossfeed.on();   // it would be decoded here for them
+		if (stream_dsd_native) return dsd_mode_ == DsdMode::Auto && !now->at_work_on(stream_in).empty();
+		return pcm_made_otherwise(*now);
+	};
+
 	// Carries out what the listener asked for. True if playback now continues somewhere else.
 	const auto handle_requests = [&]() -> bool {
 		bool moved = false;
@@ -425,6 +473,14 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			case Request::Level:
 				// Another way of levelling: what plays is opened anew at the place it is at.
 				if (have_current || !pending.empty() || src) {
+					jump(at, std::max(0.0, position));
+					moved = true;
+				}
+				break;
+			case Request::Settings:
+				// Another setting: the same, if what plays is made otherwise with it; otherwise the
+				// stream goes on as it was made.
+				if ((have_current || !pending.empty() || src) && made_otherwise()) {
 					jump(at, std::max(0.0, position));
 					moved = true;
 				}
@@ -550,6 +606,9 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		std::string why;
 		stream_in = f;
 		proc.reset();
+		stream_uses = {};
+		stream_uses.audio = f;
+		stream_streams = stream_mode_.load();
 		stream_levelled = false;
 		stream_deemphasised = false;
 		stream_dsd_native = false;
@@ -604,6 +663,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			as_mixed.channels = mix_to.channels;
 			as_mixed.layout = mix_to.speakers;
 		}
+		stream_uses.audio = as_mixed;
 		const LayoutPlan mixed_seats = mixing ? fit_layout(as_mixed, caps) : seats;
 		const auto seated = [&](std::unique_ptr<Processor>& chain, AudioFormat fmt) {
 			const LayoutPlan& where = mixing ? mixed_seats : seats;
@@ -696,6 +756,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 					why = "this DSD format cannot be converted to PCM";
 					return false;
 				}
+				stream_uses.dsd_to_pcm = true;
 				fmt = proc->output_format();
 			}
 			// Pre-emphasis is undone first: until then the samples are not yet the music.
@@ -710,6 +771,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 				if (auto stage = make_downmixer(fmt, mix_to, wanted->downmix)) {
 					fmt = stage->output_format();
 					proc = make_chain(std::move(proc), std::move(stage));
+					stream_uses.downmix = true;
 				}
 			stream_levelled = false;
 			if (want_level)
@@ -751,6 +813,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 					dsd = seated(proc, dsd);
 					if (out_->open(dsd, &why)) {
 						if (!correction_left_out.empty()) notice(correction_left_out);
+						stream_uses.rate_filter = true;
 						return true;
 					}
 					notice("this output does not take " + as_dsd + " now (" + why + "): playing PCM instead");
@@ -828,6 +891,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			}
 		}
 		if (!correction_left_out.empty()) notice(correction_left_out);
+		stream_uses.rate_filter = resampling;
 		if (resampling && rate_why != Why::Asked)
 			notice(rate_why == Why::System
 			       ? "the sound system runs at " + khz(rate) + " and would resample this " + khz(before_rate.rate) + " audio; Arietta does it instead, with its own filter"
@@ -918,6 +982,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			// (the objects of an Atmos mix). With the volume down or something switched on, it is
 			// decoded here as ever, and that is said once.
 			bool handed_over = false, decoded_for_volume = false;
+			const bool coded_source = opened->coded_stream().coding != Coding::None;
 			if (const CodedStream coded = opened->coded_stream(); coded.coding != Coding::None && stream_mode_.load() == StreamMode::Auto) {
 				const Coding as = out_->capabilities().hand_over_as(coded, stream_coded && out_->is_open() ? &stream_in : nullptr);
 				if (as != Coding::None) {
@@ -970,18 +1035,19 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			// And the same for pre-emphasis: a stream undoes it for tracks mastered with it, and only for those.
 			const bool deemphasis = processing_now->deemphasis && opened->emphasised() && f.kind == SampleKind::PCM && f.rate >= 32000;
 			const bool deemphasis_fits = stream_coded || stream_dsd_native ? !deemphasis : stream_deemphasised == deemphasis;
-			// The same for what is switched on to change the sound: a stream belongs to the set it
-			// was opened with, and DSD that goes out as DSD only fits where none of it would be at work.
-			const bool processing_fits = stream_coded ? true : stream_dsd_native ? !(dsd_mode_ == DsdMode::Auto && !processing_now->at_work_on(f).empty()) : stream_processing == processing_now;
-			// And for "everything as DSD": DSD that goes out as it is has nothing to do with it.
-			const bool to_dsd_fits = stream_coded || stream_dsd_native || stream_conversion == conversion_key();
-			if (!out_->is_open() || !stream_in.same_stream_format(f) || !level_fits || !deemphasis_fits || !processing_fits || !to_dsd_fits) {
+			// The same for what is switched on to change the sound, "everything as DSD" and the filter:
+			// a stream of PCM fits where it would be made as it was made, and DSD that goes out as
+			// DSD only where none of it would be at work.
+			const bool processing_fits = stream_coded ? true : stream_dsd_native ? !(dsd_mode_ == DsdMode::Auto && !processing_now->at_work_on(f).empty()) : !pcm_made_otherwise(*processing_now);
+			if (!out_->is_open() || !stream_in.same_stream_format(f) || !level_fits || !deemphasis_fits || !processing_fits) {
 				if (out_->is_open()) {
 					// A different format: what is queued in the old stream plays out first. After a
 					// jump nothing is queued, and the listener must not wait for an empty stream to
 					// "play out" (during a pause that could take until the pause ends).
 					if (stream_has_audio) {
+						opening_next = true;
 						const Wait w = play_out(false);
+						opening_next = false;
 						if (w == Wait::Stopped) break;
 						if (w == Wait::Moved) continue;   // the listener went elsewhere; forget this track
 					}
@@ -1019,6 +1085,12 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			// Music that runs on from the track before (a stream with audio in it) glides to the
 			// new level; a stream's first track has it from its first sample.
 			if (stream_levelled && proc) proc->set_level(level.linear(), stream_has_audio && !stream_ended);
+			// What the stream holds now, for settings changed while it plays (made_otherwise).
+			if (opened->emphasised() && f.kind == SampleKind::PCM && f.rate >= 32000) stream_uses.emphasised = true;
+			if (coded_source && !stream_uses.coded) {
+				stream_uses.coded = true;
+				stream_streams = stream_mode_.load();   // what it went in under
+			}
 			src = std::move(opened);
 			if (soft_start && offset > 0) out_->begin_softly();
 			soft_start = false;

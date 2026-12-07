@@ -5,9 +5,10 @@ import QtQuick.Controls.Basic
 
 // What can be done with a row of a list, as a menu: opened by the menu key or Shift+F10 on the
 // row the keys are on, or by a right click on a row. `offer(actions, over)` with actions as
-// [{ text, act }] (act: a function), over: the row it opens beside.
-// The first entry is ready for the keys at once (Up and Down, Enter, Escape), and the menu
-// carries the row's own name for a screen reader.
+// [{ text, act, enabled }] (act: a function; enabled: false greys an entry out, the keys pass it
+// by), over: the row it opens beside.
+// The first entry that can act is ready for the keys at once (Up and Down, Enter, Escape), and
+// the menu carries the row's own name for a screen reader.
 Menu {
     id: menu
     property var actions: []
@@ -16,7 +17,11 @@ Menu {
         title = over ? over.Accessible.name : ""
         if (over) popup(over, over.width > 300 ? 40 : 0, over.height)
         else popup()
-        currentIndex = 0
+        ready()
+    }
+    // The keys on the first entry that can act (on one that cannot, they were on nothing).
+    function ready() {
+        currentIndex = Math.max(0, actions.findIndex(a => a.enabled !== false))
     }
     padding: 4
     background: Rectangle {
@@ -30,6 +35,7 @@ Menu {
             id: item
             required property var modelData
             text: modelData.text
+            enabled: modelData.enabled !== false
             Accessible.name: modelData.text
             implicitHeight: 34
             onTriggered: modelData.act()
@@ -37,7 +43,7 @@ Menu {
                 textFormat: Text.PlainText
                 leftPadding: 10
                 text: item.text
-                color: item.highlighted ? Theme.signal : Theme.paper
+                color: !item.enabled ? Theme.faint : item.highlighted ? Theme.signal : Theme.paper
                 font.pixelSize: Theme.normal
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight

@@ -122,12 +122,22 @@ Item {
                     }
                 }
             }
-            Label2 {
-                Layout.fillWidth: true
-                Layout.maximumWidth: 860
-                wrapMode: Text.Wrap
+            // Qt takes its scale when a program starts: the size chosen comes with a fresh start.
+            RowLayout {
                 visible: Math.abs(page.textSize - page.textSizeAtStart) > 0.01
-                text: qsTr("The window is drawn at the size chosen from the next start of Arietta.")
+                spacing: 12
+                Label2 {
+                    Layout.maximumWidth: 640
+                    wrapMode: Text.Wrap
+                    text: textSizeBySystem ? qsTr("This system sets the size of every Qt program itself (QT_SCALE_FACTOR), and Arietta keeps to it.")
+                          : qsTr("Arietta takes the new size when it starts again.") + (playback.playing ? " " + qsTr("The music stops; the queue and the place are kept.") : "")
+                }
+                TextButton {
+                    visible: !textSizeBySystem
+                    strong: true
+                    text: qsTr("Start again now")
+                    onClicked: desktop.startAgain()
+                }
             }
             RowLayout {
                 spacing: 8
@@ -163,6 +173,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
                 text: (desktop.notes ? qsTr("When another track begins while you are in another window, or this one is closed or put away, the desktop shows its title, artist and picture for a few seconds. Not while this window is in front, where you see it anyway; the one note you got when you switched this on showed how they look. ")
                        : "")
@@ -297,6 +308,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 Layout.topMargin: 6
                 text: library.scanText
                 color: library.scanning ? Theme.signal : Theme.dim
@@ -304,6 +316,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 visible: text.length > 0
                 text: library.watchText
                 wrapMode: Text.Wrap
@@ -589,6 +602,7 @@ Item {
             visible: page.tab === "output"
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 Layout.topMargin: 14
                 wrapMode: Text.Wrap
                 color: Theme.paper
@@ -611,6 +625,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
                 text: playback.toDsd !== 0
                       ? qsTr("Not in use now: \"everything as DSD\" is on (below), and making DSD%1 raises the rate by itself, far beyond any PCM rate, through the filter chosen here. Upsampling is used only where PCM has to be played after all: while the volume is turned down, or to an output that takes no DSD.").arg(playback.toDsd)
@@ -636,6 +651,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
                 text: (playback.filter === 0 ? qsTr("Sharp: keeps everything up to 20 kHz (for 44.1 kHz audio) and nothing above 22. It rings for a few milliseconds at that edge, half before a sound and half behind it.")
                        : playback.filter === 1 ? qsTr("Sharp, ringing behind: the same in level, with all of its ringing behind a sound and none before it. The top of the band comes a little later than the rest.")
@@ -665,6 +681,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
                 text: (playback.toDsd === 0 ? qsTr("Off: PCM goes out as PCM.")
                        : qsTr("PCM is made into DSD%1 on its way out, with Arietta's own modulator, as loud as it would be from a disc. DSD that nothing is done to still goes out as it is; DSD that the equaliser or crossfeed turned into PCM leaves as DSD again. Where the output takes no such DSD, and while the volume is turned down, PCM is played.").arg(playback.toDsd))
@@ -673,6 +690,7 @@ Item {
             // What it means for the track that plays: a file that is DSD already is left alone.
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 visible: text.length > 0
                 wrapMode: Text.Wrap
                 text: playback.toDsdNow
@@ -764,6 +782,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 visible: text.length > 0
                 wrapMode: Text.Wrap
                 text: playback.streamsNow
@@ -800,15 +819,23 @@ Item {
                     onClicked: library.measuring ? library.stopMeasuring() : library.measureLoudness()
                 }
             }
+            // The way says what is measured and matched; "How loud" below says to what level.
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
-                text: (playback.levelMode === 0 ? qsTr("Off: every track plays at its own level, untouched.")
-                       : playback.levelMode === 1 ? qsTr("Every track is played as loud as every other.")
-                       : playback.levelMode === 2 ? qsTr("Every album is played as loud as every other; its tracks stay as they are against each other.")
-                       : qsTr("An album that plays in order keeps its tracks as they are against each other; single tracks are played as loud as each other."))
-                      + (playback.levelMode === 0 ? "" : " Never turned up so far that it clips. DSD that goes out as DSD keeps its level. New music is measured by itself.")
-                      + " " + library.loudnessText
+                text: playback.levelMode === 0 ? qsTr("Off: every track plays at its own level, untouched.")
+                      : (playback.levelMode === 1 ? qsTr("By tracks: every track is brought to the loudness chosen under “How loud”, each measured by itself.")
+                         : playback.levelMode === 2 ? qsTr("By albums: every album is brought to the loudness chosen under “How loud”, measured as a whole, so that its tracks stay as they are against each other: a quiet song stays quieter than a loud one.")
+                         : qsTr("Automatic: by albums where the track before or after in the queue is of the same album (an album that plays in order), by tracks otherwise (tracks shuffled, a playlist of many albums)."))
+                        + " " + qsTr("Never turned up so far that it clips. DSD that goes out as DSD keeps its level. New music is measured by itself.")
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                visible: text.length > 0
+                text: library.loudnessText
                 color: library.measuring ? Theme.signal : Theme.dim
             }
             RowLayout {
@@ -864,6 +891,7 @@ Item {
 
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 Layout.topMargin: 14
                 wrapMode: Text.Wrap
                 color: Theme.paper
@@ -913,6 +941,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
                 text: (playback.eqName.length === 0 ? qsTr("Off: nothing is filtered.")
                        : qsTr("Everything that plays goes through \"%1\", a little lower where the profile raises something, so that it cannot clip. DSD is converted to PCM for it.").arg(playback.eqName))
@@ -940,6 +969,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
                 text: (playback.crossfeed === 0 ? qsTr("Off: each ear hears its own channel only.")
                        : qsTr("Each ear also hears the low notes of the other channel, a little softer and a third of a millisecond later, as it would from loudspeakers. What is in the middle is not changed. DSD is converted to PCM for it."))
@@ -1032,6 +1062,7 @@ Item {
             }
             Label2 {
                 Layout.fillWidth: true
+                Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
                 text: (playback.correctionName.length === 0 ? qsTr("Off: nothing is filtered.")
                        : qsTr("Everything that plays goes through \"%1\", lower by as much as the filter raises anything. DSD is converted to PCM for it.").arg(playback.correctionName))

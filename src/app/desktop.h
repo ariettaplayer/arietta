@@ -52,6 +52,10 @@ public:
 	// Brings the window to the front. `token`: what the desktop gave whoever asks as proof
 	// that the listener just did something (see instance.h); empty: none.
 	Q_INVOKABLE void showWindow(const QString& token = {});
+	// Ends the program and begins it afresh (main.cpp), for what only a start can change: the
+	// text size. The queue and the place are kept as at any end.
+	Q_INVOKABLE void startAgain();
+	bool startsAgain() const { return again_; }
 
 signals:
 	void changed();
@@ -67,4 +71,5 @@ private:
 	std::unique_ptr<QSystemTrayIcon> icon_;
 	std::unique_ptr<QMenu> menu_;
 	QAction* play_ = nullptr;
+	bool again_ = false;
 };

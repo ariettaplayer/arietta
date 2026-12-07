@@ -65,6 +65,11 @@ void Desktop::setKeepRunning(bool on) {
 
 void Desktop::setWindow(QQuickWindow* window) { window_ = window; }
 
+void Desktop::startAgain() {
+	again_ = true;
+	QCoreApplication::quit();
+}
+
 void Desktop::showWindow(const QString& token) {
 	if (!window_) return;
 	// On Wayland a window comes to the front by itself only with proof that the listener

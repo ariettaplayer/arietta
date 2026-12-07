@@ -212,7 +212,8 @@ public:
 
 private:
 	struct Request {
-		enum What { Next, Previous, TogglePause, Pause, Seek, SeekTo, Jump, Queue, Volume, VolumeStep, StopAfter, Level } what;
+		// Level: another way of levelling. Settings: another setting of what is done to the sound.
+		enum What { Next, Previous, TogglePause, Pause, Seek, SeekTo, Jump, Queue, Volume, VolumeStep, StopAfter, Level, Settings } what;
 		double seconds;
 		size_t index = 0;
 	};

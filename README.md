@@ -30,9 +30,8 @@ More pictures: [the albums](docs/screenshots/albums.png), [every track as a tabl
   files, with smart playlists, ratings, lyrics and listening statistics. Ratings, play counts and
   playlists can be taken over from another player.
 - **More when you want it:** equal loudness, an equaliser that reads AutoEq profiles, crossfeed for
-  headphones, room correction, upsampling, PCM converted to DSD. All are off by default and named
-  on the line under the seek bar when on. They are experimental: tested, but few people have
-  listened to them yet.
+  headphones, room correction, upsampling, PCM converted to DSD. All are experimental, off by
+  default, and named on the line under the seek bar when on.
 - **At home on your desktop:** media keys, notifications, a remote page for your phone's browser,
   the keyboard alone and screen readers; in English and German.
 

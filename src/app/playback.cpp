@@ -451,8 +451,8 @@ void Playback::checkOutput(bool dsd) {
 		emit checkChanged();
 		return;
 	}
-	if (state_.playing) {
-		check_ = QStringLiteral("Stop the music first: the check needs the output to itself.\n");
+	if (state_.playing && !state_.paused) {
+		check_ = QStringLiteral("Pause or stop the music first: the check needs the output to itself.\n");
 		emit checkChanged();
 		return;
 	}

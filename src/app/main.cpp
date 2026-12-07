@@ -70,9 +70,12 @@
 #endif
 
 #include <algorithm>
+#include <cerrno>
 #include <clocale>
 #include <cstdio>
+#include <cstring>
 #include <memory>
+#include <vector>
 
 #include "app/cover_provider.h"
 #include "app/desktop.h"
@@ -202,7 +205,20 @@ static double text_scale(const QJsonObject& settings) {
 	return std::clamp(settings.value(QStringLiteral("textSize")).toDouble(1.0), 1.0, 2.0);
 }
 
-int main(int argc, char** argv) {
+// How this start was begun, without what it was asked to do once (music to play, a command, a
+// picture): what beginning afresh takes along.
+static QStringList start_again_as(const QCommandLineParser& args, const QString& program) {
+	QStringList again{program};
+	for (const char* flag : {"silent", "dop", "no-mpris"})
+		if (args.isSet(flag)) again << QStringLiteral("--%1").arg(QLatin1String(flag));
+	for (const char* option : {"library", "target", "direct", "alsa", "state", "size"})
+		if (args.isSet(option)) again << QStringLiteral("--%1=%2").arg(QLatin1String(option), args.value(option));
+	return again;
+}
+
+// The program. `again`: filled if it is to be begun afresh when everything of this run has been
+// let go of (Desktop::startAgain).
+static int run(int argc, char** argv, QStringList& again) {
 #ifdef _WIN32
 	use_the_console_started_from();
 #endif
@@ -328,9 +344,12 @@ int main(int argc, char** argv) {
 	// The listener's text size (Settings): the whole window scaled, from the start after it was
 	// chosen, unless the system or the listener's own environment scales it already.
 	double text_size_in_use = 1.0;
-	if (qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR")) {
+	bool scaled_here = false;
+	const bool scaled_by_system = !qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR");
+	if (!scaled_by_system) {
 		text_size_in_use = text_scale(kept_settings(state_file));
-		if (text_size_in_use > 1.0) qputenv("QT_SCALE_FACTOR", QByteArray::number(text_size_in_use, 'f', 2));
+		scaled_here = text_size_in_use > 1.0;
+		if (scaled_here) qputenv("QT_SCALE_FACTOR", QByteArray::number(text_size_in_use, 'f', 2));
 	}
 	QApplication app(argc, argv);
 	const QString started_as = program_mark();     // which program this is, for later starts to compare with
@@ -455,6 +474,7 @@ int main(int argc, char** argv) {
 	engine.rootContext()->setContextProperty(QStringLiteral("stationFinder"), &station_finder);
 	engine.rootContext()->setContextProperty(QStringLiteral("languages"), &languages);
 	engine.rootContext()->setContextProperty(QStringLiteral("textSizeInUse"), text_size_in_use);
+	engine.rootContext()->setContextProperty(QStringLiteral("textSizeBySystem"), scaled_by_system);
 	languages.attach(&engine);
 	QStringList size = args.value("size").split(QLatin1Char('x'));
 	engine.rootContext()->setContextProperty(QStringLiteral("startWidth"), size.size() == 2 ? size[0].toInt() : 1280);
@@ -515,5 +535,31 @@ int main(int argc, char** argv) {
 			QCoreApplication::exit(saved ? 0 : 1);
 		});
 	}
-	return QGuiApplication::exec();
+	const int ended = QGuiApplication::exec();
+	if (desktop.startsAgain()) {
+		again = start_again_as(args, QCoreApplication::applicationFilePath());
+		// The fresh start reads the text size anew: the scale this run set for itself does not go along.
+		if (scaled_here) qunsetenv("QT_SCALE_FACTOR");
+	}
+	return ended;
+}
+
+int main(int argc, char** argv) {
+	QStringList again;
+	const int ended = run(argc, argv, again);
+	if (again.isEmpty()) return ended;
+	// Begun afresh, as asked: the window, the session and the lock of the first run are gone by now,
+	// and the queue is written.
+#ifdef Q_OS_UNIX
+	std::vector<QByteArray> held;
+	for (const QString& part : again) held.push_back(part.toLocal8Bit());
+	std::vector<char*> parts;
+	for (QByteArray& part : held) parts.push_back(part.data());
+	parts.push_back(nullptr);
+	::execv(parts[0], parts.data());
+	std::fprintf(stderr, "arietta: could not begin afresh: %s\n", std::strerror(errno));
+	return 1;
+#else
+	return QProcess::startDetached(again[0], again.mid(1)) ? 0 : 1;
+#endif
 }

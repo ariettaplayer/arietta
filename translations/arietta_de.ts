@@ -558,6 +558,25 @@
     </message>
 </context>
 <context>
+    <name>EditMenu</name>
+    <message>
+        <source>Cut</source>
+        <translation>Ausschneiden</translation>
+    </message>
+    <message>
+        <source>Copy</source>
+        <translation>Kopieren</translation>
+    </message>
+    <message>
+        <source>Paste</source>
+        <translation>Einfügen</translation>
+    </message>
+    <message>
+        <source>Select all</source>
+        <translation>Alles auswählen</translation>
+    </message>
+</context>
+<context>
     <name>EqPage</name>
     <message>
         <source>Equaliser</source>
@@ -2649,16 +2668,16 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Eine stille Prüfung: digitale Stille in jedem Format und mit jeder Abtastrate, die die Ausgabe nach eigener Aussage nimmt, jeweils etwa zwei Sekunden, dann, was wirklich geschah (ob sie sich öffnen ließ, worauf der Treiber das Gerät eingestellt hat, wie schnell es die Samples abgenommen hat). Arietta spielt dabei nichts ab. Drehen Sie die Lautstärke trotzdem vorher herunter: Ein Gerät, das ein Format falsch liest, kann aus Stille Rauschen machen, und DSD-Stille, als PCM gelesen, ist ein dumpfer Schlag.</translation>
     </message>
     <message>
-        <source>Stop the music first: the check needs the output to itself.</source>
-        <translation>Halten Sie zuerst die Musik an: Die Prüfung braucht die Ausgabe für sich allein.</translation>
-    </message>
-    <message>
         <source>Check it</source>
         <translation>Prüfen</translation>
     </message>
     <message>
         <source>With DSD too</source>
         <translation>Auch mit DSD</translation>
+    </message>
+    <message>
+        <source>Pause or stop the music first: the check needs the output to itself.</source>
+        <translation>Pausieren oder beenden Sie zuerst die Musik: Die Prüfung braucht die Ausgabe für sich allein.</translation>
     </message>
     <message>
         <source>Stop</source>
@@ -2980,10 +2999,6 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Sehr groß</translation>
     </message>
     <message>
-        <source>The window is drawn at the size chosen from the next start of Arietta.</source>
-        <translation>Ab dem nächsten Start von Arietta wird das Fenster in der gewählten Größe gezeichnet.</translation>
-    </message>
-    <message>
         <source>Contrast</source>
         <translation>Kontrast</translation>
     </message>
@@ -3190,18 +3205,6 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Aus: Jeder Titel spielt mit seinem eigenen Pegel, unverändert.</translation>
     </message>
     <message>
-        <source>Every track is played as loud as every other.</source>
-        <translation>Jeder Titel wird so laut gespielt wie jeder andere.</translation>
-    </message>
-    <message>
-        <source>Every album is played as loud as every other; its tracks stay as they are against each other.</source>
-        <translation>Jedes Album wird so laut gespielt wie jedes andere; seine Titel bleiben untereinander, wie sie sind.</translation>
-    </message>
-    <message>
-        <source>An album that plays in order keeps its tracks as they are against each other; single tracks are played as loud as each other.</source>
-        <translation>Ein Album, das in seiner Reihenfolge läuft, lässt seine Titel untereinander, wie sie sind; einzelne Titel werden gleich laut gespielt.</translation>
-    </message>
-    <message>
         <source>How loud</source>
         <translation>Wie laut</translation>
     </message>
@@ -3236,6 +3239,22 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>The settings that follow belong to the output in use. Another output has its own: what suits headphones stays with the headphones.</source>
         <translation>Die folgenden Einstellungen gehören zur verwendeten Ausgabe. Eine andere Ausgabe hat ihre eigenen: Was zu Kopfhörern passt, bleibt bei den Kopfhörern.</translation>
+    </message>
+    <message>
+        <source>By tracks: every track is brought to the loudness chosen under “How loud”, each measured by itself.</source>
+        <translation>Nach Titeln: Jeder Titel wird auf die unter „Wie laut“ gewählte Lautheit gebracht, jeder für sich gemessen.</translation>
+    </message>
+    <message>
+        <source>By albums: every album is brought to the loudness chosen under “How loud”, measured as a whole, so that its tracks stay as they are against each other: a quiet song stays quieter than a loud one.</source>
+        <translation>Nach Alben: Jedes Album wird auf die unter „Wie laut“ gewählte Lautheit gebracht, als Ganzes gemessen, sodass seine Titel untereinander bleiben, wie sie sind: Ein leises Lied bleibt leiser als ein lautes.</translation>
+    </message>
+    <message>
+        <source>Automatic: by albums where the track before or after in the queue is of the same album (an album that plays in order), by tracks otherwise (tracks shuffled, a playlist of many albums).</source>
+        <translation>Automatisch: nach Alben, wo der Titel davor oder danach in der Warteschlange zum selben Album gehört (ein Album, das in seiner Reihenfolge läuft), sonst nach Titeln (gemischte Titel, eine Wiedergabeliste aus vielen Alben).</translation>
+    </message>
+    <message>
+        <source>Never turned up so far that it clips. DSD that goes out as DSD keeps its level. New music is measured by itself.</source>
+        <translation>Nie so weit angehoben, dass etwas übersteuert. DSD, das als DSD hinausgeht, behält seinen Pegel. Neue Musik wird von selbst gemessen.</translation>
     </message>
     <message>
         <source>Equaliser</source>
@@ -3360,6 +3379,22 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Upsampling</source>
         <translation>Upsampling</translation>
+    </message>
+    <message>
+        <source>This system sets the size of every Qt program itself (QT_SCALE_FACTOR), and Arietta keeps to it.</source>
+        <translation>Dieses System legt die Größe aller Qt-Programme selbst fest (QT_SCALE_FACTOR), und Arietta hält sich daran.</translation>
+    </message>
+    <message>
+        <source>Arietta takes the new size when it starts again.</source>
+        <translation>Arietta übernimmt die neue Größe, wenn es neu startet.</translation>
+    </message>
+    <message>
+        <source>The music stops; the queue and the place are kept.</source>
+        <translation>Die Musik hält an; Warteschlange und Stelle bleiben erhalten.</translation>
+    </message>
+    <message>
+        <source>Start again now</source>
+        <translation>Jetzt neu starten</translation>
     </message>
     <message>
         <source>To the output&apos;s highest rate</source>

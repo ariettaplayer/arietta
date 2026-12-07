@@ -34,6 +34,8 @@ Rectangle {
         clip: true
         selectByMouse: true
         onAccepted: field.accepted()
+        Keys.onPressed: event => editMenu.keys(event)
+        EditMenu { id: editMenu }
         Label2 {
             Accessible.ignored: true
             anchors.verticalCenter: parent.verticalCenter
