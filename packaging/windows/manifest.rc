@@ -1,0 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The manifest of an Arietta program on Windows (arietta.manifest): resource 1 of type 24. And
+// its icon, the first of the program's icons being what Windows shows for it
+// (branding/icons/windows/arietta.ico, drawn by branding/tools/windows_icon.py).
+1 24 "arietta.manifest"
+1 ICON "../../branding/icons/windows/arietta.ico"

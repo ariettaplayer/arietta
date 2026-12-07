@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls.Basic
+
+// The music as it lies on the disk: the folders of the library, to walk through and to play.
+// From the keyboard: the folders inside are stops of Tab with Up and Down between them (Enter
+// opens one, the menu key plays or queues it), and Down from the last goes on to the tracks.
+Item {
+    id: page
+    readonly property string heading: qsTr("Folders")
+    RowMenu { id: menu }
+    property Repeater folderRows: null        // the folders inside (made in the list's header, which has a scope of its own)
+    readonly property var here: library.folder
+    Component.onCompleted: library.openFolder(here.key ?? "")
+
+    // The way down to this folder; every part of it is a way back up.
+    Flow {
+        id: way
+        x: 24
+        y: 16
+        width: parent.width - 48 - tools.width - 16
+        spacing: 6
+        Repeater {
+            model: page.here.crumbs ?? []
+            Row {
+                id: crumb
+                required property var modelData
+                required property int index
+                readonly property bool last: index === (page.here.crumbs ?? []).length - 1
+                spacing: 6
+                Text {
+                    textFormat: Text.PlainText
+                    text: crumb.modelData.name
+                    color: crumb.last ? Theme.paper : crumbArea.containsMouse ? Theme.signal : Theme.dim
+                    font.pixelSize: Theme.normal
+                    Press {
+                        id: crumbArea
+                        anchors.margins: -4
+                        enabled: !crumb.last
+                        name: qsTr("Up to %1").arg(crumb.modelData.name)
+                        onActivated: library.openFolder(crumb.modelData.key)
+                    }
+                }
+                Text { textFormat: Text.PlainText; Accessible.ignored: true; visible: !crumb.last; text: "/"; color: Theme.faint; font.pixelSize: Theme.normal }
+            }
+        }
+    }
+    Row {
+        id: tools
+        anchors.right: parent.right
+        anchors.rightMargin: 24
+        y: 10
+        spacing: 8
+        visible: !library.empty
+        TextButton { text: qsTr("Play all in it"); onClicked: playback.playFolder(page.here.key, 0, true) }
+        TextButton { text: qsTr("Queue"); onClicked: { playback.queueFolder(page.here.key, false, true); said(qsTr("added")) } }
+    }
+    Label2 {
+        anchors.centerIn: parent
+        visible: library.folderFolders.count === 0 && library.folderTracks.count === 0
+        text: qsTr("Nothing here")
+        font.pixelSize: Theme.large
+        font.weight: Font.Light
+    }
+    TrackList {
+        id: tracks
+        anchors.fill: parent
+        anchors.margins: 12
+        anchors.topMargin: Math.max(60, way.y + way.height + 14)
+        model: library.folderTracks
+        above: page.folderRows && page.folderRows.count > 0 && page.folderRows.itemAt(page.folderRows.count - 1) ? page.folderRows.itemAt(page.folderRows.count - 1).press : null
+        onPlayed: row => playback.playFolder(page.here.key, row, false)
+        onQueued: (trackId, next) => playback.queueTrack(trackId, next)
+        onListed: trackId => ApplicationWindow.window.choosePlaylist([trackId], 0, false)
+        // The folders inside come first, then the tracks that lie here themselves.
+        header: Column {
+            width: tracks.width
+            Repeater {
+                id: folderRows
+                model: library.folderFolders
+                Component.onCompleted: page.folderRows = folderRows
+                Rectangle {
+                    id: row
+                    required property string key
+                    required property string name
+                    required property int index
+                    readonly property alias press: press
+                    function offerMenu() {
+                        const key = row.key
+                        menu.offer([{ text: qsTr("Open"), act: () => library.openFolder(key) },
+                                    { text: qsTr("Play all in it"), act: () => playback.playFolder(key, 0, true) },
+                                    { text: qsTr("Play next"), act: () => playback.queueFolder(key, true, true) },
+                                    { text: qsTr("Add to the queue"), act: () => playback.queueFolder(key, false, true) }], row)
+                    }
+                    width: tracks.width
+                    height: 38
+                    color: over.hovered ? Theme.raised : "transparent"
+                    // A folder's mark: the tab of a folder, drawn with two bars.
+                    Rectangle { x: 18; y: 13; width: 8; height: 2; color: Theme.dim }
+                    Rectangle { x: 18; y: 17; width: 18; height: 9; color: "transparent"; border.color: Theme.dim; border.width: 1 }
+                    Text {
+                        textFormat: Text.PlainText
+                        x: 58
+                        width: parent.width - 260
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: row.name
+                        color: Theme.paper
+                        font.pixelSize: Theme.normal
+                        elide: Text.ElideMiddle
+                    }
+                    Press {
+                        id: press
+                        role: Accessible.ListItem
+                        name: qsTr("Folder %1").arg(row.name)
+                        hoverEnabled: false
+                        offersMenu: true
+                        onActivated: library.openFolder(row.key)
+                        onMenuAsked: row.offerMenu()
+                        Keys.onUpPressed: if (row.index > 0) folderRows.itemAt(row.index - 1).press.forceActiveFocus(Qt.BacktabFocusReason)
+                        Keys.onDownPressed: {
+                            if (row.index + 1 < folderRows.count) folderRows.itemAt(row.index + 1).press.forceActiveFocus(Qt.TabFocusReason)
+                            else if (tracks.count > 0) tracks.forceActiveFocus(Qt.TabFocusReason)
+                        }
+                    }
+                    Row {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 16
+                        Repeater {
+                            model: [{ word: qsTr("play"), what: 0 }, { word: qsTr("next"), what: 1 }, { word: qsTr("queue"), what: 2 }]
+                            Label2 {
+                                required property var modelData
+                                visible: over.hovered
+                                text: modelData.word
+                                caps: true
+                                color: wordArea.containsMouse ? Theme.signal : Theme.dim
+                                // keys: the folder's menu (the menu key)
+                                MouseArea {
+                                    id: wordArea
+                                    anchors.fill: parent
+                                    anchors.margins: -6
+                                    hoverEnabled: true
+                                    onClicked: modelData.what === 0 ? playback.playFolder(row.key, 0, true) : playback.queueFolder(row.key, modelData.what === 1, true)
+                                }
+                            }
+                        }
+                    }
+                    HoverHandler { id: over }
+                }
+            }
+        }
+    }
+}

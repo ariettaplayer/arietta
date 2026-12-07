@@ -1,0 +1,580 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// The music library: what the scanner found in the listener's folders, kept in an SQLite file,
+// and the questions a player asks of it (albums, artists, the tracks of an album, search).
+//
+// How things hang together:
+// - A *file* is a file on disk under one of the library's folders ("roots"). A *track* is what
+//   can be played: the file itself, or one track of one area of a disc image.
+// - An *album* is made of the tracks that name the same album, by the same album artist, in the
+//   same folder. Folders for the discs of a set ("CD1", "Album (Disc 2)") count as one folder, and
+//   "(Disc 2)" at the end of an album's title is read as the disc's number. The same album in two
+//   folders (a second edition, another format) is two albums.
+// - *People* are told apart by their folded names (see text.h): "Björk" and "BJORK" are one
+//   person. A track credits people in roles: artist, album artist, composer and so on.
+// - Ratings and play counts belong to tracks. A track keeps its identity when its file is tagged
+//   anew, renamed or moved (the scanner sees to that), so they are not lost.
+// - Files that are gone are kept for a while, marked missing and left out of every list: a drive
+//   that is not plugged in must not empty the library.
+//
+// One Library object is for one thread at a time.
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "engine/source.h"
+#include "library/db.h"
+#include "library/query.h"
+#include "library/tags.h"
+
+namespace arietta {
+
+// What the scanner learned about one track of a file.
+struct TrackRecord {
+	int subtrack = -1;                 // a track inside a disc image, counted from 0; -1: the file is the track
+	int area = 0;                      // disc image: 0 = the stereo area, 1 = the multichannel area
+	bool alternate = false;            // the same music as another track of this file in another form
+	                                   // (the multichannel area of a disc that has a stereo area too)
+	Tags tags;
+	FileAudio audio;
+	std::string isrc;
+	// A part of the file only, in seconds (a track of a cue sheet; `subtrack` counts them). to = 0: to the end.
+	double from = 0, to = 0;
+};
+
+// What the scanner learned about one file.
+struct FileRecord {
+	int64_t size = 0, mtime = 0;
+	std::string problem;               // why nothing could be read; empty if it could
+	bool has_picture = false;
+	std::vector<TrackRecord> tracks;   // one for an ordinary file, one per track and area for a disc image
+};
+
+enum class Role { Artist = 1, AlbumArtist = 2, Composer = 3, Conductor = 4, Lyricist = 5, Performer = 6 };
+
+struct AlbumRow {
+	int64_t id = 0;
+	std::string title, artist;         // the artist as one line: the album artist, the artist all tracks share, or "Various Artists"
+	std::string date, original_date;
+	int year = 0;
+	int tracks = 0, discs = 0;
+	double seconds = 0;
+	std::string format;                // "FLAC 24/96", "DSD64", "MP3"; "mixed" if the tracks differ
+	int channels = 0;                  // the most any form of the album has (6 for a disc with a 5.1 area)
+	bool compilation = false;
+	std::string label, catalog_number;
+	int64_t added = 0;
+	// The album's picture: an image file in its folder, or the audio file that carries one inside
+	// (`cover_embedded`). Empty: none was found. load_cover() in cover.h reads it.
+	std::string cover;
+	bool cover_embedded = false;
+};
+
+struct TrackRow {
+	int64_t id = 0, album_id = 0;
+	std::string path;                  // the file, as a full path
+	int subtrack = -1, area = 0;
+	double from = 0, to = 0;           // a part of the file only (a track of a cue sheet); to = 0: to its end
+	bool alternate = false;
+	std::string title, artist, album, album_artist;
+	int disc = 0, track = 0;
+	std::string disc_subtitle, work, movement;
+	int movement_number = 0;
+	std::string date;
+	double seconds = 0;
+	std::string format;                // the kind of file: "FLAC", "DSF" ...
+	int rate = 0, channels = 0, bits = 0, kbps = 0;
+	bool lossless = false;
+	int rating = 0;                    // 1 to 10, in half stars; 0: not rated
+	int play_count = 0, skip_count = 0;
+	int64_t last_played = 0, added = 0;
+	int guessed = 0;                   // which of title, artist, album, date and track number come from the file's name and folder
+	                                   // and not from its tags (GuessedField bits, guess.h)
+	bool present = true;               // its file is there (the lists leave out what is not; a playlist shows it as missing)
+	// How loud it and its album are: measured by Arietta (`measured`), or as the file's tags say.
+	LoudnessValues loudness;
+	bool measured = false;
+
+	// What to hand to the player.
+	TrackRef ref() const;
+	std::string format_label() const;  // "FLAC 24/96", "DSD64", "MP3 320k"
+};
+
+struct PersonRow {
+	int64_t id = 0;
+	std::string name;
+	int albums = 0, tracks = 0;
+};
+
+struct GenreRow {
+	int64_t id = 0;
+	std::string name;
+	int albums = 0, tracks = 0;
+};
+
+struct AlbumQuery {
+	int64_t person = 0;                // only albums this person is credited on ...
+	Role role = Role::AlbumArtist;     // ... in this role
+	int64_t genre = 0;
+	int year_from = 0, year_to = 0;
+	// Played: the latest play of any of its tracks; Plays: their plays together; Rating: the mean
+	// of its tracks' ratings, of those that have one; Random: by `seed`, the same for the same seed.
+	enum class Order { Artist, Title, Year, Added, Played, Plays, Length, Rating, Random } order = Order::Artist;
+	bool descending = false;
+	int limit = 0, offset = 0;         // limit 0: all
+	// Only albums with a track this rule finds (its order and limit are of no matter here): what
+	// the choices above the albums narrow them to (browse_rule).
+	const TrackQuery* having = nullptr;
+	uint32_t seed = 0;
+};
+
+struct SearchResult {
+	std::vector<PersonRow> people;
+	std::vector<AlbumRow> albums;
+	std::vector<TrackRow> tracks;
+};
+
+struct FolderListing {
+	std::vector<std::string> folders;  // the names of the folders inside
+	std::vector<TrackRow> tracks;      // the tracks of the files directly in it, in order of file name
+};
+
+// A station of internet radio the listener keeps (radio.h for what a station is).
+struct StationRow {
+	int64_t id = 0;
+	std::string name, url;
+	std::string homepage, genre, country;
+	std::string source;                // where it was found ("radio-browser:<id>"); empty: given by the listener
+	int64_t added = 0, last_played = 0;
+	int plays = 0;
+};
+
+struct PlaylistRow {
+	int64_t id = 0;
+	std::string name;
+	int entries = 0;
+	double seconds = 0;
+	int64_t changed = 0;
+	// A playlist that keeps itself: its rule (query.h). Its entries are whatever the rule
+	// finds at the moment of asking; nothing is put into it or taken out by hand.
+	bool smart = false;
+	std::string rule;
+	std::string rule_problem;          // why the rule finds nothing, if it cannot be read (a rule from a newer Arietta)
+};
+
+// One line of a playlist.
+struct PlaylistEntry {
+	int64_t id = 0;                    // the entry's own: a track can be in a playlist more than once
+	bool in_library = false;           // `track` is the library's; otherwise it holds what was noted when the entry was made
+	                                   // (the file, which part of it, title, artist, album, length)
+	bool there = true;                 // its file is there
+	TrackRow track;
+};
+
+// What to put into a playlist: a track of the library, or a file by its name (looked for in the
+// library first; a file the library does not hold can be in a playlist all the same).
+struct PlaylistAddition {
+	int64_t track = 0;
+	TrackRef ref;
+	std::string title, artist, album;
+	double seconds = 0;
+};
+
+struct LibrarySummary {
+	int64_t tracks = 0, albums = 0, artists = 0, files = 0, missing_files = 0, unreadable_files = 0;
+	double seconds = 0;
+	int64_t bytes = 0;
+	std::vector<std::pair<std::string, int64_t>> formats;      // kind of file and number of tracks, most first
+};
+
+struct PlayerRecord;
+
+// What taking in another player's record does (or did): see Library::import_player.
+struct ImportReport {
+	std::string player;                // "Strawberry"
+	int tracks = 0;                    // files the record names
+	int matched = 0;                   // found among the library's tracks
+	int unmatched = 0;                 // not found (the library does not hold them, or holds them elsewhere)
+	int unclear = 0;                   // a file of several tracks, and which one is not clear
+	int ratings = 0;                   // ratings given to tracks that had none
+	int ratings_kept = 0;              // tracks rated here otherwise: the library's rating stays
+	int64_t plays = 0, skips = 0;      // added to the library's counts
+	int last_played = 0;               // tracks whose last play is later by the record
+	std::vector<std::pair<std::string, int>> playlists;   // made: name and entries
+	std::vector<std::string> playlists_there;             // a playlist of that name is there: left alone
+	int entries_left_out = 0;          // playlist entries not found in the library
+	int left_out = 0;                  // entries of the record that are no file (streams, podcasts)
+	std::vector<std::string> unmatched_examples;          // a few paths that were not found
+};
+
+class Library {
+public:
+	// Opens the library file, making or updating it as needed. ":memory:" keeps it in memory.
+	explicit Library(const std::string& db_path);
+	~Library();
+
+	// --- Folders ---------------------------------------------------------------------------------
+	struct Root {
+		int64_t id = 0;
+		std::string path;
+		int64_t last_scan = 0;
+	};
+	int64_t add_root(const std::string& path);           // the id; the same id if it is there already
+	std::vector<Root> roots();
+	void remove_root(int64_t id);                         // with everything known about its files
+
+	// --- For the scanner -------------------------------------------------------------------------
+	struct KnownFile {
+		int64_t id = 0, size = 0, mtime = 0;
+		bool missing = false;
+		std::string fingerprint;                          // see fingerprint()
+	};
+	// Every file known under a root, by its path inside the root.
+	std::unordered_map<std::string, KnownFile> known_files(int64_t root);
+	// Writes what was read from a file: new, or in place of what was known. Tracks keep their
+	// identity (and with it ratings and play counts).
+	void store(int64_t root, const std::string& path_in_root, const FileRecord& record);
+	// A known file was found again under another name or in another place.
+	void move_file(int64_t file, int64_t root, const std::string& path_in_root);
+	void mark_missing(int64_t file);
+	void mark_present(int64_t file);
+	// The image files the scanner saw in a root's folders (all of them: this replaces what was known).
+	struct FolderImage {
+		std::string folder, name;                         // the folder inside the root, and the file's name
+		int64_t size = 0;
+	};
+	void set_folder_images(int64_t root, const std::vector<FolderImage>& images);
+	// Chooses every album's picture anew from the images known and the pictures inside the files;
+	// with `only`, the pictures of those albums.
+	void refresh_covers(const std::vector<int64_t>* only = nullptr);
+	// To be called when a round of changes is done: brings albums up to date and removes what
+	// nothing refers to any more. `forget_missing_after` seconds, files that stayed away are
+	// dropped; a negative number drops none (in the middle of a scan, a file that seems gone may
+	// yet be found elsewhere). Returns the albums that were put together anew.
+	std::vector<int64_t> finish_changes(int64_t forget_missing_after = 30 * 86400);
+	void scanned(int64_t root);
+	// What identifies the music of a file that has gone missing, to recognise it elsewhere.
+	struct MissingFile {
+		int64_t id = 0, size = 0, mtime = 0;
+		std::string name;                                 // the file's name without folders
+		std::string fingerprint;                          // from tags and length; empty if there is too little to tell
+	};
+	std::vector<MissingFile> missing_files();
+	static std::string fingerprint(const FileRecord& record);
+
+	// Several changes as one step (much faster, and all or nothing).
+	void begin();
+	void commit();
+	// Brings what was written lately into the library file itself (it waits in a file beside it
+	// until then). Done by itself now and then and when the library is closed properly; worth
+	// asking for after a lot was written.
+	void tidy();
+
+	// --- Questions -------------------------------------------------------------------------------
+	std::vector<AlbumRow> albums(const AlbumQuery& query = {});
+	bool album(int64_t id, AlbumRow& out);
+	// In playing order. With `alternates`, the other forms of the tracks are listed too.
+	std::vector<TrackRow> album_tracks(int64_t album, bool alternates = false);
+	bool track(int64_t id, TrackRow& out);
+	// The tracks of many albums in one question (of every album, if none is named): each
+	// album's in its playing order, without the other forms of a disc; the albums in the order
+	// of their numbers, so the asker puts them in the order it shows them in.
+	std::vector<TrackRow> tracks_of_albums(const std::vector<int64_t>& albums = {});
+	// Many tracks by their numbers, in a few questions (a queue of last time being taken up
+	// may be a whole library; asked one by one, a hundred thousand took three seconds). In no
+	// order; a number that is no track's is left out.
+	std::vector<TrackRow> tracks(const std::vector<int64_t>& ids);
+	// The track a file (or a track of a disc image) is in the library, or 0.
+	int64_t find_track(const TrackRef& ref);
+	// Every track the library knows in a file (by its full path) that is there: the tracks of a
+	// disc image in both its forms, of an album in one file, or the one track. None: not known.
+	std::vector<TrackRow> file_tracks(const std::string& path);
+	std::vector<PersonRow> people(Role role = Role::AlbumArtist);
+	std::vector<GenreRow> genres();
+	// The kinds of file there are tracks of ("FLAC", "DSF"), with how many, the most first; and the
+	// decades of the albums (1970, 1980), for the choices above the lists.
+	std::vector<std::pair<std::string, int>> formats();
+	std::vector<int> decades();
+	// Tracks a person is credited on in a role, by album and playing order.
+	std::vector<TrackRow> person_tracks(int64_t person, Role role);
+	// Words in any order, each the beginning of a word in a title, a name, an album: "dav bow her".
+	SearchResult search(const std::string& text, int limit = 50);
+	FolderListing folder(int64_t root, const std::string& folder_in_root);
+	// Every track in a folder and in the folders below it, folder by folder in order of file names.
+	std::vector<TrackRow> tracks_under(int64_t root, const std::string& folder_in_root);
+	LibrarySummary summary();
+	// Files that are there but could not be read, with the reason.
+	std::vector<std::pair<std::string, std::string>> unreadable_files();
+
+	// --- What the listener does ------------------------------------------------------------------
+	void set_rating(int64_t track, int rating);           // 0 to 10; 0 takes the rating away
+	void count_play(int64_t track);
+	void count_skip(int64_t track);
+	// What another player knows (read by read_player in player_import.h), matched to the library's
+	// tracks by path: the same path, the same with capitals aside, or the only file of the library
+	// whose last two or three parts of the path are the same (so a record from another computer,
+	// or MPD's paths inside its own folder, still fit). Ratings go to tracks that have none; plays
+	// and skips are added, and noted per player, so that taking in the same record again adds only
+	// what was played there since; the last play is the later of the two; playlists are made where
+	// no playlist has their name. Nothing is changed unless `write` (the report says what would be).
+	// imports.cpp.
+	ImportReport import_player(const PlayerRecord& record, bool write);
+	// Marks every file that has not been read since ratings in files are read, to be read at the
+	// next scan (a library from before that has them only for files that changed since). The
+	// number of files marked.
+	int read_ratings_again();
+	int ratings_unread();                                 // the files that would mark
+
+	// --- What was listened to (listening.cpp) -----------------------------------------------------
+	// A record of what was heard and for how long, so that the library can say what was
+	// listened to: this week, this year, most of all. One row for each time something stopped
+	// being heard after at least `kShortestListen` seconds of it (or enough of it to count as
+	// a play). A row names its track, and also notes what the track was called: so it still
+	// says something when the track has left the library, and music from outside the library
+	// (track 0) has its place in it too. For a track that is there, its names of today count.
+	struct Listen {
+		int64_t at = 0;                // when it ended, in seconds since 1970; 0: now
+		int64_t track = 0;             // the library's track; 0: music from elsewhere
+		double seconds = 0;            // how long it was heard
+		bool counted = false;          // a play: to its end, half of it, or four minutes
+		// Music from elsewhere: what it was. For a track of the library these are the library's.
+		std::string title, artist, album;
+		double length = 0;
+		std::string format;            // the kind of file: "FLAC", "DSF" ...
+		bool dsd = false, lossless = false;
+	};
+	static constexpr double kShortestListen = 5;
+	// False if it was too short to keep.
+	bool add_listen(const Listen& listen);
+
+	struct ListeningTotals {
+		double seconds = 0;            // heard in all
+		int listens = 0, plays = 0;    // rows, and those of them that count as plays
+		int tracks = 0, albums = 0, artists = 0;      // different ones
+		int days = 0;                  // days on which something was heard
+		double dsd_seconds = 0, lossless_seconds = 0, lossy_seconds = 0;      // DSD; PCM without loss; the rest
+		int64_t first = 0, last = 0;   // the first and the last listen in that time; 0: none
+	};
+	// Of everything that ended from `from` up to but not at `to` (seconds since 1970; to 0: no end).
+	ListeningTotals listening_totals(int64_t from = 0, int64_t to = 0);
+
+	// One line of a list of what was heard most.
+	struct Listened {
+		std::string name;              // the artist, the album, the track, the genre
+		std::string by;                // of an album or a track: who it is by
+		int64_t id = 0;                // the person, album, track or genre in the library; 0: not there (any more)
+		int plays = 0;
+		double seconds = 0;
+	};
+	// Artists, albums and genres by the time they were heard, tracks by how often they were
+	// played. A track by two artists counts for each; genres are those of tracks that are there.
+	enum class Most { Artists, Albums, Tracks, Genres };
+	std::vector<Listened> most_listened(Most what, int64_t from, int64_t to, int limit);
+
+	// How the listening is spread, by the listener's clock as it stood when each thing was
+	// heard (a row notes how far that was from the time it is kept in: music heard at nine in
+	// the evening stays music of nine in the evening, wherever the listener is now): over the
+	// days or months from the first to the last of the time asked about (every one of them,
+	// also those without music; "2026-11-29", "2026-11"), over the hours of the day ("00" to
+	// "23"), or over the days of the week ("1" Monday to "7" Sunday).
+	enum class Spread { Days, Months, Hours, Weekdays };
+	struct Slice {
+		std::string label;
+		double seconds = 0;
+	};
+	std::vector<Slice> listening_spread(Spread by, int64_t from, int64_t to);
+
+	struct ListenRow {
+		int64_t id = 0, at = 0, track = 0, album_id = 0;
+		double seconds = 0;
+		bool counted = false;
+		bool there = false;            // its track is in the library and its file is there
+		std::string title, artist, album;
+	};
+	// The latest first.
+	std::vector<ListenRow> listens(int limit);
+	// Forgets what ended before a time, or everything (0). The counts of plays stay.
+	void forget_listens(int64_t before = 0);
+	// When the first thing in the record was heard; 0: the record is empty.
+	int64_t listening_since();
+	// How many of the library's tracks have been played at least once, and how many there are.
+	std::pair<int, int> played_of_all();
+
+	// --- Corrections -----------------------------------------------------------------------------
+	// What the listener says a track is, where its file says otherwise or nothing. Kept here and
+	// not written into the file: so it works for a track of a disc image as for any other, and
+	// no file is ever touched. The fields: title, artist, album, albumartist, composer, genre,
+	// date, track, disc. Several artists, composers or genres are divided by ";". An empty
+	// value says "none", over whatever the file says.
+	//
+	// A correction goes over what the file says each time the file is read (write_track), and
+	// the file is marked to be read at the next scan: **run a scan after correcting**
+	// (scanner.h), and the track, its album, the artists and the words to search by all follow,
+	// by the one way everything gets into the library. Corrections belong to the track as its
+	// rating does: they stay when the file is tagged anew, renamed or moved.
+	static bool can_correct(std::string_view field);
+	// False if the field is none of the above or the track is not there.
+	bool correct(int64_t track, const std::string& field, const std::string& value);
+	// Back to what the file says: one field, or all of them.
+	void uncorrect(int64_t track, const std::string& field = {});
+	std::vector<std::pair<std::string, std::string>> corrections(int64_t track);
+	// The same for every track of an album, both forms of a disc that has two.
+	bool correct_album(int64_t album, const std::string& field, const std::string& value);
+	void uncorrect_album(int64_t album, const std::string& field = {});
+	// How many tracks of the album have a correction.
+	int corrected_in_album(int64_t album);
+	// The picture the listener chose for an album (an image file of Arietta's own keeping,
+	// say one looked up for an album that has none): it counts before whatever the album's
+	// files and folders have. Kept with the album's tracks like a correction, so it stays
+	// with them when the album is called something else, and goes with "back to what the
+	// files say". Empty: none chosen (any more). Like a correction it is seen after a scan.
+	bool set_album_picture(int64_t album, const std::string& image_path);
+	std::string album_picture(int64_t album);
+	// What of the corrections could be written into the files themselves (tag_writer.h,
+	// names_job.h), file by file: the file, its tracks that have corrections, and the names.
+	// A disc image, or a file that holds several tracks, cannot take them, and `why_not` says
+	// so: their names stay here. `album` 0: of every album; `track` not 0: of that track only.
+	struct NamesWork {
+		std::string path;
+		std::vector<int64_t> tracks;
+		std::vector<std::pair<std::string, std::string>> names;       // field and value
+		std::string why_not;
+	};
+	std::vector<NamesWork> names_work(int64_t album = 0, int64_t track = 0);
+	// The same for the library's ratings: each track whose rating is not what its file said at
+	// the last reading (or was not read for it since, if it has a rating here), as the field
+	// "rating" with 0 to 10.
+	std::vector<NamesWork> ratings_work(int64_t album = 0, int64_t track = 0);
+	// What a file says of a track's rating, now that it was written there.
+	void file_says_rating(int64_t track, int rating);
+	// A track's genres as the library has them, in their order; and who is credited on it in a role.
+	std::vector<std::string> genres_of(int64_t track);
+	std::vector<std::string> people_of(int64_t track, Role role);
+
+	// --- Loudness ---------------------------------------------------------------------------------
+	// Arietta measures how loud tracks and albums are (engine/loudness.h; loudness_job.h does the
+	// work) and keeps the numbers here, where they do not touch the files. They count before what
+	// the files' tags say.
+	struct LoudnessJob {
+		int64_t album = 0;                                // 0: a track that belongs to no album
+		std::vector<TrackRow> tracks;                     // to be measured together: one form of one album
+	};
+	// What is to be measured: albums of which a track has no measurement that still fits it, or
+	// which have gained or lost a track since. With `again`, everything.
+	std::vector<LoudnessJob> loudness_work(bool again = false);
+	struct TrackLoudness {
+		int64_t track = 0;
+		double lufs = 0, peak = 0;                        // lufs of -200: nothing could be measured
+	};
+	// The tracks of one job, with the loudness and the highest sample of them taken together.
+	void store_loudness(const std::vector<TrackLoudness>& tracks, double album_lufs, double album_peak);
+	struct LoudnessCount {
+		int64_t tracks = 0, measured = 0, from_tags = 0;  // from_tags: not measured, but the file says
+	};
+	LoudnessCount loudness_count();
+
+	// --- Playlists --------------------------------------------------------------------------------
+	// They live in the library and not in files of their own, because an entry is a track of the
+	// library: it stays the same entry when the file is tagged anew, renamed or moved, and it can
+	// be one track of a disc image. playlist_file.h reads and writes them as M3U files.
+	int64_t add_playlist(const std::string& name);         // a name that is taken gets a number: "Mix", "Mix 2"
+	// A playlist that keeps itself by a rule. 0, and why in `error`, if the text is not a rule.
+	int64_t add_smart_playlist(const std::string& name, const std::string& rule, QueryError* error = nullptr);
+	// Another rule for it. False if the text is not a rule, or the playlist is not one of that kind.
+	bool set_playlist_rule(int64_t id, const std::string& rule, QueryError* error = nullptr);
+	// What a rule finds, as of now. False if the text is not a rule.
+	bool find_by_rule(const std::string& rule, std::vector<TrackRow>& out, QueryError* error = nullptr);
+	std::vector<TrackRow> tracks_where(const TrackQuery& query);
+	// How many that is and how long, without reading the tracks themselves.
+	void totals_where(const TrackQuery& query, int& entries, double& seconds);
+	void rename_playlist(int64_t id, const std::string& name);
+	void remove_playlist(int64_t id);
+	std::vector<PlaylistRow> playlists();                  // by name
+	bool playlist(int64_t id, PlaylistRow& out);
+	int64_t find_playlist(const std::string& name);        // capitals and accents aside; 0: there is none
+	std::vector<PlaylistEntry> playlist_entries(int64_t id);
+	// `at`: before the entry at that place; -1 or past the end: at the end.
+	void add_to_playlist(int64_t id, const std::vector<PlaylistAddition>& what, int at = -1);
+	void remove_from_playlist(int64_t id, int at, int count = 1);
+	void move_in_playlist(int64_t id, int from, int to);
+
+	// --- Stations of internet radio ----------------------------------------------------------------
+	// In the order they were kept. An address that is kept already is not kept twice: its row is
+	// returned (with the name it had).
+	int64_t add_station(const StationRow& station);
+	std::vector<StationRow> stations();
+	bool station(int64_t id, StationRow& out);
+	int64_t find_station(const std::string& url);          // 0: not kept
+	void rename_station(int64_t id, const std::string& name);
+	void remove_station(int64_t id);
+	void move_station(int64_t id, int to);                 // to that place in the order
+	void station_heard(const std::string& url);            // listened to once more, now
+
+	// --- What waits to be sent to a service on the network ---------------------------------------
+	// (What was listened to, for ListenBrainz, when the listener has asked for that.) Kept until
+	// the service has taken it, so that what is listened to while the computer is offline or the
+	// service busy goes later, in the order it happened.
+	struct Outgoing {
+		int64_t id = 0;
+		int64_t at = 0;                    // when it happened
+		std::string body;
+	};
+	void post_later(const std::string& service, int64_t at, const std::string& body);
+	std::vector<Outgoing> outgoing(const std::string& service, size_t most);   // the oldest first
+	void sent(const std::vector<int64_t>& ids);                                // taken: gone from here
+	int64_t waiting(const std::string& service);
+	void forget_outgoing(const std::string& service);
+	// The catalogue's names for a track (MusicBrainz ids as its tags hold them, "" for none) and
+	// its numbers, for what is said about it to a service.
+	struct TrackIds {
+		std::string recording, release_track, release, release_group, isrc, album_artist;
+		int disc = 0, track = 0;
+	};
+	bool track_ids(int64_t track, TrackIds& out);
+
+	// For tests: the time that is written into the library.
+	void set_clock(std::function<int64_t()> clock) { clock_ = std::move(clock); }
+
+private:
+	int64_t now() const;
+	void make_schema();
+	int64_t person_id(const std::string& name, const std::string& sort_name);
+	int64_t genre_id(const std::string& name);
+	void write_track(int64_t file, int64_t root, const std::string& folder, const std::string& file_name, int64_t track_id, const TrackRecord& record);
+	void assign_album(int64_t track);
+	void apply_corrections(int64_t track, Tags& tags, int& guessed);
+	void read_again(int64_t track);
+	// Files with tracks that `which` (SQL over t) finds, for names_work and ratings_work.
+	std::vector<NamesWork> files_work(const char* which, int64_t album, int64_t track, const std::function<void(int64_t, NamesWork&)>& add);
+	void refresh_album(int64_t album);
+	// `enough_seconds`: stop reading once the tracks read are longer than that together (0: read all).
+	std::vector<TrackRow> track_rows(Statement& statement, double enough_seconds = 0);
+	void relink_playlists();
+	int64_t zone_at(int64_t when);                        // how far the listener's clock is ahead of `when`, in seconds
+	bool keeps_itself(int64_t playlist);
+	Statement rule_statement(const TrackQuery& query, const std::string& select, bool ordered);
+	void playlist_changed(int64_t id);
+
+	Db db_;
+	int depth_ = 0;                                       // begin() inside begin()
+	std::unordered_set<int64_t> touched_albums_;
+	std::function<int64_t()> clock_;
+};
+
+// The folder that stands for an album: the file's folder without what only says which disc of a
+// set it is ("Album/CD2", "Album/Disc 1 of 2", "Album/CD2 - Sessions" and "Album (Disc 2)" give "Album").
+std::string album_folder(const std::string& folder_in_root);
+// "Album (Disc 2)" gives "Album" and 2, "Album [CD1 - Early Years]" also the disc's own name; a
+// title without such an ending comes back as it is, with 0.
+std::string without_disc_suffix(const std::string& album_title, int& disc, std::string* disc_subtitle = nullptr);
+// "Various", "VA", "Razni izvođači": a name that stands for no artist in particular.
+bool means_various_artists(const std::string& name);
+// "FLAC 24/96", "DSD64", "MP3 320k".
+std::string format_label(const std::string& format, int rate, int bits, int kbps, bool lossless);
+
+}  // namespace arietta

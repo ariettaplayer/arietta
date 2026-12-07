@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Where the player sends audio. PwOutput (PipeWire) is the real one; the tests use a fake.
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#include "engine/audio_format.h"
+#include "engine/device_caps.h"
+
+namespace arietta {
+
+// What an output knows about the way from the stream to the device.
+struct OutputPath {
+	std::string text;         // for display, e.g. "bit-perfect to <device> (44.1 kHz, S32LE)"
+	std::string device;       // the device or sink the stream ends up in, if known
+	bool resampled = false;   // the sound system runs at another rate than the stream
+	uint32_t system_rate = 0; // the rate the sound system runs at, if known
+	unsigned device_bits = 0; // the bits per sample the device takes, if known
+	bool unchanged = false;   // nothing is known to change the samples on the way
+	bool verified = false;    // ... and everything that could change them has been checked
+	// The device gets the stream's own samples (or bits, for DSD), and that is checked: what the
+	// words "bit-perfect", "native DSD" and "DSD over PCM" mean when nothing is in doubt. Not
+	// so for audio decoded from a lossy codec, which has no samples of its own to keep.
+	bool exact = false;
+};
+
+class Output {
+public:
+	virtual ~Output() = default;
+
+	// Start a stream for `fmt`. On failure returns false and a reason a person can read.
+	virtual bool open(const AudioFormat& fmt, std::string* error) = 0;
+	virtual void close() = 0;
+	virtual bool is_open() const = 0;
+	virtual const AudioFormat& format() const = 0;
+
+	// Queue audio in the format given to open(). Blocks while the buffer is full.
+	// Returns false if `abort` became true or the output failed.
+	virtual bool write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) = 0;
+	// Nothing more will be written for now: play out what is queued. Does not wait.
+	virtual void finish() = 0;
+	// True once everything written before finish() has been played. Writing again is allowed.
+	virtual bool finished() const = 0;
+	// Throw away what is queued (seek, skip). Afterwards played_bytes() == written_bytes().
+	virtual void discard() = 0;
+	virtual void set_paused(bool paused) = 0;
+
+	virtual double bytes_per_second() const = 0;
+	// Counted since open(). Discarded audio counts as played.
+	virtual uint64_t written_bytes() const = 0;
+	virtual uint64_t played_bytes() const = 0;
+
+	// How long the output had to send silence in this stream because no audio was ready in time
+	// (a computer too busy to decode fast enough). Pauses, seeks and the end of a stream do not count.
+	virtual double starved_seconds() const { return 0.0; }
+
+	// What the device behind this output can do, as far as the output can tell before a stream is
+	// opened. Nothing known: an empty answer.
+	virtual DeviceCaps capabilities() const { return {}; }
+
+	virtual bool failed() const = 0;
+	virtual std::string last_error() const = 0;
+	// After a failure: true if closing the output and opening it again may work (for example DSD
+	// over PCM had to stop because something else started to play; the player then reopens and the
+	// audio goes out another way).
+	virtual bool can_retry() const { return false; }
+	// Volume applied by the output itself as the samples leave for the device (see volume.h), so that
+	// a change is heard at once. 1.0 is full volume and leaves every sample alone. The setting stays
+	// for the streams that follow. False if this stream cannot have a volume (DSD that goes out as
+	// DSD) or the output has none.
+	virtual bool set_gain(double linear) { return linear == 1.0; }
+	// The audio written next does not follow what was heard before and starts in mid-music (after a
+	// seek): let it come up over a moment instead of starting with a step. An output that can cut
+	// softly also does so by itself where it cuts: at a pause and its end, in discard() and close().
+	virtual void begin_softly() {}
+	virtual OutputPath path() const = 0;
+};
+
+}  // namespace arietta

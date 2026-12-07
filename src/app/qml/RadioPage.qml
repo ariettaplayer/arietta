@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Dialogs
+
+// Stations of internet radio: those kept, to play; a new one by its name and address; the
+// stations of a station file; or stations looked for in radio-browser.info's directory (only
+// when the listener searches). Nothing else goes on the network until a station is played.
+// Names and addresses are anybody's words: shown as plain text, never as markup.
+Item {
+    id: page
+    readonly property string heading: qsTr("Radio")
+    property bool finding: false
+    // Opens the directory, and looks for the words if any are given.
+    function find(words) {
+        finding = true
+        if (words.length > 0) {
+            looked.text = words
+            stationFinder.search(words, false)
+        }
+        looked.take()
+    }
+
+    FileDialog {
+        id: importer
+        title: qsTr("A station file")
+        nameFilters: [qsTr("Station files (*.pls *.m3u *.m3u8)"), qsTr("All files (*)")]
+        onAccepted: library.importStations(selectedFile)
+    }
+    function keep() {
+        if (address.text.trim().length === 0) return
+        if (library.addStation(name.text, address.text)) {
+            name.text = ""
+            address.text = ""
+        }
+    }
+    function playNow() {
+        if (address.text.trim().length === 0) return
+        playback.playStation(address.text.trim(), name.text.trim())
+    }
+
+    Row {
+        id: views
+        x: 24
+        y: 16
+        spacing: 8
+        TextButton { text: qsTr("Kept stations"); lit: !page.finding; onClicked: page.finding = false }
+        TextButton { text: qsTr("Find in the directory"); lit: page.finding; onClicked: page.find("") }
+    }
+    Row {
+        id: tools
+        x: 24
+        y: 62
+        spacing: 8
+        visible: !page.finding
+        Field {
+            id: name
+            width: 220
+            hint: qsTr("Its name")
+            onAccepted: address.take()
+        }
+        Field {
+            id: address
+            width: 380
+            hint: qsTr("Its address: https://...")
+            onAccepted: page.keep()
+        }
+        TextButton { text: qsTr("Keep"); onClicked: page.keep() }
+        TextButton { text: qsTr("Play"); onClicked: page.playNow() }
+        TextButton { text: qsTr("Take in a station file"); onClicked: importer.open() }
+    }
+    Label2 {
+        anchors.centerIn: parent
+        width: parent.width - 80
+        visible: !page.finding && library.stations.count === 0
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        text: qsTr("No stations yet.\nGive a station's name and the address of its stream (stations show it as a link to listen with, or hand it out as a .pls or .m3u file),\nor take in such a file, or find one in the directory.\nArietta goes on the network only while a station plays, and when you search the directory.")
+        font.pixelSize: Theme.normal + 2
+        lineHeight: 1.4
+    }
+    // From the keyboard (KeyedList.qml): Enter plays a station, the menu key offers the rest.
+    KeyedList {
+        id: list
+        anchors.fill: parent
+        anchors.margins: 12
+        anchors.topMargin: 112
+        visible: !page.finding
+        model: library.stations
+        name: qsTr("Stations")
+        onChosen: index => playback.playStation(currentItem.url, currentItem.name)
+        onMenuAsked: (index, over) => {
+            const url = over.url, name = over.name, id = over.stationId
+            offer([{ text: qsTr("Play"), act: () => playback.playStation(url, name) },
+                   { text: qsTr("Play next"), act: () => playback.queueStation(url, name, true) },
+                   { text: qsTr("Add to the queue"), act: () => playback.queueStation(url, name, false) },
+                   { text: qsTr("Forget the station"), act: () => library.removeStation(id) }], over)
+        }
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        delegate: Rectangle {
+            id: row
+            required property var stationId
+            required property string name
+            required property string url
+            required property string genre
+            required property int plays
+            readonly property bool playingNow: playback.live && playback.playing && playback.albumTitle === row.name
+            required property int index
+            width: list.width
+            height: 44
+            color: over.hovered ? Theme.raised : "transparent"
+            Accessible.role: Accessible.ListItem
+            Accessible.name: [row.name].concat(row.genre.length > 0 ? [row.genre] : []).concat(row.playingNow ? [qsTr("playing")] : []).join(", ")
+            Accessible.focusable: true
+            Accessible.selected: ListView.isCurrentItem
+            Accessible.onPressAction: playback.playStation(row.url, row.name)
+            Ring { shown: row.ListView.isCurrentItem && list.keysHere }
+            TapHandler { acceptedButtons: Qt.RightButton; onTapped: list.rightClickedAt(row.index, row) }
+            Text {
+                id: title
+                x: 14
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, parent.width - 560)
+                text: row.name
+                textFormat: Text.PlainText
+                color: row.playingNow ? Theme.signal : Theme.paper
+                font.pixelSize: Theme.normal + 1
+                elide: Text.ElideRight
+            }
+            Label2 {
+                anchors.left: title.right
+                anchors.leftMargin: 14
+                anchors.right: words.left
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                text: row.url
+                textFormat: Text.PlainText
+                color: Theme.faint
+                elide: Text.ElideRight
+            }
+            // keys: Enter, the list's
+            MouseArea { anchors.fill: parent; onClicked: list.clickedAt(row.index); onDoubleClicked: playback.playStation(row.url, row.name) }
+            Row {
+                id: words
+                anchors.right: parent.right
+                anchors.rightMargin: 18
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 16
+                Repeater {
+                    model: [{ word: qsTr("play"), what: 0 }, { word: qsTr("next"), what: 1 }, { word: qsTr("+ queue"), what: 2 }, { word: qsTr("forget"), what: 3 }]
+                    Label2 {
+                        required property var modelData
+                        visible: over.hovered
+                        text: modelData.word
+                        caps: true
+                        color: wordArea.containsMouse ? Theme.signal : Theme.dim
+                        // keys: the row's menu
+                        MouseArea {
+                            id: wordArea
+                            anchors.fill: parent
+                            anchors.margins: -6
+                            hoverEnabled: true
+                            onClicked: {
+                                if (modelData.what === 0) playback.playStation(row.url, row.name)
+                                else if (modelData.what === 3) library.removeStation(row.stationId)
+                                else playback.queueStation(row.url, row.name, modelData.what === 1)
+                            }
+                        }
+                    }
+                }
+                Label2 {
+                    width: 110
+                    horizontalAlignment: Text.AlignRight
+                    text: row.plays === 0 ? "" : qsTr("heard %n time(s)", "", row.plays)
+                }
+            }
+            HoverHandler { id: over }
+        }
+    }
+
+    // --- The directory ------------------------------------------------------------------------
+    Row {
+        id: finder
+        x: 24
+        y: 62
+        spacing: 8
+        visible: page.finding
+        property bool byGenre: false
+        Field {
+            id: looked
+            width: 380
+            hint: finder.byGenre ? qsTr("A genre: jazz, classical, news...") : qsTr("Words of its name")
+            onAccepted: stationFinder.search(text, finder.byGenre)
+        }
+        TextButton { text: qsTr("by name"); lit: !finder.byGenre; onClicked: { finder.byGenre = false; if (looked.text.trim().length > 0) stationFinder.search(looked.text, false) } }
+        TextButton { text: qsTr("by genre"); lit: finder.byGenre; onClicked: { finder.byGenre = true; if (looked.text.trim().length > 0) stationFinder.search(looked.text, true) } }
+        TextButton { text: qsTr("Look"); onClicked: stationFinder.search(looked.text, finder.byGenre) }
+    }
+    Label2 {
+        id: foundSaid
+        x: 26
+        y: 104
+        width: parent.width - 52
+        visible: page.finding
+        text: stationFinder.said
+        textFormat: Text.PlainText
+        color: stationFinder.failed ? Theme.signal : Theme.dim
+    }
+    Label2 {
+        anchors.centerIn: parent
+        width: parent.width - 80
+        visible: page.finding && stationFinder.found.count === 0 && !stationFinder.busy && stationFinder.said.length === 0
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        text: qsTr("Stations from radio-browser.info, a free directory that anybody can add stations to.\nWhat you type here is sent to it when you look, and nothing else; playing a station found here tells the directory it was played, for its counts of what is liked.")
+        font.pixelSize: Theme.normal + 2
+        lineHeight: 1.4
+    }
+    KeyedList {
+        id: foundList
+        anchors.fill: parent
+        anchors.margins: 12
+        anchors.topMargin: 132
+        visible: page.finding
+        model: stationFinder.found
+        name: qsTr("Stations found")
+        onChosen: index => stationFinder.play(index)
+        onMenuAsked: (index, over) => {
+            const deeds = [{ text: qsTr("Play"), act: () => stationFinder.play(index) },
+                           { text: qsTr("Play next"), act: () => stationFinder.queue(index, true) },
+                           { text: qsTr("Add to the queue"), act: () => stationFinder.queue(index, false) }]
+            if (!over.kept) deeds.push({ text: qsTr("Keep the station"), act: () => stationFinder.keep(index) })
+            offer(deeds, over)
+        }
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        delegate: Rectangle {
+            id: hit
+            required property int index
+            required property string name
+            required property string url
+            required property string genre
+            required property string country
+            required property string codec
+            required property int kbps
+            required property bool kept
+            width: foundList.width
+            height: 44
+            color: hitOver.hovered ? Theme.raised : "transparent"
+            Accessible.role: Accessible.ListItem
+            Accessible.name: [hit.name, hit.genre, hit.country, hit.codec + (hit.kbps > 0 ? " " + hit.kbps + qsTr(" kbit/s") : "")].filter(w => w.trim().length > 0)
+                             .concat(hit.kept ? [qsTr("kept")] : []).join(", ")
+            Accessible.focusable: true
+            Accessible.selected: ListView.isCurrentItem
+            Accessible.onPressAction: stationFinder.play(hit.index)
+            Ring { shown: hit.ListView.isCurrentItem && foundList.keysHere }
+            TapHandler { acceptedButtons: Qt.RightButton; onTapped: foundList.rightClickedAt(hit.index, hit) }
+            Text {
+                id: hitName
+                x: 14
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, parent.width - 640)
+                text: hit.name
+                textFormat: Text.PlainText
+                color: Theme.paper
+                font.pixelSize: Theme.normal + 1
+                elide: Text.ElideRight
+            }
+            Label2 {
+                anchors.left: hitName.right
+                anchors.leftMargin: 14
+                anchors.right: hitWords.left
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                text: [hit.genre, hit.country, hit.codec + (hit.kbps > 0 ? " " + hit.kbps + qsTr(" kbit/s") : "")].filter(w => w.trim().length > 0).join("  \u00b7  ")
+                textFormat: Text.PlainText
+                color: Theme.faint
+            }
+            // keys: Enter, the list's
+            MouseArea { anchors.fill: parent; onClicked: foundList.clickedAt(hit.index); onDoubleClicked: stationFinder.play(hit.index) }
+            Row {
+                id: hitWords
+                anchors.right: parent.right
+                anchors.rightMargin: 18
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 16
+                Repeater {
+                    model: [{ word: qsTr("play"), what: 0 }, { word: qsTr("next"), what: 1 }, { word: qsTr("+ queue"), what: 2 }, { word: qsTr("keep"), what: 3 }]
+                    Label2 {
+                        required property var modelData
+                        visible: hitOver.hovered && !(modelData.what === 3 && hit.kept)
+                        text: modelData.word
+                        caps: true
+                        color: hitArea.containsMouse ? Theme.signal : Theme.dim
+                        // keys: the row's menu
+                        MouseArea {
+                            id: hitArea
+                            anchors.fill: parent
+                            anchors.margins: -6
+                            hoverEnabled: true
+                            onClicked: {
+                                if (modelData.what === 0) stationFinder.play(hit.index)
+                                else if (modelData.what === 3) stationFinder.keep(hit.index)
+                                else stationFinder.queue(hit.index, modelData.what === 1)
+                            }
+                        }
+                    }
+                }
+                Label2 {
+                    width: 60
+                    horizontalAlignment: Text.AlignRight
+                    text: hit.kept ? qsTr("kept") : ""
+                    caps: true
+                    color: Theme.dim
+                }
+            }
+            HoverHandler { id: hitOver }
+        }
+    }
+}

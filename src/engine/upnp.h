@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Players on the listener's network: receivers, streamers, loudspeakers and television sets
+// that play what they are told to fetch (UPnP's "media renderers", which DLNA is built on).
+// Finding them, reading what they say about themselves, and telling them what to do.
+//
+// A player describes itself in a document it serves; the document names the addresses at
+// which its parts take orders. Three parts matter here: the one that plays ("AVTransport":
+// play this address, pause, stop, where are you), the one with the volume
+// ("RenderingControl") and the one that says which kinds of audio it takes
+// ("ConnectionManager").
+//
+// Finding players works by asking everybody on the local network at once and collecting the
+// answers. A firewall on this computer commonly lets the question out and no answer in: so a
+// player can also be named by its address, and the question can be sent from a port of the
+// listener's choosing, which a firewall can be told to let answers in to.
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace arietta {
+
+struct UpnpPlayer {
+	std::string name;                  // as its listener named it ("Living room")
+	std::string model, maker;
+	std::string id;                    // its own, the same every time ("uuid:...")
+	std::string description;           // the address of the document it describes itself in
+	std::string transport, transport_kind;       // where the part that plays takes orders, and what it calls itself
+	std::string rendering, rendering_kind;       // the volume
+	std::string connection, connection_kind;     // what it takes
+	std::vector<std::string> takes;    // the kinds of audio it says it takes ("audio/flac"), once asked
+	bool usable() const { return !transport.empty(); }
+	bool takes_kind(std::string_view kind) const;
+};
+
+// Reads the document at `description`. False, with the reason, if it cannot be read or
+// describes nothing that plays. `takes` is asked for as well if `ask_what_it_takes`.
+bool upnp_describe(const std::string& description, UpnpPlayer& player, std::string* error = nullptr, bool ask_what_it_takes = true, int timeout_ms = 4000);
+// Its two halves that need no network (for tests and fuzzing): the document read, and the kinds
+// of audio in a player's answer to "what do you take" ("http-get:*:audio/flac:*,...").
+bool upnp_description_of(const std::string& xml, const std::string& description, UpnpPlayer& player, std::string* error = nullptr);
+std::vector<std::string> upnp_kinds_in(const std::string& sink);
+// Whether an answer to "who is there?" that came from `from` names a document on that very
+// device. Anybody on the network can answer; one that names another place (a computer on the
+// internet, the listener's router's own pages) would have this computer ask there in its name,
+// so such answers are passed over.
+bool upnp_names_itself(const std::string& location, const std::string& from);
+
+// Asks everybody on the local network, from each of this computer's addresses, and describes
+// those who answer as players. `from_port`: the port the question is sent from and the
+// answers come to (0: any).
+std::vector<UpnpPlayer> upnp_find(int wait_ms = 2500, uint16_t from_port = 0);
+
+// A player at an address the listener names: the address of its description, or its name or
+// number on the network. For the latter it is asked directly, and then looked for at the
+// places where players of the common makes keep their descriptions.
+bool upnp_at(const std::string& where, UpnpPlayer& player, std::string* error = nullptr);
+
+struct UpnpAnswer {
+	bool ok = false;
+	int status = 0;                    // of the HTTP answer; 0: the player was not reached
+	int code = 0;                      // the player's own number for what went wrong (701: "not now", 714: "not this kind of file" ...)
+	std::string what;                  // in words: the player's, or ours
+	std::string body;
+	std::string own_address;           // this computer's address as the player sees it (the one the question went out from)
+	std::string value(std::string_view name) const;      // one of the values it answered with
+};
+// One order to one part of a player.
+UpnpAnswer upnp_tell(const std::string& address, const std::string& kind, const std::string& action, const std::vector<std::pair<std::string, std::string>>& with = {},
+                     int timeout_ms = 5000);
+
+// "0:03:25" or "1:02:03.500" as seconds; -1 for what is no time ("NOT_IMPLEMENTED").
+double upnp_seconds(const std::string& text);
+// The description of one piece of audio that goes along with its address when a player is told
+// to play it ("DIDL-Lite"): what it is called and what kind of audio it is.
+std::string upnp_item(const std::string& address, const std::string& kind, const std::string& title);
+
+}  // namespace arietta

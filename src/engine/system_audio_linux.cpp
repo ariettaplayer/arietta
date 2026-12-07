@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Linux: PipeWire shared, ALSA's hardware devices directly (system_audio.h). Where PipeWire does
+// not run (or runs for screens only and offers no outputs), the shared way is ALSA's default
+// device: PulseAudio through its plugin, ALSA's own mixer (dmix) in front of a card, or whatever
+// the system's configuration makes of it.
+#include "engine/system_audio.h"
+
+#include "engine/alsa_output.h"
+#include "engine/device_check.h"
+#include "engine/output_report.h"
+#include "engine/pw_devices.h"
+#include "engine/pw_output.h"
+
+#include <sys/utsname.h>
+
+#include <fstream>
+
+namespace arietta {
+
+namespace {
+
+// Which sound layer the shared way goes through now, asked anew each time (PipeWire may be
+// started or stopped while Arietta runs).
+struct Layer {
+	bool pipewire = false;
+	std::vector<DeviceCaps> outputs;   // PipeWire's outputs, or ALSA's default device alone
+	std::string why;                   // why it is not PipeWire, or why there is nothing
+};
+
+Layer shared_layer() {
+	Layer l;
+	std::string pw_why;
+	l.outputs = list_pipewire_outputs(&pw_why);
+	l.pipewire = !l.outputs.empty();
+	if (l.pipewire) return l;
+	l.why = (pw_why.empty() ? std::string("PipeWire offers no outputs") : "PipeWire is not there (" + pw_why + ")") + ", so the shared way is ALSA's default device";
+	std::string why;
+	DeviceCaps d = alsa_default_output(&why);
+	if (!why.empty()) l.why += "; " + why;
+	else l.outputs = {d};
+	return l;
+}
+
+bool means_default(const std::string& id) { return id.empty() || id == "default"; }
+
+}  // namespace
+
+std::string route_kind(Route route) { return route == Route::Shared ? "pipewire" : "alsa"; }
+
+bool route_of(const std::string& kind, Route& route) {
+	if (kind == "pipewire") route = Route::Shared;
+	else if (kind == "alsa") route = Route::Direct;
+	else return false;
+	return true;
+}
+
+std::string route_words(Route route) {
+	if (route == Route::Direct) return "Directly (ALSA), exclusive: nothing else can play on the device meanwhile";
+	const Layer layer = shared_layer();
+	if (layer.pipewire) return "Through the sound system (PipeWire), shared with other programs";
+	return "Through ALSA's default device" + (layer.outputs.empty() ? std::string() : ", which leads to " + layer.outputs.front().name) + ", shared with other programs";
+}
+
+std::string sound_system_name() { return "PipeWire"; }
+
+std::string route_option(Route route) { return route == Route::Shared ? "--target" : "--alsa"; }
+
+std::vector<DeviceCaps> list_outputs(Route route, std::string* why) {
+	if (route == Route::Direct) return list_alsa_outputs();
+	Layer layer = shared_layer();
+	if (why && layer.outputs.empty()) *why = layer.why;
+	return std::move(layer.outputs);
+}
+
+std::string output_id_now(Route route, const std::string& id, const std::string& name) {
+	return route == Route::Direct ? alsa_output_id_now(id, name) : id;
+}
+
+std::unique_ptr<Output> open_output(Route route, const std::string& id, const OutputOptions& options, std::string*) {
+	if (route == Route::Direct) {
+		auto direct = std::make_unique<AlsaOutput>(id);
+		direct->set_allow_dop(options.allow_dop);
+		direct->set_dop_only(options.dop_only);
+		direct->set_trust_plugins(options.trust_virtual);
+		direct->set_lead_in(options.lead_in);
+		direct->set_trust_clock(options.trust_clock);
+		return direct;
+	}
+	// The system's default where PipeWire offers nothing: ALSA's default device, as a device that
+	// is no card (never reserved, no DSD over PCM, the way behind it named in the path).
+	if (means_default(id) && !shared_layer().pipewire) {
+		auto device = std::make_unique<AlsaOutput>("default");
+		device->set_allow_dop(options.allow_dop);
+		device->set_dop_only(options.dop_only);
+		device->set_trust_plugins(options.trust_virtual);
+		device->set_lead_in(options.lead_in);
+		device->set_trust_clock(options.trust_clock);
+		return device;
+	}
+	auto stream = std::make_unique<PwOutput>(id == "default" ? std::string() : id);
+	stream->set_allow_dop(options.allow_dop);
+	stream->set_dop_only(options.dop_only);
+	stream->set_dop_trust_virtual(options.trust_virtual);
+	return stream;
+}
+
+std::vector<std::string> system_lines() {
+	// The distribution by its own name (os-release), the kernel and the processor: no host name.
+	std::string distribution;
+	for (const char* path : {"/etc/os-release", "/usr/lib/os-release"}) {
+		std::ifstream in(path);
+		for (std::string line; distribution.empty() && std::getline(in, line);)
+			if (line.rfind("PRETTY_NAME=", 0) == 0) {
+				distribution = line.substr(12);
+				if (distribution.size() >= 2 && (distribution.front() == '"' || distribution.front() == '\'')) distribution = distribution.substr(1, distribution.size() - 2);
+			}
+		if (!distribution.empty()) break;
+	}
+	utsname u{};
+	std::string kernel = uname(&u) == 0 ? std::string(u.sysname) + " " + u.release + ", " + u.machine : "Linux";
+	return {"System: " + (distribution.empty() ? std::string("a Linux distribution that does not name itself") : distribution) + " (" + kernel + ")"};
+}
+
+std::string output_details(Route route, const std::string& id) {
+	if (route == Route::Direct) return alsa_report(id);
+	if (means_default(id)) {
+		const Layer layer = shared_layer();
+		if (!layer.pipewire) return layer.why + ".\n" + alsa_report("default");
+	}
+	// The sound system first, then the card it plays to: PipeWire works through ALSA too, and
+	// a driver's ways show there.
+	std::string device;
+	std::string out = pipewire_report(id, &device);
+	if (!device.empty()) out += "\n" + alsa_report(device);
+	return out;
+}
+
+std::string kernel_device_of(Route route, const std::string& id) {
+	if (route == Route::Direct) return alsa_kernel_device(id);
+	if (means_default(id) && !shared_layer().pipewire) return alsa_kernel_device("default");
+	return pipewire_alsa_device(id == "default" ? std::string() : id);
+}
+
+std::string kernel_params_now(const std::string& device) { return alsa_params_now(device); }
+
+}  // namespace arietta

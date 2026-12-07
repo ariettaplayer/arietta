@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "library/probe_pool.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <thread>
+
+#include "library/helper_process.h"
+#include "library/probe.h"
+
+namespace arietta {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr size_t kLargestAnswer = 64u << 20;
+
+struct Worker {
+	HelperProcess helper;              // requests go in, answers come out
+	long job = -1;                     // the place in the list of the file it is reading; -1: idle
+	std::string answer;                // what has arrived of the answer so far
+	Clock::time_point since;
+};
+
+void stop(Worker& w, bool kill_it) {
+	w.helper.stop(kill_it);
+	w.job = -1;
+	w.answer.clear();
+}
+
+bool start(Worker& w, const std::string& helper) {
+	w.job = -1;
+	w.answer.clear();
+	return w.helper.start(helper);
+}
+
+bool ask(Worker& w, const std::string& path) {
+	const auto size = (uint32_t)path.size();
+	const char head[4] = {(char)size, (char)(size >> 8), (char)(size >> 16), (char)(size >> 24)};
+	return w.helper.send(head, 4) && w.helper.send(path.data(), path.size());
+}
+
+// The length the answer says it has, once its first four bytes are there.
+size_t promised(const std::string& answer) {
+	return (size_t)(unsigned char)answer[0] | (size_t)(unsigned char)answer[1] << 8 | (size_t)(unsigned char)answer[2] << 16 | (size_t)(unsigned char)answer[3] << 24;
+}
+
+FileRecord failed(const std::string& why) {
+	FileRecord record;
+	record.problem = why;
+	return record;
+}
+
+}  // namespace
+
+struct ProbePool::Impl {
+	Options options;
+	std::vector<Worker> workers;
+	bool isolated = false;
+};
+
+std::string default_probe_path() {
+	if (const char* named = std::getenv("ARIETTA_PROBE"); named && *named) return named;
+#ifdef _WIN32
+	const char* const name = "arietta-probe.exe";
+#else
+	const char* const name = "arietta-probe";
+#endif
+	std::error_code ec;
+	const std::string self = own_program_path();
+	if (!self.empty()) {
+		const std::filesystem::path beside = std::filesystem::path(self).parent_path() / name;
+		if (std::filesystem::exists(beside, ec)) return beside.generic_string();
+	}
+	return name;
+}
+
+ProbePool::ProbePool(const Options& options) : impl_(std::make_unique<Impl>()) {
+	impl_->options = options;
+	if (impl_->options.helper.empty()) impl_->options.helper = default_probe_path();
+	unsigned count = options.workers;
+	if (count == 0) count = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
+	impl_->workers.resize(count);
+	// One question to see that the helper is there and speaks our language: a file that does not exist.
+	Worker& first = impl_->workers[0];
+	if (start(first, impl_->options.helper) && ask(first, "/")) {
+		const Clock::time_point until = Clock::now() + std::chrono::seconds(10);
+		std::string answer;
+		for (;;) {
+			const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
+			if (left <= 0) break;
+			HelperProcess::wait_any({&first.helper}, (int)std::min<long long>(left, 200));
+			char buffer[4096];
+			const long n = first.helper.take(buffer, sizeof buffer);
+			if (n < 0) continue;
+			if (n == 0) break;
+			answer.append(buffer, (size_t)n);
+			if (answer.size() >= 4 && answer.size() >= 4 + promised(answer)) {
+				FileRecord record;
+				impl_->isolated = unpack(std::string_view(answer).substr(4, promised(answer)), record);
+				break;
+			}
+		}
+	}
+	if (!impl_->isolated) stop(first, true);
+}
+
+ProbePool::~ProbePool() {
+	for (Worker& w : impl_->workers) stop(w, w.job >= 0);      // an idle helper ends by itself when its input closes
+}
+
+bool ProbePool::isolated() const { return impl_->isolated; }
+
+const char* const kNoReader = "no reader could be started";
+
+bool ProbePool::run(const std::vector<std::string>& paths, const std::function<void(size_t, FileRecord&&)>& done, const std::function<bool()>& cancelled) {
+	if (!impl_->isolated) {
+		for (size_t i = 0; i < paths.size(); ++i) {
+			if (cancelled && cancelled()) return false;
+			done(i, probe_file(paths[i]));
+		}
+		return true;
+	}
+	return ask_all(
+		paths,
+		[&](size_t i, std::string&& answer, const std::string& problem) {
+			FileRecord record;
+			// Nobody could be started: read here rather than not at all.
+			if (problem == kNoReader) record = probe_file(paths[i]);
+			else if (!problem.empty()) record = failed(problem == "the question is too long" ? "the file's name is too long" : problem);
+			else unpack(answer, record);
+			done(i, std::move(record));
+		},
+		cancelled,
+		[](std::string_view answer) {
+			FileRecord record;
+			return unpack(answer, record);
+		});
+}
+
+bool ProbePool::ask_all(const std::vector<std::string>& questions, const Answer& done, const std::function<bool()>& cancelled, const std::function<bool(std::string_view)>& valid,
+                        const std::vector<double>* seconds) {
+	if (!impl_->isolated) {
+		for (size_t i = 0; i < questions.size(); ++i) done(i, {}, kNoReader);
+		return true;
+	}
+	const auto limit_of = [&](size_t job) {
+		const double s = seconds && job < seconds->size() && (*seconds)[job] > 0 ? (*seconds)[job] : impl_->options.seconds_per_file;
+		return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(s));
+	};
+	size_t next = 0, finished = 0;
+	while (finished < questions.size()) {
+		if (cancelled && cancelled()) {
+			for (Worker& w : impl_->workers)
+				if (w.job >= 0) stop(w, true);
+			return false;
+		}
+		// Work for everyone who is free.
+		for (Worker& w : impl_->workers) {
+			if (w.job >= 0 || next >= questions.size()) continue;
+			if (!w.helper.running() && !start(w, impl_->options.helper)) continue;
+			const size_t job = next++;
+			if (questions[job].empty() || questions[job].size() > 65536) {
+				done(job, {}, "the question is too long");
+				++finished;
+				continue;
+			}
+			if (!ask(w, questions[job])) {
+				stop(w, true);
+				done(job, {}, "the reader could not be asked");
+				++finished;
+				continue;
+			}
+			w.job = (long)job;
+			w.since = Clock::now();
+		}
+		std::vector<HelperProcess*> waiting;
+		std::vector<Worker*> who;
+		for (Worker& w : impl_->workers)
+			if (w.job >= 0) {
+				waiting.push_back(&w.helper);
+				who.push_back(&w);
+			}
+		if (waiting.empty()) {
+			if (next >= questions.size()) break;
+			for (; next < questions.size(); ++next, ++finished) done(next, {}, kNoReader);
+			break;
+		}
+		HelperProcess::wait_any(waiting, 200);
+		const Clock::time_point now = Clock::now();
+		for (size_t i = 0; i < waiting.size(); ++i) {
+			Worker& w = *who[i];
+			const auto job = (size_t)w.job;
+			char buffer[65536];
+			const long n = w.helper.take(buffer, sizeof buffer);
+			if (n >= 0) {
+				if (n == 0) {
+					// The helper is gone in the middle of its work.
+					stop(w, true);
+					done(job, {}, "reading this file made the reader crash");
+					++finished;
+					continue;
+				}
+				w.answer.append(buffer, (size_t)n);
+				if (w.answer.size() < 4) continue;
+				const size_t length = promised(w.answer);
+				if (length > kLargestAnswer) {
+					stop(w, true);
+					done(job, {}, "the reader's answer for this file makes no sense");
+					++finished;
+					continue;
+				}
+				if (w.answer.size() < 4 + length) continue;
+				std::string answer;
+				const bool good = w.answer.size() == 4 + length && (!valid || valid(std::string_view(w.answer).substr(4)));
+				if (good) {
+					answer = w.answer.substr(4);
+					w.job = -1;
+					w.answer.clear();
+					done(job, std::move(answer), {});
+				} else {
+					stop(w, true);
+					done(job, {}, "the reader's answer for this file makes no sense");
+				}
+				++finished;
+			} else if (now - w.since > limit_of(job)) {
+				stop(w, true);
+				done(job, {}, "reading this file took too long");
+				++finished;
+			}
+		}
+	}
+	return true;
+}
+
+}  // namespace arietta

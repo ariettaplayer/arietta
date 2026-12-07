@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Arietta contributors -->
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<!-- What software centres (KDE Discover, GNOME Software) and package checks read about Arietta.
+     Installed beside the desktop entry; checked by `appstreamcli validate` in the tests. The
+     pictures are those of docs/screenshots, by their address at the release's tag. -->
+<component type="desktop-application">
+  <id>io.github.ariettaplayer.Arietta</id>
+  <name>Arietta</name>
+  <summary>Plays your music untouched and shows what happens to the sound</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.ariettaplayer">
+    <name>Arietta contributors</name>
+  </developer>
+  <url type="homepage">https://github.com/ariettaplayer/arietta</url>
+  <url type="bugtracker">https://github.com/ariettaplayer/arietta/issues</url>
+  <url type="vcs-browser">https://github.com/ariettaplayer/arietta</url>
+  <description>
+    <p>
+      A music player that plays your music untouched, from MP3 to hi-res and DSD, and shows you
+      what happens to the sound on its way to your speakers: "bit-perfect" appears only when it
+      has checked that nothing changes it.
+    </p>
+    <ul>
+      <li>Native DSD (DSF, DSDIFF plain and DST-compressed, SACD images), DSD over PCM where the DAC takes it, or Arietta's own conversion to PCM, never silently</li>
+      <li>Bit-perfect PCM through PipeWire, or directly and exclusively to the device</li>
+      <li>Dolby and DTS handed to an HDMI receiver as the file has them</li>
+      <li>Audio CDs, internet radio, and players on the network</li>
+      <li>A library that watches your folders, with smart playlists, ratings, lyrics and listening statistics</li>
+      <li>Optional equal loudness, equaliser, crossfeed, room correction, upsampling and PCM to DSD, each named in the signal path when it is on</li>
+    </ul>
+    <p>
+      It goes online only when you ask it to: to look an album up, for the names of a CD, for the
+      station you play, and to your own ListenBrainz account if you connect it.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.ariettaplayer.Arietta.desktop</launchable>
+  <screenshots>
+    <screenshot type="default">
+      <caption>An album playing bit-perfect, with the way from the file to the device</caption>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.1.0/docs/screenshots/now.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The albums of a library</caption>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.1.0/docs/screenshots/albums.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Tracks narrowed by kind of file and sorted</caption>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.1.0/docs/screenshots/tracks.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <keywords>
+    <keyword>music</keyword>
+    <keyword>player</keyword>
+    <keyword>audio</keyword>
+    <keyword>library</keyword>
+    <keyword>DSD</keyword>
+    <keyword>SACD</keyword>
+    <keyword>FLAC</keyword>
+    <keyword>bit-perfect</keyword>
+  </keywords>
+  <provides>
+    <binary>arietta</binary>
+    <binary>arietta-play</binary>
+    <binary>arietta-library</binary>
+    <dbus type="user">org.mpris.MediaPlayer2.arietta</dbus>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-07" type="stable">
+      <description>
+        <p>The first release: an early one, for those who want to try it.</p>
+      </description>
+    </release>
+  </releases>
+</component>

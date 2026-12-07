@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// What an output device can do, and how to play a given format on it as well as it allows.
+//
+// The rule is simple: change as little as possible. A format the device takes goes out untouched.
+// Otherwise nothing of the music's band is given up unless the device forces it: the rate becomes
+// the lowest one the device has that is not below the source's, and only if there is none, the
+// highest it has. DSD goes out as DSD where the device takes that rate; where it has to be converted
+// to PCM, it is converted straight to a rate the device has.
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "engine/audio_format.h"
+#include "engine/bitstream.h"
+
+namespace arietta {
+
+struct CodedStream;   // source.h
+
+struct DeviceLayout {
+	uint32_t channels = 0;
+	ChannelLayout speakers{};
+};
+
+struct DeviceCaps {
+	std::string id;                    // what selects it (for PipeWire: the node name, as for --target)
+	std::string name;                  // for people
+	bool hardware = false;             // a sound device, not a filter or a virtual output
+	bool is_default = false;
+	// PCM. `rates` holds the rates the device can actually be run at, lowest first: what the device
+	// takes, and for a sound system only the rates it is allowed to switch to. Empty: not known.
+	std::vector<uint32_t> rates;
+	unsigned max_bits = 0;             // the widest integer sample it takes (16, 24 or 32); 0: not known
+	std::vector<std::string> formats;  // the sample formats as the sound system names them
+	uint32_t channels = 0;             // the most channels it takes
+	// The arrangements of channels it offers: how many, and which loudspeaker each one is, in the
+	// device's own order. A place the device gives no name is Unknown. Empty: nothing is known.
+	std::vector<DeviceLayout> layouts;
+	// Native DSD: the DSD rates it takes (2822400 = DSD64, ...), lowest first. Empty: none.
+	std::vector<uint32_t> dsd_rates;
+	// Why it takes no more channels than it does, where that is not for want of loudspeakers
+	// (a receiver with six of them whose network player takes two): words for the listener.
+	std::string channels_why;
+	// Coded audio that a receiver behind this output decodes itself and can be handed as the file
+	// has it (bitstream.h): what the receiver says it takes. Empty: nothing of the kind, or
+	// nothing that would mark such a stream as data and not sound.
+	std::vector<StreamTaken> streams;
+	// Whether a stream in this format can be handed over.
+	bool takes_stream(const AudioFormat& coded) const;
+	// Whether a stream of the coding would be handed over (at 48 kHz, or the receiver's first rate for it).
+	bool takes_coding(Coding coding) const;
+	// The coding in which a coded stream goes to this output, if at all: its own, or for DTS-HD
+	// the DTS it holds (its core), where the receiver decodes DTS and not DTS-HD or the output
+	// cannot carry DTS-HD's eight channels. `playing`: the coded stream the output has open
+	// (a track of the same coding and rates joins it, whatever the output says now), or null.
+	Coding hand_over_as(const CodedStream& coded, const AudioFormat* playing) const;
+	// Which of a sound card's outputs it is, where that needs saying, in words for the listener.
+	// A card with four outputs that the sound system offers as two outputs of two channels each:
+	// "outputs 1 and 2 of 4". The same card taken whole and directly: "4 line outputs: two
+	// channels play on outputs 1 and 2". Empty for an ordinary device.
+	std::string part;
+};
+
+// The best rate on a device for audio at `source_rate`; 0 if `rates` is empty.
+uint32_t best_rate(uint32_t source_rate, const std::vector<uint32_t>& rates);
+// For upsampling: the highest rate the device has that is the source's own times two, four,
+// eight or sixteen (so that every sample of the file stays one of those that go out, in time
+// if not in value); 0 if it has none.
+uint32_t upsample_target(uint32_t source_rate, const std::vector<uint32_t>& rates);
+
+struct PlaybackPlan {
+	bool native_dsd = false;           // DSD: the device takes this DSD rate
+	uint32_t dsd_pcm_rate = 0;         // DSD converted to PCM: the rate to convert to (0: the converter's choice)
+	uint32_t rate = 0;                 // the PCM rate that goes out (0: the source's, or the converter's)
+	unsigned bits = 0;                 // reduce to this many bits with dither (0: no reduction)
+};
+
+// How to play `source` on a device. With nothing known about the device, the plan changes nothing.
+PlaybackPlan plan_playback(const AudioFormat& source, const DeviceCaps& caps);
+
+// Where the channels of the audio go on a device. No sample is changed by any of this: channels
+// are put in the device's order, given the device's name for a loudspeaker, or set beside
+// channels that stay silent. Mixing channels together is not done here.
+struct LayoutPlan {
+	enum class How {
+		Unknown,     // the device says nothing about its channels: send the audio as it is
+		AsIs,        // the device has this very arrangement, in this order
+		Arranged,    // the same loudspeakers under the device's names or in the device's order
+		Placed,      // the device has more channels: ours go where they belong, the rest stay silent
+		MonoOnBoth,  // one channel, and the device has left and right but no single middle: on both
+		NoFit,       // the device lacks a loudspeaker the audio has (5.1 on a stereo device)
+	} how = How::Unknown;
+	uint32_t channels = 0;                       // what goes to the device
+	ChannelLayout layout{};                      // and which loudspeaker each of those channels is
+	std::array<int8_t, kMaxChannels> source{};   // per channel going out: the channel of the audio, or -1 for silence
+	bool moves = false;                          // the channels have to be put elsewhere (not only named differently)
+};
+LayoutPlan fit_layout(const AudioFormat& audio, const DeviceCaps& caps);
+
+// For audio the device has no loudspeakers for (fit_layout says NoFit): the arrangement to mix it
+// down to. That is the one with the most channels among those the device names throughout; for a
+// card of which only a left and a right are known among more outputs, plain stereo, which
+// fit_layout then puts on those two; channels is 0 if there is nothing to mix to (a device that
+// gives its channels no names at all).
+DeviceLayout downmix_target(const AudioFormat& audio, const DeviceCaps& caps);
+
+}  // namespace arietta

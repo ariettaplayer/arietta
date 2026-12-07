@@ -1,0 +1,86 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Decides what may be said about the way from our stream to the device: "bit-perfect" only if
+// everything that could change the samples has been looked at and found harmless. This file is pure
+// logic; the facts come from the output (pw_graph.h collects them from PipeWire).
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "engine/audio_format.h"
+#include "engine/output.h"
+
+namespace arietta {
+
+// What is known about the path. Every group has a flag telling whether it is known at all.
+struct PathFacts {
+	AudioFormat stream;                 // what we hand to the sound system (for DoP: the PCM that carries it)
+	// Coded: a stream for a receiver to decode, in the 16-bit words of its carrier (bitstream.h).
+	enum class Transport { Pcm, NativeDsd, Dop, Coded } transport = Transport::Pcm;
+	std::string dsd_layout;             // native DSD: the layout the device asked for, e.g. "DSD_U32_BE"
+	uint32_t graph_rate = 0;            // rate the sound system runs our stream at; 0 = not known yet
+
+	bool have_target = false;           // we know which node the stream is linked to
+	std::string target;                 // its description
+	bool hardware = false;              // it is a sound device (not a filter, a virtual or a network sink)
+	bool bluetooth = false;
+
+	bool have_device_format = false;    // the format the device was opened with
+	bool device_is_dsd = false;
+	std::string device_format;          // e.g. "S32LE"
+	uint32_t device_rate = 0, device_channels = 0;
+	ChannelLayout device_layout{};      // which loudspeaker each of its channels is; Unknown where it gives no name
+	unsigned device_bits = 0;           // bits of a sample the device format carries
+
+	bool have_stream_volume = false;    // volume the sound system applies to our stream (1.0 = none)
+	double stream_volume_min = 1.0, stream_volume_max = 1.0;
+	bool stream_muted = false;
+
+	bool have_device_volume = false;    // volume the sound system applies in software for the device
+	double device_volume_min = 1.0, device_volume_max = 1.0;
+	bool device_muted = false;
+
+	// The device's own volume control, where it is known which one it is: what the device does to
+	// the level after the driver (in its own chip or after the conversion to analogue; which, is
+	// not known here). The samples reach the driver as they are, so it changes nothing of what
+	// "bit-perfect" says; it is named so that a lowered level is not a mystery. 1.0: at full.
+	bool have_hardware_volume = false;
+	double hardware_volume_min = 1.0, hardware_volume_max = 1.0;
+	bool hardware_muted = false;
+
+	// Arietta's own volume stage in the output (volume.h): the volume it applies (1.0 = none), and the
+	// bits it brings the samples to while it is at work (0 while it leaves them alone).
+	double own_gain = 1.0;
+	unsigned own_bits = 0;
+	bool own_reduces = false;           // it is at work at full volume too: the audio has more bits than the device takes
+
+	std::vector<std::string> others;    // other programs whose audio is mixed into the same device
+	// What the sound system may do to the samples that cannot be checked from here (Windows' sound
+	// effects for a device, where they are not known to be off), in words for the listener.
+	std::vector<std::string> unchecked;
+};
+
+// What changes the samples (`changes`) and what could not be checked yet (`unknown`).
+struct PathFindings {
+	std::vector<std::string> changes, unknown;
+	bool resampled = false;
+};
+PathFindings examine_path(const PathFacts& facts);
+
+// The line for the listener, and the flags.
+// `way`: how the output reaches the device, in words that go in brackets behind the rest
+// ("direct and exclusive, no sound system in between"); empty: nothing.
+OutputPath describe_path(const PathFacts& facts, const std::string& way = {});
+// What the device's own volume control does, for the path line ("the device's own volume at
+// -12.0 dB"), or "" if it is at full or not known.
+std::string hardware_volume_words(const PathFacts& facts);
+
+// DSD over PCM may only be sent if nothing touches the samples. Returns what stands in the way, or an
+// empty string if DoP can go out. `facts.stream` must be the PCM format that would carry it.
+// trust_virtual: accept a sink that is not a sound device (for tests against a silent sink).
+// final_answer: set to true when every check has been made, so that waiting will not change the
+// answer by itself; false while something is still unknown.
+std::string dop_blocker(const PathFacts& facts, bool trust_virtual = false, bool* final_answer = nullptr);
+
+}  // namespace arietta

@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A system Arietta has no sound output for yet (system_audio.h): it offers nothing, and says so.
+#include "engine/system_audio.h"
+
+#include "engine/device_check.h"
+#include "engine/output_report.h"
+
+namespace arietta {
+
+namespace {
+const char* const kNone = "Arietta has no sound output for this system yet";
+}
+
+std::string route_kind(Route route) { return route == Route::Shared ? "shared" : "direct"; }
+
+bool route_of(const std::string& kind, Route& route) {
+	if (kind == "shared") route = Route::Shared;
+	else if (kind == "direct") route = Route::Direct;
+	else return false;
+	return true;
+}
+
+std::string route_words(Route route) { return route == Route::Shared ? "Shared with other programs" : "Directly and exclusively"; }
+
+std::string sound_system_name() { return "none"; }
+
+std::string route_option(Route route) { return route == Route::Shared ? "--target" : "--direct"; }
+
+std::vector<DeviceCaps> list_outputs(Route, std::string* why) {
+	if (why) *why = kNone;
+	return {};
+}
+
+std::string output_id_now(Route, const std::string& id, const std::string&) { return id; }
+
+std::unique_ptr<Output> open_output(Route, const std::string&, const OutputOptions&, std::string* why) {
+	if (why) *why = kNone;
+	return nullptr;
+}
+
+std::vector<std::string> system_lines() { return {"System: one Arietta has no sound output for"}; }
+
+std::string output_details(Route, const std::string&) { return std::string(kNone) + "\n"; }
+
+// The kernel's view of a card is a Linux matter: the check goes by what the output says.
+std::string kernel_device_of(Route, const std::string&) { return {}; }
+std::string kernel_params_now(const std::string&) { return {}; }
+
+}  // namespace arietta

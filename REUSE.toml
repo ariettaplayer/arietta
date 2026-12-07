@@ -1,0 +1,49 @@
+version = 1
+SPDX-PackageName = "Arietta"
+
+# Files of ours that carry no comment header (the translations: lupdate writes them anew). Every
+# other file of ours says its licence in its first lines.
+[[annotations]]
+path = ["README.md", "REUSE.toml", "third_party/sacd/UPSTREAM-COMMIT.txt", "translations/*.ts"]
+SPDX-FileCopyrightText = "2026 Arietta contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Vendored SACD ISO / DSDIFF readers. The files keep their original license headers; this records the
+# same information in SPDX form. Our changes to them (marked "Arietta:" in the source) are under the
+# license of the file they are in.
+[[annotations]]
+path = ["third_party/sacd/sacd_dsdiff.cpp", "third_party/sacd/sacd_dsdiff.h", "third_party/sacd/sacd_dsd.h", "third_party/sacd/sacd_reader.h"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2011-2025 Maxim V. Anisiutkin", "2026 Arietta contributors"]
+SPDX-License-Identifier = "LGPL-2.1-or-later"
+
+# sacd_disc.* says it partially uses code from SACD Ripper, which is GPL-2.0-or-later.
+[[annotations]]
+path = ["third_party/sacd/sacd_disc.cpp", "third_party/sacd/sacd_disc.h"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2017-2023 Maxim V. Anisiutkin", "2010-2021 SACD Ripper authors", "2026 Arietta contributors"]
+SPDX-License-Identifier = "LGPL-2.1-or-later AND GPL-2.0-or-later"
+
+[[annotations]]
+path = ["third_party/sacd/scarletbook.cpp", "third_party/sacd/scarletbook.h", "third_party/sacd/endianess.h"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2010-2021 SACD Ripper authors", "2026 Arietta contributors"]
+SPDX-License-Identifier = "GPL-2.0-or-later"
+
+# The Arietta Sans font files are built by branding/tools from our own drawings.
+[[annotations]]
+path = ["branding/font/**"]
+SPDX-FileCopyrightText = "2026 Arietta contributors"
+SPDX-License-Identifier = "OFL-1.1"
+
+# The icon of the Windows programs, drawn by branding/tools/windows_icon.py from the icon drawings.
+[[annotations]]
+path = ["branding/icons/windows/arietta.ico"]
+SPDX-FileCopyrightText = "2026 Arietta contributors"
+SPDX-License-Identifier = "CC-BY-SA-4.0"
+
+# Pictures of the app, made with the made-up collection of tools/make_demo_library.py.
+[[annotations]]
+path = ["docs/screenshots/**"]
+SPDX-FileCopyrightText = "2026 Arietta contributors"
+SPDX-License-Identifier = "CC-BY-SA-4.0"

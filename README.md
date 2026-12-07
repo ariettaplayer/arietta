@@ -1,0 +1,162 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/logo/arietta-logotype-on-dark.svg">
+  <img src="branding/logo/arietta-logotype.svg" alt="Arietta" width="360">
+</picture>
+
+# Arietta
+
+A music player for Linux that plays your music untouched, from MP3 to hi-res and DSD, and shows
+you what happens to the sound on its way to your speakers.
+
+**Status:** 0.1.0, the first release (December 2026): an early one, for those who want to try it.
+
+![Now playing: an album of a made-up collection, bit-perfect to a USB DAC](docs/screenshots/now.png)
+
+More pictures: [the albums](docs/screenshots/albums.png), [every track as a table](docs/screenshots/tracks.png).
+
+## What it does
+
+- **Plays your music untouched.** With the volume at full and nothing switched on, your DAC or
+  sound card gets the file's own samples, bit for bit: through PipeWire, or straight to the device.
+- **Shows the proof.** The line under the seek bar says "bit-perfect" only when Arietta has
+  checked that nothing changes the sound on its way. Otherwise it names what does: a volume, a
+  resampler, another program on the same device.
+- **Plays what you have:** FLAC, ALAC, WAV, AIFF, WavPack, APE, MP3, AAC, Ogg, Opus and more;
+  DSD (DSF, DSDIFF, DST, SACD images) as native DSD, as DSD over PCM, or converted by its own
+  filter where the device takes no DSD; audio CDs; internet radio; cue sheets and playlists.
+- **Surround for your receiver:** Dolby Digital, Dolby Atmos, TrueHD, DTS and DTS-HD go over HDMI
+  as the file has them, for the receiver to decode.
+- **A library that looks after itself:** it watches your folders and finds moved and renamed
+  files, with smart playlists, ratings, lyrics and listening statistics. Ratings, play counts and
+  playlists can be taken over from another player.
+- **More when you want it:** equal loudness, an equaliser that reads AutoEq profiles, crossfeed for
+  headphones, room correction, upsampling, PCM converted to DSD. All are off by default and named
+  on the line under the seek bar when on. They are experimental: tested, but few people have
+  listened to them yet.
+- **At home on your desktop:** media keys, notifications, a remote page for your phone's browser,
+  the keyboard alone and screen readers; in English and German.
+
+## Privacy
+
+No account, no telemetry. Arietta goes online only for something you do: looking an album up
+(MusicBrainz), putting in a CD (to find its names), playing or searching for a radio station, and
+sending what you listen to your own ListenBrainz account once you connect it.
+
+## Install
+
+On Arch Linux and its derivatives, from the AUR: `arietta` is the latest release, `arietta-git`
+the main branch as it is (`yay -S arietta`, or with any other AUR helper).
+
+Elsewhere, build it (a few minutes). It needs CMake, Ninja, GCC with C++23, PipeWire, ALSA,
+FFmpeg 5.1+, TagLib 2+, SQLite 3.35+ and, for the window, Qt 6.8+; uchardet (old text encodings)
+and libcdio (audio CDs) are optional. Debian 13, Ubuntu 26.04, Fedora 44 and Arch have all of it;
+older releases lack TagLib 2 or a recent enough Qt.
+```bash
+# Debian 13, Ubuntu 26.04
+sudo apt install build-essential cmake ninja-build pkg-config libpipewire-0.3-dev libasound2-dev \
+  libsystemd-dev libavformat-dev libavcodec-dev libavutil-dev libtag-dev libsqlite3-dev \
+  libuchardet-dev libcdio-dev qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
+  qt6-svg-dev qt6-svg-plugins qt6-tools-dev qt6-l10n-tools qml6-module-qtquick \
+  qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
+  qml6-module-qtquick-dialogs qml6-module-qtquick-templates qml6-module-qtqml-workerscript
+# Fedora 44 (its ffmpeg-free has no Dolby Digital Plus: RPM Fusion's FFmpeg has)
+sudo dnf install gcc-c++ cmake ninja-build pipewire-devel alsa-lib-devel systemd-devel \
+  ffmpeg-free-devel taglib-devel sqlite-devel uchardet-devel libcdio-devel qt6-qtbase-devel \
+  qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qttools-devel qt6-linguist
+# Arch and its derivatives
+sudo pacman -S --needed base-devel cmake ninja pipewire alsa-lib ffmpeg taglib sqlite uchardet \
+  libcdio qt6-base qt6-declarative qt6-svg qt6-tools
+
+git clone https://github.com/ariettaplayer/arietta && cd arietta
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
+cmake --install build --prefix ~/.local       # into your menus and "Open with" lists
+xargs rm < build/install_manifest.txt         # to remove it again
+```
+
+## Use
+
+```bash
+arietta                                  # the window; the first start asks where your music is
+arietta FILE... | FOLDER | LIST.m3u      # play that now (--queue: add it to the end)
+arietta --play-pause | --next | --previous | --stop | --quit    # control the one running
+arietta-play FILE...                     # play in the terminal (arietta-play --help for more)
+arietta-library --help                   # the library from the command line
+```
+Keys in the window: Space plays and pauses, Ctrl+Left/Right previous and next, Ctrl+Up/Down
+louder and quieter, Ctrl+F search, Escape back. Everything can be reached with Tab.
+
+Good to know:
+- Your files are only read, unless you ask Arietta to write corrected names or ratings into them.
+- Native DSD needs the DAC to itself: quit programs that keep a stream open on it. If DSD cannot
+  go out natively, Arietta says why and converts it.
+- Network players and the phone remote use port 19870: let it in from your local network in your
+  firewall (for example `sudo ufw allow from 192.168.1.0/24 to any port 19870`).
+- Something wrong with your sound device? Settings, Output, "report about the one in use" gives a
+  report to put into your bug report. It names your system and your sound devices, never your
+  music or your computer.
+
+## License
+
+Arietta is free software under the GNU General Public License, version 3 or later (`LICENSE`).
+Every file carries its licence in an SPDX header or in `REUSE.toml`; the texts are in
+`LICENSES/`. The logo and the Arietta Sans typeface are the project's own (`branding/`):
+the fonts under the SIL Open Font License 1.1, the logo and icons under CC BY-SA 4.0. The table
+that folds letters for searching (`src/library/fold_table.inc`) is drawn from the Unicode
+Character Database and carries Unicode's licence as well.
+
+Audio CDs are read with libcdio (GPL-3.0-or-later), linked where it is found at build time. Album lookups use MusicBrainz data: names are CC0, genres are CC BY-NC-SA 3.0. Cover pictures
+belong to their owners and are fetched for your own library.
+
+SACD, Super Audio CD, DSD and Direct Stream Digital are trademarks of Sony Corporation and/or
+Koninklijke Philips N.V. Dolby, Dolby Atmos and DTS are trademarks of their owners, as are other
+format and product names. Arietta is independent, not affiliated with or endorsed by any of
+them, and uses the names only to say which formats it reads.
+
+## Third-party code
+
+| Directory | What | From | License |
+|---|---|---|---|
+| `third_party/sacd/` | SACD ISO and DSDIFF readers | The SACD decoder in Maxim Anisiutkin's MPD fork (commit in `UPSTREAM-COMMIT.txt`), built on SACD Ripper | `sacd_dsdiff.*`, `sacd_dsd.h`, `sacd_reader.h`: LGPL-2.1-or-later; `sacd_disc.*`: LGPL-2.1-or-later with GPL-2.0-or-later parts from SACD Ripper; `scarletbook.*`, `endianess.h`: GPL-2.0-or-later |
+| `third_party/dstdec/` | DST frame decoder | FFmpeg `libavcodec/dstdec.c`, n9.1 (commit 74e4393595cf2b5857f0da925c4e0dd74ea306e5) | LGPL-2.1-or-later |
+
+All are compatible with GPL-3.0-or-later.
+
+Local changes in `third_party/sacd/` (each marked in the source with a comment starting
+"Arietta:"):
+- Removed the bundled DST decoder (`libdstdec`, which carried no licence) and its logging helper;
+  `third_party/dstdec/` replaces them. `shim/` and `sacd_media.*` are ours and replace MPD's tag
+  handler and input layer.
+- `sacd_disc.cpp`: reads images with 65536 extra sectors in front, through a base offset. One
+  fixed track layout (a track runs to the start of the next); upstream chose by an uninitialised
+  flag. `get_duration()` follows it; `select_whole_area()` is new. Every member initialised; the
+  text converter is closed after use (it leaked); parsing stays inside the area's TOC data; genre
+  index checked; both track lists required; no division by zero in `seek()`. Text conversion to
+  UTF-8 rewritten (upstream's encoding names for Korean and Chinese were font names; ISO 646 was
+  read as its Japanese variant); invalid text is read as ISO 8859-1, so the result is always valid
+  UTF-8. `get_handle()` is public. `seek()` finds the frame that holds the time by the time
+  codes in the sectors and passes over the frames before it (upstream went by the position in
+  the track, which is up to a second off with DST); an area read as one stream keeps its length
+  across a seek.
+- `scarletbook.h`: structures holding `std::string` or pointers moved out of the packed region,
+  with defaults and a name; `area_data_size` is new.
+- `sacd_dsdiff.cpp`: every member initialised; a file without usable properties before its audio
+  is rejected instead of dividing by zero; plain DSD plays to its exact end, including a last part
+  shorter than a frame; `close()` on a reader never opened no longer crashes. Every chunk must
+  move the reading on (a size near 2^64 sent it back, for ever), a broken chunk behind the audio
+  ends the reading of chunks instead of refusing the file, tags and audio are no larger than what
+  is left of the file, and the room left in the audio is worked out without overflow. The
+  checksum behind a DST frame (`DSTC`) is read and handed on (`get_frame_crc`, also new in
+  `sacd_reader.h`) instead of being passed over. After what is no frame, the next frame's mark
+  is looked for in pieces of 64 KiB (`find_frame_mark`) instead of a byte at a time with two
+  system calls for each.
+
+Local changes in `third_party/dstdec/` (also listed at the top of `dstdec.cpp`):
+- Stand-alone C++ with its own bit and Rice code readers; no libavcodec types.
+- Always outputs DSD; the conversion to PCM is removed.
+- A failed frame becomes DSD silence and is reported; stricter input checks (no reads outside the
+  frame, coefficients in range, an uncompressed frame must be complete).
+- A probability table of length one has no entry in the stream (its value is 128). FFmpeg n9.1
+  reads one there and misreads such frames. Only frames from our test encoder have shown this.
+
+The port was checked byte for byte against the removed decoder and against FFmpeg's `dst`
+decoder on a library of real DST material.

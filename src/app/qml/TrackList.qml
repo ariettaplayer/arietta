@@ -1,0 +1,207 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls.Basic
+
+// Tracks, one line each. `withAlbum`: the album stands beside the title (search results).
+// From the keyboard (KeyedList.qml): Enter plays from the track, the menu key offers the rest,
+// 1 to 5 rate it and 0 takes the rating away.
+KeyedList {
+    id: list
+    property bool withAlbum: false
+    property string albumArtist
+    signal played(int row)
+    signal queued(var trackId, bool next)
+    signal listed(var trackId)         // "into a playlist" was asked for a track
+    property Item above: null          // what Up from the first row goes to (the folders above a folder's tracks)
+
+    clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+    name: qsTr("Tracks")
+
+    onChosen: index => list.played(index)
+    onMenuAsked: (index, over) => {
+        const id = over.trackId
+        list.offer([{ text: qsTr("Play from here"), act: () => list.played(index) },
+                    { text: qsTr("Play next"), act: () => list.queued(id, true) },
+                    { text: qsTr("Add to the queue"), act: () => list.queued(id, false) },
+                    { text: qsTr("Add to a playlist…"), act: () => list.listed(id) }], over.line)
+    }
+    onOtherKey: event => {
+        if (event.modifiers !== Qt.NoModifier || !currentItem) return
+        if (event.key === Qt.Key_Up && currentIndex === 0 && above) {
+            above.forceActiveFocus(Qt.BacktabFocusReason)
+            event.accepted = true
+            return
+        }
+        if (event.key >= Qt.Key_0 && event.key <= Qt.Key_5) {
+            library.rate(currentItem.trackId, (event.key - Qt.Key_0) * 2)
+            event.accepted = true
+        }
+    }
+
+    delegate: Column {
+        id: row
+        required property int index
+        required property var trackId
+        required property int number
+        required property string title
+        required property string artist
+        required property string album
+        required property double seconds
+        required property string format
+        required property string discHeader
+        required property bool guessed
+        required property int rating
+        readonly property bool heard: playback.playing && row.trackId === playback.trackId
+        readonly property alias line: line
+        width: list.width
+        Accessible.role: Accessible.ListItem
+        Accessible.name: {
+            const words = [row.title]
+            if (row.artist.length > 0 && row.artist !== list.albumArtist) words.push(row.artist)
+            if (list.withAlbum && row.album.length > 0) words.push(row.album)
+            words.push(library.timeText(row.seconds))
+            if (row.rating > 0) words.push(qsTr("rated %1 of 5").arg(row.rating / 2))
+            if (row.heard) words.push(qsTr("playing"))
+            return (row.number > 0 && !list.withAlbum ? row.number + ". " : "") + words.join(", ")
+        }
+        Accessible.focusable: true
+        Accessible.selected: ListView.isCurrentItem
+        Accessible.onPressAction: list.played(row.index)
+
+        Label2 {
+            visible: row.discHeader.length > 0
+            text: row.discHeader
+            caps: true
+            color: Theme.signal
+            topPadding: 18
+            bottomPadding: 6
+            leftPadding: 12
+        }
+        Rectangle {
+            id: line
+            width: parent.width
+            height: 38
+            color: over.hovered ? Theme.raised : "transparent"
+            Ring { shown: row.ListView.isCurrentItem && list.keysHere }
+            Rectangle { visible: row.heard; width: 3; height: parent.height; color: Theme.signal }
+            Label2 {
+                id: number
+                x: 12
+                width: 30
+                anchors.verticalCenter: parent.verticalCenter
+                text: row.number > 0 && !list.withAlbum ? row.number : ""      // a number means something within its album only
+                horizontalAlignment: Text.AlignRight
+                font.pixelSize: Theme.normal
+            }
+            Text {
+                anchors.left: number.right
+                anchors.leftMargin: 16
+                anchors.right: tail.left
+                anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.StyledText
+                elide: Text.ElideRight
+                color: row.heard ? Theme.signal : Theme.paper
+                font.pixelSize: Theme.normal
+                // The artist only where it is not the album's; the album only in lists across albums.
+                text: {
+                    let line = row.title.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+                    const other = []
+                    if (row.artist.length > 0 && row.artist !== list.albumArtist) other.push(row.artist)
+                    if (list.withAlbum && row.album.length > 0) other.push(row.album)
+                    if (other.length > 0) line += "  <font color=\"" + Theme.dim + "\">" + other.join("  ·  ").replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</font>"
+                    return line
+                }
+            }
+            Row {
+                id: tail
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 16
+                Label2 {
+                    visible: over.hovered
+                    text: qsTr("+ playlist")
+                    caps: true
+                    color: listArea.containsMouse ? Theme.signal : Theme.dim
+                    // keys: the row's menu (the menu key), which offers the same
+                    MouseArea {
+                        id: listArea
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        hoverEnabled: true
+                        onClicked: list.listed(row.trackId)
+                    }
+                }
+                Label2 {
+                    visible: over.hovered
+                    text: qsTr("next")
+                    caps: true
+                    color: nextArea.containsMouse ? Theme.signal : Theme.dim
+                    // keys: the row's menu
+                    MouseArea {
+                        id: nextArea
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        hoverEnabled: true
+                        onClicked: list.queued(row.trackId, true)
+                    }
+                }
+                Label2 {
+                    visible: over.hovered
+                    text: qsTr("+ queue")
+                    caps: true
+                    color: queueArea.containsMouse ? Theme.signal : Theme.dim
+                    // keys: the row's menu
+                    MouseArea {
+                        id: queueArea
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        hoverEnabled: true
+                        onClicked: list.queued(row.trackId, false)
+                    }
+                }
+                // The rating: there for a track that has one, and under the pointer to give one.
+                Rating {
+                    keyed: false
+                    Accessible.ignored: true
+                    anchors.verticalCenter: parent.verticalCenter
+                    opacity: row.rating > 0 || over.hovered ? 1 : 0
+                    value: row.rating
+                    onRated: value => library.rate(row.trackId, value)
+                }
+                Label2 {
+                    visible: list.withAlbum
+                    text: row.format
+                    width: 86
+                    horizontalAlignment: Text.AlignRight
+                }
+                Label2 {
+                    text: library.timeText(row.seconds)
+                    width: 44
+                    horizontalAlignment: Text.AlignRight
+                    font.pixelSize: Theme.normal
+                }
+            }
+            // To play from here. It ends where the words on the right begin: laid over them (as
+            // it was in lists that show the album too, where the row of words is longer) it
+            // took the clicks meant for the first of them.
+            // keys: Enter, the list's (KeyedList.qml)
+            MouseArea {
+                id: area
+                anchors.left: parent.left
+                anchors.right: tail.left
+                height: parent.height
+                hoverEnabled: true
+                onClicked: list.clickedAt(row.index)
+                onDoubleClicked: list.played(row.index)
+            }
+            // The whole line, the words on its right included.
+            HoverHandler { id: over }
+            TapHandler { acceptedButtons: Qt.RightButton; onTapped: list.rightClickedAt(row.index, row) }
+        }
+    }
+}

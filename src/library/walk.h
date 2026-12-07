@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Going through one of the library's folders, the one way for everybody who does it (the scan
+// reads the files, the watch only wants the folders).
+//
+// - Folders and files whose names begin with a dot are left out, and so are folders that are
+//   library folders in their own right.
+// - Links to folders are followed where they lead out of the folder: music kept elsewhere and
+//   linked in. A link to a place inside (or around) the folder itself would only bring the same
+//   files a second time, or go round for ever; and each place outside is entered once, by
+//   whatever way it is reached first.
+// - Folders are gone through in order of their names, so that this is the same way every time.
+#include <filesystem>
+#include <functional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace arietta {
+
+struct WalkedFolder {
+	std::filesystem::path dir;                             // the folder as it is reached
+	std::string inside;                                    // its path inside the root, "" for the root itself
+	std::vector<std::filesystem::directory_entry> entries; // what lies in it, by name; names with a dot in front are not among them
+};
+
+// Calls `visit` for the folder and for every folder below it. A visit that returns false ends the walk.
+void walk_folders(const std::filesystem::path& root, const std::set<std::string>& other_roots, const std::function<bool(const WalkedFolder&)>& visit);
+
+}  // namespace arietta

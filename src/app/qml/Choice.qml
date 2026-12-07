@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls.Basic
+
+// One choice among several, as a button that says what is chosen and opens the list of them.
+// The first of `options` is "everything" (or the usual order): another one is lit, so that a
+// page that shows less than all says so.
+// From the keyboard: Tab reaches it, Space or Enter opens the list, the arrows go through it,
+// Enter chooses, Escape closes it; the keys are back on the choice afterwards.
+Rectangle {
+    id: choice
+    property string name               // what is chosen, for a screen reader ("Order", "Kind")
+    property var options: []           // [{ value, text, note }]: note, if any, stands dimmed beside the text in the list
+    property var value
+    property bool lights: true         // lit when something other than the first is chosen
+    signal chosen(var value)
+    readonly property int at: {
+        for (let i = 0; i < options.length; ++i)
+            if (options[i].value === value) return i
+        return 0
+    }
+    readonly property bool narrowed: lights && at > 0
+
+    implicitWidth: word.implicitWidth + 42
+    implicitHeight: 34
+    color: area.containsMouse || list.opened ? Theme.raised : "transparent"
+    border.color: narrowed ? Theme.signal : Theme.line
+    border.width: 1
+
+    Text {
+        textFormat: Text.PlainText
+        Accessible.ignored: true
+        id: word
+        x: 14
+        anchors.verticalCenter: parent.verticalCenter
+        text: choice.options.length > 0 ? choice.options[choice.at].text : ""
+        color: choice.narrowed ? Theme.signal : Theme.paper
+        font.family: Theme.face
+        font.pixelSize: Theme.small
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: 1.2
+    }
+    Chevron {
+        anchors.right: parent.right
+        anchors.rightMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        color: choice.narrowed ? Theme.signal : Theme.dim
+    }
+    Press {
+        id: area
+        role: Accessible.ComboBox
+        name: choice.name
+        description: word.text
+        onActivated: {
+            list.keysBack = area.activeFocus
+            list.opened ? list.close() : list.open()
+        }
+    }
+
+    Popup {
+        id: list
+        property bool keysBack: false      // opened from the keyboard: the keys go back to the choice when it closes
+        focus: true
+        onClosed: if (keysBack) area.forceActiveFocus()
+        y: choice.height + 2
+        width: Math.max(choice.width, 220)
+        height: Math.min(items.contentHeight + 2 * padding, 420)
+        padding: 4
+        background: Rectangle { color: Theme.panel; border.color: Theme.line }
+        onOpened: {
+            items.currentIndex = choice.at
+            items.positionViewAtIndex(choice.at, ListView.Contain)
+            items.forceActiveFocus()
+        }
+        contentItem: ListView {
+            id: items
+            model: choice.options
+            focus: true
+            keyNavigationWraps: false
+            Accessible.role: Accessible.List
+            Accessible.name: choice.name
+            function take() {
+                if (currentIndex < 0) return
+                list.close()
+                choice.chosen(choice.options[currentIndex].value)
+            }
+            Keys.onReturnPressed: take()
+            Keys.onEnterPressed: take()
+            Keys.onSpacePressed: take()
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            delegate: Rectangle {
+                id: item
+                required property var modelData
+                required property int index
+                width: ListView.view.width
+                height: 32
+                color: over.containsMouse || ListView.isCurrentItem ? Theme.raised : "transparent"
+                Accessible.role: Accessible.ListItem
+                Accessible.name: item.modelData.text + (item.modelData.note ? ", " + item.modelData.note : "")
+                Accessible.selected: item.index === choice.at
+                Text {
+                    textFormat: Text.PlainText
+                    Accessible.ignored: true
+                    anchors.left: parent.left
+                    anchors.leftMargin: 10
+                    anchors.right: note.left
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: item.modelData.text
+                    color: item.index === choice.at ? Theme.signal : Theme.paper
+                    font.pixelSize: Theme.normal
+                    elide: Text.ElideRight
+                }
+                Label2 {
+                    Accessible.ignored: true
+                    id: note
+                    anchors.right: parent.right
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: item.modelData.note ?? ""
+                    color: Theme.faint
+                }
+                // keys: the list's own (Enter, Space)
+                MouseArea {
+                    id: over
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        list.close()
+                        choice.chosen(item.modelData.value)
+                    }
+                }
+            }
+        }
+    }
+}

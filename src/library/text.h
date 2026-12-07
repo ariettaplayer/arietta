@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Comparing names the way a listener does: "Björk" is "bjork", "The Beatles" sorts under B,
+// "Symphony No. 2" comes before "Symphony No. 10".
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace arietta {
+
+// A name without what does not matter when names are compared: small letters, no accents, signs
+// and runs of spaces as one space, none at the ends. "Sigur Rós" and "SIGUR ROS" fold to the
+// same text. Scripts without capitals and accents come through unchanged.
+std::string fold(std::string_view text);
+
+// The key a list is ordered by: folded, without a leading "the", and with numbers padded so that
+// they sort by value. Give the file's own sort name instead of the name where it has one.
+std::string sort_key(std::string_view text);
+
+// The words of a text, folded.
+std::vector<std::string> fold_words(std::string_view text);
+
+}  // namespace arietta

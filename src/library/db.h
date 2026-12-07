@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// A thin layer over SQLite: a database and prepared statements that close themselves, and errors
+// as exceptions.
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+struct sqlite3;
+struct sqlite3_stmt;
+
+namespace arietta {
+
+class DbError : public std::runtime_error {
+public:
+	using std::runtime_error::runtime_error;
+};
+
+class Statement {
+public:
+	Statement() = default;
+	Statement(sqlite3* db, const char* sql);
+	~Statement();
+	Statement(Statement&& other) noexcept;
+	Statement& operator=(Statement&& other) noexcept;
+	Statement(const Statement&) = delete;
+	Statement& operator=(const Statement&) = delete;
+
+	// Values for the "?" places, counted from 1. Text is copied.
+	Statement& bind(int at, int64_t value);
+	Statement& bind(int at, int value) { return bind(at, (int64_t)value); }
+	Statement& bind(int at, double value);
+	Statement& bind(int at, std::string_view text);
+	Statement& bind(int at, const char* text) { return bind(at, std::string_view(text)); }
+	Statement& bind_null(int at);
+	// Text, or nothing in the database where the text is empty.
+	Statement& bind_or_null(int at, std::string_view text) { return text.empty() ? bind_null(at) : bind(at, text); }
+	Statement& bind_or_null(int at, int64_t value) { return value == 0 ? bind_null(at) : bind(at, value); }
+
+	bool step();                       // true: a row is there to be read
+	void run();                        // for statements that return nothing; ready for new values afterwards
+	void reset();
+
+	int64_t integer(int column) const;
+	double real(int column) const;
+	std::string text(int column) const;
+	bool is_null(int column) const;
+
+private:
+	sqlite3* db_ = nullptr;
+	sqlite3_stmt* stmt_ = nullptr;
+};
+
+class Db {
+public:
+	explicit Db(const std::string& path);      // ":memory:" for a database that lives in memory only
+	~Db();
+	Db(const Db&) = delete;
+	Db& operator=(const Db&) = delete;
+
+	void exec(const char* sql);
+	// A function of one text for use in SQL (always the same answer for the same text).
+	void add_text_function(const char* name, std::string (*function)(std::string_view));
+	Statement prepare(const char* sql) { return Statement(db_, sql); }
+	Statement prepare(const std::string& sql) { return Statement(db_, sql.c_str()); }
+	int64_t last_id() const;
+	int64_t changes() const;
+	sqlite3* handle() { return db_; }
+
+private:
+	sqlite3* db_ = nullptr;
+};
+
+// Everything between its making and commit() happens entirely or not at all.
+class Transaction {
+public:
+	explicit Transaction(Db& db) : db_(db) { db_.exec("BEGIN IMMEDIATE"); }
+	~Transaction() {
+		if (!done_) {
+			try {
+				db_.exec("ROLLBACK");
+			} catch (const DbError&) {
+			}
+		}
+	}
+	void commit() {
+		db_.exec("COMMIT");
+		done_ = true;
+	}
+
+private:
+	Db& db_;
+	bool done_ = false;
+};
+
+}  // namespace arietta

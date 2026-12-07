@@ -1,0 +1,599 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "engine/ffmpeg_source.h"
+
+#include "engine/numbers.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/dict.h>
+#include <libavutil/opt.h>
+#include <libavutil/version.h>
+}
+
+// FFmpeg 9 (libavutil 61.7.100) added a sample format that carries DSD bits untouched. Before that its
+// DSD decoders could only return PCM made from the DSD.
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(61, 7, 100) && !defined(ARIETTA_NO_FFMPEG_DSD)
+#define ARIETTA_FFMPEG_DSD 1
+#else
+#define ARIETTA_FFMPEG_DSD 0
+#endif
+
+namespace arietta {
+
+namespace {
+
+std::string av_err(int e) {
+	char buf[AV_ERROR_MAX_STRING_SIZE] = {};
+	av_strerror(e, buf, sizeof buf);
+	return buf;
+}
+
+std::string tag(AVDictionary* d1, AVDictionary* d2, const char* key) {
+	for (AVDictionary* d : {d1, d2}) {
+		if (const AVDictionaryEntry* e = av_dict_get(d, key, nullptr, 0)) return e->value;
+	}
+	return {};
+}
+
+bool is_dsd_format(int sample_format) {
+#if ARIETTA_FFMPEG_DSD
+	return sample_format == AV_SAMPLE_FMT_DSD;
+#else
+	(void)sample_format;
+	return false;
+#endif
+}
+
+PcmFormat out_format(AVSampleFormat f) {
+	switch (av_get_packed_sample_fmt(f)) {
+	case AV_SAMPLE_FMT_U8:
+	case AV_SAMPLE_FMT_S16: return PcmFormat::S16;
+	case AV_SAMPLE_FMT_S32:
+	case AV_SAMPLE_FMT_S64: return PcmFormat::S32;
+	default: return PcmFormat::F32;   // FLT, DBL
+	}
+}
+
+// True if a WavPack file stores DSD: bit 31 of the flags in its first block header.
+bool wavpack_holds_dsd(const std::string& path) {
+	std::FILE* f = std::fopen(path.c_str(), "rb");
+	if (!f) return false;
+	unsigned char h[32] = {};
+	const size_t got = std::fread(h, 1, sizeof h, f);
+	std::fclose(f);
+	return got == sizeof h && std::memcmp(h, "wvpk", 4) == 0 && (h[27] & 0x80) != 0;
+}
+
+// True if the audio in the file is DSD, whatever the decoder turns it into.
+bool holds_dsd(AVCodecID id, const std::string& path) {
+	switch (id) {
+	case AV_CODEC_ID_DSD_LSBF:
+	case AV_CODEC_ID_DSD_MSBF:
+	case AV_CODEC_ID_DSD_LSBF_PLANAR:
+	case AV_CODEC_ID_DSD_MSBF_PLANAR:
+	case AV_CODEC_ID_DST: return true;
+	case AV_CODEC_ID_WAVPACK: return wavpack_holds_dsd(path);
+	default: return false;
+	}
+}
+
+
+// Why the format FFmpeg found is not to be trusted, or nothing if it is (see the constructor).
+std::string doubtful_format(const AVFormatContext* fmt, const std::string& path) {
+	if (!fmt || !fmt->iformat || !fmt->iformat->name) return {};
+	const std::string found = fmt->iformat->name;
+	const bool name_agrees = fmt->iformat->extensions && av_match_ext(path.c_str(), fmt->iformat->extensions);
+	if (name_agrees) return {};
+	std::string ending;
+	if (const size_t dot = path.rfind('.'); dot != std::string::npos && path.find('/', dot) == std::string::npos) ending = path.substr(dot);
+	static const char* const by_marks_only[] = {"dts", "dtshd", "ac3", "eac3", "truehd", "mlp"};
+	for (const char* format : by_marks_only)
+		if (found == format)
+			return "this file" + (ending.empty() ? std::string() : " is named " + ending + ", but") + " holds no audio that can be told for certain (at a guess " + found +
+			       ", which is what damaged data often looks like)";
+	if (fmt->probe_score <= AVPROBE_SCORE_RETRY && !ending.empty())
+		return "this file is named " + ending + ", but what is in it could not be told for certain (at a guess " + found + "); it is damaged or wrongly named";
+	return {};
+}
+
+}  // namespace
+
+// The loudspeaker of each channel as the decoder gives it. Empty (all unknown) if the file names no
+// layout, or names a place we have no word for: the usual meaning of the channel count is then taken.
+ChannelLayout layout_of(const AVChannelLayout& l) {
+	ChannelLayout out{};
+	if (l.order == AV_CHANNEL_ORDER_UNSPEC || l.nb_channels <= 0 || l.nb_channels > (int)kMaxChannels) return out;
+	for (int i = 0; i < l.nb_channels; ++i) {
+		Channel c = Channel::Unknown;
+		switch (av_channel_layout_channel_from_index(&l, (unsigned)i)) {
+		case AV_CHAN_FRONT_LEFT: c = Channel::FL; break;
+		case AV_CHAN_FRONT_RIGHT: c = Channel::FR; break;
+		case AV_CHAN_FRONT_CENTER: c = Channel::FC; break;
+		case AV_CHAN_LOW_FREQUENCY: c = Channel::LFE; break;
+		case AV_CHAN_BACK_LEFT: c = Channel::BL; break;
+		case AV_CHAN_BACK_RIGHT: c = Channel::BR; break;
+		case AV_CHAN_SIDE_LEFT: c = Channel::SL; break;
+		case AV_CHAN_SIDE_RIGHT: c = Channel::SR; break;
+		case AV_CHAN_BACK_CENTER: c = Channel::BC; break;
+		case AV_CHAN_FRONT_LEFT_OF_CENTER: c = Channel::FLC; break;
+		case AV_CHAN_FRONT_RIGHT_OF_CENTER: c = Channel::FRC; break;
+		case AV_CHAN_TOP_CENTER: c = Channel::TC; break;
+		case AV_CHAN_TOP_FRONT_LEFT: c = Channel::TFL; break;
+		case AV_CHAN_TOP_FRONT_CENTER: c = Channel::TFC; break;
+		case AV_CHAN_TOP_FRONT_RIGHT: c = Channel::TFR; break;
+		case AV_CHAN_TOP_BACK_LEFT: c = Channel::TBL; break;
+		case AV_CHAN_TOP_BACK_CENTER: c = Channel::TBC; break;
+		case AV_CHAN_TOP_BACK_RIGHT: c = Channel::TBR; break;
+		default: break;
+		}
+		if (c == Channel::Unknown) return ChannelLayout{};
+		out[(size_t)i] = c;
+	}
+	if (l.nb_channels == 1 && out[0] == Channel::FC) out[0] = Channel::Mono;
+	return out;
+}
+
+bool is_tracker_module(std::string_view name) {
+	// The endings libopenmpt reads that are in use (it reads some forty).
+	static const char* const kEndings[] = {".mod", ".xm",  ".it",  ".s3m", ".mptm", ".mo3", ".669", ".med", ".mtm", ".okt", ".stm", ".ult",
+	                                       ".far", ".amf", ".dbm", ".dmf", ".dsm",  ".gdm", ".imf", ".mdl", ".mt2", ".psm", ".ptm", ".umx"};
+	const size_t dot = name.rfind('.');
+	if (dot == std::string_view::npos || name.size() - dot > 6) return false;
+	std::string e(name.substr(dot));
+	for (char& c : e) c = (char)std::tolower((unsigned char)c);
+	return std::any_of(std::begin(kEndings), std::end(kEndings), [&](const char* x) { return e == x; });
+}
+
+bool tracker_modules_play() {
+	static const bool yes = av_find_input_format("libopenmpt") != nullptr;
+	return yes;
+}
+
+std::string file_tag(const std::string& path, const char* name) {
+	static const bool chatty = std::getenv("ARIETTA_FFMPEG_LOG") != nullptr;
+	av_log_set_level(chatty ? AV_LOG_WARNING : AV_LOG_QUIET);
+	const std::string url = "file:" + path;
+	AVDictionary* options = nullptr;
+	av_dict_set(&options, "protocol_whitelist", "file", 0);
+	AVFormatContext* fmt = nullptr;
+	const int r = avformat_open_input(&fmt, url.c_str(), nullptr, &options);
+	av_dict_free(&options);
+	if (r < 0) return {};
+	std::string value;
+	// The file's own tags, and failing that those of its streams (Ogg keeps them there).
+	const AVDictionaryEntry* found = av_dict_get(fmt->metadata, name, nullptr, 0);
+	for (unsigned i = 0; !found && i < fmt->nb_streams; ++i) found = av_dict_get(fmt->streams[i]->metadata, name, nullptr, 0);
+	if (found && found->value) value = found->value;
+	avformat_close_input(&fmt);
+	return value;
+}
+
+namespace {
+int interrupted(void* stop) { return static_cast<const std::atomic<bool>*>(stop)->load() ? 1 : 0; }
+}  // namespace
+
+FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* network) : network_(network != nullptr) {
+	// FFmpeg writes its own remarks about a file straight to the terminal, in the middle of whatever
+	// the program shows there (a damaged index in a RealMedia file was reported at every seek). What
+	// matters comes back as an error from the call and is reported by us. For looking into a file,
+	// ARIETTA_FFMPEG_LOG=1 lets the remarks through.
+	static const bool chatty = std::getenv("ARIETTA_FFMPEG_LOG") != nullptr;
+	av_log_set_level(chatty ? AV_LOG_WARNING : AV_LOG_QUIET);
+	// FFmpeg takes a URL. Without the "file:" prefix a name such as "01: Intro.flac" is read as a
+	// protocol called "01", and a name starting with "http:" or "concat:" would be opened as that.
+	// We play local files, so nothing but the file protocol is allowed, also for whatever the file
+	// may refer to.
+	//
+	// A station is an address on the network: http and https, and what those are made of, and
+	// nothing else (not the file protocol: a station's answer could otherwise lead to a file of
+	// this computer). Certificates are checked (FFmpeg before 8 did not by default).
+	const std::string url = network ? path : "file:" + path;
+	AVDictionary* options = nullptr;
+	if (network) {
+		static const int ready = avformat_network_init();
+		(void)ready;
+		fmt_ = avformat_alloc_context();
+		if (!fmt_) throw SourceError("cannot open " + path + ": out of memory");
+		if (network->stop) fmt_->interrupt_callback = {interrupted, const_cast<std::atomic<bool>*>(network->stop)};
+		// How much of a station is looked at before it plays: half a second of audio and an
+		// eighth of a mebibyte at most (FFmpeg's own five seconds and five megabytes are that
+		// much waiting before the first sound; a station's first frame says what it is).
+		fmt_->probesize = 128 * 1024;
+		fmt_->max_analyze_duration = AV_TIME_BASE / 2;
+		av_dict_set(&options, "protocol_whitelist", "http,https,tcp,tls,crypto", 0);
+		av_dict_set(&options, "tls_verify", "1", 0);
+		av_dict_set(&options, "icy", "1", 0);
+		if (!network->user_agent.empty()) av_dict_set(&options, "user_agent", network->user_agent.c_str(), 0);
+		const std::string micro = std::to_string((long long)network->timeout_ms * 1000);
+		av_dict_set(&options, "rw_timeout", micro.c_str(), 0);
+		av_dict_set(&options, "timeout", micro.c_str(), 0);
+		// A connection that breaks is made again by the station's source (radio.cpp), with a
+		// reader of its own: FFmpeg's own way joins the new answer to the old bytes, which in a
+		// WAV stream put every sample out of step (its head read as samples), and asks nothing
+		// about what comes.
+	} else {
+		av_dict_set(&options, "protocol_whitelist", "file", 0);
+	}
+	int r = avformat_open_input(&fmt_, url.c_str(), nullptr, &options);
+	av_dict_free(&options);
+	if (r < 0) throw SourceError(network ? av_err(r) : "cannot open " + path + ": " + av_err(r));
+	auto fail = [&](const std::string& why) {
+		release();   // the destructor does not run when a constructor throws
+		throw SourceError(why + ": " + path);
+	};
+	// FFmpeg finds a format by looking at the bytes, and in bytes that are no audio at all (a damaged
+	// file) it now and then "finds" one of the formats that have no header, only a short mark that
+	// repeats: random data taken for DTS or AC-3 comes out as full-scale noise on six channels. So a
+	// format found by such marks counts only in a file whose name agrees; and a guess FFmpeg itself
+	// calls unsure counts only if the name agrees too.
+	if (const std::string doubt = doubtful_format(fmt_, network ? std::string() : path); !doubt.empty()) fail(doubt);
+	if ((r = avformat_find_stream_info(fmt_, nullptr)) < 0) fail("cannot read stream info (" + av_err(r) + ")");
+	const AVCodec* codec = nullptr;
+	stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
+	if (stream_ < 0 || !codec) fail("no playable audio stream");
+	AVStream* st = fmt_->streams[stream_];
+	dec_ = avcodec_alloc_context3(codec);
+	if (!dec_ || avcodec_parameters_to_context(dec_, st->codecpar) < 0) fail("decoder setup failed");
+	dec_->pkt_timebase = st->time_base;
+#if ARIETTA_FFMPEG_DSD
+	// Decoders of DSD formats hand over the DSD bits when asked to; all other decoders ignore this.
+	dec_->request_sample_fmt = AV_SAMPLE_FMT_DSD;
+#endif
+	if ((r = avcodec_open2(dec_, codec, nullptr)) < 0) fail("cannot open decoder (" + av_err(r) + ")");
+	pkt_ = av_packet_alloc();
+	frame_ = av_frame_alloc();
+
+	// What the headers say. The first decoded frame has the last word (see append()).
+	format_.kind = SampleKind::PCM;
+	format_.rate = (uint32_t)dec_->sample_rate;
+	format_.channels = (uint32_t)dec_->ch_layout.nb_channels;
+	format_.layout = layout_of(dec_->ch_layout);
+	format_.pcm = out_format(dec_->sample_fmt);
+	int raw = dec_->bits_per_raw_sample ? dec_->bits_per_raw_sample : st->codecpar->bits_per_raw_sample;
+	switch (format_.pcm) {
+	case PcmFormat::S16: format_.bits = 16; break;
+	case PcmFormat::S32: format_.bits = (raw > 0 && raw <= 32) ? (uint32_t)raw : 32; break;
+	case PcmFormat::F32: format_.bits = 32; break;
+	}
+	if (format_.rate == 0 || format_.channels == 0 || format_.channels > 8) fail("unsupported channel count or rate");
+
+	std::string name = avcodec_get_name(dec_->codec_id);
+	// A tracker's module comes out of its reader as float samples: it is named by its kind.
+	if (fmt_->iformat && fmt_->iformat->name && std::string_view(fmt_->iformat->name) == "libopenmpt" && path.rfind('.') != std::string::npos)
+		name = path.substr(path.rfind('.') + 1);
+	std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::toupper(c); });
+	codec_ = name;
+
+	duration_ = fmt_->duration > 0 ? (double)fmt_->duration / AV_TIME_BASE
+	          : (st->duration > 0 ? st->duration * av_q2d(st->time_base) : 0.0);
+	// A station goes on for as long as one listens, and what FFmpeg makes of its first bytes is
+	// no length of the music. A file on a web server says how long it is (the answer has a size).
+	if (network && !(fmt_->pb && avio_size(fmt_->pb) > 0)) duration_ = 0;
+	info_.title = tag(st->metadata, fmt_->metadata, "title");
+	info_.artist = tag(st->metadata, fmt_->metadata, "artist");
+	if (info_.artist.empty()) info_.artist = tag(st->metadata, fmt_->metadata, "album_artist");
+	info_.album = tag(st->metadata, fmt_->metadata, "album");
+	info_.date = tag(st->metadata, fmt_->metadata, "date");
+	info_.genre = tag(st->metadata, fmt_->metadata, "genre");
+	info_.track_number = (unsigned)std::atoi(tag(st->metadata, fmt_->metadata, "track").c_str());
+	if (info_.title.empty() && !network) info_.title = std::filesystem::path(path).stem().generic_string();
+	// How loud it is, where a program wrote that into the tags: "-6.48 dB" and the highest sample
+	// (ReplayGain), or in Opus files a count of 1/256 dB against a reference 5 dB lower (R 128).
+	{
+		LoudnessValues& l = info_.loudness;
+		const auto read = [&](const char* gain_key, const char* peak_key, const char* r128_key, bool& has, double& gain, double& peak) {
+			const std::string g = tag(st->metadata, fmt_->metadata, gain_key);
+			size_t used = 0;
+			const double db = parse_number(g, 0, &used);
+			if (used > 0) {
+				has = true;
+				gain = db;
+				peak = parse_number(tag(st->metadata, fmt_->metadata, peak_key));
+				return;
+			}
+			const std::string r = tag(st->metadata, fmt_->metadata, r128_key);
+			const double steps = parse_number(r, 0, &used);
+			if (used > 0) {
+				has = true;
+				gain = steps / 256.0 + 5.0;
+			}
+		};
+		read("REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "R128_TRACK_GAIN", l.has_track, l.track_gain_db, l.track_peak);
+		read("REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK", "R128_ALBUM_GAIN", l.has_album, l.album_gain_db, l.album_peak);
+	}
+
+	// Decode the first frame now, so format() reports what the stream really is.
+	try {
+		if (!decode_more()) fail("no audio could be decoded");
+	} catch (const SourceError& e) {
+		fail(e.what());
+	}
+
+	if (format_.kind == SampleKind::DSD) {
+		codec_ += " (DSD)";
+	} else if (holds_dsd(dec_->codec_id, network ? std::string() : path)) {
+		converted_from_dsd_ = true;
+		codec_ += " (DSD converted to PCM)";
+	}
+	// A stream that a receiver decodes itself and can be handed as it is (bitstream.h). Whether
+	// it carries objects is said by the container or found by the decoder in the first frame;
+	// the decoder itself makes nothing of them.
+	if (dec_->codec_id == AV_CODEC_ID_AC3 || dec_->codec_id == AV_CODEC_ID_EAC3) {
+		coded_.coding = dec_->codec_id == AV_CODEC_ID_AC3 ? Coding::Ac3 : Coding::Eac3;
+		coded_.rate = format_.rate;
+		coded_.channels = format_.channels;
+#ifdef AV_PROFILE_EAC3_DDP_ATMOS
+		coded_.objects = dec_->profile == AV_PROFILE_EAC3_DDP_ATMOS || st->codecpar->profile == AV_PROFILE_EAC3_DDP_ATMOS;
+#endif
+	} else if (dec_->codec_id == AV_CODEC_ID_DTS) {
+		// DTS with a core (DTS-HD is the core and what is added to it); not DTS Express, which
+		// has none and so no way onto a digital output.
+		const int profile = dec_->profile != AV_PROFILE_UNKNOWN ? dec_->profile : st->codecpar->profile;
+		if (profile != AV_PROFILE_DTS_EXPRESS) {
+			const bool hd = profile == AV_PROFILE_DTS_HD_HRA || profile == AV_PROFILE_DTS_HD_MA
+#ifdef AV_PROFILE_DTS_HD_MA_X
+			                || profile == AV_PROFILE_DTS_HD_MA_X || profile == AV_PROFILE_DTS_HD_MA_X_IMAX
+#endif
+			    ;
+			coded_.coding = hd ? Coding::DtsHd : Coding::Dts;
+			coded_.rate = format_.rate;
+			coded_.channels = format_.channels;
+#ifdef AV_PROFILE_DTS_HD_MA_X
+			coded_.objects = profile == AV_PROFILE_DTS_HD_MA_X || profile == AV_PROFILE_DTS_HD_MA_X_IMAX;
+#endif
+		}
+	}
+	if (coded_.coding == Coding::Ac3 || coded_.coding == Coding::Eac3 || coded_.coding == Coding::Dts) {
+		const unsigned tag = st->codecpar->codec_tag;
+		coded_in_samples_ = fmt_->iformat && fmt_->iformat->name && std::string(fmt_->iformat->name) == "wav" && (tag == 1 || tag == 0xFFFE);
+	}
+	if (dec_->codec_id == AV_CODEC_ID_TRUEHD) {
+		coded_.coding = Coding::TrueHd;
+		coded_.rate = format_.rate;
+		coded_.channels = format_.channels;
+#ifdef AV_PROFILE_TRUEHD_ATMOS
+		coded_.objects = dec_->profile == AV_PROFILE_TRUEHD_ATMOS || st->codecpar->profile == AV_PROFILE_TRUEHD_ATMOS;
+#endif
+	}
+}
+
+FfmpegSource::~FfmpegSource() { release(); }
+
+std::string FfmpegSource::icy_headers() const {
+	if (!network_ || !fmt_ || !fmt_->pb) return {};
+	uint8_t* value = nullptr;
+	if (av_opt_get(fmt_->pb, "icy_metadata_headers", AV_OPT_SEARCH_CHILDREN, &value) < 0 || !value) return {};
+	std::string out = reinterpret_cast<const char*>(value);
+	av_free(value);
+	return out;
+}
+
+std::string FfmpegSource::icy_packet() const {
+	if (!network_ || !fmt_ || !fmt_->pb) return {};
+	uint8_t* value = nullptr;
+	if (av_opt_get(fmt_->pb, "icy_metadata_packet", AV_OPT_SEARCH_CHILDREN, &value) < 0 || !value) return {};
+	std::string out = reinterpret_cast<const char*>(value);
+	av_free(value);
+	return out;
+}
+
+void FfmpegSource::release() {
+	if (frame_) av_frame_free(&frame_);
+	if (pkt_) av_packet_free(&pkt_);
+	if (dec_) avcodec_free_context(&dec_);
+	if (fmt_) avformat_close_input(&fmt_);
+}
+
+// Convert one decoded frame to interleaved output samples and append to pending_.
+void FfmpegSource::append(const AVFrame* f) {
+	const auto fmt = (AVSampleFormat)f->format;
+	const bool dsd = is_dsd_format(f->format);
+	const int ch = f->ch_layout.nb_channels;
+	const int n = f->nb_samples;
+	// DSD frames count bytes: 8 one-bit samples each, so the DSD rate is 8 times the frame's rate.
+	const int64_t rate = dsd ? (int64_t)f->sample_rate * 8 : f->sample_rate;
+	if (!primed_) {
+		// The container's header can disagree with the actual stream (common with damaged or
+		// recovered MP3s); the first decoded frame is the truth, and nothing has been output yet.
+		if (ch <= 0 || ch > 8 || rate <= 0 || rate > UINT32_MAX) throw SourceError("decoder produced no usable audio");
+		format_.channels = (uint32_t)ch;
+		format_.layout = layout_of(f->ch_layout);
+		format_.rate = (uint32_t)rate;
+		if (dsd) {
+			format_.kind = SampleKind::DSD;
+			format_.bits = 1;
+		} else {
+			format_.kind = SampleKind::PCM;
+			const PcmFormat pf = out_format(fmt);
+			if (pf != format_.pcm) {
+				format_.pcm = pf;
+				format_.bits = pf == PcmFormat::S16 ? 16 : 32;
+			}
+		}
+		frame_format_ = f->format;
+		primed_ = true;
+	} else if (ch != (int)format_.channels || rate != (int64_t)format_.rate || f->format != frame_format_) {
+		// The sample format counts too: copying 16-bit samples as if they were 32-bit would be noise.
+		throw SourceError("stream changed format mid-track (not supported)");
+	}
+	if (n <= 0) return;
+	if (dsd) {
+		// Already our layout: one byte per channel in turn, most significant bit first.
+		const uint8_t* p = f->extended_data[0];
+		pending_.insert(pending_.end(), p, p + (size_t)n * ch);
+		return;
+	}
+	const bool planar = av_sample_fmt_is_planar(fmt);
+	const size_t out_bps = format_.pcm == PcmFormat::S16 ? 2 : 4;
+	const size_t base = pending_.size();
+	pending_.resize(base + (size_t)n * ch * out_bps);
+	uint8_t* out = pending_.data() + base;
+	const int in_bps = av_get_bytes_per_sample(fmt);
+	auto in_at = [&](int c, int i) -> const uint8_t* {
+		return planar ? f->extended_data[c] + (size_t)i * in_bps : f->extended_data[0] + ((size_t)i * ch + c) * in_bps;
+	};
+	const AVSampleFormat packed = av_get_packed_sample_fmt(fmt);
+	for (int i = 0; i < n; ++i) {
+		for (int c = 0; c < ch; ++c, out += out_bps) {
+			const uint8_t* p = in_at(c, i);
+			switch (packed) {
+			case AV_SAMPLE_FMT_U8: { int16_t v = (int16_t)((p[0] - 128) << 8); std::memcpy(out, &v, 2); break; }
+			case AV_SAMPLE_FMT_S16:
+			case AV_SAMPLE_FMT_S32:
+			case AV_SAMPLE_FMT_FLT: std::memcpy(out, p, out_bps); break;
+			case AV_SAMPLE_FMT_S64: { int64_t v; std::memcpy(&v, p, 8); int32_t w = (int32_t)(v >> 32); std::memcpy(out, &w, 4); break; }
+			case AV_SAMPLE_FMT_DBL: { double v; std::memcpy(&v, p, 8); float w = (float)v; std::memcpy(out, &w, 4); break; }
+			default: throw SourceError("unsupported sample format");
+			}
+		}
+	}
+}
+
+bool FfmpegSource::decode_more() {
+	// Errors in a row without a new packet going in: a decoder that keeps failing on the same input.
+	unsigned stuck = 0;
+	for (;;) {
+		int r = avcodec_receive_frame(dec_, frame_);
+		if (r == 0) {
+			if (origin_ == INT64_MIN) {
+				const AVStream* st = fmt_->streams[stream_];
+				origin_ = frame_->best_effort_timestamp != AV_NOPTS_VALUE ? frame_->best_effort_timestamp
+				        : st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
+			}
+			// After a seek: where does this frame start, and how much of it lies before the place asked for?
+			int64_t drop = 0;
+			if (skipping_) {
+				// A frame without a time of its own (the last, shorter block of a FLAC file is one)
+				// starts where the one before it ended.
+				const double unit = av_q2d(fmt_->streams[stream_]->time_base);
+				int64_t pts = frame_->best_effort_timestamp;
+				if (pts == AV_NOPTS_VALUE && next_time_ != INT64_MIN) pts = next_time_;
+				if (pts == AV_NOPTS_VALUE || frame_->sample_rate <= 0 || unit <= 0) {
+					skipping_ = false;       // the file does not say where we are: play from here
+				} else {
+					next_time_ = pts + (int64_t)std::llround((double)frame_->nb_samples / frame_->sample_rate / unit);
+					const double early = (double)(skip_to_ - pts) * unit;
+					drop = (int64_t)std::llround(early * frame_->sample_rate);
+					if (drop < frame_->nb_samples) skipping_ = false;
+				}
+			}
+			if (drop >= frame_->nb_samples && frame_->nb_samples > 0) {
+				av_frame_unref(frame_);      // all of it lies before the place: on to the next one
+				continue;
+			}
+			const size_t before = pending_.size();
+			append(frame_);
+			if (drop > 0) {
+				const size_t bytes = std::min((size_t)drop * format_.frame_bytes(), pending_.size() - before);
+				pending_.erase(pending_.begin() + (ptrdiff_t)before, pending_.begin() + (ptrdiff_t)(before + bytes));
+			}
+			av_frame_unref(frame_);
+			return true;
+		}
+		if (r == AVERROR_EOF) return false;
+		if (r != AVERROR(EAGAIN)) {
+			// A damaged frame: skip it and carry on, as other players do. Give up only if nothing decodes.
+			++bad_frames_;
+			if (bad_frames_ > 2000 && !primed_) throw SourceError("decoding failed: " + av_err(r));
+			if (++stuck > 64) {
+				if (!primed_) throw SourceError("decoding failed: " + av_err(r));
+				return false;   // end the track here instead of spinning forever
+			}
+			continue;
+		}
+		if (input_eof_) {
+			if (sent_flush_) return false;
+			avcodec_send_packet(dec_, nullptr);   // drain the decoder
+			sent_flush_ = true;
+			continue;
+		}
+		r = av_read_frame(fmt_, pkt_);
+		if (r < 0) {
+			input_eof_ = true;
+			continue;
+		}
+		if (pkt_->stream_index == stream_) {
+			// A corrupt packet is skipped (like other players do), not fatal.
+			if (avcodec_send_packet(dec_, pkt_) < 0) ++bad_frames_;
+			stuck = 0;
+		}
+		av_packet_unref(pkt_);
+	}
+}
+
+size_t FfmpegSource::read(uint8_t* dst, size_t max_bytes) {
+	const size_t fb = format_.frame_bytes();
+	max_bytes -= max_bytes % fb;
+	size_t out = 0;
+	while (out < max_bytes) {
+		if (pending_pos_ >= pending_.size()) {
+			pending_.clear();
+			pending_pos_ = 0;
+			if (!decode_more()) break;
+			continue;
+		}
+		size_t n = std::min(pending_.size() - pending_pos_, max_bytes - out);
+		std::memcpy(dst + out, pending_.data() + pending_pos_, n);
+		pending_pos_ += n;
+		out += n;
+	}
+	return out;
+}
+
+size_t FfmpegSource::read_some(uint8_t* dst, size_t max_bytes) {
+	const size_t fb = format_.frame_bytes();
+	max_bytes -= max_bytes % fb;
+	if (pending_pos_ >= pending_.size()) {
+		pending_.clear();
+		pending_pos_ = 0;
+		while (pending_.empty())
+			if (!decode_more()) return 0;
+	}
+	const size_t n = std::min(pending_.size() - pending_pos_, max_bytes);
+	std::memcpy(dst, pending_.data() + pending_pos_, n);
+	pending_pos_ += n;
+	return n;
+}
+
+// To the sample asked for. The file can only be entered at the start of a packet, and many decoders
+// (MP3, AAC, Vorbis, Opus, WMA) build each block on the one before, so their first output after a
+// jump is not right yet. So decoding starts a little before the place, and what comes out before it
+// is thrown away (see decode_more()).
+bool FfmpegSource::seek(double seconds) {
+	if (network_) return false;      // a station is heard as it comes
+	AVStream* st = fmt_->streams[stream_];
+	if (seconds < 0) seconds = 0;
+	const double unit = av_q2d(st->time_base);
+	const int64_t first = origin_ != INT64_MIN ? origin_ : st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
+	// A tenth of a second of run-up, or four of the decoder's blocks, or what the codec asks for.
+	double run_up = 0.1;
+	const int rate = st->codecpar->sample_rate;
+	if (rate > 0) run_up = std::max({run_up, (double)st->codecpar->seek_preroll / rate, 4.0 * dec_->frame_size / rate});
+	const int64_t target = first + (int64_t)std::llround(seconds / unit);
+	// Not held at the file's first time: packets that only prime the decoder lie before it.
+	const int64_t from = target - (int64_t)std::llround(run_up / unit);
+	if (av_seek_frame(fmt_, stream_, from, AVSEEK_FLAG_BACKWARD) < 0 &&
+	    av_seek_frame(fmt_, stream_, std::min(first, target), AVSEEK_FLAG_BACKWARD) < 0)
+		return false;
+	avcodec_flush_buffers(dec_);
+	skipping_ = true;
+	skip_to_ = target;
+	next_time_ = INT64_MIN;
+	pending_.clear();
+	pending_pos_ = 0;
+	input_eof_ = false;
+	sent_flush_ = false;
+	return true;
+}
+
+}  // namespace arietta

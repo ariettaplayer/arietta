@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Playing to a player on the network (a receiver, a streamer, a loudspeaker: upnp.h): Arietta
+// plays as it always does, and what would go to a sound device goes out as a stream that the
+// player is told to fetch from this computer.
+//
+// So everything Arietta does is there on such a player too: every kind of file it reads (disc
+// images, DST), tracks that follow each other without a gap, the equaliser and the rest. And
+// what such a player cannot give is not: the player buffers a few seconds of whatever it
+// fetches (a change of volume, a jump or another track is heard that much later than on a
+// sound device), and what the player does with the samples is its own affair, which nothing
+// here can check.
+//
+// **DSD goes out as DSD** to a player that says it takes DSD files: the stream is then in the
+// form of such a file (DSF, or DSDIFF: dsd_stream.h) and holds the bits as they are, of a
+// disc image or a DST file as well. A player that says it takes them and then does not
+// (refuses, never comes, falls silent) is sent the other form, and after that PCM; which
+// rates it failed at is remembered for as long as this output lives. Such a stream has no
+// volume of Arietta's, as on every output that takes DSD.
+//
+// Players differ in what they take and do not say it beforehand in a way that can be relied
+// on: one refuses a stream of 96 kHz, another one without a length. So what is sent is made
+// plainer when a player refuses it or falls silent on it (WAV as it is; then nothing above
+// 48 kHz and 16 bits; then that as bare samples), the listener is told, and the music goes on.
+//
+// How it goes:
+// - This computer waits at a port (`Options::port`; the program's one door on the network,
+//   lan_door.h) for the player to come. A stream is a
+//   name of its own under that port; the player is told the address ("play this") and
+//   fetches it. What goes out is the samples as they are, with a header that says what they
+//   are (WAV) or bare (16-bit "L16"), for as long as there is music: one stream for all the
+//   tracks that are of one kind.
+// - What has gone out is kept for a while (`kReplay`): a player that fetches the beginning to
+//   look at it and then comes again, or loses the connection, is given the same bytes again.
+// - Where the music is at, the player says (it is asked once a second), and in between the
+//   clock is trusted. A jump or a skip throws away what the player holds: it is told to stop,
+//   and what comes next is a new stream.
+// - A player that never comes for the stream is most often kept out by a firewall on this
+//   computer; that is said, with the port to let it in at.
+//
+// The player's own volume is left alone: full volume here must never mean full volume on a
+// receiver. The volume of Arietta's own works as on every output, on the samples that go out.
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "engine/dither.h"
+#include "engine/dsd_stream.h"
+#include "engine/lan_door.h"
+#include "engine/net.h"
+#include "engine/output.h"
+#include "engine/player_place.h"
+#include "engine/upnp.h"
+#include "engine/volume.h"
+
+namespace arietta {
+
+class UpnpOutput final : public Output {
+public:
+	static constexpr uint16_t kPort = 19870;
+	struct Options {
+		// The player. One that is known by the address of its description alone (and its name,
+		// for words) is asked for the rest when the first stream is opened.
+		UpnpPlayer player;
+		uint16_t port = kPort;             // where this computer waits for the player
+		std::string send_as = "wav";       // "wav", or "l16" (bare samples of 16 bits, at 44.1 or 48 kHz)
+		uint32_t highest_rate = 192000;    // nothing above it is sent (the player then gets it resampled)
+		unsigned most_bits = 24;           // 16 or 24
+		// DSD as DSD: "auto" (where the player says it takes DSD files: as DSF, else as DSDIFF),
+		// "dsf" or "dff" (that form only), "off" (never: DSD is converted to PCM for it).
+		std::string dsd_as = "auto";
+		uint32_t highest_dsd = 5644800;    // no DSD above this rate is sent as DSD (DSD128)
+		std::string own_address;           // this computer's address for the player to come to; empty: found out
+		bool only_here = false;            // wait for players on this computer alone (tests)
+		int patience_ms = 12000;           // how long a player has to come for a stream before it is given up
+		int gone_ms = 10000;               // a player that has answered nothing for so long while it should be playing is gone
+	};
+	explicit UpnpOutput(Options options);
+	~UpnpOutput() override;
+
+	bool open(const AudioFormat& fmt, std::string* error) override;
+	void close() override;
+	bool is_open() const override;
+	const AudioFormat& format() const override { return fmt_; }
+	bool write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) override;
+	void finish() override;
+	bool finished() const override;
+	void discard() override;
+	void set_paused(bool paused) override;
+	double bytes_per_second() const override;
+	uint64_t written_bytes() const override;
+	uint64_t played_bytes() const override;
+	DeviceCaps capabilities() const override;
+	bool failed() const override;
+	std::string last_error() const override;
+	bool can_retry() const override;
+	bool set_gain(double linear) override;
+	void begin_softly() override;
+	OutputPath path() const override;
+
+	// How much of what went out is kept to be given again, in bytes.
+	static constexpr size_t kReplay = 16u << 20;
+
+private:
+	void answer(net::Stream& connection, const HttpRequest& request);       // one player's fetch, on a thread of the door's
+	void watch();                                  // asks the player where it is at, a thread
+	// A new stream begins here at once (`new_stream`, with the mutex held) and the player is
+	// told to play it a moment later (`announce`): after a jump, only once the listener has
+	// stopped jumping, so that three quick presses of "next" are one order to the player.
+	void new_stream(std::chrono::steady_clock::time_point tell_at);
+	bool announce(std::string* error);             // `announcing_` was set by the caller; cleared here
+	void end_stream(bool tell_player);
+	double fetched_seconds() const;                // of this stream, what a player has come for; the mutex is held
+	uint64_t paced_limit() const;                  // how far into the stream a player may have got by now; the mutex is held
+	// One order to the player's part that plays. **One at a time**: the threads of this output
+	// wait for each other here (players are small machines, and one that was asked several
+	// things at once while its stream was being changed stopped answering altogether).
+	UpnpAnswer tell(const std::string& action, std::vector<std::pair<std::string, std::string>> with = {{"InstanceID", "0"}}, int timeout_ms = 3000);
+	std::string state_now(int timeout_ms, std::string* own_address = nullptr);      // "PLAYING", "STOPPED" ...; "": it does not answer
+	void stop_player();                            // tells it to stop, and waits until it has
+	void fail(const std::string& why);
+	std::vector<uint8_t> for_the_wire(const uint8_t* data, size_t bytes);
+	double heard_seconds() const;                  // of this stream, as far as is known; the mutex is held
+	std::string kind() const;                      // "audio/wav", "audio/L16;rate=44100;channels=2", "audio/x-dsf"
+	std::string ending() const;                    // of the stream's name: ".wav", ".pcm", ".dsf", ".dff"
+	std::vector<uint8_t> beginning() const;        // what stands before the audio in the stream
+	size_t wire_unit() const;                      // bytes that belong together on the wire: a frame, or a DSF block of all channels
+	double frames_per_second() const;              // PCM: its rate; DSD: bytes of one channel a second
+	// The forms of DSD stream this player may be sent at a rate, in the order to try them; with
+	// `why` what to say if there is none. The mutex is held.
+	std::vector<std::string> dsd_forms(uint32_t rate, std::string* why = nullptr) const;
+	void learn_what_it_takes();                    // asks the player once which kinds of audio it takes
+	bool bare() const;                             // the samples go out without a header
+	uint32_t top_rate() const;
+	unsigned top_bits() const;
+	std::string what_goes_out() const;             // "WAV, 44.1 kHz, 16 bits"
+
+	const Options options_;
+	UpnpPlayer player_;                            // options_.player, described once its address alone was given
+	std::shared_ptr<LanDoor> door_;                // where players come for their streams (lan_door.h)
+	std::shared_ptr<void> at_the_door_;            // for as long as this output answers there
+	std::thread watcher_;
+	std::atomic<bool> stop_{false};
+
+	std::mutex talk_;                              // held while the player is asked or told something
+	mutable std::mutex mutex_;
+	mutable std::condition_variable changed_;
+	AudioFormat fmt_;
+	bool open_ = false, paused_ = false;
+	unsigned wire_bits_ = 16;
+	size_t wire_frame_ = 4;
+	std::string own_address_;
+	// The stream that is being fetched, or about to be.
+	uint64_t stream_ = 0;                          // counts them: a fetch belongs to the one it began with
+	bool live_ = false;                            // there is one: what is written goes into it
+	bool told_ = false;                            // the player has been told to play it
+	bool announcing_ = false;                      // ... or is being told right now, by one of our threads
+	std::chrono::steady_clock::time_point announce_at_;      // when it is to be told
+	std::chrono::steady_clock::time_point jumped_at_;        // when the listener last jumped (discard)
+	std::chrono::steady_clock::time_point next_ask_;         // when the player is next asked where it is
+	size_t header_bytes_ = 0;                      // what stands before the audio in it
+	// The pace it is given at: as fast as the music plays, from when a player first came for it,
+	// with `kLead` seconds in hand (the pauses not counted).
+	bool pace_started_ = false;
+	double pace_seconds_ = 0;
+	std::chrono::steady_clock::time_point pace_at_;
+	bool ending_ = false;                          // nothing more will be put into it
+	bool over_ = false;                            // a player has been given all of it, and its end: what comes now needs a new one
+	std::chrono::steady_clock::time_point over_at_;
+	double over_left_ = 0;                         // seconds the player still had to play then, as far as was known
+	mutable bool played_all_ = false;              // ... and has played it out
+	std::string name_;                             // its name under the port
+	std::vector<uint8_t> log_;                     // what it holds, from `log_from_` on
+	uint64_t log_from_ = 0, sent_ = 0;             // places in the stream: where the log begins, and how far a player has got
+	bool came_ = false;                            // a player has asked for it
+	std::chrono::steady_clock::time_point began_;
+	uint64_t in_stream_ = 0;                       // bytes of audio written into it, as the player handed them over
+	uint64_t written_ = 0, before_ = 0;            // since open(): all in all, and before this stream
+	// What the player says of itself.
+	std::string state_;                            // "PLAYING", "STOPPED" ...
+	PlayerPlace place_;                            // where it is in the stream (player_place.h)
+	double reached_ = 0;                           // how far into the stream it was last seen playing, in seconds
+	std::chrono::steady_clock::time_point answered_;     // when it last answered a question about its state
+	std::chrono::steady_clock::time_point idle_since_;
+	bool failed_ = false;
+	std::string error_;
+	// Players differ in what they take, and say so only by refusing or by falling silent. What is
+	// sent is made plainer step by step until one plays it: as the options say; then nothing
+	// above 48 kHz and 16 bits; then that as bare samples.
+	int plainer_ = 0;
+	bool retry_ = false;                           // the failure was of that kind: opened again, a plainer way is tried
+	bool refused_ = false;                         // the player answered the last "play this" with a no
+	// DSD as DSD.
+	bool asked_what_it_takes_ = false;
+	std::string form_;                             // of the DSD stream that is open: "dsf" or "dff"
+	std::string proven_;                           // the form this player has played for a while
+	std::vector<std::pair<std::string, uint32_t>> not_played_;       // forms at rates it turned out not to play
+	bool ever_came_ = false;                       // the player has fetched something from this computer
+	DsfBlocks blocks_;
+	VolumeKernel volume_;
+	std::unique_ptr<Dither> dither_;
+	std::vector<double> doubles_;
+	std::vector<int32_t> ints_;
+};
+
+}  // namespace arietta

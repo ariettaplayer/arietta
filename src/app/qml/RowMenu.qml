@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls.Basic
+
+// What can be done with a row of a list, as a menu: opened by the menu key or Shift+F10 on the
+// row the keys are on, or by a right click on a row. `offer(actions, over)` with actions as
+// [{ text, act }] (act: a function), over: the row it opens beside.
+// The first entry is ready for the keys at once (Up and Down, Enter, Escape), and the menu
+// carries the row's own name for a screen reader.
+Menu {
+    id: menu
+    property var actions: []
+    function offer(list, over) {
+        actions = list
+        title = over ? over.Accessible.name : ""
+        if (over) popup(over, over.width > 300 ? 40 : 0, over.height)
+        else popup()
+        currentIndex = 0
+    }
+    padding: 4
+    background: Rectangle {
+        implicitWidth: 240
+        color: Theme.panel
+        border.color: Theme.line
+    }
+    Instantiator {
+        model: menu.actions
+        delegate: MenuItem {
+            id: item
+            required property var modelData
+            text: modelData.text
+            Accessible.name: modelData.text
+            implicitHeight: 34
+            onTriggered: modelData.act()
+            contentItem: Text {
+                textFormat: Text.PlainText
+                leftPadding: 10
+                text: item.text
+                color: item.highlighted ? Theme.signal : Theme.paper
+                font.pixelSize: Theme.normal
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            background: Rectangle { color: item.highlighted ? Theme.raised : "transparent" }
+        }
+        onObjectAdded: (index, object) => menu.insertItem(index, object)
+        onObjectRemoved: (index, object) => menu.removeItem(object)
+    }
+}

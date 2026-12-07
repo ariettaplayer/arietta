@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Arietta contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Written out when Arietta is installed (see CMakeLists.txt), with the place of the program
+# filled in: an installation under a home folder then works whether or not that folder's
+# programs are on the search path of the desktop.
+[Desktop Entry]
+Type=Application
+Name=Arietta
+GenericName=Music Player
+Comment=Plays your music untouched and shows what happens to the sound
+Exec="@ARIETTA_PROGRAM@" %F
+Icon=io.github.ariettaplayer.Arietta
+Terminal=false
+StartupNotify=true
+StartupWMClass=arietta
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;player;audio;library;dsd;sacd;flac;
+MimeType=audio/flac;audio/x-flac;audio/x-flac+ogg;audio/mpeg;audio/mp2;audio/mp4;audio/x-m4a;audio/x-m4b;audio/aac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/opus;audio/x-speex+ogg;audio/x-speex;audio/vnd.wave;audio/x-wav;audio/wav;audio/x-aiff;audio/aiff;audio/x-ape;audio/x-wavpack;audio/x-ms-wma;audio/x-dsf;audio/x-dff;audio/matroska;audio/x-matroska;audio/x-musepack;audio/x-tta;audio/ac3;audio/vnd.dts;application/x-shorten;audio/x-mod;audio/x-xm;audio/x-it;audio/x-s3m;audio/x-mpegurl;audio/mpegurl;application/x-cue;application/vnd.efi.iso;application/x-cd-image;application/x-iso9660-image;
+Actions=PlayPause;Next;Previous;
+
+[Desktop Action PlayPause]
+Name=Play or pause
+Exec="@ARIETTA_PROGRAM@" --play-pause
+
+[Desktop Action Next]
+Name=Next track
+Exec="@ARIETTA_PROGRAM@" --next
+
+[Desktop Action Previous]
+Name=Previous track
+Exec="@ARIETTA_PROGRAM@" --previous

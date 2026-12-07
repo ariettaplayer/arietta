@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Everything our own readers do not handle (FLAC, ALAC, WAV, AIFF, MP3, AAC, Opus, Vorbis, APE,
+// WavPack, ...) decoded with FFmpeg's libraries. Samples are passed through in their native format
+// and rate: no resampling, no dithering (24-bit sources travel MSB-aligned in 32-bit words, bit-exact).
+//
+// DSD inside such files (WavPack DSD, WSD, ...): FFmpeg 9 and later can hand over the DSD bits
+// untouched, and then the track is DSD like any other. Older FFmpeg only gives PCM made from the DSD;
+// the track is then PCM and converted_from_dsd() says so.
+#include <atomic>
+#include <string_view>
+#include <vector>
+
+#include "engine/source.h"
+
+struct AVFormatContext;
+struct AVCodecContext;
+struct AVPacket;
+struct AVFrame;
+struct AVChannelLayout;
+
+namespace arietta {
+
+// A tag of a file as FFmpeg reads it ("cuesheet", "title"), whatever the case of its name. Empty
+// if the file has no such tag or cannot be opened.
+std::string file_tag(const std::string& path, const char* name);
+// Music of trackers (a score and its instruments in one file: MOD, XM, IT, S3M and their kin),
+// which FFmpeg plays where it is built with libopenmpt, rendered as float in two channels.
+bool is_tracker_module(std::string_view name);         // by the ending of the name
+bool tracker_modules_play();                           // this FFmpeg can render them
+// The loudspeaker of each channel as FFmpeg's decoder names it (all unknown where it names none
+// or one we have no word for).
+ChannelLayout layout_of(const AVChannelLayout& l);
+
+// A station on the network instead of a file (radio.h): what may be reached, and how long to wait.
+struct NetworkOptions {
+	const std::atomic<bool>* stop = nullptr;   // when set, every wait for the network ends at once
+	std::string user_agent;
+	int timeout_ms = 15000;                     // for an answer, and for data once it flows
+};
+
+class FfmpegSource final : public Source {
+public:
+	// `network`: `path` is an http or https address of a station (radio.h checks that first).
+	explicit FfmpegSource(const std::string& path, const NetworkOptions* network = nullptr);
+	~FfmpegSource() override;
+	const AudioFormat& format() const override { return format_; }
+	std::string codec() const override { return codec_; }
+	const TrackInfo& info() const override { return info_; }
+	double duration() const override { return duration_; }
+	size_t read(uint8_t* dst, size_t max_bytes) override;
+	// What is decoded already, or the next frame decoded (read() fills all it is asked for, and
+	// so waits for a station to send that much). 0 at the end.
+	size_t read_some(uint8_t* dst, size_t max_bytes);
+	bool seek(double seconds) override;
+	uint64_t damaged_frames() const override { return bad_frames_; }
+	bool converted_from_dsd() const override { return converted_from_dsd_; }
+	CodedStream coded_stream() const override { return coded_; }
+	// FFmpeg took the samples of a PCM WAV for a coded stream (a DTS CD as a WAV): carried.h reads
+	// such a file from its samples, which can be jumped in to the sample.
+	bool coded_in_samples() const { return coded_in_samples_; }
+	// A station's words about itself (its "icy-" lines: "icy-name: Some Radio\n...") and the last
+	// it sent within the stream ("StreamTitle='Artist - Song';"). Empty for files.
+	std::string icy_headers() const;
+	std::string icy_packet() const;
+
+private:
+	bool decode_more();
+	void release();
+	void append(const AVFrame* frame);
+
+	AVFormatContext* fmt_ = nullptr;
+	AVCodecContext* dec_ = nullptr;
+	AVPacket* pkt_ = nullptr;
+	AVFrame* frame_ = nullptr;
+	int stream_ = -1;
+	AudioFormat format_;
+	TrackInfo info_;
+	std::string codec_;
+	double duration_ = 0;
+	std::vector<uint8_t> pending_;
+	size_t pending_pos_ = 0;
+	bool input_eof_ = false;
+	bool sent_flush_ = false;
+	bool primed_ = false;          // first frame decoded and format_ taken from it
+	bool converted_from_dsd_ = false;
+	CodedStream coded_;            // what the audio is coded as, if a receiver decodes that itself
+	bool coded_in_samples_ = false;
+	int frame_format_ = -1;        // AVSampleFormat of the first decoded frame
+	// After a seek: what is decoded before this time (in the stream's time base) is thrown away, so
+	// that playback starts at the sample asked for and not at the start of the packet before it.
+	bool skipping_ = false;
+	int64_t skip_to_ = 0;
+	int64_t next_time_ = INT64_MIN;   // while skipping: where the next frame starts if it does not say so itself
+	// The time (in the stream's time base) the first decoded frame of the file carries. That frame is
+	// second 0 for us, whatever the file calls it: an MP3 starts 25 ms in, a WMA file two packets in.
+	int64_t origin_ = INT64_MIN;
+	unsigned bad_frames_ = 0;      // frames or packets the decoder rejected
+	bool network_ = false;
+};
+
+}  // namespace arietta

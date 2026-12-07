@@ -1,0 +1,34 @@
+<!doctype html>
+<!--
+SPDX-FileCopyrightText: 2026 Arietta contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#131316">
+<title>Arietta</title>
+<link rel="icon" href="/mark.svg">
+<link rel="stylesheet" href="/remote.css">
+</head>
+<body>
+<header>
+  <img class="mark" src="/mark.svg" alt="">
+  <span class="name">ARIETTA</span>
+  <span class="where" id="where"></span>
+</header>
+<div class="said" id="said" hidden></div>
+<main id="main"></main>
+<nav id="tabs" hidden>
+  <button data-view="now">Now</button>
+  <button data-view="queue">Queue</button>
+  <button data-view="albums">Albums</button>
+  <button data-view="artists">Artists</button>
+  <button data-view="radio">Radio</button>
+  <button data-view="search">Search</button>
+</nav>
+<noscript>This page needs JavaScript: it asks Arietta what plays and tells it what to do.</noscript>
+<script src="/remote.js"></script>
+</body>
+</html>

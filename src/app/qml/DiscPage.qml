@@ -1,0 +1,244 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+// The audio CD in the drive: its picture and names (from MusicBrainz, which is asked as soon as
+// the disc comes in, or from the disc itself), and its tracks.
+Item {
+    id: page
+    readonly property string heading: ""
+
+    // No disc: why, in a sentence.
+    Column {
+        visible: !discs.present
+        anchors.centerIn: parent
+        spacing: 12
+        width: Math.min(parent.width - 80, 560)
+        Label2 {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: !discs.supported ? qsTr("Arietta was built without libcdio, which reads audio CDs.") : discs.state !== "" ? discs.state : qsTr("No CD in the drive.")
+            font.pixelSize: Theme.large
+            font.weight: Font.Light
+            wrapMode: Text.Wrap
+        }
+    }
+
+    RowLayout {
+        visible: discs.present
+        anchors.fill: parent
+        anchors.margins: 24
+        spacing: 28
+
+        ColumnLayout {
+            Layout.alignment: Qt.AlignTop
+            Layout.preferredWidth: 300
+            Layout.maximumWidth: 300
+            spacing: 10
+            Cover {
+                Layout.preferredWidth: 300
+                Layout.preferredHeight: 300
+                source: discs.picture
+                name: discs.title !== "" ? discs.title : "CD"
+            }
+            Text {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                text: discs.title !== "" ? discs.title : qsTr("Audio CD")
+                color: Theme.paper
+                font.pixelSize: Theme.large
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+            }
+            Text {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                visible: discs.artist !== ""
+                text: discs.artist
+                color: Theme.signal
+                font.pixelSize: Theme.normal + 1
+                elide: Text.ElideRight
+            }
+            Label2 {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: {
+                    const parts = []
+                    if (discs.year !== "") parts.push(discs.year)
+                    parts.push(qsTr("%n track(s)", "", discs.tracks.length))
+                    parts.push(library.timeText(discs.seconds))
+                    return parts.join("  ·  ")
+                }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                text: qsTr("CD  ·  16 bits, 44.1 kHz")
+                color: Theme.paper
+            }
+            RowLayout {
+                Layout.topMargin: 10
+                spacing: 8
+                TextButton { text: qsTr("Play"); strong: true; onClicked: discs.play(0) }
+                TextButton { text: qsTr("Next"); onClicked: { discs.queue(true); said(qsTr("is next")) } }
+                TextButton { text: qsTr("Queue"); onClicked: { discs.queue(false); said(qsTr("added")) } }
+            }
+            TextButton { text: qsTr("Eject"); onClicked: discs.eject() }
+
+            // Where the names are from, and what the lookup is doing or found.
+            Label2 {
+                Layout.fillWidth: true
+                Layout.topMargin: 14
+                wrapMode: Text.Wrap
+                text: discs.namesFrom === "MusicBrainz" ? qsTr("Names from MusicBrainz")
+                      : discs.namesFrom === "the disc" ? qsTr("Names from the disc itself")
+                      : discs.lookingUp ? "" : qsTr("No names for this disc")
+                color: Theme.paper
+            }
+            Label2 {
+                Layout.fillWidth: true
+                visible: text !== ""
+                wrapMode: Text.Wrap
+                text: discs.said
+                color: discs.lookupFailed ? Theme.signal : Theme.dim
+            }
+            // Pressings of the same disc in several editions: which one this is.
+            Choice {
+                name: qsTr("Edition")
+                visible: discs.editions.length > 1
+                Layout.fillWidth: true
+                lights: false
+                value: {
+                    for (const e of discs.editions) if (e.chosen) return e.id
+                    return ""
+                }
+                options: discs.editions.map(e => ({ value: e.id, text: e.line !== "" ? e.line : e.title }))
+                onChosen: value => discs.choose(value)
+            }
+            TextButton {
+                visible: !discs.lookingUp && discs.namesFrom !== "MusicBrainz" || discs.lookupFailed
+                text: qsTr("Look it up again")
+                onClicked: discs.lookUp()
+            }
+            Item { Layout.fillHeight: true }
+        }
+
+        // From the keyboard (KeyedList.qml): Enter plays from a track, the menu key queues it.
+        KeyedList {
+            id: list
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            model: discs.tracks
+            name: qsTr("Tracks of the disc")
+            onChosen: index => discs.play(index)
+            onMenuAsked: (index, over) => offer([{ text: qsTr("Play from here"), act: () => discs.play(index) },
+                                                 { text: qsTr("Play next"), act: () => discs.queueTrack(index, true) },
+                                                 { text: qsTr("Add to the queue"), act: () => discs.queueTrack(index, false) }], over)
+            delegate: Rectangle {
+                id: row
+                required property var modelData
+                required property int index
+                readonly property bool heard: playback.playing && discs.heard === row.index
+                width: list.width
+                height: 38
+                color: over.hovered ? Theme.raised : "transparent"
+                Accessible.role: Accessible.ListItem
+                Accessible.name: row.modelData.number + ". " + [row.modelData.title].concat(row.modelData.artist !== "" && row.modelData.artist !== discs.artist ? [row.modelData.artist] : [])
+                                 .concat([library.timeText(row.modelData.seconds)]).concat(row.heard ? [qsTr("playing")] : []).join(", ")
+                Accessible.focusable: true
+                Accessible.selected: ListView.isCurrentItem
+                Accessible.onPressAction: discs.play(row.index)
+                Ring { shown: row.ListView.isCurrentItem && list.keysHere }
+                HoverHandler { id: over }
+                TapHandler { acceptedButtons: Qt.RightButton; onTapped: list.rightClickedAt(row.index, row) }
+                Rectangle { visible: row.heard; width: 3; height: parent.height; color: Theme.signal }
+                // keys: Enter, the list's
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.rightMargin: deeds.visible ? deeds.width + 16 : 0
+                    onClicked: list.clickedAt(row.index)
+                    onDoubleClicked: discs.play(row.index)
+                }
+                Label2 {
+                    id: number
+                    x: 12
+                    width: 30
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: row.modelData.number
+                    horizontalAlignment: Text.AlignRight
+                    font.pixelSize: Theme.normal
+                }
+                Column {
+                    anchors.left: number.right
+                    anchors.leftMargin: 16
+                    anchors.right: length.left
+                    anchors.rightMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    Text {
+                        textFormat: Text.PlainText
+                        width: parent.width
+                        text: row.modelData.title
+                        color: row.heard ? Theme.signal : Theme.paper
+                        font.pixelSize: Theme.normal
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        width: parent.width
+                        visible: row.modelData.artist !== "" && row.modelData.artist !== discs.artist
+                        text: row.modelData.artist
+                        color: Theme.dim
+                        font.pixelSize: Theme.small
+                        elide: Text.ElideRight
+                    }
+                }
+                Label2 {
+                    id: length
+                    anchors.right: parent.right
+                    anchors.rightMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: library.timeText(row.modelData.seconds)
+                    font.pixelSize: Theme.normal
+                }
+                // Under the pointer: next, or to the queue's end (over the length).
+                Rectangle {
+                    id: deeds
+                    visible: over.hovered
+                    anchors.right: parent.right
+                    height: parent.height
+                    width: words.implicitWidth + 32
+                    color: Theme.raised
+                    Row {
+                        id: words
+                        anchors.centerIn: parent
+                        spacing: 16
+                        Repeater {
+                            model: [{ word: qsTr("next"), next: true }, { word: qsTr("+ queue"), next: false }]
+                            Label2 {
+                                required property var modelData
+                                text: modelData.word
+                                caps: true
+                                color: deedArea.containsMouse ? Theme.signal : Theme.dim
+                                // keys: the row's menu
+                                MouseArea {
+                                    id: deedArea
+                                    anchors.fill: parent
+                                    anchors.margins: -6
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: discs.queueTrack(row.index, parent.modelData.next)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

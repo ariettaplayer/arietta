@@ -1,0 +1,61 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Bringing the library up to date with what is in its folders.
+//
+// A scan walks the folders, compares what it finds with what the library knows (by size and time of
+// each file), and reads only the files that are new or changed. So the first scan takes as long as
+// reading every file's tags takes, and later ones as long as listing the folders.
+//
+// - A file that is gone from one place and found in another (moved, renamed, or tagged and renamed
+//   in one go) is recognised: by its size and time, or after reading it by what it says about its
+//   music. Its tracks keep their ratings and play counts.
+// - A folder that cannot be reached, or that is empty where the library knows files (a drive that
+//   is not mounted), is left alone: nothing in it is marked as missing.
+// - Files are read by helper processes (probe_pool.h).
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "library/library.h"
+
+namespace arietta {
+
+struct ScanProgress {
+	enum class Stage { Listing, Reading, Finishing } stage = Stage::Listing;
+	size_t found = 0;                  // audio files seen so far
+	size_t to_read = 0, read = 0;
+	std::string current;               // the folder being listed or the file just read
+};
+
+struct ScanOptions {
+	std::string helper;                // the arietta-probe program; empty: the default
+	unsigned workers = 0;
+	double seconds_per_file = 120;
+	int64_t only_root = 0;             // 0: every folder of the library
+	std::function<void(const ScanProgress&)> progress;
+	std::function<bool()> cancelled;
+	// A long scan writes what it has every `step_seconds` (and every 500 files), albums put
+	// together and all, and says so here: what was read so far can be shown while the rest is read.
+	std::function<void()> step;
+	double step_seconds = 2;
+};
+
+struct ScanResult {
+	size_t found = 0;                  // audio files in the folders
+	size_t added = 0, changed = 0, unchanged = 0;
+	size_t moved = 0;                  // recognised in a new place or under a new name
+	size_t back = 0;                   // were missing and are there again
+	size_t missing = 0;                // known, and not found this time
+	std::vector<std::pair<std::string, std::string>> unreadable;   // file and why, of those read this time
+	std::vector<std::pair<std::string, std::string>> skipped_roots;   // folder and why it was left alone
+	bool isolated = true;              // files were read by helper processes
+	bool cancelled = false;
+	double seconds = 0;
+};
+
+ScanResult scan(Library& library, const ScanOptions& options = {});
+
+}  // namespace arietta
