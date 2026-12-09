@@ -94,6 +94,10 @@ void Player::set_deemphasis(bool on) {
 	change_processing([&](Processing& p) { p.deemphasis = on; });
 }
 
+void Player::set_speed(const SpeedSetting& setting, bool talk) {
+	change_processing([&](Processing& p) { (talk ? p.talk_speed : p.speed) = setting.on() ? setting.held() : SpeedSetting{}; });
+}
+
 void Player::set_dsd_to_pcm(const DsdConversion& choice) {
 	change_processing([&](Processing& p) { p.dsd_to_pcm = choice; });
 }
@@ -139,6 +143,12 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	bool halted = false;              // told to stop (a jump to nowhere): the queue's end is its end, though it be repeated
 	size_t failed_in_a_row = 0;       // tracks that could not be opened, one after the other
 	std::unique_ptr<Source> src;
+	// The same source going on with another kind of audio (Source::go_on), to be taken up in a
+	// stream of its own as entry `continued_id` from `continued_from` seconds; and where the part
+	// of the track that is being decoded began at such a change (below 0: it did not).
+	std::unique_ptr<Source> continued;
+	uint64_t continued_id = 0;
+	double continued_from = 0, part_from = -1;
 	NowPlaying decoding;
 	size_t chunk = buf.size();        // bytes to read per round
 
@@ -151,6 +161,8 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	bool stream_deemphasised = false; // the stream has the stage that undoes pre-emphasis (its tracks were mastered with it)
 	bool stream_dsd_native = false;   // DSD goes out as DSD (nothing can be done to its level)
 	bool stream_coded = false;        // a coded stream goes out as the file has it, for a receiver to decode (nothing can be done to it)
+	bool stream_talk = false;         // its tracks are talk (is_talk), which has a speed of its own
+	SpeedSetting stream_speed;        // the speed and pitch its stage plays at (off: no such stage)
 	std::string said_of_streams;      // the last notice about a coded stream that had to be decoded here (said once, not per track)
 	std::string said_of_core;         // the same for the core of DTS-HD handed over instead of the whole
 	std::shared_ptr<const Processing> stream_processing;   // what was switched on when the stream was opened (PCM streams)
@@ -164,16 +176,32 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		bool rate_filter = false;     // a resampler, or the modulator of "everything as DSD", with the listener's filter
 		bool emphasised = false;      // a track mastered with pre-emphasis went into it
 		bool coded = false;           // a track of Dolby or DTS went into it (handed over, or decoded here)
+		bool station = false;         // it is a station's, heard as it comes (never at another speed)
 		AudioFormat audio;            // the audio as the listener's stages get it (after any mixing down)
 	} stream_uses;
 	bool opening_next = false;        // a track waits for the stream before it to play out, opened with the settings of that moment
 	bool soft_start = false;          // the audio that comes next starts in mid-music (after a seek): let it come up softly
+	// The crossfade (crossfade.h): the end of the track being decoded held back, or the beginning
+	// of the next laid over it. `fade_from` to `fade_to`: where the fade lies in the stream that is
+	// open (for the path line while it is heard); below 0, none.
+	Crossfader fader;
+	std::vector<uint8_t> faded;
+	int64_t fade_from = -1, fade_to = -1;
+	double fade_seconds = 0;
+	uint64_t fade_into = 0;           // the entry it fades into
+	std::string held_album;           // the album of the track whose end is held
+	double queued_at_hold = 0;        // seconds the output had queued when the holding began
+	int64_t track_bytes = 0;          // what was read of the track being decoded, from `track_offset` on
+	double track_offset = 0;
 
 	// What is audible. Tracks that are queued in the output but not heard yet wait in `pending`.
 	struct Pending {
 		int64_t start_byte;           // output position where the track's audio begins
 		double offset;                // position within the track at that point, in seconds
 		NowPlaying np;
+		bool goes_on = false;         // the entry heard goes on (in a stream of another kind): it is not left
+		double speed = 1.0;           // seconds of the track per second of the stream (see speed.h)
+		uint64_t stream = 0;          // which stream it is in (stream_number when it was queued)
 	};
 	std::deque<Pending> pending;
 	// Other names for what an entry plays, from a place in the output on (a station said what
@@ -187,6 +215,9 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	NowPlaying current;
 	int64_t current_start = 0;
 	double current_offset = 0;
+	double current_speed = 1.0;
+	uint64_t current_stream = 0, stream_number = 0;   // the stream of what is heard, and of what is queued now
+	double stream_left_at = 0;        // where what is heard had got to when its stream was closed
 	bool have_current = false;
 	bool paused = false;
 	bool stop_after = false;          // stop when the track being heard has ended (set_stop_after)
@@ -201,6 +232,14 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		std::vector<std::string> stages;
 		if (np.converted_from_dsd && np.source_format.kind == SampleKind::PCM) stages.push_back("DSD converted to PCM by FFmpeg");
 		if (proc) proc->describe(stages);
+		if (fade_to > 0 && np.id == fade_into) {
+			const int64_t at = (int64_t)out_->played_bytes();
+			if (at >= fade_from && at < fade_to) {
+				char text[96];
+				std::snprintf(text, sizeof text, "laid over the end of the track before (a crossfade of %.1f s)", fade_seconds);
+				stages.push_back(text);
+			}
+		}
 		// The level a track is played at is this track's own matter: the stage leaves its place
 		// in the list, and the words for this track go there.
 		bool placed = false;
@@ -222,7 +261,9 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		if (!np.not_levelled.empty()) text += "not levelled (" + np.not_levelled + "); ";
 		text += device;
 		const bool exact = stages.empty() && path.exact;
-		if (text == np.output_path && stages == np.stages && exact == np.exact) return false;
+		const bool shaped = path.shaped || (proc && proc->shapes());
+		if (text == np.output_path && stages == np.stages && exact == np.exact && shaped == np.shaped) return false;
+		np.shaped = shaped;
 		np.output_path = std::move(text);
 		np.stages = std::move(stages);
 		np.device_path = std::move(device);
@@ -233,14 +274,21 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	const auto announce_due = [&]() -> bool {
 		bool announced = false;
 		while (!pending.empty() && (int64_t)out_->played_bytes() >= pending.front().start_byte) {
-			// What was being heard has played to the point where the next entry begins.
-			if (have_current && events_.on_left) {
+			// What was being heard has played to the point where the next entry begins (unless it
+			// is the same going on).
+			const bool goes_on = pending.front().goes_on && have_current && current.id == pending.front().np.id;
+			if (have_current && events_.on_left && !goes_on) {
+				// Where the next entry begins; or, if it begins in another stream, where the stream
+				// of this one ended (the byte counts of two streams have nothing to do with each other).
 				const double bps = out_->bytes_per_second();
-				events_.on_left(current, current_offset + (bps > 0 ? (double)(pending.front().start_byte - current_start) / bps : 0.0), true);
+				events_.on_left(current, pending.front().stream != current_stream ? stream_left_at
+				                         : current_offset + (bps > 0 ? (double)(pending.front().start_byte - current_start) / bps * current_speed : 0.0), true);
 			}
 			current = std::move(pending.front().np);
 			current_start = pending.front().start_byte;
 			current_offset = pending.front().offset;
+			current_speed = pending.front().speed;
+			current_stream = pending.front().stream;
 			pending.pop_front();
 			have_current = true;
 			describe_path(current);
@@ -263,7 +311,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	const auto audible_position = [&]() -> double {
 		if (have_current) {
 			const double bps = out_->bytes_per_second();
-			return current_offset + (bps > 0 ? (double)((int64_t)out_->played_bytes() - current_start) / bps : 0.0);
+			return current_offset + (bps > 0 ? (double)((int64_t)out_->played_bytes() - current_start) / bps * current_speed : 0.0);
 		}
 		return !pending.empty() ? pending.front().offset : start_at;
 	};
@@ -274,7 +322,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		// The output learns about its path as it goes (and the path can change): keep the text current.
 		if (describe_path(current)) {
 			if (events_.on_output_path) events_.on_output_path(current.output_path);
-			if (events_.on_path_parts) events_.on_path_parts(current.stages, current.device_path, current.exact);
+			if (events_.on_path_parts) events_.on_path_parts(current);
 		}
 		if (events_.on_progress) events_.on_progress(std::max(0.0, audible_position()), current.duration, paused);
 	};
@@ -286,10 +334,13 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			events_.on_left(current, std::max(0.0, audible_position()), false);
 		if (out_->is_open()) out_->discard();
 		if (proc) proc->reset();
+		fader.reset();
+		fade_from = fade_to = -1;
 		pending.clear();
 		retitles.clear();
 		have_current = false;
 		src.reset();
+		continued.reset();
 		di = index;
 		start_at = seconds;
 		stream_ended = false;
@@ -301,6 +352,9 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	// Before a stream is closed: say so if it had to send silence because the audio came too late.
 	const auto close_output = [&] {
 		if (out_->is_open()) {
+			// Where what is heard had got to when its stream ended.
+			if (have_current && current_stream == stream_number) stream_left_at = std::max(0.0, audible_position());
+			++stream_number;
 			const double starved = out_->starved_seconds();
 			if (starved > 0 && events_.on_notice) {
 				char text[160];
@@ -308,6 +362,8 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 				events_.on_notice(text);
 			}
 		}
+		fader.reset();
+		fade_from = fade_to = -1;
 		out_->close();
 	};
 	// The volume: what is set, and whether the stream that is open carries DSD converted to PCM only
@@ -325,6 +381,13 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	// pre-emphasis for music mastered without it, the receiver's streams for plain PCM, the
 	// resampling filter where nothing is resampled) is no reason to break into the music: it
 	// comes into force with the next stream that uses it.
+	// The speed and pitch a track is to be played at: its kind's (music or talk), never another
+	// for a station, and none where this build cannot change them.
+	const auto wanted_speed = [](const Processing& p, bool talk, bool station) -> SpeedSetting {
+		if (station || !speed_available()) return {};
+		const SpeedSetting& s = p.speed_for(talk);
+		return s.on() ? s : SpeedSetting{};
+	};
 	// For a stream of PCM: whether `now` would make it otherwise than it was made (also asked when
 	// the next track is to go into it).
 	const auto pcm_made_otherwise = [&](const Processing& now) -> bool {
@@ -335,6 +398,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		if (!(was.dsd_to_pcm == now.dsd_to_pcm) && stream_uses.dsd_to_pcm) return true;
 		if (!(was.downmix == now.downmix) && stream_uses.downmix) return true;
 		if (was.deemphasis != now.deemphasis && stream_uses.emphasised) return true;
+		if (!(stream_speed == wanted_speed(now, stream_talk, stream_uses.station))) return true;
 		// "Everything as DSD" and upsampling are about every stream of PCM; the filter only where
 		// the sample rate is changed.
 		constexpr uint64_t filter_bits = 0xFEu;
@@ -350,8 +414,8 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			return processing_;
 		}();
 		if (stream_mode_.load() != stream_streams && stream_uses.coded) return true;
-		if (stream_coded) return now->equaliser || now->correction || now->crossfeed.on();   // it would be decoded here for them
-		if (stream_dsd_native) return dsd_mode_ == DsdMode::Auto && !now->at_work_on(stream_in).empty();
+		if (stream_coded) return now->equaliser || now->correction || now->crossfeed.on() || wanted_speed(*now, stream_talk, false).on();   // it would be decoded here for them
+		if (stream_dsd_native) return dsd_mode_ == DsdMode::Auto && !now->at_work_on(stream_in, stream_talk).empty();
 		return pcm_made_otherwise(*now);
 	};
 
@@ -471,6 +535,15 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 				break;
 			}
 			case Request::Level:
+				// A station that is heard is never levelled (its loudness is not known before it
+				// is heard): it plays on, and only what is said of it changes. Opened anew, it
+				// would be connected to again: seconds of silence for nothing.
+				if (have_current && pending.empty() && stream_uses.station && is_stream_url(current.ref.path)) {
+					const std::string why = level_mode_.load() != LevelMode::Off ? "its loudness is not known" : "";
+					current.not_levelled = decoding.not_levelled = why;
+					progress(true);
+					break;
+				}
 				// Another way of levelling: what plays is opened anew at the place it is at.
 				if (have_current || !pending.empty() || src) {
 					jump(at, std::max(0.0, position));
@@ -523,10 +596,11 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			}
 			case Request::Seek:
 			case Request::SeekTo: {
-				// A station is heard as it comes: there is nowhere to jump to.
-				if (at < queue.size() && is_stream_url(queue[at].ref.path)) break;
-				double target = std::max(0.0, r.what == Request::SeekTo ? r.seconds : position + r.seconds);
 				const double duration = have_current && current.index == at ? current.duration : src && at == di ? decoding.duration : 0.0;
+				// A station is heard as it comes: there is nowhere to jump to. (A file on a web
+				// server says how long it is, and can be.)
+				if (at < queue.size() && is_stream_url(queue[at].ref.path) && duration <= 0) break;
+				double target = std::max(0.0, r.what == Request::SeekTo ? r.seconds : position + r.seconds);
 				if (duration > 1 && target > duration - 1) target = duration - 1;
 				jump(at, target);
 				moved = true;
@@ -542,12 +616,15 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	auto last_recovery = std::chrono::steady_clock::now();
 	const auto recover = [&]() -> bool {
 		if (!out_->can_retry()) return false;
-		const auto now = std::chrono::steady_clock::now();
-		if (now - last_recovery > std::chrono::seconds(10)) recoveries = 0;
-		if (recoveries >= 3) return false;
-		++recoveries;
-		last_recovery = now;
-		if (events_.on_notice) events_.on_notice(out_->last_error() + "; carrying on another way");
+		const std::string moved = out_->moved();
+		if (moved.empty()) {
+			const auto now = std::chrono::steady_clock::now();
+			if (now - last_recovery > std::chrono::seconds(10)) recoveries = 0;
+			if (recoveries >= 3) return false;
+			++recoveries;
+			last_recovery = now;
+		}
+		if (events_.on_notice) events_.on_notice(moved.empty() ? out_->last_error() + "; carrying on another way" : moved);
 		const size_t at = audible_index();
 		const double position = std::max(0.0, audible_position());
 		close_output();
@@ -557,6 +634,13 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	// Tell the output that this stream gets no more audio for now.
 	const auto end_stream = [&] {
 		if (stream_ended || !out_->is_open()) return;
+		// The end of a track held back for a crossfade that does not come (or the rest of a fade
+		// into a track that ended first) goes out as it is.
+		if (!fader.idle()) {
+			faded.clear();
+			fader.release(faded);
+			if (!faded.empty()) out_->write(faded.data(), faded.size(), stop_);
+		}
 		if (proc) {
 			converted.clear();
 			proc->finish(converted);
@@ -602,7 +686,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	// reality is checked: a sound system that runs at another rate after all (another program is
 	// playing) or a device that was opened with fewer bits. If so, the stream is closed again,
 	// before any audio was written, and opened with the stages that fit.
-	const auto open_stream = [&](const AudioFormat& f, const TrackRef& ref, bool want_level, bool want_deemphasis) -> bool {
+	const auto open_stream = [&](const AudioFormat& f, const TrackRef& ref, bool want_level, bool want_deemphasis, bool talk) -> bool {
 		std::string why;
 		stream_in = f;
 		proc.reset();
@@ -613,6 +697,9 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		stream_deemphasised = false;
 		stream_dsd_native = false;
 		stream_coded = false;
+		stream_talk = talk;
+		stream_speed = {};
+		stream_uses.station = is_stream_url(ref.path);
 		// A coded stream for a receiver: nothing stands between the file and the output, and the
 		// output's own volume is out of it. If the output will not have it after all, the caller
 		// decodes the track instead.
@@ -641,6 +728,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		const auto notice = [&](const std::string& text) {
 			if (events_.on_notice) events_.on_notice(text);
 		};
+		if (stream_uses.station && wanted->speed_for(talk).on() && speed_available()) notice(ref.label() + ": a station is heard as it comes, at its own speed and pitch");
 		const auto khz = [](uint32_t rate) {
 			char text[32];
 			std::snprintf(text, sizeof text, "%.1f kHz", rate / 1000.0);
@@ -676,7 +764,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			return fmt;
 		};
 		// What is switched on and would work on this audio (as it is after any mixing down).
-		const std::vector<std::string> at_work = wanted->at_work_on(as_mixed);
+		const std::vector<std::string> at_work = wanted->at_work_on(as_mixed, talk);
 		if (seats.how == LayoutPlan::How::NoFit)
 			notice((caps.channels_why.empty() ? "this output has no loudspeakers for all the channels of this audio (" + layout_name(f.speakers(), f.channels) + ")"
 			                                  : caps.channels_why + ", and this audio is " + layout_name(f.speakers(), f.channels)) +
@@ -797,6 +885,16 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 				fmt = stage->output_format();
 				proc = make_chain(std::move(proc), std::move(stage));
 			}
+			// Another speed or pitch last of what changes the sound, so that the filters before it
+			// work on the music as it was recorded; before the resampler, which then works at the
+			// rate the stage puts out (its own). Never for a station: what is live is heard as it comes.
+			stream_speed = {};
+			if (const SpeedSetting want = wanted_speed(*wanted, talk, stream_uses.station); want.on())
+				if (auto stage = make_speed(fmt, want)) {
+					fmt = stage->output_format();
+					proc = make_chain(std::move(proc), std::move(stage));
+					stream_speed = want;
+				}
 			return true;
 		};
 
@@ -824,6 +922,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			proc.reset();
 			stream_levelled = false;
 			stream_deemphasised = false;
+			stream_speed = {};
 		}
 
 		// Builds the stages for these settings and opens the output with what comes out of them.
@@ -904,6 +1003,50 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		return true;
 	};
 
+	// The album an entry belongs to: the library's, else its folder.
+	const auto album_of = [&](size_t i) {
+		if (!queue[i].loudness.album.empty()) return queue[i].loudness.album;
+		const size_t slash = queue[i].ref.path.rfind('/');
+		return "folder " + (slash == std::string::npos ? std::string() : queue[i].ref.path.substr(0, slash));
+	};
+	// Where in the `bytes` that came out of the stages for the `read` bytes just read the end of
+	// the track being decoded begins that is held back for a crossfade into the next (`bytes`:
+	// nowhere). Once begun, it goes on to the track's end.
+	const auto hold_from = [&](size_t read, size_t bytes) -> size_t {
+		if (fader.mixing()) return bytes;
+		if (!fader.idle()) return 0;
+		double seconds = crossfade_seconds_.load();
+		if (seconds <= 0 || !src || !out_->is_open() || stream_coded || stream_dsd_native || stop_after) return bytes;
+		// What is held stays in memory: at most 64 MiB of it (5 s of eight channels at 384 kHz in float).
+		seconds = std::min(seconds, 64.0 * 1024 * 1024 / std::max(1.0, out_->bytes_per_second()));
+		const AudioFormat sent = proc ? proc->output_format() : stream_in;
+		if (!can_crossfade(sent)) return bytes;
+		if (decoding.duration <= 0 || decoding.talk || is_cd_path(decoding.ref.path) || is_stream_url(decoding.ref.path)) return bytes;
+		size_t next = repeat_.load() == Repeat::One ? di : di + 1;
+		if (next >= queue.size()) {
+			if (repeat_.load() != Repeat::All || queue.empty()) return bytes;
+			next = 0;
+		}
+		if (!crossfade_within_.load() && album_of(next) == album_of(di)) return bytes;
+		const double rate = source_bytes_per_second(src->format());
+		const double speed = proc ? 1.0 / proc->time_ratio() : 1.0;
+		if (rate <= 0 || speed <= 0) return bytes;
+		// Where the fade begins, in the track's own seconds, and what this round read of it.
+		const double begins = decoding.duration - seconds * speed;
+		const double before = track_offset + (double)(track_bytes - (int64_t)read) / rate, after = track_offset + (double)track_bytes / rate;
+		if (after <= begins) return bytes;
+		size_t from = 0;
+		if (before < begins) {
+			const size_t frame = std::max<size_t>(1, sent.frame_bytes());
+			from = (size_t)std::llround((begins - before) / (after - before) * (double)(bytes / frame)) * frame;
+		}
+		if (from >= bytes) return bytes;
+		held_album = album_of(di);
+		const double bps = out_->bytes_per_second();
+		queued_at_hold = bps > 0 ? (double)((int64_t)out_->written_bytes() - (int64_t)out_->played_bytes()) / bps : 0.0;
+		return from;
+	};
+
 	while (!stop_) {
 		if (idle) {
 			// Waiting to be told what to play. Whatever was asked, it is only music again if it
@@ -918,7 +1061,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		if (!src) {
 			// Asked to stop after the track that is being heard, and that track is decoded to its
 			// end: nothing more is opened.
-			const bool hold = stop_after && stream_has_audio && (have_current || !pending.empty());
+			const bool hold = stop_after && stream_has_audio && (have_current || !pending.empty()) && !continued;   // (one going on is not at its end)
 			if (di >= queue.size() || hold) {
 				// Round again, if that is wanted and at least something in the queue can be played.
 				if (!hold && !halted && repeat_.load() == Repeat::All && !queue.empty() && di == queue.size() && failed_in_a_row < queue.size()) {
@@ -955,23 +1098,39 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 				continue;
 			}
 			std::unique_ptr<Source> opened;
-			try {
-				// A station may take seconds to answer: what the listener asks meanwhile goes first.
-				const OpeningWatch watch([this] { return moving_asked(); });
-				opened = open_source(queue[di].ref);
-				failed_in_a_row = 0;
-			} catch (const OpeningGivenUp&) {
-				continue;                          // the request is carried out at the top of the loop
-			} catch (const std::exception& e) {
-				error(e.what());
-				++di;
-				++failed_in_a_row;
-				start_at = 0;
-				continue;
+			// The track going on with another kind of audio is the same source, taken up where it is.
+			const bool going_on = continued && continued_id == queue[di].id;
+			if (going_on) {
+				opened = std::move(continued);
+				part_from = continued_from;
+			} else {
+				continued.reset();
+				part_from = -1;
+				try {
+					// A station may take seconds to answer: what the listener asks meanwhile goes first.
+					const OpeningWatch watch([this] { return moving_asked(); });
+					opened = open_source(queue[di].ref);
+					failed_in_a_row = 0;
+				} catch (const OpeningGivenUp&) {
+					continue;                          // the request is carried out at the top of the loop
+				} catch (const std::exception& e) {
+					error(e.what());
+					++di;
+					++failed_in_a_row;
+					start_at = 0;
+					continue;
+				}
 			}
 			double offset = 0;
-			if (start_at > 0 && opened->seek(start_at)) offset = start_at;
+			if (going_on) {
+				offset = continued_from;
+				soft_start = offset > 0;               // it comes in in mid-music
+			} else if (start_at > 0 && opened->seek(start_at)) {
+				offset = start_at;
+			}
 			start_at = 0;
+			// Talk (an audiobook, a podcast) has a speed of its own.
+			const bool talk = is_talk(queue[di].ref.path, opened->info().genre);
 			const std::shared_ptr<const Processing> processing_now = [&] {
 				std::lock_guard lock(mutex_);
 				return processing_;
@@ -983,10 +1142,10 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			// decoded here as ever, and that is said once.
 			bool handed_over = false, decoded_for_volume = false;
 			const bool coded_source = opened->coded_stream().coding != Coding::None;
-			if (const CodedStream coded = opened->coded_stream(); coded.coding != Coding::None && stream_mode_.load() == StreamMode::Auto) {
+			if (const CodedStream coded = opened->coded_stream(); !going_on && coded.coding != Coding::None && stream_mode_.load() == StreamMode::Auto) {
 				const Coding as = out_->capabilities().hand_over_as(coded, stream_coded && out_->is_open() ? &stream_in : nullptr);
 				if (as != Coding::None) {
-					const std::vector<std::string> at_work = processing_now->at_work_on(opened->format());
+					const std::vector<std::string> at_work = processing_now->at_work_on(opened->format(), talk);
 					std::string why;
 					if (volume_db < 0.0) why = "the volume is turned down, which a stream handed to the receiver as it is cannot follow";
 					else if (!at_work.empty()) why = named_with_verb(at_work, "is", "are") + " on, which a stream handed to the receiver as it is would go past";
@@ -1020,11 +1179,6 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			AudioFormat f = opened->format();
 			// The level it is played at, if everything is to be equally loud: from what the queue's
 			// maker knows about its loudness, else from the file's tags.
-			const auto album_of = [&](size_t i) {
-				if (!queue[i].loudness.album.empty()) return queue[i].loudness.album;
-				const size_t slash = queue[i].ref.path.rfind('/');
-				return "folder " + (slash == std::string::npos ? std::string() : queue[i].ref.path.substr(0, slash));
-			};
 			const bool among_its_album = (di > 0 && album_of(di - 1) == album_of(di)) || (di + 1 < queue.size() && album_of(di + 1) == album_of(di));
 			const LoudnessValues known = queue[di].loudness.any() ? queue[di].loudness : opened->info().loudness;   // (a copy: `opened` may be replaced below)
 			const LevelChoice level = choose_level(level_mode_.load(), known, among_its_album, level_target_.load());
@@ -1038,8 +1192,12 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			// The same for what is switched on to change the sound, "everything as DSD" and the filter:
 			// a stream of PCM fits where it would be made as it was made, and DSD that goes out as
 			// DSD only where none of it would be at work.
-			const bool processing_fits = stream_coded ? true : stream_dsd_native ? !(dsd_mode_ == DsdMode::Auto && !processing_now->at_work_on(f).empty()) : !pcm_made_otherwise(*processing_now);
-			if (!out_->is_open() || !stream_in.same_stream_format(f) || !level_fits || !deemphasis_fits || !processing_fits) {
+			const bool processing_fits = stream_coded ? true : stream_dsd_native ? !(dsd_mode_ == DsdMode::Auto && !processing_now->at_work_on(f, talk).empty()) : !pcm_made_otherwise(*processing_now);
+			// The same for the speed: music and talk have each their own, and a station none.
+			const bool speed_fits = stream_coded || stream_dsd_native || stream_speed == wanted_speed(*processing_now, talk, is_stream_url(queue[di].ref.path));
+			bool kept = true;                  // the track goes on in the stream that is open
+			if (!out_->is_open() || !stream_in.same_stream_format(f) || !level_fits || !deemphasis_fits || !processing_fits || !speed_fits) {
+				kept = false;
 				if (out_->is_open()) {
 					// A different format: what is queued in the old stream plays out first. After a
 					// jump nothing is queued, and the listener must not wait for an empty stream to
@@ -1057,7 +1215,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 				retitles.clear();
 				stream_ended = false;
 				stream_has_audio = false;
-				bool open = open_stream(f, queue[di].ref, level.applies, deemphasis);
+				bool open = open_stream(f, queue[di].ref, level.applies, deemphasis, talk);
 				if (!open && handed_over) {
 					// The output would not have the stream after all: the track decoded, like any other.
 					handed_over = false;
@@ -1065,7 +1223,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 						opened = open_source(queue[di].ref);
 						if (offset > 0 && !opened->seek(offset)) offset = 0;
 						f = opened->format();
-						open = open_stream(f, queue[di].ref, level.applies, processing_now->deemphasis && opened->emphasised() && f.kind == SampleKind::PCM && f.rate >= 32000);
+						open = open_stream(f, queue[di].ref, level.applies, processing_now->deemphasis && opened->emphasised() && f.kind == SampleKind::PCM && f.rate >= 32000, talk);
 					} catch (const std::exception& e) {
 						error(e.what());
 					}
@@ -1103,6 +1261,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			decoding.duration = src->duration();
 			decoding.converted_from_dsd = src->converted_from_dsd() || (proc != nullptr && f.kind == SampleKind::DSD && proc->output_format().kind != SampleKind::DSD);
 			decoding.id = queue[di].id;
+			decoding.talk = talk;
 			if (stream_levelled) {
 				decoding.level_db = level.db;
 				decoding.level = level.text();
@@ -1116,7 +1275,40 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			// Where in the stream this track's first sample will be: behind what was written, and
 			// behind what the stages still hold of the track before (a long filter holds a lot).
 			const int64_t held = proc ? (int64_t)proc->held_frames() * (int64_t)proc->output_format().frame_bytes() : 0;
-			pending.push_back({(int64_t)out_->written_bytes() + held, offset, decoding});
+			int64_t begins = (int64_t)out_->written_bytes() + held;
+			if (fader.mixing()) {
+				// The track before ended within its own fade-in (it was shorter than it said): the
+				// rest of the fade goes out first, with nothing laid over it.
+				faded.clear();
+				fader.release(faded);
+				if (!faded.empty()) out_->write(faded.data(), faded.size(), stop_);
+				begins = (int64_t)out_->written_bytes() + held;
+			} else if (!fader.idle()) {
+				// The end of the track before is held: this one is laid over it where it goes on in
+				// the same stream, is long enough for a fade at each end that do not meet, and is no disc, station or talk.
+				const AudioFormat sent = proc ? proc->output_format() : stream_in;
+				const double bps = out_->bytes_per_second();
+				const double speed = proc ? 1.0 / proc->time_ratio() : 1.0;
+				const double fade = bps > 0 ? (double)(fader.held_bytes() + (size_t)held) / bps : 0.0;
+				const bool fades = kept && !going_on && !stream_coded && !stream_dsd_native && can_crossfade(sent) && fade > 0 && crossfade_seconds_.load() > 0 &&
+				                   (crossfade_within_.load() || album_of(di) != held_album) && decoding.duration / speed > 2 * fade + 0.25 && !talk &&
+				                   !is_cd_path(queue[di].ref.path) && !is_stream_url(queue[di].ref.path);
+				if (fades) {
+					begins = (int64_t)out_->written_bytes();
+					fade_from = begins;
+					fade_to = begins + (int64_t)fader.begin(sent, (size_t)held);
+					fade_seconds = fade;
+					fade_into = queue[di].id;
+				} else {
+					faded.clear();
+					fader.release(faded);
+					if (!faded.empty()) out_->write(faded.data(), faded.size(), stop_);
+					begins = (int64_t)out_->written_bytes() + held;
+				}
+			}
+			pending.push_back({begins, offset, decoding, going_on, proc ? 1.0 / proc->time_ratio() : 1.0, stream_number});
+			track_bytes = 0;
+			track_offset = offset;
 			stream_ended = false;
 			// About 50 ms per round, so that requests are picked up quickly at any bit rate.
 			const size_t frame = std::max<size_t>(1, f.frame_bytes());
@@ -1156,10 +1348,36 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 				const std::string note = proc->report();
 				if (!note.empty() && events_.on_notice) events_.on_notice(queue[di].ref.label() + ": " + note);
 			}
-			// A station that came back with another kind of audio is opened again as it is now
-			// (a new stream, since the format is another), and does not move the queue on.
-			const bool again = src->again();
-			if (again && events_.on_notice) events_.on_notice(queue[di].ref.label() + ": the station changed its kind of audio; it plays on as it sends it now");
+			// Another kind of audio from here on: a recording that changes its rate goes on in a
+			// stream of the new kind, at the same place; a station that came back with another kind
+			// is opened again as it is now. Neither moves the queue on.
+			bool again = src->again();
+			if (again) {
+				const AudioFormat was = src->format();
+				double from = 0;
+				bool goes_on = false;
+				try {
+					goes_on = src->go_on(from);
+				} catch (const std::exception& e) {
+					error(queue[di].ref.label() + ": " + e.what());
+					again = false;
+				}
+				if (goes_on && part_from >= 0 && from - part_from < 1.0) {
+					// A part of less than a second between two changes: no recording does that,
+					// damaged data does (frames of recovered files that flip between mono and stereo).
+					error(queue[di].ref.label() + ": its audio changes its kind again and again (" + was.describe() + ", " + src->format().describe() +
+					      "), as damaged data does; it ends here");
+					again = false;
+				} else if (goes_on) {
+					if (events_.on_notice)
+						events_.on_notice(queue[di].ref.label() + ": the audio changes from " + was.describe() + " to " + src->format().describe() + " here; it plays on in a stream of that kind");
+					continued = std::move(src);
+					continued_id = queue[di].id;
+					continued_from = from;
+				} else if (again && events_.on_notice) {
+					events_.on_notice(queue[di].ref.label() + ": the station changed its kind of audio; it plays on as it sends it now");
+				}
+			}
 			src.reset();
 			if (repeat_.load() != Repeat::One && !again) ++di;      // the same track again, without a gap
 			continue;
@@ -1169,6 +1387,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			const int64_t held = proc ? (int64_t)proc->held_frames() * (int64_t)proc->output_format().frame_bytes() : 0;
 			retitles.push_back({(int64_t)out_->written_bytes() + held, queue[di].id, std::move(renamed)});
 		}
+		track_bytes += (int64_t)n;
 		const uint8_t* data = buf.data();
 		size_t bytes = n;
 		if (proc) {
@@ -1176,6 +1395,28 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			proc->process(buf.data(), n, converted);
 			data = converted.data();
 			bytes = converted.size();
+		}
+		if (bytes > 0 && fader.mixing()) {
+			faded.clear();
+			fader.mix(data, bytes, faded);
+			data = faded.data();
+			bytes = faded.size();
+		} else if (bytes > 0 && (!fader.idle() || crossfade_seconds_.load() > 0)) {
+			if (const size_t from = hold_from(n, bytes); from < bytes) {
+				faded.clear();
+				faded.insert(faded.end(), data, data + from);    // what comes before the end, as it is
+				fader.hold(data + from, bytes - from);
+				// A source slower than the music (or a long fade) would let the output run dry
+				// meanwhile: what it needs is given up from the front, and the fade is that much
+				// shorter. (Only where the output keeps audio queued at all.)
+				const double bps = out_->bytes_per_second();
+				if (bps > 0 && queued_at_hold >= 1.0) {
+					const double queued = (double)((int64_t)out_->written_bytes() - (int64_t)out_->played_bytes()) / bps;
+					if (queued < 0.5) fader.give_up_front((size_t)((0.75 - queued) * bps), (proc ? proc->output_format() : stream_in).frame_bytes(), faded);
+				}
+				data = faded.data();
+				bytes = faded.size();
+			}
 		}
 		if (bytes > 0 && !out_->write(data, bytes, stop_)) {
 			if (out_->failed() && recover()) continue;

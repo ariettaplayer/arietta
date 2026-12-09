@@ -1,7 +1,59 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The manifest of an Arietta program on Windows (arietta.manifest): resource 1 of type 24. And
-// its icon, the first of the program's icons being what Windows shows for it
-// (branding/icons/windows/arietta.ico, drawn by branding/tools/windows_icon.py).
+// The manifest of an Arietta program on Windows (arietta.manifest): resource 1 of type 24. Its
+// icon, the first of the program's icons being what Windows shows for it
+// (branding/icons/windows/arietta.ico, drawn by branding/tools/windows_icon.py). And what the
+// program is (VERSIONINFO): Windows names a program by its description in the "Open with" list,
+// the Task Manager and the media controls' overlay. CMakeLists.txt gives the version and says
+// which program it is (arietta_describe): windres loses the quotes of a text given on its
+// command line, so the texts are here.
+#include <winver.h>
+
+#if defined(ARIETTA_RC_PLAY)
+#define ARIETTA_RC_DESCRIPTION "Arietta in the terminal"
+#elif defined(ARIETTA_RC_LIBRARY)
+#define ARIETTA_RC_DESCRIPTION "Arietta's library from the command line"
+#elif defined(ARIETTA_RC_PROBE)
+#define ARIETTA_RC_DESCRIPTION "Arietta's reader of files"
+#else
+#define ARIETTA_RC_DESCRIPTION "Arietta"
+#endif
+#ifndef ARIETTA_RC_MAJOR
+#define ARIETTA_RC_MAJOR 0
+#define ARIETTA_RC_MINOR 0
+#define ARIETTA_RC_PATCH 0
+#endif
+#define ARIETTA_RC_TEXT2(a, b, c) #a "." #b "." #c
+#define ARIETTA_RC_TEXT(a, b, c) ARIETTA_RC_TEXT2(a, b, c)
+#define ARIETTA_RC_VERSION ARIETTA_RC_MAJOR, ARIETTA_RC_MINOR, ARIETTA_RC_PATCH, 0
+#define ARIETTA_RC_VERSION_TEXT ARIETTA_RC_TEXT(ARIETTA_RC_MAJOR, ARIETTA_RC_MINOR, ARIETTA_RC_PATCH)
+
 1 24 "arietta.manifest"
 1 ICON "../../branding/icons/windows/arietta.ico"
+
+1 VERSIONINFO
+FILEVERSION ARIETTA_RC_VERSION
+PRODUCTVERSION ARIETTA_RC_VERSION
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+	BLOCK "StringFileInfo"
+	BEGIN
+		BLOCK "040904B0"
+		BEGIN
+			VALUE "CompanyName", "Arietta contributors"
+			VALUE "FileDescription", ARIETTA_RC_DESCRIPTION
+			VALUE "FileVersion", ARIETTA_RC_VERSION_TEXT
+			VALUE "LegalCopyright", "GPL-3.0-or-later"
+			VALUE "ProductName", "Arietta"
+			VALUE "ProductVersion", ARIETTA_RC_VERSION_TEXT
+		END
+	END
+	BLOCK "VarFileInfo"
+	BEGIN
+		VALUE "Translation", 0x409, 1200
+	END
+END

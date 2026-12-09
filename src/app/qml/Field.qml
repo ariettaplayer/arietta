@@ -7,6 +7,7 @@ Rectangle {
     id: field
     property alias text: input.text
     property string hint
+    property bool secret: false        // what is typed is not shown (a password)
     signal accepted()
     function take() { input.forceActiveFocus() }
 
@@ -22,6 +23,7 @@ Rectangle {
     TextInput {
         id: input
         activeFocusOnTab: true
+        echoMode: field.secret ? TextInput.Password : TextInput.Normal
         Accessible.name: field.hint
         anchors.fill: parent
         anchors.leftMargin: 12

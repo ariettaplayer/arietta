@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "engine/loudness.h"
+#include "library/convert.h"
 #include "library/library.h"
 #include "library/lyrics.h"
 #include "library/tag_writer.h"
@@ -50,6 +51,10 @@ bool unpack(std::string_view bytes, Lyrics& lyrics);
 std::string names_question(const std::string& path, const std::vector<NameChange>& changes);
 std::string pack(const NamesWrite& prepared);
 bool unpack(std::string_view bytes, NamesWrite& prepared);
+// And to convert a track into a file of another kind (convert.h): decoding all of it again.
+std::string convert_question(const ConvertTrack& job, const ConvertOptions& options);
+std::string pack(const ConvertResult& result);
+bool unpack(std::string_view bytes, ConvertResult& result);
 // What the helper answers to a question, whichever kind it is (probe_main.cpp is a loop around this).
 std::string answer_question(const std::string& question);
 

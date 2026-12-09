@@ -57,9 +57,35 @@ bool next_tag(std::string_view xml, size_t from, Tag& tag) {
 	}
 }
 
-}  // namespace
+// The value an opening tag gives an attribute, as text; false if it gives none.
+bool attribute_of(std::string_view tag, std::string_view attribute, std::string& value) {
+	size_t at = tag.find_first_of(" \t\r\n");         // past the element's name
+	while (at != std::string_view::npos && at < tag.size()) {
+		while (at < tag.size() && (tag[at] == ' ' || tag[at] == '\t' || tag[at] == '\r' || tag[at] == '\n')) ++at;
+		const size_t name_begin = at;
+		while (at < tag.size() && tag[at] != '=' && tag[at] != ' ' && tag[at] != '\t' && tag[at] != '\r' && tag[at] != '\n' && tag[at] != '>' && tag[at] != '/') ++at;
+		std::string_view name = tag.substr(name_begin, at - name_begin);
+		if (name.empty()) return false;
+		if (const size_t colon = name.rfind(':'); colon != std::string_view::npos) name.remove_prefix(colon + 1);
+		while (at < tag.size() && (tag[at] == ' ' || tag[at] == '\t' || tag[at] == '\r' || tag[at] == '\n')) ++at;
+		if (at >= tag.size() || tag[at] != '=') continue;   // an attribute without a value
+		++at;
+		while (at < tag.size() && (tag[at] == ' ' || tag[at] == '\t' || tag[at] == '\r' || tag[at] == '\n')) ++at;
+		if (at >= tag.size() || (tag[at] != '"' && tag[at] != '\'')) return false;
+		const size_t close = tag.find(tag[at], at + 1);
+		if (close == std::string_view::npos) return false;
+		if (name == attribute) {
+			value = xml_unescape(tag.substr(at + 1, close - at - 1));
+			return true;
+		}
+		at = close + 1;
+	}
+	return false;
+}
 
-std::vector<std::string> xml_elements(std::string_view xml, std::string_view name) {
+// What stands inside the elements of that name whose opening tag `wanted` says yes to.
+template <typename Wanted>
+std::vector<std::string> elements(std::string_view xml, std::string_view name, Wanted wanted) {
 	// In one pass: each opening tag of the name waits on a stack for the tag that closes it, so
 	// elements of the name inside another are found too (a device in a device). Those nested
 	// deeper than kDeepest in each other are not given: a description nests devices two or
@@ -69,6 +95,7 @@ std::vector<std::string> xml_elements(std::string_view xml, std::string_view nam
 	// under the address sanitizer, found by fuzzing; a device may send megabytes.)
 	constexpr size_t kDeepest = 16;
 	constexpr size_t kTooDeep = std::string_view::npos;
+	constexpr size_t kNotWanted = std::string_view::npos - 1;
 	struct Found {
 		size_t inside, end;
 	};
@@ -80,11 +107,11 @@ std::vector<std::string> xml_elements(std::string_view xml, std::string_view nam
 		from = tag.end;
 		if (tag.name != name) continue;
 		if (tag.empty && !tag.closing) {
-			found.push_back({tag.end, tag.end});
+			if (wanted(xml.substr(tag.begin, tag.end - tag.begin))) found.push_back({tag.end, tag.end});
 		} else if (!tag.closing) {
-			open.push_back(open.size() < kDeepest ? tag.end : kTooDeep);
+			open.push_back(open.size() >= kDeepest ? kTooDeep : wanted(xml.substr(tag.begin, tag.end - tag.begin)) ? tag.end : kNotWanted);
 		} else if (!open.empty()) {            // (a closing tag that closes nothing is passed over)
-			if (open.back() != kTooDeep) found.push_back({open.back(), tag.begin});
+			if (open.back() != kTooDeep && open.back() != kNotWanted) found.push_back({open.back(), tag.begin});
 			open.pop_back();
 		}
 		// What is never closed is no element.
@@ -95,6 +122,19 @@ std::vector<std::string> xml_elements(std::string_view xml, std::string_view nam
 	out.reserve(found.size());
 	for (const Found& f : found) out.emplace_back(xml.substr(f.inside, f.end - f.inside));
 	return out;
+}
+
+}  // namespace
+
+std::vector<std::string> xml_elements(std::string_view xml, std::string_view name) {
+	return elements(xml, name, [](std::string_view) { return true; });
+}
+
+std::vector<std::string> xml_elements_with(std::string_view xml, std::string_view name, std::string_view attribute, std::string_view value) {
+	return elements(xml, name, [&](std::string_view tag) {
+		std::string given;
+		return attribute_of(tag, attribute, given) && given == value;
+	});
 }
 
 std::string xml_unescape(std::string_view text) {

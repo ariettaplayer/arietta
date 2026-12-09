@@ -25,6 +25,7 @@ struct OutputPath {
 	// words "bit-perfect", "native DSD" and "DSD over PCM" mean when nothing is in doubt. Not
 	// so for audio decoded from a lossy codec, which has no samples of its own to keep.
 	bool exact = false;
+	bool shaped = false;      // the output's own volume stage dithers with noise shaping (dither.h)
 };
 
 class Output {
@@ -67,6 +68,11 @@ public:
 	// over PCM had to stop because something else started to play; the player then reopens and the
 	// audio goes out another way).
 	virtual bool can_retry() const { return false; }
+	// After a failure that may be retried: not empty if it was no fault at all but the place it
+	// plays to that changed (the system's default output is another one now, and this output was
+	// opened as "the default"): words for the listener, and opened again it plays there. The
+	// player does not count such a move among the failures it gives up after.
+	virtual std::string moved() const { return {}; }
 	// Volume applied by the output itself as the samples leave for the device (see volume.h), so that
 	// a change is heard at once. 1.0 is full volume and leaves every sample alone. The setting stays
 	// for the streams that follow. False if this stream cannot have a volume (DSD that goes out as

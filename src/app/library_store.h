@@ -17,8 +17,10 @@
 
 #include "app/row_model.h"
 #include "engine/session.h"
+#include "library/convert.h"
 #include "library/library.h"
 #include "library/lookup.h"
+#include "library/names_job.h"
 #include "library/watch.h"
 
 class LibraryStore : public QObject {
@@ -29,6 +31,14 @@ class LibraryStore : public QObject {
 	Q_PROPERTY(QVariantMap album READ album NOTIFY albumChanged)
 	Q_PROPERTY(RowModel* artistAlbums READ artistAlbums CONSTANT)
 	Q_PROPERTY(QString artistName READ artistName NOTIFY artistChanged)
+	// Classical music: the composers, and one composer's works with their recordings (a row per
+	// recording; "work" is the work's name, empty for the pieces that name none).
+	Q_PROPERTY(RowModel* composers READ composers CONSTANT)
+	// Which composers `composers` lists: those of classical music (Library::classical_composers),
+	// or every one (most of them writers of songs).
+	Q_PROPERTY(bool everyComposer READ everyComposer WRITE setEveryComposer NOTIFY everyComposerChanged)
+	Q_PROPERTY(RowModel* composerWorks READ composerWorks CONSTANT)
+	Q_PROPERTY(QString composerName READ composerName NOTIFY composerChanged)
 	Q_PROPERTY(RowModel* foundArtists READ foundArtists CONSTANT)
 	Q_PROPERTY(RowModel* foundAlbums READ foundAlbums CONSTANT)
 	Q_PROPERTY(RowModel* foundTracks READ foundTracks CONSTANT)
@@ -71,6 +81,12 @@ public:
 	QVariantMap album() const { return album_; }
 	RowModel* artistAlbums() { return &artist_albums_; }
 	QString artistName() const { return artist_name_; }
+	RowModel* composers() { return &composers_; }
+	bool everyComposer() const { return every_composer_; }
+	void setEveryComposer(bool every);
+	RowModel* composerWorks() { return &composer_works_; }
+	QString composerName() const { return composer_name_; }
+	Q_INVOKABLE void showComposer(qint64 person);
 	RowModel* foundArtists() { return &found_artists_; }
 	RowModel* foundAlbums() { return &found_albums_; }
 	RowModel* foundTracks() { return &found_tracks_; }
@@ -151,10 +167,12 @@ public:
 	// many "tracks" it finds and their "duration"; or "error" and the place "at" in the text
 	// where it stops being a rule. With `show`, what it finds is in `ruleTracks` (the first
 	// few hundred), to look at before the rule is kept.
-	Q_INVOKABLE QVariantMap tryRule(const QString& rule, bool show = false);
+	Q_INVOKABLE QVariantMap tryRule(const QString& rule, bool show = false, qint64 playlist = 0);   // playlist: the one whose rule it is
 	Q_INVOKABLE qint64 newSmartPlaylist(const QString& name, const QString& rule);      // 0 if the text is no rule
 	Q_INVOKABLE bool setPlaylistRule(qint64 id, const QString& rule);
 	Q_INVOKABLE qint64 importPlaylist(const QUrl& file);          // the new playlist, or 0; `notice` says how it went
+	Q_INVOKABLE qint64 copyPlaylist(qint64 id);                    // a copy as one of the listener's own, or 0
+	Q_INVOKABLE void showPlaylistFile(qint64 id);                  // the file of one found in a folder, in the file manager
 	Q_INVOKABLE bool exportPlaylist(qint64 id, const QUrl& file);
 	Q_INVOKABLE static QString timeText(double seconds);
 
@@ -179,6 +197,11 @@ public:
 	QJsonObject remoteArtists();
 	QJsonObject remoteArtist(qint64 person);
 	QJsonObject remoteSearch(const QString& words);
+	// The playlists as the window lists them, and one playlist's entries (the first 500), with
+	// "there" false for an entry whose file is gone.
+	QJsonObject remotePlaylists();
+	QJsonObject remotePlaylist(qint64 playlist);
+	bool hasPlaylist(qint64 playlist) const;
 	std::vector<arietta::QueueItem> trackItems(const QList<qint64>& tracks);
 	// The tracks of a folder: those directly in it, or with `below` those in the folders under it too.
 	std::vector<arietta::QueueItem> folderItems(const QString& key, bool below);
@@ -218,7 +241,32 @@ public:
 	Q_INVOKABLE void planRatings();
 	Q_INVOKABLE void writeRatings();
 	Q_INVOKABLE void forgetRatingsWrite();
+	// The loudness Arietta measured written into the files (ReplayGain's tags), the same way.
+	Q_PROPERTY(QVariantMap loudnessWrite READ loudnessWrite NOTIFY loudnessWriteChanged)
+	QVariantMap loudnessWrite() const { return loudness_write_; }
+	Q_INVOKABLE void planLoudness();
+	Q_INVOKABLE void writeLoudness();
+	Q_INVOKABLE void forgetLoudnessWrite();
 	Q_INVOKABLE void stopWritingNames();
+	// Music written as files of another kind (convert.h): the tracks of an album or a playlist into
+	// a folder of the listener's. `what`: {"albumId", "otherForm"} or {"playlistId"}. `options`:
+	// "kind" ("flac", "alac", "wav", "opus", "aac", "mp3"), "kbps" (0: the kind's usual), "rate"
+	// (the highest; 0: as the music has it), "bits" (0, 16 or 24), "stereo", "folder" (a path or a
+	// file:// address), "again" (files there already made anew).
+	Q_INVOKABLE QVariantList convertKinds() const;           // [{"id", "name", "lossless", "can"}]
+	Q_INVOKABLE QVariantMap convertWhat(const QVariantMap& what);   // {"name", "tracks", "lossy"}
+	Q_INVOKABLE QStringList convertBecomes(const QVariantMap& what, const QVariantMap& options);   // "FLAC 24/96 becomes FLAC 16/48"
+	// What writing would do in the folder chosen: lines to show ("3 files to make."), none for a
+	// folder that is not there yet.
+	Q_INVOKABLE QStringList convertPlan(const QVariantMap& what, const QVariantMap& options);
+	Q_INVOKABLE void convert(const QVariantMap& what, const QVariantMap& options);
+	Q_INVOKABLE void stopConvert();
+	// "state" ("working", "done"), "done", "total", "current", "made", "kept", "problems" and
+	// "notes" (lines), "playlist" (the M3U file), "folder" and "folderUrl", "cancelled". Empty
+	// before the first.
+	Q_PROPERTY(QVariantMap converting READ converting NOTIFY convertingChanged)
+	QVariantMap converting() const { return converting_; }
+	void waitForConvert();             // for tests
 	bool writingNames() const { return writing_names_; }
 	QString namesWriteText() const { return names_write_text_; }
 	void waitForNames();               // for tests
@@ -266,6 +314,9 @@ public:
 	// --- What was listened to -------------------------------------------------------------
 	// Something stopped being heard (the session says so): into the library's record of it.
 	void noteListened(const arietta::Listened& what);
+	// Where a long track was left, and where it goes on from (library.h: going_on_from).
+	void noteLeft(const arietta::Listened& what);
+	double leftOff(qint64 track);
 	// The library itself, for what sends to a service on the network (listenbrainz.h): its outbox
 	// and the catalogue's ids of a track. In the window's thread only, like everything here.
 	arietta::Library& own() { return library_; }
@@ -286,12 +337,24 @@ public:
 	// A track's rating, 0 (none) to 10 in half stars; kept in the library with the track.
 	Q_INVOKABLE void rate(qint64 track, int rating);
 	Q_INVOKABLE int ratingOf(qint64 track);
+	// A track's file shown in the system's file manager, and an album's folder opened there
+	// (file_manager.h); a file that is not there is said, and nothing is opened. `fileOf` and
+	// `folderOf` are what they show ("" if none).
+	Q_INVOKABLE void showFile(qint64 track);
+	Q_INVOKABLE void showFolder(qint64 album);
+	QString fileOf(qint64 track);
+	QString folderOf(qint64 album);
+	// A program of the listener's own (tools.h) for a track's file (`track`) or an album's files:
+	// `tool` is {"name", "command"}. What went wrong is said.
+	Q_INVOKABLE void runTool(const QVariantMap& tool, qint64 track, qint64 album = 0);
 	std::string file() const { return file_; }
 
 signals:
+	void everyComposerChanged();
 	void ratingChanged(qint64 track);
 	void albumChanged();
 	void artistChanged();
+	void composerChanged();
 	void foldersChanged();
 	void scanChanged();
 	void contentChanged();
@@ -300,6 +363,8 @@ signals:
 	void measureChanged();
 	void namesWriteChanged();
 	void ratingsWriteChanged();
+	void loudnessWriteChanged();
+	void convertingChanged();
 	void playerImportChanged();
 	void listeningChanged();           // something was added to the record of what was listened to, or it was forgotten
 	void namesWritten(int written, int already, const QVariantList& kept, bool stopped);
@@ -352,6 +417,12 @@ private:
 	uint32_t albums_seed_ = 1;
 	bool tracks_wanted_ = false;
 	QString tracks_time_;
+	RowModel composers_, composer_works_;
+	QString composer_name_;
+	qint64 shown_composer_ = 0;
+	bool every_composer_ = false;
+	void fillComposerWorks(bool same);
+	void reloadComposers();
 	RowModel albums_, artists_, album_tracks_, artist_albums_, found_artists_, found_albums_, found_tracks_, playlists_, playlist_entries_, rule_tracks_, folder_folders_, folder_tracks_,
 	    stations_;
 	QVariantMap album_, playlist_, folder_;
@@ -364,6 +435,9 @@ private:
 	QString scan_text_, summary_, notice_;
 	std::thread scan_thread_;
 	std::atomic<bool> stop_scan_{false};
+	QTimer share_look_;                                  // folders on a network share, looked through again now and then
+	bool look_at_shares_ = false;                        // watchFolders was called
+	int shares_ = 0;                                     // library folders on a network share, as the last scan found
 	bool scan_again_ = false;                            // something changed while a scan was under way
 	std::thread measure_thread_;
 	std::atomic<bool> stop_measure_{false};
@@ -372,9 +446,18 @@ private:
 	void sayLoudness();                                  // what is measured, in a line
 	std::thread names_thread_;
 	std::atomic<bool> stop_names_{false};
-	bool writing_names_ = false;          // names or ratings: one at a time, on names_thread_
-	QVariantMap ratings_write_;
+	bool writing_names_ = false;          // names, ratings or loudness: one at a time, on names_thread_
+	QVariantMap ratings_write_, loudness_write_;
+	QVariantMap& write_state(arietta::Written what);
+	void write_state_changed(arietta::Written what);
+	void planWriting(arietta::Written what);
+	void startWriting(arietta::Written what);
 	QString names_write_text_;
+	std::thread convert_thread_;
+	std::atomic<bool> stop_convert_{false};
+	QVariantMap converting_;
+	std::vector<int64_t> convertTracks(const QVariantMap& what, QString* name = nullptr);
+	arietta::ConvertJob convertJob(const QVariantMap& what, const QVariantMap& options);
 	std::thread import_thread_;
 	QVariantMap player_import_;
 	void runPlayerImport(const QString& file, bool write);

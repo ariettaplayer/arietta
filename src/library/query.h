@@ -28,7 +28,14 @@
 //   number. A track whose year is not known is of no year: it is neither before nor after one;
 // - a time: added, played; then "in 30 days" (or weeks, months, years: within that time before
 //   now; "in the last 30 days" reads the same), "before 2025-06-01" or "after 2025" (a year, a
-//   month or a day). "not played in 90 days" includes what was never played.
+//   month or a day). "not played in 90 days" includes what was never played;
+// - a field of the files' own that the library knows by no other name (MOOD, GROUPING, a field
+//   of one's own): "tag mood" (the track has it), "tag mood is calm", "tag grouping has live",
+//   with the words of a text above; the field's name in any capitals;
+// - a playlist: "in Favourites", "in playlist "Road trip"", and with "not" what is not in it.
+//   A playlist that keeps itself counts with what its own rule finds (with its order and limit),
+//   where the rule is read by the library (RuleContext); one cannot ask, by way of others or
+//   directly, for what is in itself.
 //
 // "order by" (or "sorted by") names what to sort by, several things with commas between, each
 // with "down" for the highest or latest first: title, artist, album, year, added, played, plays,
@@ -39,6 +46,7 @@
 // What comes of a rule is SQL over the library's tables, with the values kept apart from it
 // (nothing a listener types becomes part of a statement).
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -52,7 +60,7 @@ struct TrackQuery {
 	std::string where;
 	// What to sort by; empty: the library's own order.
 	std::string order;
-	std::vector<std::variant<int64_t, double, std::string>> values;   // for the "?" of `where`, then of `order`, in turn
+	std::vector<std::variant<int64_t, double, std::string>> values;   // for the "?" of `where`, in turn (`order` has none)
 	int limit_tracks = 0;              // 0: no such limit
 	double limit_seconds = 0;          // 0: no such limit
 	// The rule asks about channels: then both forms of a disc that has a stereo and a
@@ -65,10 +73,18 @@ struct QueryError {
 	std::string what;
 };
 
+// What a rule may ask of the library while it is read: a playlist by its folded name (text.h):
+// 0 if there is none, 1 if it is an ordinary one, 2 if it keeps itself by the rule it puts in
+// `rule`. Without it, "in NAME" means an ordinary playlist of that name, or nothing.
+struct RuleContext {
+	std::function<int(const std::string& folded_name, std::string& rule)> playlist;
+	std::string self;                  // the folded name of the playlist whose rule this is, if it is one
+};
+
 // Reads a rule. `now`: the time "in 30 days" counts back from, in seconds since 1970. An empty
 // text is the rule for everything. False, with the place and a sentence in `error`, if the
 // text is not a rule.
-bool parse_query(std::string_view text, int64_t now, TrackQuery& out, QueryError* error = nullptr);
+bool parse_query(std::string_view text, int64_t now, TrackQuery& out, QueryError* error = nullptr, const RuleContext* context = nullptr);
 
 // A text as the rule language takes it: in quotes, with quotes and backslashes inside escaped.
 std::string rule_text(std::string_view text);

@@ -25,7 +25,7 @@ Item {
     FileDialog {
         id: importer
         title: qsTr("A station file")
-        nameFilters: [qsTr("Station files (*.pls *.m3u *.m3u8)"), qsTr("All files (*)")]
+        nameFilters: [qsTr("Station files (*.pls *.m3u *.m3u8 *.xspf)"), qsTr("All files (*)")]
         onAccepted: library.importStations(selectedFile)
     }
     function keep() {

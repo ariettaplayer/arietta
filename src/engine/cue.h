@@ -9,6 +9,8 @@
 // A track runs from its own start ("INDEX 01") to the start of the next track in the same file;
 // the last one to the end of the file. So the pause before a track ("INDEX 00") belongs to the
 // track before it, and an album played in order is seamless: the same rule as for disc images.
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -40,12 +42,30 @@ bool parse_cue(std::string text, const std::string& folder, CueSheet& sheet, con
 // Whether a file of this name may carry a cue sheet inside (FLAC, WavPack, Monkey's Audio, TAK,
 // True Audio: the kinds albums are kept in as one file).
 bool may_hold_cue(const std::string& audio_path);
-// The cue sheet inside an audio file (its "CUESHEET" tag), with every track in that file.
-// False if it carries none.
+// What an audio file says of its own parts, as a sheet with every track in that file: the cue
+// sheet in its tags ("CUESHEET"), else FLAC's cue sheet block, else its chapters. False if it
+// says nothing of the kind.
 bool read_embedded_cue(const std::string& audio_path, CueSheet& sheet);
-// What to play for an album in one file that carries its own sheet: empty if it carries none
-// or the sheet names fewer than two tracks.
+// What to play for a file that names its own parts so: empty if it names none, or fewer than two.
 std::vector<TrackRef> embedded_cue_tracks(const std::string& audio_path);
+// Whether a file of this name may name its own parts in any of those ways.
+bool may_hold_parts(const std::string& audio_path);
+
+// FLAC's cue sheet block (METADATA_BLOCK_CUESHEET), which rippers write into an image of a whole
+// disc: where each track begins (at its index 1, so the pause before a track stays with the one
+// before, as in a sheet), its ISRC and pre-emphasis; no names. Data tracks are left out. False
+// if the file has none, or one of fewer than two audio tracks. `rate`: the file's sample rate.
+bool read_flac_cue_block(const std::string& path, CueSheet& sheet);
+bool parse_flac_cue_block(const uint8_t* block, size_t size, uint32_t rate, const std::string& path, CueSheet& sheet);
+
+// The chapters a file names of itself (an audiobook in MP4 or Matroska, a mix, a podcast with
+// ID3 chapters, Ogg's CHAPTERxx comments) as tracks: each to where the next begins, the first
+// from the file's beginning (nothing of the file is left out), titles and artists where a
+// chapter has them. Only for a file of `kChaptersFrom` seconds or more and with two chapters at
+// least: chapters in shorter files mark places in a piece more than pieces.
+constexpr double kChaptersFrom = 600;
+bool may_hold_chapters(const std::string& audio_path);   // by the ending of its name
+bool read_chapters(const std::string& path, CueSheet& sheet);
 
 // The cue sheet that describes an audio file, if one lies beside it: "album.cue" or "album.flac.cue"
 // for "album.flac", or the only sheet in the folder that names the file. Empty if there is none.

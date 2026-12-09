@@ -78,6 +78,8 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 			listened.path = np.ref.path;
 			listened.duration = np.duration;
 			listened.counted = heard;
+			listened.left_at = std::max(0.0, position);
+			listened.ended = ended;
 			listened.codec = np.codec;
 			listened.dsd = np.source_format.kind == SampleKind::DSD || np.converted_from_dsd;
 			listened.whole_numbers = listened.dsd || np.source_format.pcm != PcmFormat::F32;
@@ -110,12 +112,14 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 		std::lock_guard lock(mutex_);
 		now_.output_path = path;
 	};
-	on.on_path_parts = [this](const std::vector<std::string>& stages, const std::string& device_path, bool exact) {
+	on.on_path_parts = [this](const NowPlaying& np) {
 		{
 			std::lock_guard lock(mutex_);
-			now_.stages = stages;
-			now_.device_path = device_path;
-			now_.exact = exact;
+			now_.stages = np.stages;
+			now_.device_path = np.device_path;
+			now_.exact = np.exact;
+			now_.shaped = np.shaped;
+			now_.not_levelled = np.not_levelled;
 		}
 		if (events_.on_progress) events_.on_progress();
 	};
@@ -191,9 +195,12 @@ SessionState Session::state(uint64_t have_queue) const {
 	s.level = level_;
 	s.level_target = level_target_;
 	s.deemphasis = deemphasis_;
+	s.crossfade = crossfade_;
 	if (equaliser_) s.equaliser = equaliser_->name.empty() ? "unnamed" : equaliser_->name;
 	if (correction_) s.correction = correction_->name.empty() ? "unnamed" : correction_->name;
 	s.crossfeed = crossfeed_;
+	s.speed = speed_;
+	s.talk_speed = talk_speed_;
 	s.to_dsd = to_dsd_;
 	s.upsampling = upsampling_;
 	s.streams = streams_;
@@ -257,7 +264,7 @@ void Session::shuffle_behind(size_t index) {
 	for (Entry& e : before_in_album) entries_.push_back(std::move(e));
 }
 
-void Session::play(std::vector<QueueItem> items, size_t index) {
+void Session::play(std::vector<QueueItem> items, size_t index, double seconds) {
 	{
 		std::lock_guard lock(mutex_);
 		entries_.clear();
@@ -276,7 +283,7 @@ void Session::play(std::vector<QueueItem> items, size_t index) {
 		queue.reserve(entries_.size());
 		for (const Entry& e : entries_) queue.push_back({e.item.ref, e.item.id, e.item.loudness});
 		player_.set_paused(false);
-		player_.play_queue(std::move(queue), index);
+		player_.play_queue(std::move(queue), index, std::max(0.0, seconds));
 	}
 	if (events_.on_queue) events_.on_queue();
 }
@@ -374,12 +381,12 @@ void Session::clear() {
 	if (events_.on_queue) events_.on_queue();
 }
 
-void Session::play_entry(uint64_t id) {
+void Session::play_entry(uint64_t id, double seconds) {
 	std::lock_guard lock(mutex_);
 	const size_t at = place_of(id);
 	if (at >= entries_.size()) return;
 	player_.set_paused(false);
-	player_.play_at(at);
+	player_.play_at(at, std::max(0.0, seconds));
 }
 
 void Session::restore(std::vector<QueueItem> items, size_t index, double seconds, Shuffle shuffle) {
@@ -529,6 +536,30 @@ void Session::set_deemphasis(bool on) {
 		deemphasis_ = on;
 	}
 	player_.set_deemphasis(on);
+	if (events_.on_progress) events_.on_progress();
+}
+
+void Session::set_crossfade(const CrossfadeSetting& setting) {
+	CrossfadeSetting next = setting;
+	next.seconds = std::clamp(next.seconds, 0.0, kLongestCrossfade);
+	{
+		std::lock_guard lock(mutex_);
+		if (next == crossfade_) return;
+		crossfade_ = next;
+	}
+	player_.set_crossfade(next);
+	if (events_.on_progress) events_.on_progress();
+}
+
+void Session::set_speed(const SpeedSetting& setting, bool talk) {
+	const SpeedSetting next = setting.on() ? setting.held() : SpeedSetting{};
+	{
+		std::lock_guard lock(mutex_);
+		SpeedSetting& kept = talk ? talk_speed_ : speed_;
+		if (next == kept) return;
+		kept = next;
+	}
+	player_.set_speed(next, talk);
 	if (events_.on_progress) events_.on_progress();
 }
 

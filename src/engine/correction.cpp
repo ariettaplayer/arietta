@@ -106,6 +106,10 @@ bool read_piece(const std::string& path, Piece& piece, std::string& why) {
 				return false;
 			}
 		}
+		if (source->again()) {
+			why = name + " changes its kind of audio in the middle: that is not a filter";
+			return false;
+		}
 	} catch (const std::exception& e) {
 		why = e.what();
 		return false;

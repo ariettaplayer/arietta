@@ -41,6 +41,11 @@ public:
 	double gain() const { return target_.load(std::memory_order_relaxed); }
 	// The bits the samples are brought to while the stage is at work; 0 while it leaves them alone.
 	unsigned working_bits() const { return working_bits_.load(std::memory_order_relaxed); }
+	// Whether its dither is noise-shaped while it is at work (dither.h).
+	bool working_shaped() const {
+		const unsigned bits = working_bits();
+		return bits != 0 && noise_shaping() && Dither::can_shape(bits, rate_.load(std::memory_order_relaxed));
+	}
 	// True if the audio has more bits than the device takes, so that the stage is at work at full volume too.
 	bool reducing() const { return audio_bits_ > out_bits(); }
 
@@ -67,6 +72,7 @@ private:
 	double current_ = 1.0;
 	std::atomic<double> target_{1.0};
 	std::atomic<unsigned> device_bits_{0}, working_bits_{0};
+	std::atomic<uint32_t> rate_{0};
 	std::atomic<bool> settle_{false};
 	std::atomic<int> fade_cmd_{0};
 	std::atomic<bool> silent_{false};

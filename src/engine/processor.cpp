@@ -8,6 +8,7 @@
 #include "engine/eq.h"
 #include "engine/processing.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -17,6 +18,7 @@
 #include "engine/dsd_to_pcm.h"
 #include "engine/pcm_to_dsd.h"
 #include "engine/resampler.h"
+#include "engine/speed.h"
 
 namespace arietta {
 
@@ -126,7 +128,7 @@ private:
 
 class BitReducer final : public Processor {
 public:
-	BitReducer(const AudioFormat& pcm, unsigned bits) : in_(pcm), dither_(pcm.channels, bits) {
+	BitReducer(const AudioFormat& pcm, unsigned bits) : in_(pcm), dither_(pcm.channels, bits, pcm.rate) {
 		out_ = pcm;
 		out_.pcm = dither_.bits() <= 16 ? PcmFormat::S16 : PcmFormat::S32;
 		out_.bits = dither_.bits();
@@ -135,8 +137,9 @@ public:
 	const AudioFormat& output_format() const override { return out_; }
 	std::string description() const override {
 		const std::string source = in_.pcm == PcmFormat::F32 ? "float audio" : std::to_string(significant_bits(in_)) + "-bit audio";
-		return source + " reduced to " + std::to_string(out_.bits) + " bits with dither by Arietta";
+		return source + " reduced to " + std::to_string(out_.bits) + (dither_.shaped() ? " bits with noise-shaped dither by Arietta" : " bits with dither by Arietta");
 	}
+	bool shapes() const override { return dither_.shaped(); }
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
 		if (count == 0) return;
@@ -249,6 +252,7 @@ public:
 		first_->describe(stages);
 		second_->describe(stages);
 	}
+	bool shapes() const override { return first_->shapes() || second_->shapes(); }
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		between_.clear();
 		first_->process(in, bytes, between_);
@@ -261,8 +265,11 @@ public:
 		const auto frames_a_second = [](const AudioFormat& f) -> uint64_t { return f.kind == SampleKind::DSD ? f.rate / 8 : f.rate; };
 		const uint64_t in = frames_a_second(second_->input_format()), out = frames_a_second(second_->output_format());
 		const uint64_t first = first_->held_frames();
-		return (size_t)(in != 0 && in != out ? first * out / in : first) + second_->held_frames();
+		const double ratio = second_->time_ratio();
+		const uint64_t through = in != 0 && in != out ? first * out / in : first;
+		return (size_t)(ratio == 1.0 ? through : (uint64_t)std::llround((double)through * ratio)) + second_->held_frames();
 	}
+	double time_ratio() const override { return first_->time_ratio() * second_->time_ratio(); }
 	void set_level(double factor, bool glide, size_t after) override {
 		first_->set_level(factor, glide, after);
 		second_->set_level(factor, glide, after + first_->held_frames());
@@ -306,6 +313,12 @@ std::unique_ptr<Processor> make_bit_reducer(const AudioFormat& pcm, unsigned bit
 	if (pcm.kind != SampleKind::PCM || pcm.channels == 0 || bits < 8 || bits > 24) return nullptr;
 	if (bits >= significant_bits(pcm)) return nullptr;
 	return std::make_unique<BitReducer>(pcm, bits);
+}
+
+std::unique_ptr<Processor> make_whole_numbers(const AudioFormat& pcm, unsigned bits) {
+	if (pcm.kind != SampleKind::PCM || pcm.channels == 0 || bits < 8 || bits > 24) return nullptr;
+	if (pcm.pcm == PcmFormat::F32) return std::make_unique<BitReducer>(pcm, bits);
+	return make_bit_reducer(pcm, bits);
 }
 
 namespace {
@@ -764,11 +777,12 @@ std::unique_ptr<Processor> make_crossfeed(const AudioFormat& pcm, const Crossfee
 	return std::make_unique<CrossfeedStage>(pcm, setting);
 }
 
-std::vector<std::string> Processing::at_work_on(const AudioFormat& audio) const {
+std::vector<std::string> Processing::at_work_on(const AudioFormat& audio, bool talk) const {
 	std::vector<std::string> names;
 	if (equaliser && !equaliser->idle()) names.push_back("the equaliser");
 	if (correction && correction->fits(audio.channels)) names.push_back("the correction filter");
 	if (crossfeed.on() && crossfeed_suits(audio)) names.push_back("the crossfeed");
+	if (const SpeedSetting& s = speed_for(talk); s.on() && speed_available()) names.push_back(s.speed != 1.0 ? "the change of speed" : "the change of pitch");
 	return names;
 }
 

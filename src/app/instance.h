@@ -57,7 +57,8 @@ private:
 };
 
 // What another start may ask of the one that runs, carried out on its `Playback`:
-//   {"do": "open", "paths": [...], "how": 0 | 1 | 2}    as Playback::openPaths
+//   {"do": "open", "paths": [...], "how": 0 | 1 | 2, "together": bool}    as Playback::openPaths,
+//                    or openTogether where "together" is true
 //   {"do": "play" | "pause" | "play-pause" | "stop" | "next" | "previous"}
 //   {"do": "show"}       bring the window to the front
 //   {"do": "quit"}
@@ -77,6 +78,21 @@ struct RemoteDoors {
 };
 // The program file of this process as it is now: its size and time, as a word to compare.
 QString program_mark();
+// Carries out a request: "open" (paths, how), "show", "play", "pause", "play-pause", "stop",
+// "next", "previous", "quit", "what" (what plays), "queue" (its entries: id, title, artist,
+// album, seconds, and "index", the one heard), "play-entry", "remove" ("entry": its place from 1,
+// or "id"), "move" (the same, and "to": the place it is to have), "clear", "seek" ("to": "+10" or "-10" seconds from where it is,
+// or a place, "83", "1:23", "1:02:03"), "volume" ("to": "up", "down" by 3 dB as the keys do,
+// "mute" (and back), or a level in dB, 0 or lower), "rate" ("marks": 0 to 5, what plays),
+// "speed" ("to": "faster", "slower", "as-recorded" (and back to what was set), or a speed,
+// 0.25 to 4; of the kind that plays: music or talk), "shuffle" ("to": "off", "tracks",
+// "albums"), "repeat" ("to": "off", "queue", "track").
 QJsonObject carry_out(Playback& playback, const QJsonObject& request, const RemoteDoors& doors);
-// What "what" answered, as lines for a terminal.
+// The interface's version, in every answer (docs/control.md): raised when something a program
+// may rely on changes; what is only added leaves it as it is.
+constexpr int kInterfaceVersion = 1;
+// What "what" and "queue" answered, as lines for a terminal.
 QString describe_what(const QJsonObject& answer);
+QString describe_queue(const QJsonObject& answer);
+// A place to seek to, from what --seek says and where what plays is now: false if it says none.
+bool place_asked(const QString& text, double now, double* seconds);

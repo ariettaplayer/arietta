@@ -1,0 +1,296 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Dialogs
+import QtQuick.Layouts
+
+// The CD in the drive ripped (ripper.h): each track read once where AccurateRip or the CUETools
+// database prove it right, and read again with the drive's cache emptied where they do not; a
+// sector that came two ways is read until one way comes three times. Into a folder of the
+// listener's, as "Artist/Album/01 Title", with a cue sheet and a log. The choices are kept
+// between times (the setting "rip").
+Item {
+    id: page
+    readonly property string heading: qsTr("Rip the CD")
+    readonly property var kinds: library.convertKinds()
+    property var chosen: Object.assign({ kind: "flac", kbps: 0, folder: "", oneFile: false, testAll: false, hiddenTrack: true, check: true }, playback.setting("rip", {}))
+    readonly property var kind: kinds.find(k => k.id === chosen.kind) ?? kinds[0]
+    readonly property var job: ripper.state
+    readonly property bool working: job.state === "working"
+    readonly property string folder: (chosen.folder ?? "") !== "" ? chosen.folder : ripper.usualFolder()
+
+    function choose(key, value) {
+        const c = Object.assign({}, chosen)
+        c[key] = value
+        if (key === "kind") c.kbps = 0
+        chosen = c
+        playback.setSetting("rip", c)
+    }
+    function folderText(url) {
+        const s = String(url)
+        return s.startsWith("file://") ? decodeURIComponent(s.slice(7)) : s
+    }
+    // What the rip is doing, in words.
+    function doing() {
+        const t = job.track ?? 0
+        const name = t === 0 ? qsTr("the music hidden before track 1") : qsTr("track %1").arg(t)
+        switch (job.stage) {
+        case "table": return qsTr("Reading the disc's table")
+        case "accuraterip": return qsTr("Asking AccurateRip")
+        case "ctdb": return qsTr("Asking the CUETools database")
+        case "offset": return qsTr("Finding the drive's read offset")
+        case "reading": return qsTr("Reading %1").arg(name)
+        case "checking": return qsTr("Reading the ends of %1 again (the databases prove the rest)").arg(name)
+        case "again": return qsTr("Reading %1 again, to compare").arg(name)
+        case "settling": return qsTr("Reading what differed in %1").arg(name)
+        case "repairing": return qsTr("Putting the rip right with the CUETools database's parity")
+        }
+        return ""
+    }
+    function verdictText(r) {
+        if (r.verdict === "accurate") {
+            const proof = []
+            if (r.ar > 0) proof.push(qsTr("AccurateRip, %n rip(s)", "", r.ar))
+            if (r.ctdb > 0) proof.push(qsTr("CUETools database, %n rip(s)", "", r.ctdb))
+            return qsTr("Accurate") + (proof.length ? " (" + proof.join(", ") + ")" : "")
+        }
+        if (r.verdict === "repaired") return qsTr("Repaired with the CUETools database (%n sample(s) put right), and then accurate", "", r.repaired)
+        if (r.verdict === "agreed") return qsTr("Read twice, alike; no database knows it")
+        if (r.verdict === "unproven") return qsTr("Mended with the CUETools database (%n sample(s) put right) as far as its parity reaches, but not proven: the log says where", "", r.repaired)
+        if (r.verdict === "doubtful") return qsTr("Doubtful: the log says where")
+        return qsTr("Not finished")
+    }
+
+    FolderDialog {
+        id: folderChooser
+        title: qsTr("Where the rip is to go")
+        onAccepted: page.choose("folder", String(selectedFolder))
+    }
+
+    Flickable {
+        id: flick
+        anchors.fill: parent
+        anchors.margins: 24
+        anchors.topMargin: 16
+        contentHeight: all.implicitHeight + 24
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        ColumnLayout {
+            id: all
+            width: flick.width - 14
+            spacing: 10
+
+            Label2 {
+                Layout.fillWidth: true
+                text: (discs.title !== "" ? discs.title : qsTr("Audio CD")) + (discs.artist !== "" ? "  ·  " + discs.artist : "") + "  ·  " + qsTr("%n track(s)", "", discs.tracks.length)
+                color: Theme.paper
+                font.pixelSize: Theme.normal
+                elide: Text.ElideRight
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.WordWrap
+                text: qsTr("Each track is read and compared with what other people's drives read from the same pressing (AccurateRip and the CUETools database). Where they prove it right, it is read once; where they do not, it is read again with the drive's cache emptied, and a sector that came two ways is read until one way comes three times. The names are those the CD page shows.")
+            }
+
+            Label2 { Layout.topMargin: 12; text: qsTr("Kind of file"); caps: true; color: Theme.signal }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Repeater {
+                    model: page.kinds
+                    TextButton {
+                        required property var modelData
+                        text: modelData.name
+                        lit: page.kind.id === modelData.id
+                        enabledNow: modelData.can && !page.working
+                        onClicked: page.choose("kind", modelData.id)
+                    }
+                }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.WordWrap
+                text: !page.kind.can ? qsTr("This FFmpeg cannot make %1 files.").arg(page.kind.name)
+                    : page.kind.lossless ? qsTr("Lossless: the CD's samples as they are.")
+                    : qsTr("Lossy: smaller files that sound nearly the same, but not the CD's samples. The checks are made on what was read, before it is made lossy.")
+            }
+            RowLayout {
+                spacing: 8
+                Label2 { text: qsTr("Files"); Layout.preferredWidth: 200 }
+                TextButton { text: qsTr("One for each track"); lit: page.chosen.oneFile !== true; enabledNow: !page.working; onClicked: page.choose("oneFile", false) }
+                TextButton { text: qsTr("The whole disc in one, with a cue sheet"); lit: page.chosen.oneFile === true; enabledNow: !page.working; onClicked: page.choose("oneFile", true) }
+            }
+            RowLayout {
+                spacing: 8
+                Label2 { text: qsTr("Reading"); Layout.preferredWidth: 200 }
+                TextButton { text: qsTr("Again where unproved"); lit: page.chosen.testAll !== true; enabledNow: !page.working; onClicked: page.choose("testAll", false) }
+                TextButton { text: qsTr("Every track twice"); lit: page.chosen.testAll === true; enabledNow: !page.working; onClicked: page.choose("testAll", true) }
+            }
+            RowLayout {
+                spacing: 8
+                Label2 { text: qsTr("Music hidden before track 1"); Layout.preferredWidth: 200; wrapMode: Text.WordWrap }
+                TextButton { text: qsTr("Is ripped as track 0"); lit: page.chosen.hiddenTrack !== false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", true) }
+                TextButton { text: qsTr("Is left out"); lit: page.chosen.hiddenTrack === false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", false) }
+            }
+            RowLayout {
+                spacing: 8
+                Label2 { text: qsTr("The databases"); Layout.preferredWidth: 200 }
+                TextButton { text: qsTr("Are asked"); lit: page.chosen.check !== false; enabledNow: !page.working; onClicked: page.choose("check", true) }
+                TextButton { text: qsTr("Are not asked"); lit: page.chosen.check === false; enabledNow: !page.working; onClicked: page.choose("check", false) }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.WordWrap
+                color: Theme.dim
+                text: page.chosen.check !== false ? qsTr("They are asked by the disc's table of contents, which is the same for every copy of the pressing; nothing else is sent.")
+                                                  : qsTr("Without them nothing proves a track, so every track is read twice; the rip cannot be compared with anybody else's.")
+            }
+
+            Label2 { Layout.topMargin: 12; text: qsTr("Where to"); caps: true; color: Theme.signal }
+            RowLayout {
+                spacing: 8
+                TextButton { text: qsTr("Choose a folder"); enabledNow: !page.working; onClicked: folderChooser.open() }
+                Label2 {
+                    Layout.fillWidth: true
+                    text: page.folderText(page.folder)
+                    color: Theme.paper
+                    elide: Text.ElideMiddle
+                }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.WordWrap
+                color: Theme.dim
+                text: qsTr("If it is one of the library's folders, the album comes into the library by itself.")
+            }
+
+            RowLayout {
+                Layout.topMargin: 12
+                spacing: 8
+                TextButton {
+                    text: qsTr("Rip")
+                    strong: true
+                    enabledNow: !page.working && page.kind.can && discs.present
+                    onClicked: ripper.start(Object.assign({}, page.chosen, { folder: page.folder }))
+                }
+                TextButton { visible: page.working; text: qsTr("Stop"); onClicked: ripper.stop() }
+                TextButton {
+                    visible: (page.job.state === "done" || page.job.state === "stopped") && (page.job.folderUrl ?? "") !== ""
+                    text: qsTr("Open the folder")
+                    onClicked: Qt.openUrlExternally(page.job.folderUrl)
+                }
+            }
+
+            // At work: what, and how far.
+            ColumnLayout {
+                visible: page.working
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                spacing: 6
+                Label2 { Layout.fillWidth: true; text: page.doing(); color: Theme.signal; elide: Text.ElideRight }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 4
+                    color: Theme.line
+                    Accessible.role: Accessible.ProgressBar
+                    Accessible.name: qsTr("How far the rip is")
+                    Rectangle { width: parent.width * (page.job.part ?? 0); height: parent.height; color: Theme.signal }
+                }
+            }
+
+            // Over: each track, then the log.
+            Label2 {
+                visible: page.job.state === "failed" || (page.job.problem ?? "") !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("The CD could not be ripped: %1").arg(page.job.problem ?? "")
+                color: Theme.signal
+            }
+            Label2 {
+                visible: page.job.state === "stopped"
+                Layout.fillWidth: true
+                text: qsTr("Stopped. The tracks ripped before are whole; the log says how far it got.")
+                color: Theme.paper
+            }
+            Label2 {
+                visible: page.job.state === "done"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: ((page.job.doubtful ?? 0) > 0 ? qsTr("%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.", "", page.job.doubtful ?? 0)
+                                                     : qsTr("No errors."))
+                      + ((page.job.discInCtdb ?? 0) > 0 ? " " + qsTr("The whole disc is as %n other rip(s) in the CUETools database have it.", "", page.job.discInCtdb ?? 0) : "")
+                color: Theme.paper
+            }
+            Repeater {
+                model: page.job.results ?? []
+                RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Label2 { text: modelData.number; Layout.preferredWidth: 30; horizontalAlignment: Text.AlignRight }
+                    Label2 {
+                        Layout.preferredWidth: 320
+                        text: modelData.title !== "" ? modelData.title : modelData.number === 0 ? qsTr("Hidden track") : qsTr("Track %1").arg(modelData.number)
+                        color: Theme.paper
+                        elide: Text.ElideRight
+                    }
+                    Label2 {
+                        Layout.fillWidth: true
+                        text: page.verdictText(modelData) + (modelData.mended ? "  ·  " + qsTr("sectors read again") : "")
+                        color: modelData.verdict === "doubtful" || modelData.verdict === "unproven" ? Theme.signal : modelData.verdict === "accurate" || modelData.verdict === "repaired" ? Theme.paper : Theme.dim
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+            Rectangle {
+                visible: (page.job.log ?? "") !== ""
+                Layout.fillWidth: true
+                Layout.preferredHeight: 360
+                Layout.topMargin: 8
+                color: Theme.panel
+                border.color: Theme.line
+                Flickable {
+                    id: logFlick
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    clip: true
+                    contentWidth: width
+                    contentHeight: logText.contentHeight + 22
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar {}
+                    TextEdit {
+                        id: logText
+                        textFormat: TextEdit.PlainText
+                        Accessible.name: qsTr("The log of the rip")
+                        activeFocusOnTab: true
+                        Keys.onTabPressed: event => { nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason); event.accepted = true }
+                        Keys.onBacktabPressed: event => { nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason); event.accepted = true }
+                        x: 11
+                        y: 11
+                        width: logFlick.width - 22
+                        text: page.job.log ?? ""
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        color: Theme.paper
+                        selectionColor: Theme.signal
+                        selectedTextColor: Theme.night
+                        font.family: "monospace"
+                        font.pixelSize: Theme.small
+                        Keys.onPressed: event => logEdit.keys(event)
+                        EditMenu { id: logEdit }
+                    }
+                }
+            }
+            Item { Layout.preferredHeight: 12 }
+        }
+    }
+}

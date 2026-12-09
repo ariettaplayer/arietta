@@ -27,4 +27,15 @@ bool import_playlist(Library& library, const std::string& file, const std::strin
 // the music is near it.
 bool export_playlist(Library& library, int64_t playlist, const std::string& file, std::string* error = nullptr);
 
+// Playlists found in a library folder, shown by themselves (the scanner hands over what it found).
+// A file that is new or has changed is read, one that is gone (or no longer a playlist) is
+// forgotten, the others are left as they are. Not playlists: a file that names nothing Arietta
+// plays, and an album's list, which names the files of its own folder and of none other, every
+// one of them (rippers write one beside each album, and the library has the album already).
+struct FoundPlaylistFile {
+	std::string path;                  // inside the library folder
+	int64_t size = 0, mtime = 0;
+};
+void keep_found_playlists(Library& library, int64_t root, const std::string& root_path, const std::vector<FoundPlaylistFile>& files);
+
 }  // namespace arietta

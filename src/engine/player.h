@@ -7,6 +7,7 @@
 // The decoder runs ahead of what is heard (the output buffers about two seconds). Everything the
 // listener does refers to what they hear: "next" goes to the track after the audible one, seeking
 // moves within the audible one.
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -15,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "engine/crossfade.h"
 #include "engine/eq.h"
 #include "engine/processing.h"
 #include "engine/resampler.h"
@@ -38,6 +40,7 @@ struct NowPlaying {
 	// that goes out as DSD), and that is checked: Arietta does nothing to it, and nothing does
 	// on the way from there. What a window lights its mark for.
 	bool exact = false;
+	bool shaped = false;           // a dither on the way is noise-shaped (the listener's setting at work: dither.h)
 	double duration = 0;
 	bool converted_from_dsd = false;   // the file holds DSD, but PCM made from it is what plays
 	uint64_t id = 0;                   // the queue entry's own number (see QueueEntry); it stays when the queue is edited
@@ -52,6 +55,8 @@ struct NowPlaying {
 	// Said again of the entry being heard because what it plays has other names now (a station
 	// said what song it sends): only `info` is new, and the entry goes on where it is.
 	bool retitled = false;
+	// It is talk (an audiobook, a podcast: is_talk in speed.h), which has a speed of its own.
+	bool talk = false;
 };
 
 // One place in the queue. The number tells entries apart, also two that are the same track, and
@@ -83,8 +88,9 @@ struct PlayerEvents {
 	// it played to its end (and the next one follows, or nothing does); otherwise the listener left
 	// it, for another entry or for silence. Going elsewhere within the same entry is not leaving it.
 	std::function<void(const NowPlaying&, double position, bool ended)> on_left;
-	// Comes with on_output_path: the same change as its parts (NowPlaying::stages, device_path).
-	std::function<void(const std::vector<std::string>& stages, const std::string& device_path, bool exact)> on_path_parts;
+	// Comes with on_output_path: the same change as its parts, with what goes with them (the
+	// NowPlaying of what is heard: stages, device_path, exact, shaped, not_levelled).
+	std::function<void(const NowPlaying&)> on_path_parts;
 };
 
 class Player {
@@ -147,6 +153,12 @@ public:
 	// Whether pre-emphasis is undone where a disc or its sheet says it was mastered with it (on
 	// unless switched off; see deemphasis.h). Such a track has the stage, and only such a track.
 	void set_deemphasis(bool on);
+	// Another speed or pitch (see speed.h), for music or for talk (`talk`: an audiobook, a
+	// podcast; is_talk), never for a station; as recorded: off. Like the equaliser it works on
+	// PCM: DSD is converted for it (and that is said), and Dolby and DTS are decoded here instead
+	// of being handed to a receiver. The place in the track goes on in the track's own seconds (a
+	// minute of a track at twice its speed takes half a minute).
+	void set_speed(const SpeedSetting& setting, bool talk = false);
 	// Everything as DSD: PCM is made into DSD at this rate (2822400 for DSD64, twice and four
 	// times that for DSD128 and DSD256) with a modulator of the given order (see pcm_to_dsd.h);
 	// 0: off. DSD that nothing is done to still goes out as it is. DSD that has to become PCM on
@@ -176,6 +188,14 @@ public:
 	// the last track comes the first. Both without a gap.
 	enum class Repeat { Off, All, One };
 	void set_repeat(Repeat repeat) { repeat_ = repeat; }
+	// The end of a track laid over the beginning of the next (crossfade.h), where the next joins
+	// the same stream by itself (not after a jump), both are music of a known length that is not
+	// read from a disc in a drive, and, unless asked, they are not of one album. Taken on at the
+	// next join.
+	void set_crossfade(const CrossfadeSetting& setting) {
+		crossfade_seconds_ = std::clamp(setting.seconds, 0.0, kLongestCrossfade);
+		crossfade_within_ = setting.within_albums;
+	}
 
 	// Thread-safe controls.
 	void next() { post({Request::Next, 0}); }
@@ -234,6 +254,8 @@ private:
 	std::atomic<double> volume_db_{0.0};
 	std::atomic<bool> stay_{false};
 	std::atomic<Repeat> repeat_{Repeat::Off};
+	std::atomic<double> crossfade_seconds_{0.0};
+	std::atomic<bool> crossfade_within_{false};
 	std::atomic<LevelMode> level_mode_{LevelMode::Off};
 	std::atomic<double> level_target_{-18.0};
 	std::atomic<bool> level_dsd_{false};

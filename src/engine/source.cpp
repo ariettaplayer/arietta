@@ -15,7 +15,9 @@
 #include "engine/m3u.h"
 #include "engine/dsf_source.h"
 #include "engine/ffmpeg_source.h"
+#include "engine/game_music.h"
 #include "engine/radio.h"
+#include "engine/server_track.h"
 #include "engine/range_source.h"
 #include "engine/sacd_source.h"
 
@@ -48,6 +50,7 @@ bool opening_given_up() { return opening_question && opening_question(); }
 std::string TrackRef::label() const {
 	if (is_cd_path(path)) return "CD #" + std::to_string(subtrack + 1);
 	if (is_stream_url(path)) return station_name_of(path);
+	if (is_server_path(path)) return "a track on a server";
 	std::string name = fs::path(path).filename().generic_string();
 	if (subtrack >= 0) name += " #" + std::to_string(subtrack + 1);
 	return name;
@@ -59,6 +62,8 @@ std::unique_ptr<Source> open_file(const TrackRef& ref) {
 	// A station on the network: decoded on a thread of its own, never looked into for a stream
 	// carried in its samples (that would mean holding its first seconds back).
 	if (is_stream_url(ref.path)) return open_station(ref.path);
+	// A track on a server of the listener's own: as a file on a web server.
+	if (is_server_path(ref.path)) return open_server_track(ref.path);
 	// A track of a disc in a drive; a DTS CD's samples are a stream, like those of its rip.
 	if (is_cd_path(ref.path)) {
 		std::unique_ptr<Source> track = open_cd_track(ref);
@@ -71,6 +76,7 @@ std::unique_ptr<Source> open_file(const TrackRef& ref) {
 	if (ext == ".dsf" || starts_with_bytes(ref.path, "DSD ", 4)) return std::make_unique<DsfSource>(ref.path);
 	if (ext == ".dff" || starts_with_bytes(ref.path, "FRM8", 4)) return std::make_unique<SacdSource>(ref, SacdSource::Kind::Dsdiff);
 	if (ext == ".iso") return std::make_unique<SacdSource>(ref, SacdSource::Kind::Iso);
+	if (is_game_music(ref.path) && game_music_plays()) return open_game_music(ref);
 	// Looked at for DTS or bursts in its samples (a DTS CD ripped to FLAC), which are no sound.
 	std::unique_ptr<FfmpegSource> file = std::make_unique<FfmpegSource>(ref.path);
 	if (file->coded_in_samples()) {
@@ -121,7 +127,8 @@ std::unique_ptr<Source> open_source(const TrackRef& ref) {
 		for (const CueTrack& t : sheet.tracks) {
 			if (fs::path(t.file).filename() != fs::path(ref.path).filename()) continue;
 			if (in_file++ != ref.subtrack) continue;
-			if (!t.title.empty()) info.title = t.title;
+			// (The file's own title is about all of it: a part without one of its own is a track.)
+			info.title = !t.title.empty() ? t.title : "Track " + std::to_string(t.number > 0 ? t.number : ref.subtrack + 1);
 			if (!t.performer.empty()) info.artist = t.performer;
 			else if (!sheet.performer.empty()) info.artist = sheet.performer;
 			if (!sheet.title.empty()) info.album = sheet.title;
@@ -137,15 +144,9 @@ std::unique_ptr<Source> open_source(const TrackRef& ref) {
 }
 
 std::vector<TrackRef> expand_path(const std::string& given, bool prefer_multichannel) {
-	if (is_stream_url(given)) return {TrackRef{given}};
+	if (is_stream_url(given) || is_server_path(given)) return {TrackRef{given}};
 	const std::string path = kept_path(given);
 	std::vector<TrackRef> out;
-	if (is_pls_file(path)) {
-		std::vector<StationEntry> stations;
-		read_pls(path, stations);
-		for (const StationEntry& s : stations) out.push_back(TrackRef{s.url});
-		return out;
-	}
 	if (lower_ext(path) == ".iso") {
 		const auto first = prefer_multichannel ? TrackRef::Area::Multichannel : TrackRef::Area::Stereo;
 		const auto second = prefer_multichannel ? TrackRef::Area::Stereo : TrackRef::Area::Multichannel;
@@ -156,11 +157,24 @@ std::vector<TrackRef> expand_path(const std::string& given, bool prefer_multicha
 		return out;
 	}
 	if (lower_ext(path) == ".cue") return cue_tracks(path);
+	// A game's songs in one file: a track each.
+	if (is_game_music(path) && game_music_plays()) {
+		size_t songs = 1;
+		try {
+			songs = game_songs(path).size();
+		} catch (const SourceError&) {
+		}
+		if (songs > 1)
+			for (size_t i = 0; i < songs; ++i) out.push_back({path, (int)i, TrackRef::Area::Stereo});
+		else
+			out.push_back({path, -1, TrackRef::Area::Stereo});
+		return out;
+	}
 	if (is_playlist_file(path)) {
 		// A playlist: its files in its order, a disc image or an album in one file as all of its
 		// tracks unless the list says which. A playlist named in a playlist is not gone into.
 		PlaylistFile list;
-		if (read_m3u(path, list))
+		if (read_playlist(path, list))
 			for (const PlaylistFileEntry& e : list.entries) {
 				if (e.ref.subtrack >= 0 || e.ref.from > 0 || e.ref.to > 0 || is_stream_url(e.ref.path)) {
 					out.push_back(e.ref);
@@ -176,8 +190,8 @@ std::vector<TrackRef> expand_path(const std::string& given, bool prefer_multicha
 			if (fs::path(t.path).filename() == fs::path(path).filename()) out.push_back(t);
 		if (out.size() > 1) return out;
 		out.clear();
-	} else if (may_hold_cue(path)) {
-		// ... or with the sheet inside it.
+	} else if (may_hold_parts(path)) {
+		// ... or with the sheet inside it, or a file that names its parts otherwise (cue.h).
 		out = embedded_cue_tracks(path);
 		if (!out.empty()) return out;
 	}

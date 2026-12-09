@@ -4,10 +4,12 @@
 #include "engine/path_text.h"
 
 #include "engine/loudness.h"
+#include "engine/numbers.h"
 
 #include <filesystem>
 #include <system_error>
 #include <algorithm>
+#include <unordered_map>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -337,6 +339,54 @@ CREATE INDEX imported_track ON imported (track);
 -- own here is not undone by a file that says what it said before.
 ALTER TABLE tracks ADD COLUMN file_rating INTEGER;
 )sql"},
+	// 11: a file names its own parts in more ways than a cue sheet in its tags: FLAC's cue sheet
+	// block, and chapters (cue.h). The files that may do so and are one track of nine minutes
+	// or more are read again at the next scan.
+	{11, R"sql(
+UPDATE files SET mtime = -1 WHERE id IN (SELECT file FROM tracks GROUP BY file HAVING COUNT(*) = 1 AND MAX(seconds) >= 540 AND MAX(part_from) = 0 AND MAX(part_to) = 0)
+	AND (path LIKE '%.flac' OR path LIKE '%.m4a' OR path LIKE '%.m4b' OR path LIKE '%.mka' OR path LIKE '%.ogg' OR path LIKE '%.oga'
+	     OR path LIKE '%.opus' OR path LIKE '%.mp3' OR path LIKE '%.wv' OR path LIKE '%.tak' OR path LIKE '%.ape' OR path LIKE '%.tta');
+)sql"},
+	// 12: where a long track was left, for it to go on from there when the listener starts it by
+	// itself again (going_on_from).
+	{12, R"sql(
+CREATE TABLE left_off (
+	track INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+	seconds REAL NOT NULL,             -- where it was left
+	at INTEGER NOT NULL                -- when (seconds since 1970)
+);
+)sql"},
+	// 13: in the search index every letter of a script written without spaces (Chinese, Japanese,
+	// Thai ...) stands apart, so that a search finds it inside a run of such letters
+	// (search_words, text.h). Only the rows that hold such letters change.
+	{13, R"sql(
+UPDATE track_search SET title = search_words(title), artist = search_words(artist), album = search_words(album), composer = search_words(composer),
+	genre = search_words(genre), more = search_words(more)
+	WHERE search_words(title || ' ' || artist || ' ' || album || ' ' || composer || ' ' || genre || ' ' || more) <> title || ' ' || artist || ' ' || album || ' ' || composer || ' ' || genre || ' ' || more;
+)sql"},
+	// 14: playlists found in the music folders (M3U, PLS and XSPF files), shown by themselves: a
+	// row of playlists whose entries the scanner keeps as the file says (keep_found_playlists).
+	{14, R"sql(
+ALTER TABLE playlists ADD COLUMN found_root INTEGER REFERENCES roots(id) ON DELETE CASCADE;   -- the library folder it lies in
+ALTER TABLE playlists ADD COLUMN found_path TEXT;                                             -- inside that folder
+ALTER TABLE playlists ADD COLUMN found_mark INTEGER;                                          -- the file's size and time, as one number
+CREATE UNIQUE INDEX playlists_found ON playlists (found_root, found_path);
+-- The files of those kinds that are no playlist to show (an album's list, one that names nothing
+-- Arietta plays), so that they are not read at every scan.
+CREATE TABLE passed_lists (
+	root INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+	path TEXT NOT NULL,
+	mark INTEGER NOT NULL,
+	PRIMARY KEY (root, path)
+);
+)sql"},
+	// 15: writers named in one value with commas between them are taken apart where each part is
+	// a whole name (writers_apart, tags.h). The files of tracks credited to a composer or a
+	// lyricist with a comma in the name are read again at the next scan.
+	{15, R"sql(
+UPDATE files SET mtime = -1 WHERE id IN (SELECT t.file FROM tracks t JOIN credits c ON c.track = t.id JOIN people p ON p.id = c.person
+	WHERE c.role IN (3, 5) AND p.name LIKE '%,%');
+)sql"},
 };
 
 constexpr int kSchemaVersion = std::end(kUpgrades)[-1].to;
@@ -566,6 +616,8 @@ std::string TrackRow::format_label() const { return arietta::format_label(format
 Library::Library(const std::string& db_path) : db_(db_path) {
 	// For rules (query.h): names compared without their capitals and accents.
 	db_.add_text_function("fold", [](std::string_view text) { return fold(text); });
+	// For the step to version 13 (kUpgrades): the search index in the form search_words gives.
+	db_.add_text_function("search_words", [](std::string_view text) { return search_words(text); });
 	db_.exec("PRAGMA foreign_keys = ON");
 	db_.exec("PRAGMA journal_mode = WAL");
 	db_.exec("PRAGMA synchronous = NORMAL");
@@ -875,8 +927,9 @@ void Library::write_track(int64_t file, int64_t, const std::string& folder, cons
 	for (const auto& [who, part] : t.performers) more += " " + who;
 	db_.prepare("DELETE FROM track_search WHERE rowid = ?").bind(1, id).run();
 	Statement words = db_.prepare("INSERT INTO track_search (rowid, title, artist, album, composer, genre, more) VALUES (?, ?, ?, ?, ?, ?, ?)");
-	words.bind(1, id).bind(2, fold(title + " " + t.subtitle)).bind(3, fold(people)).bind(4, fold(album_title)).bind(5, fold(joined(t.composers)));
-	words.bind(6, fold(joined(t.genres))).bind(7, fold(more)).run();
+	const auto indexed = [](const std::string& text) { return search_words(fold(text)); };
+	words.bind(1, id).bind(2, indexed(title + " " + t.subtitle)).bind(3, indexed(people)).bind(4, indexed(album_title)).bind(5, indexed(joined(t.composers)));
+	words.bind(6, indexed(joined(t.genres))).bind(7, indexed(more)).run();
 
 	assign_album(id);
 }
@@ -1522,9 +1575,27 @@ std::vector<TrackRow> Library::tracks_where(const TrackQuery& query) {
 	return rows;
 }
 
-bool Library::find_by_rule(const std::string& rule, std::vector<TrackRow>& out, QueryError* error) {
+bool Library::parse_rule(std::string_view rule, TrackQuery& out, QueryError* error, int64_t playlist) {
+	RuleContext context;
+	context.playlist = [this](const std::string& folded, std::string& found) {
+		Statement s = db_.prepare("SELECT rule FROM playlists WHERE folded = ? ORDER BY found_path IS NOT NULL, id LIMIT 1");
+		s.bind(1, folded);
+		if (!s.step()) return 0;
+		if (s.is_null(0)) return 1;
+		found = s.text(0);
+		return 2;
+	};
+	if (playlist) {
+		Statement s = db_.prepare("SELECT folded FROM playlists WHERE id = ?");
+		s.bind(1, playlist);
+		if (s.step()) context.self = s.text(0);
+	}
+	return parse_query(rule, now(), out, error, &context);
+}
+
+bool Library::find_by_rule(const std::string& rule, std::vector<TrackRow>& out, QueryError* error, int64_t playlist) {
 	TrackQuery query;
-	if (!parse_query(rule, now(), query, error)) return false;
+	if (!parse_rule(rule, query, error, playlist)) return false;
 	out = tracks_where(query);
 	return true;
 }
@@ -1552,6 +1623,39 @@ std::vector<PersonRow> Library::people(Role role) {
 	return out;
 }
 
+bool classical_genre_key(const std::string& key) {
+	// Folded names (text.h): the word for it in the languages of the music's makers, and the kinds
+	// of it a genre names. Not "classic" alone: "Classic Rock". Not "rock opera".
+	static const char* const kWords[] = {"classical", "klassik", "klassisch", "classique", "clasica", "clasico", "classica", "classico",
+	                                     "klasicn", "klasick", "klasyczn", "klassisk", "klassiek", "klasszikus", "klasik", "классическ",
+	                                     "opera", "baroque", "barock", "barocco", "chamber music", "kammermusik", "early music",
+	                                     "choral", "orchestral", "symphonic music", "oratorio", "lieder", "art song"};
+	if (key.find("rock") != std::string::npos || key.find("metal") != std::string::npos) return false;
+	for (const char* w : kWords)
+		if (key.find(w) != std::string::npos) return true;
+	return false;
+}
+
+std::vector<PersonRow> Library::classical_composers() {
+	std::vector<int64_t> genres;
+	{
+		Statement s = db_.prepare("SELECT id, key FROM genres");
+		while (s.step())
+			if (classical_genre_key(s.text(1))) genres.push_back(s.integer(0));
+	}
+	std::string in;
+	for (int64_t g : genres) in += (in.empty() ? "" : ",") + std::to_string(g);
+	const std::string classical = "COALESCE(t.work, '') <> ''" + (in.empty() ? std::string() : " OR t.id IN (SELECT track FROM track_genres WHERE genre IN (" + in + "))");
+	const std::string sql = "SELECT p.id, p.name, COUNT(DISTINCT t.album), COUNT(DISTINCT t.id) FROM people p JOIN credits c ON c.person = p.id"
+	                        " JOIN tracks t ON t.id = c.track WHERE c.role = ? AND t.present = 1 AND t.alternate = 0 GROUP BY p.id"
+	                        " HAVING MAX(" + classical + ") ORDER BY p.sort, p.name";
+	Statement s = db_.prepare(sql.c_str());
+	s.bind(1, (int)Role::Composer);
+	std::vector<PersonRow> out;
+	while (s.step()) out.push_back({s.integer(0), s.text(1), (int)s.integer(2), (int)s.integer(3)});
+	return out;
+}
+
 std::vector<GenreRow> Library::genres() {
 	Statement s = db_.prepare("SELECT g.id, g.name, COUNT(DISTINCT t.album), COUNT(DISTINCT t.id) FROM genres g JOIN track_genres x ON x.genre = g.id"
 	                          " JOIN tracks t ON t.id = x.track WHERE t.present = 1 AND t.alternate = 0 GROUP BY g.id ORDER BY g.key");
@@ -1568,15 +1672,148 @@ std::vector<TrackRow> Library::person_tracks(int64_t person, Role role) {
 	return track_rows(s);
 }
 
+namespace {
+
+// Texts compared with runs of figures as numbers: "symphony no 9" before "symphony no 10".
+bool in_natural_order(const std::string& a, const std::string& b) {
+	const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+	size_t i = 0, j = 0;
+	while (i < a.size() && j < b.size()) {
+		if (digit(a[i]) && digit(b[j])) {
+			size_t ie = i, je = j;
+			while (ie < a.size() && digit(a[ie])) ++ie;
+			while (je < b.size() && digit(b[je])) ++je;
+			size_t is = i, js = j;
+			while (is + 1 < ie && a[is] == '0') ++is;
+			while (js + 1 < je && b[js] == '0') ++js;
+			if (ie - is != je - js) return ie - is < je - js;
+			if (const int c = a.compare(is, ie - is, b, js, je - js); c != 0) return c < 0;
+			i = ie;
+			j = je;
+		} else {
+			if (a[i] != b[j]) return (unsigned char)a[i] < (unsigned char)b[j];
+			++i;
+			++j;
+		}
+	}
+	return a.size() - i < b.size() - j;
+}
+
+int year_of(const std::string& date) {
+	if (date.size() < 4) return 0;
+	int year = 0;
+	for (size_t i = 0; i < 4; ++i) {
+		if (date[i] < '0' || date[i] > '9') return 0;
+		year = year * 10 + (date[i] - '0');
+	}
+	return year;
+}
+
+}  // namespace
+
+std::vector<WorkRow> Library::works_of(int64_t composer) {
+	std::string composer_name;
+	{
+		Statement s = db_.prepare("SELECT name FROM people WHERE id = ?");
+		s.bind(1, composer);
+		if (s.step()) composer_name = s.text(0);
+	}
+	struct Work {
+		WorkRow row;
+		std::string key;
+		std::vector<std::vector<TrackRow>> by_album;
+		std::vector<std::pair<std::string, int>> spellings;     // how its tracks write its name, how often
+	};
+	std::vector<Work> works;
+	std::unordered_map<std::string, size_t> work_at;
+	Work loose;                                   // what names no work
+	const auto add = [](Work& w, TrackRow&& t) {
+		for (std::vector<TrackRow>& album : w.by_album)
+			if (album.front().album_id == t.album_id) {
+				album.push_back(std::move(t));
+				return;
+			}
+		w.by_album.push_back({std::move(t)});
+	};
+	for (TrackRow& t : person_tracks(composer, Role::Composer)) {
+		const std::string key = fold(t.work);
+		if (key.empty()) {
+			add(loose, std::move(t));
+			continue;
+		}
+		const auto [at, fresh] = work_at.try_emplace(key, works.size());
+		if (fresh) {
+			works.push_back(Work{});
+			works.back().key = key;
+		}
+		const auto it = works.begin() + (ptrdiff_t)at->second;
+		auto spelling = std::find_if(it->spellings.begin(), it->spellings.end(), [&](const auto& sp) { return sp.first == t.work; });
+		if (spelling == it->spellings.end()) it->spellings.emplace_back(t.work, 1);
+		else ++spelling->second;
+		add(*it, std::move(t));
+	}
+	// Its name as most of its tracks write it; of two as common, the one not all in capitals.
+	const auto shouting = [](const std::string& text) {
+		bool lower = false, upper = false;
+		for (unsigned char c : text) {
+			lower = lower || (c >= 'a' && c <= 'z');
+			upper = upper || (c >= 'A' && c <= 'Z');
+		}
+		return upper && !lower;
+	};
+	for (Work& w : works) {
+		const auto* best = &w.spellings.front();
+		for (const auto& sp : w.spellings)
+			if (sp.second > best->second || (sp.second == best->second && shouting(best->first) && !shouting(sp.first))) best = &sp;
+		w.row.title = best->first;
+	}
+	std::stable_sort(works.begin(), works.end(), [](const Work& a, const Work& b) { return in_natural_order(a.key, b.key); });
+	const std::string composer_key = fold(composer_name);
+	const auto finish = [&](Work& w, bool movements) {
+		for (std::vector<TrackRow>& album : w.by_album) {
+			if (movements && std::all_of(album.begin(), album.end(), [](const TrackRow& t) { return t.movement_number > 0; }))
+				std::stable_sort(album.begin(), album.end(), [](const TrackRow& a, const TrackRow& b) { return a.movement_number < b.movement_number; });
+			WorkRecording r;
+			r.album = album.front().album_id;
+			r.album_title = album.front().album;
+			for (const TrackRow& t : album) {
+				r.tracks.push_back(t.id);
+				r.seconds += t.seconds;
+				if (!r.year) r.year = year_of(t.date);
+				if (r.performers.empty() && !t.artist.empty() && fold(t.artist) != composer_key) r.performers = t.artist;
+			}
+			if (r.performers.empty() && fold(album.front().album_artist) != composer_key) r.performers = album.front().album_artist;
+			w.row.recordings.push_back(std::move(r));
+		}
+		std::stable_sort(w.row.recordings.begin(), w.row.recordings.end(), [](const WorkRecording& a, const WorkRecording& b) {
+			if ((a.year == 0) != (b.year == 0)) return b.year == 0;         // those without a year last
+			if (a.year != b.year) return a.year < b.year;
+			return fold(a.album_title) < fold(b.album_title);
+		});
+	};
+	std::vector<WorkRow> out;
+	for (Work& w : works) {
+		finish(w, true);
+		out.push_back(std::move(w.row));
+	}
+	if (!loose.by_album.empty()) {
+		finish(loose, false);
+		out.push_back(std::move(loose.row));
+	}
+	return out;
+}
+
 SearchResult Library::search(const std::string& text, int limit) {
 	SearchResult out;
 	const std::vector<std::string> words = fold_words(text);
 	if (words.empty()) return out;
 	if (limit <= 0) limit = 50;
 
-	// Tracks: every word must begin a word of the track's texts; titles weigh most.
+	// Tracks: every word must begin a word of the track's texts; titles weigh most. Letters of a
+	// script written without spaces are words of their own in the index (search_words): those of
+	// a word asked for must then stand side by side in that order, which a phrase asks.
 	std::string match;
-	for (const std::string& w : words) match += (match.empty() ? "\"" : " \"") + w + "\"*";
+	for (const std::string& w : words) match += (match.empty() ? "\"" : " \"") + search_words(w) + "\"*";
 	{
 		const std::string sql = std::string(kTrackSelect) + "JOIN track_search ON track_search.rowid = t.id WHERE track_search MATCH ? AND t.present = 1 AND t.alternate = 0"
 		                        " ORDER BY bm25(track_search, 10.0, 6.0, 4.0, 2.0, 1.0, 1.0), t.sort LIMIT ?";
@@ -1584,7 +1821,9 @@ SearchResult Library::search(const std::string& text, int limit) {
 		s.bind(1, match).bind(2, limit);
 		out.tracks = track_rows(s);
 	}
-	// Albums and people: the same rule on their names.
+	// Albums and people: the same rule on their names; a word with letters of a script written
+	// without spaces anywhere in them.
+	const auto pattern = [](const std::string& w) { return (has_unspaced_letters(w) ? "%" : "% ") + like_literal(w) + "%"; };
 	std::string likes;
 	for (size_t i = 0; i < words.size(); ++i) likes += " AND (' ' || %s) LIKE ?" + std::to_string(i + 1) + " ESCAPE '\\'";
 	const auto with_column = [&](const char* column) {
@@ -1595,7 +1834,7 @@ SearchResult Library::search(const std::string& text, int limit) {
 	{
 		const std::string sql = std::string(kAlbumSelect) + "WHERE a.tracks > 0" + with_column("a.search") + " ORDER BY a.artist_sort, a.year, a.sort LIMIT ?" + std::to_string(words.size() + 1);
 		Statement s = db_.prepare(sql.c_str());
-		for (size_t i = 0; i < words.size(); ++i) s.bind((int)i + 1, "% " + like_literal(words[i]) + "%");
+		for (size_t i = 0; i < words.size(); ++i) s.bind((int)i + 1, pattern(words[i]));
 		s.bind((int)words.size() + 1, limit);
 		while (s.step()) out.albums.push_back(album_row(s));
 	}
@@ -1604,7 +1843,7 @@ SearchResult Library::search(const std::string& text, int limit) {
 		                        " WHERE t.present = 1 AND t.alternate = 0" + with_column("p.key") + " GROUP BY p.id ORDER BY COUNT(DISTINCT t.id) DESC, p.sort LIMIT ?" +
 		                        std::to_string(words.size() + 1);
 		Statement s = db_.prepare(sql.c_str());
-		for (size_t i = 0; i < words.size(); ++i) s.bind((int)i + 1, "% " + like_literal(words[i]) + "%");
+		for (size_t i = 0; i < words.size(); ++i) s.bind((int)i + 1, pattern(words[i]));
 		s.bind((int)words.size() + 1, limit);
 		while (s.step()) out.people.push_back({s.integer(0), s.text(1), (int)s.integer(2), (int)s.integer(3)});
 	}
@@ -1927,6 +2166,47 @@ void Library::file_says_rating(int64_t track, int rating) {
 	db_.prepare("UPDATE tracks SET file_rating = ? WHERE id = ?").bind(1, (int64_t)std::clamp(rating, 0, 10)).bind(2, track).run();
 }
 
+namespace {
+
+// The numbers as they go into the files: gains to a hundredth of a dB, peaks to six figures
+// (ROUND in SQL rounds halves away from zero, as std::round does).
+double gain_for_file(double lufs) { return std::round((kReferenceLufs - lufs) * 100.0) / 100.0; }
+double peak_for_file(double peak) { return std::round(peak * 1e6) / 1e6; }
+
+}  // namespace
+
+std::vector<Library::NamesWork> Library::loudness_tags_work(int64_t album, int64_t track) {
+	// Measured, and the measurement still fits: the track is as long as it was, and its album
+	// was measured with the tracks it has now (Library::loudness_work's own rule).
+	const std::string ref = plain_number(kReferenceLufs);
+	const std::string which =
+	    "t.bits <> 1 AND t.measured_lufs > -100 AND ABS(COALESCE(t.measured_seconds, -1) - t.seconds) < 0.01"
+	    " AND (COALESCE(t.album, 0) = 0 OR (t.measured_album_lufs > -100 AND t.measured_album_tracks ="
+	    " (SELECT count(*) FROM tracks x WHERE x.album = t.album AND x.alternate = t.alternate AND x.present = 1)))"
+	    // ... and the file does not say it (an Opus file keeps no peaks, and its gains in 1/256 dB).
+	    " AND (t.track_gain IS NULL OR ABS(t.track_gain - ROUND(" + ref + " - t.measured_lufs, 2)) > 0.004"
+	    " OR (t.format <> 'Opus' AND (t.track_peak IS NULL OR ABS(t.track_peak - ROUND(t.measured_peak, 6)) > 0.0000006))"
+	    " OR (COALESCE(t.album, 0) <> 0 AND (t.album_gain IS NULL OR ABS(t.album_gain - ROUND(" + ref + " - t.measured_album_lufs, 2)) > 0.004"
+	    " OR (t.format <> 'Opus' AND (t.album_peak IS NULL OR ABS(t.album_peak - ROUND(t.measured_album_peak, 6)) > 0.0000006)))))";
+	return files_work(which.c_str(), album, track, [&](int64_t id, NamesWork& work) {
+		Statement r = db_.prepare("SELECT measured_lufs, measured_peak, COALESCE(album, 0), measured_album_lufs, measured_album_peak FROM tracks WHERE id = ?");
+		r.bind(1, id);
+		if (!r.step()) return;
+		work.names.emplace_back("track_gain", plain_number(gain_for_file(r.real(0)), 2));
+		work.names.emplace_back("track_peak", plain_number(peak_for_file(r.real(1)), 6));
+		if (r.integer(2) != 0) {
+			work.names.emplace_back("album_gain", plain_number(gain_for_file(r.real(3)), 2));
+			work.names.emplace_back("album_peak", plain_number(peak_for_file(r.real(4)), 6));
+		}
+	});
+}
+
+void Library::file_says_loudness(int64_t track, const std::string& field, double value) {
+	const char* column = field == "track_gain" ? "track_gain" : field == "track_peak" ? "track_peak" : field == "album_gain" ? "album_gain" : field == "album_peak" ? "album_peak" : nullptr;
+	if (!column) return;
+	db_.prepare("UPDATE tracks SET " + std::string(column) + " = ? WHERE id = ?").bind(1, value).bind(2, track).run();
+}
+
 std::vector<Library::NamesWork> Library::files_work(const char* which, int64_t album, int64_t track, const std::function<void(int64_t, NamesWork&)>& add) {
 	struct Found {
 		int64_t track = 0, file = 0;
@@ -2009,5 +2289,31 @@ std::vector<std::string> Library::people_of(int64_t track, Role role) {
 
 void Library::count_play(int64_t track) { db_.prepare("UPDATE tracks SET play_count = play_count + 1, last_played = ? WHERE id = ?").bind(1, now()).bind(2, track).run(); }
 void Library::count_skip(int64_t track) { db_.prepare("UPDATE tracks SET skip_count = skip_count + 1 WHERE id = ?").bind(1, track).run(); }
+
+double going_on_from(double left_at, double duration, bool ended, bool talk) {
+	if (ended || !(duration >= (talk ? kGoOnFromTalk : kGoOnFrom))) return 0;
+	if (!(left_at >= kGoOnMargin) || left_at > duration - kGoOnMargin) return 0;
+	return left_at;
+}
+
+void Library::note_left(int64_t track, double left_at, double duration, bool ended) {
+	if (track <= 0) return;
+	// Talk: an audiobook's file, or a genre that says so (genres are kept folded: "Hörbuch" is
+	// "horbuch").
+	Statement talk = db_.prepare(
+		"SELECT 1 FROM tracks t JOIN files f ON f.id = t.file WHERE t.id = ? AND (f.path LIKE '%.m4b' OR EXISTS (SELECT 1 FROM track_genres g JOIN genres n ON n.id = g.genre"
+		" WHERE g.track = t.id AND (n.key LIKE '%audiobook%' OR n.key LIKE '%audio book%' OR n.key LIKE '%podcast%' OR n.key LIKE '%speech%' OR n.key LIKE '%spoken%'"
+		" OR n.key LIKE '%horbuch%' OR n.key LIKE '%horspiel%')))");
+	talk.bind(1, track);
+	const double at = going_on_from(left_at, duration, ended, talk.step());
+	if (at > 0) db_.prepare("INSERT OR REPLACE INTO left_off (track, seconds, at) VALUES (?, ?, ?)").bind(1, track).bind(2, at).bind(3, now()).run();
+	else db_.prepare("DELETE FROM left_off WHERE track = ?").bind(1, track).run();
+}
+
+double Library::left_off(int64_t track) {
+	Statement s = db_.prepare("SELECT seconds FROM left_off WHERE track = ?");
+	s.bind(1, track);
+	return s.step() ? s.real(0) : 0;
+}
 
 }  // namespace arietta

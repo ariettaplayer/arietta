@@ -3,6 +3,7 @@
 #include "app/instance.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <QDateTime>
 #include <QCoreApplication>
@@ -20,6 +21,8 @@
 #include <QThread>
 
 #include "app/playback.h"
+#include "app/row_model.h"
+#include "engine/speed.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -218,7 +221,8 @@ QJsonObject carry_out(Playback& playback, const QJsonObject& request, const Remo
 		QStringList paths;
 		for (const QJsonValue& path : request.value("paths").toArray()) paths.push_back(path.toString());
 		const int how = std::clamp(request.value("how").toInt(), 0, 2);
-		playback.openPaths(paths, how);
+		if (request.value("together").toBool()) playback.openTogether(paths, how);
+		else playback.openPaths(paths, how);
 		// Music opened to be heard now: the window comes forward with it. Added to the queue: it stays where it is.
 		if (how == 0 && doors.show) doors.show(token);
 	} else if (what == QLatin1String("show")) {
@@ -237,6 +241,84 @@ QJsonObject carry_out(Playback& playback, const QJsonObject& request, const Remo
 		playback.previous();
 	} else if (what == QLatin1String("quit")) {
 		if (doors.quit) doors.quit();
+	} else if (what == QLatin1String("seek")) {
+		double to = 0;
+		if (!playback.playing()) answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("nothing plays")}};
+		else if (playback.live()) answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("a station cannot be jumped in")}};
+		else if (!place_asked(request.value("to").toString(), playback.position(), &to))
+			answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("\"%1\" is no place: say +10 or -10 (seconds from here), or 83, 1:23 or 1:02:03").arg(request.value("to").toString())}};
+		else playback.seek(playback.duration() > 0 ? std::min(to, playback.duration()) : to);
+	} else if (what == QLatin1String("volume")) {
+		const QString to = request.value("to").toString();
+		bool number = false;
+		const double db = to.toDouble(&number);
+		if (to == QLatin1String("up")) playback.stepVolume(1);
+		else if (to == QLatin1String("down")) playback.stepVolume(-1);
+		else if (to == QLatin1String("mute")) playback.toggleMute();
+		else if (number && std::isfinite(db) && db <= 0) playback.setVolumeDb(std::max(db, -100.0));
+		else answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("\"%1\" is no volume: say up, down, mute, or a level in dB, 0 (full) or lower (-12)").arg(to)}};
+	} else if (what == QLatin1String("rate")) {
+		const int marks = request.value("marks").toInt(-1);
+		if (marks < 0 || marks > 5) answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("a rating is 0 (none) to 5 marks")}};
+		else if (!playback.playing() || playback.trackId() <= 0) answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("only a track of the library that plays can be rated")}};
+		else playback.rateWhatPlays(marks);
+	} else if (what == QLatin1String("speed")) {
+		const QString to = request.value("to").toString();
+		bool number = false;
+		const double speed = to.toDouble(&number);
+		if (!playback.speedPossible()) answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("this Arietta has no Rubber Band, which changes the speed")}};
+		else if (to == QLatin1String("faster")) playback.stepSpeed(1, true);
+		else if (to == QLatin1String("slower")) playback.stepSpeed(-1, true);
+		else if (to == QLatin1String("as-recorded")) playback.toggleSpeed(true);
+		else if (number && speed >= arietta::SpeedSetting::kLowest && speed <= arietta::SpeedSetting::kHighest) playback.setSpeedNow(speed);
+		else answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("\"%1\" is no speed: say faster, slower, as-recorded, or a speed from 0.25 to 4").arg(to)}};
+	} else if (what == QLatin1String("shuffle") || what == QLatin1String("repeat")) {
+		const QString to = request.value("to").toString();
+		const QStringList words = what == QLatin1String("shuffle") ? QStringList{"off", "tracks", "albums"} : QStringList{"off", "queue", "track"};
+		const int which = (int)words.indexOf(to);
+		if (which < 0) answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("say %1").arg(words.join(QStringLiteral(", ")))}};
+		else if (what == QLatin1String("shuffle")) playback.setShuffleMode(which);
+		else playback.setRepeat(which);
+	} else if (what == QLatin1String("queue")) {
+		QJsonArray entries;
+		RowModel* queue = playback.queue();
+		for (int i = 0; i < queue->count(); ++i)
+			entries.push_back(QJsonObject{{"id", queue->value(i, "entryId").toLongLong()}, {"title", queue->value(i, "title").toString()},
+			                              {"artist", queue->value(i, "artist").toString()}, {"album", queue->value(i, "album").toString()},
+			                              {"seconds", queue->value(i, "seconds").toDouble()}});
+		answer["entries"] = entries;
+		answer["index"] = playback.currentIndex();
+	} else if (what == QLatin1String("play-entry") || what == QLatin1String("remove") || what == QLatin1String("move")) {
+		// An entry by its place as "queue" lists them (from 1), or by the id "queue" gave it, which
+		// stays its own while entries come and go around it.
+		RowModel* queue = playback.queue();
+		const int count = queue->count();
+		qint64 id = 0;
+		int place = 0;
+		if (request.contains("id")) {
+			id = request.value("id").toVariant().toLongLong();
+			for (int i = 0; i < count; ++i)
+				if (queue->value(i, "entryId").toLongLong() == id) place = i + 1;
+		} else {
+			place = request.value("entry").toInt();
+			if (place >= 1 && place <= count) id = queue->value(place - 1, "entryId").toLongLong();
+		}
+		const int to = request.value("to").toInt();
+		if (place < 1 || place > count || id <= 0) {
+			answer = QJsonObject{{"ok", false}, {"error", request.contains("id") ? QStringLiteral("no entry of the queue has the id %1").arg(id)
+			                                             : count == 0 ? QStringLiteral("the queue is empty")
+			                                             : QStringLiteral("the queue has entries 1 to %1").arg(count)}};
+		} else if (what == QLatin1String("move") && (to < 1 || to > count)) {
+			answer = QJsonObject{{"ok", false}, {"error", QStringLiteral("an entry can be moved to a place from 1 to %1").arg(count)}};
+		} else if (what == QLatin1String("play-entry")) {
+			playback.playEntry(id);
+		} else if (what == QLatin1String("remove")) {
+			playback.removeEntry(id);
+		} else {
+			playback.moveEntry(id, to - 1);
+		}
+	} else if (what == QLatin1String("clear")) {
+		playback.clearQueue();
 	} else if (what == QLatin1String("what")) {
 		answer["playing"] = playback.playing();
 		answer["paused"] = playback.paused();
@@ -254,7 +336,49 @@ QJsonObject carry_out(Playback& playback, const QJsonObject& request, const Remo
 		answer["ok"] = false;
 		answer["error"] = QStringLiteral("this Arietta does not know what \"%1\" asks of it").arg(what);
 	}
+	answer["version"] = kInterfaceVersion;
 	return answer;
+}
+
+bool place_asked(const QString& text, double now, double* seconds) {
+	const QString t = text.trimmed();
+	if (t.isEmpty()) return false;
+	bool ok = false;
+	if (t.startsWith(QLatin1Char('+')) || t.startsWith(QLatin1Char('-'))) {
+		const double by = t.mid(1).toDouble(&ok);
+		if (!ok || !std::isfinite(by)) return false;
+		*seconds = std::max(0.0, t.startsWith(QLatin1Char('+')) ? now + by : now - by);
+		return true;
+	}
+	// 83, 1:23, 1:02:03 (the seconds may have a fraction).
+	double total = 0;
+	const QStringList parts = t.split(QLatin1Char(':'));
+	if (parts.size() > 3) return false;
+	for (int i = 0; i < parts.size(); ++i) {
+		const double part = parts[i].toDouble(&ok);
+		if (!ok || !std::isfinite(part) || part < 0 || (i > 0 && part >= 60) || (i + 1 < parts.size() && part != std::floor(part))) return false;
+		total = total * 60 + part;
+	}
+	*seconds = total;
+	return true;
+}
+
+QString describe_queue(const QJsonObject& a) {
+	const QJsonArray entries = a.value("entries").toArray();
+	if (entries.isEmpty()) return QStringLiteral("The queue is empty.\n");
+	const int index = a.value("index").toInt(-1);
+	const int width = (int)QString::number(entries.size()).size();
+	QString out;
+	for (int i = 0; i < entries.size(); ++i) {
+		const QJsonObject e = entries[i].toObject();
+		const QString artist = e.value("artist").toString(), album = e.value("album").toString();
+		const double seconds = e.value("seconds").toDouble();
+		QString line = QStringLiteral("%1 %2. %3").arg(i == index ? QStringLiteral("▶") : QStringLiteral(" ")).arg(i + 1, width).arg(e.value("title").toString());
+		if (!artist.isEmpty() || !album.isEmpty()) line += QStringLiteral(" · ") + (artist.isEmpty() ? album : album.isEmpty() ? artist : artist + QStringLiteral(" · ") + album);
+		if (seconds > 0) line += QStringLiteral(" (%1)").arg(clock_text(seconds));
+		out += line + QLatin1Char('\n');
+	}
+	return out;
 }
 
 QString describe_what(const QJsonObject& a) {

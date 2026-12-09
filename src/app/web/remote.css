@@ -104,5 +104,24 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; background: var
 .pair p { color: var(--dim); }
 .pair .wrong { color: var(--signal); min-height: 1.4em; }
 .section { margin: 20px 0 8px; }
+/* The library's parts, above each of them. */
+.parts { display: flex; gap: 0; margin: -4px 0 16px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.parts button { font-family: var(--own); font-size: 12px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--dim); padding: 8px 12px 10px 0; margin-right: 10px; border-bottom: 2px solid transparent; white-space: nowrap; }
+.parts button.here { color: var(--paper); border-bottom-color: var(--signal); }
+
+/* The rating of what plays: five marks, a tap on the one it has takes it away. */
+.marks { display: flex; gap: 4px; margin-top: 10px; }
+.marks button { line-height: 0; padding: 4px; }
+.marks .shape { width: 22px; height: 22px; fill: none; stroke: var(--faint); stroke-width: 1.5; display: block; }
+.marks button.lit .shape { fill: var(--signal); stroke: var(--signal); }
+.marks button.half .shape { fill: var(--faint); stroke: var(--signal); }
+
+/* The song's words in place of the picture, the line being sung kept in the middle. */
+.words { height: min(100vw, 40vh); overflow-y: auto; margin: 0 auto 16px; text-align: center; scroll-behavior: smooth; }
+.words p { margin: 0; padding: 5px 4px; color: var(--dim); font-size: 17px; white-space: pre-line; }
+.words.timed p.here { color: var(--paper); font-weight: 700; }
+.words .from { color: var(--faint); font-size: 12px; padding-top: 14px; }
+.list li.gone .what { color: var(--faint); }
+
 /* A station has no length to move along: no knob. */
 input[type=range].live { visibility: hidden; }

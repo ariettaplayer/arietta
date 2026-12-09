@@ -38,6 +38,12 @@ public:
 	// How many frames of its output are still to come for the audio put in so far (a filter can
 	// give out a sample only when it has seen what follows it).
 	virtual size_t held_frames() const { return 0; }
+	// How much longer what comes out lasts than what went in, beyond any change of the rate: 1
+	// for every stage but one that changes the speed (2 for half the speed).
+	virtual double time_ratio() const { return 1.0; }
+	// Whether a dither of this stage moves its hiss where the ear hears least (dither.h): the
+	// listener's noise shaping at work.
+	virtual bool shapes() const { return false; }
 	// The level for the audio that is put in from now on, as a factor (see make_leveller). `after`:
 	// so many frames of what this stage takes in next still belong to the audio from before.
 	// `glide`: go there over a few milliseconds instead of at once (music runs across the change).
@@ -59,6 +65,9 @@ std::unique_ptr<Processor> make_resampler(const AudioFormat& pcm, uint32_t out_r
 // PCM reduced to `bits` bits with dither (see dither.h): 16-bit samples out for up to 16 bits, 32-bit
 // samples (the bits at the top) above that. Null if there is nothing to reduce.
 std::unique_ptr<Processor> make_bit_reducer(const AudioFormat& pcm, unsigned bits);
+// The same where whole numbers are a must (the converter's lossless kinds): float becomes `bits`-bit
+// samples with dither even where it carries no more than that. Null for whole numbers with no more bits.
+std::unique_ptr<Processor> make_whole_numbers(const AudioFormat& pcm, unsigned bits);
 // The bits a PCM format really carries: 16, the format's own count, or 24 for float.
 unsigned significant_bits(const AudioFormat& pcm);
 
@@ -101,6 +110,11 @@ bool crossfeed_suits(const AudioFormat& audio);
 // together.
 std::unique_ptr<Processor> make_pcm_to_dsd(const AudioFormat& pcm, uint32_t dsd_rate, unsigned order = 7);
 std::unique_ptr<Processor> make_pcm_to_dsd(const AudioFormat& pcm, uint32_t dsd_rate, unsigned order, ResampleFilter filter);
+
+// PCM at another speed or pitch (see speed.h); the output is float, at the same rate. Null for a
+// setting that is off, and in a build without Rubber Band.
+struct SpeedSetting;
+std::unique_ptr<Processor> make_speed(const AudioFormat& pcm, const SpeedSetting& setting);
 
 // Interleaved PCM in any of our formats as doubles (full scale = 1.0). Returns the number of samples.
 size_t pcm_to_doubles(const AudioFormat& f, const uint8_t* in, size_t bytes, std::vector<double>& out);

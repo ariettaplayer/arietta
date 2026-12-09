@@ -9,7 +9,7 @@
 #include <filesystem>
 #include <thread>
 
-#include "library/helper_process.h"
+#include "engine/helper_process.h"
 #include "library/probe.h"
 
 namespace arietta {
@@ -64,21 +64,7 @@ struct ProbePool::Impl {
 	bool isolated = false;
 };
 
-std::string default_probe_path() {
-	if (const char* named = std::getenv("ARIETTA_PROBE"); named && *named) return named;
-#ifdef _WIN32
-	const char* const name = "arietta-probe.exe";
-#else
-	const char* const name = "arietta-probe";
-#endif
-	std::error_code ec;
-	const std::string self = own_program_path();
-	if (!self.empty()) {
-		const std::filesystem::path beside = std::filesystem::path(self).parent_path() / name;
-		if (std::filesystem::exists(beside, ec)) return beside.generic_string();
-	}
-	return name;
-}
+std::string default_probe_path() { return default_helper_path(); }
 
 ProbePool::ProbePool(const Options& options) : impl_(std::make_unique<Impl>()) {
 	impl_->options = options;

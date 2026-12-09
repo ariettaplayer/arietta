@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(arietta VERSION 0.1.0 LANGUAGES C CXX)
+project(arietta VERSION 0.2.0 LANGUAGES C CXX)
 # The project's public address, once there is one (docs/releasing.md): the services Arietta asks
 # want a way to reach whoever makes a program, and it goes into what Arietta calls itself there.
 set(ARIETTA_ADDRESS "" CACHE STRING "The project's public address, told to the services Arietta asks (empty: Arietta's own)")
@@ -41,6 +41,10 @@ pkg_check_modules(UCHARDET IMPORTED_TARGET uchardet)
 find_package(Iconv)
 # Optional: libcdio, which reads audio CDs in a drive (see src/engine/cd_drive.h).
 pkg_check_modules(CDIO IMPORTED_TARGET libcdio)
+# Optional: Game Music Emu, which plays the music of game consoles (see src/engine/game_music.h).
+pkg_check_modules(GME IMPORTED_TARGET libgme)
+# Optional: Rubber Band (3.0 or later), which changes speed and pitch (see src/engine/speed.h).
+pkg_check_modules(RUBBERBAND IMPORTED_TARGET rubberband>=3.0)
 
 # --- Vendored SACD ISO / DSDIFF readers (from the mpd-sacd fork, see README.md -> Third-party code) ---
 add_library(sacd STATIC
@@ -68,6 +72,11 @@ add_library(arietta_engine STATIC
   src/engine/dsf_source.cpp
   src/engine/cue.cpp
   src/engine/cd_toc.cpp
+  src/engine/rip_drive_common.cpp
+  src/engine/secure_read.cpp
+  src/engine/accuraterip.cpp
+  src/engine/ctdb.cpp
+  src/engine/ctdb_repair.cpp
   src/engine/m3u.cpp
   src/engine/text_in.cpp
   src/engine/loudness.cpp
@@ -78,6 +87,7 @@ add_library(arietta_engine STATIC
   src/engine/fft.cpp
   src/engine/convolver.cpp
   src/engine/correction.cpp
+  src/engine/crossfade.cpp
   src/engine/crossfeed.cpp
   src/engine/null_output.cpp
   src/engine/http_lite.cpp
@@ -92,6 +102,8 @@ add_library(arietta_engine STATIC
   src/engine/lan_door.cpp
   src/engine/range_source.cpp
   src/engine/sacd_source.cpp
+  src/engine/server_track.cpp
+  src/engine/qr_code.cpp
   src/engine/session.cpp
   src/engine/sacd_text.cpp
   src/engine/dst_decoder.cpp
@@ -99,6 +111,7 @@ add_library(arietta_engine STATIC
   src/engine/dsd_modulator.cpp
   src/engine/pcm_to_dsd.cpp
   src/engine/processor.cpp
+  src/engine/speed.cpp
   src/engine/resampler.cpp
   src/engine/dither.cpp
   src/engine/downmix.cpp
@@ -106,7 +119,10 @@ add_library(arietta_engine STATIC
   src/engine/device_caps.cpp
   src/engine/channel_mask.cpp
   src/engine/signal_path.cpp
+  src/engine/encoder.cpp
   src/engine/ffmpeg_source.cpp
+  src/engine/game_music.cpp
+  src/engine/helper_process.cpp
   src/engine/radio.cpp
   src/engine/output_report.cpp
   src/engine/device_check.cpp
@@ -114,10 +130,12 @@ add_library(arietta_engine STATIC
   src/engine/player.cpp)
 target_include_directories(arietta_engine PUBLIC src)
 # Which commit a build is made from, for reports about faults (src/engine/version.h): written at
-# every build, replaced only when it changes.
+# every build, replaced only when it changes. Sources that are no git checkout (a tarball) name
+# it with -DARIETTA_GIVEN_COMMIT=... where the builder knows it (tools/deb_build.sh).
+set(ARIETTA_GIVEN_COMMIT "" CACHE STRING "the commit sources without .git are of, for --version")
 set(ARIETTA_COMMIT_HEADER "${CMAKE_BINARY_DIR}/generated/arietta_commit.h")
 add_custom_target(arietta_commit
-  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${ARIETTA_COMMIT_HEADER} -P ${CMAKE_SOURCE_DIR}/cmake/version.cmake
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${ARIETTA_COMMIT_HEADER} -DGIVEN=${ARIETTA_GIVEN_COMMIT} -P ${CMAKE_SOURCE_DIR}/cmake/version.cmake
   BYPRODUCTS ${ARIETTA_COMMIT_HEADER}
   VERBATIM)
 add_dependencies(arietta_engine arietta_commit)
@@ -150,13 +168,13 @@ else()
   target_sources(arietta_engine PRIVATE src/engine/system_audio_none.cpp)
 endif()
 if(WIN32)
-  target_sources(arietta_engine PRIVATE src/engine/net_windows.cpp)
+  target_sources(arietta_engine PRIVATE src/engine/net_windows.cpp src/engine/helper_process_windows.cpp)
   target_link_libraries(arietta_engine PUBLIC ws2_32 iphlpapi)
   # Unicode everywhere: file names and text in UTF-8 (the manifest of each program makes it the
   # code page of the process too: packaging/windows/arietta.manifest).
   target_compile_definitions(arietta_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 else()
-  target_sources(arietta_engine PRIVATE src/engine/net_posix.cpp)
+  target_sources(arietta_engine PRIVATE src/engine/net_posix.cpp src/engine/helper_process_posix.cpp)
 endif()
 if(Iconv_FOUND)
   target_link_libraries(arietta_engine PUBLIC Iconv::Iconv)
@@ -172,13 +190,27 @@ else()
   message(STATUS "uchardet not found: lyrics in neither UTF-8 nor the Western code page are read as Western")
 endif()
 if(CDIO_FOUND)
-  target_sources(arietta_engine PRIVATE src/engine/cd_drive.cpp)
+  target_sources(arietta_engine PRIVATE src/engine/cd_drive.cpp src/engine/rip_drive.cpp)
   target_link_libraries(arietta_engine PUBLIC PkgConfig::CDIO)
   target_compile_definitions(arietta_engine PUBLIC ARIETTA_HAVE_CDIO=1)
 else()
-  target_sources(arietta_engine PRIVATE src/engine/cd_drive_none.cpp)
+  target_sources(arietta_engine PRIVATE src/engine/cd_drive_none.cpp src/engine/rip_drive_none.cpp)
   target_compile_definitions(arietta_engine PUBLIC ARIETTA_HAVE_CDIO=0)
   message(STATUS "libcdio not found: audio CDs in a drive are not played")
+endif()
+if(GME_FOUND)
+  target_link_libraries(arietta_engine PUBLIC PkgConfig::GME)
+  target_compile_definitions(arietta_engine PUBLIC ARIETTA_HAVE_GME=1)
+else()
+  target_compile_definitions(arietta_engine PUBLIC ARIETTA_HAVE_GME=0)
+  message(STATUS "libgme not found: the music of game consoles is not played")
+endif()
+if(RUBBERBAND_FOUND)
+  target_link_libraries(arietta_engine PUBLIC PkgConfig::RUBBERBAND)
+  target_compile_definitions(arietta_engine PUBLIC ARIETTA_HAVE_RUBBERBAND=1)
+else()
+  target_compile_definitions(arietta_engine PUBLIC ARIETTA_HAVE_RUBBERBAND=0)
+  message(STATUS "Rubber Band 3 not found: speed and pitch cannot be changed")
 endif()
 target_compile_options(arietta_engine PRIVATE -Wall -Wextra)
 
@@ -196,6 +228,9 @@ add_library(arietta_library STATIC
   src/library/flac_tags.cpp
   src/library/loudness_job.cpp
   src/library/lyrics.cpp
+  src/library/convert.cpp
+  src/library/rip_job.cpp
+  src/library/rip_drives.cpp
   src/library/names_job.cpp
   src/library/open_paths.cpp
   src/library/paths.cpp
@@ -211,6 +246,7 @@ add_library(arietta_library STATIC
   src/library/tags.cpp
   src/library/text.cpp
   src/library/walk.cpp
+  src/library/network_share.cpp
 )
 # Watching the library's folders is done with what each system has for it.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -220,11 +256,11 @@ elseif(WIN32)
 else()
   target_sources(arietta_library PRIVATE src/library/watch_none.cpp)
 endif()
-# The scanner's helpers, and files put in place in one step.
+# Files put in place in one step.
 if(WIN32)
-  target_sources(arietta_library PRIVATE src/library/helper_process_windows.cpp src/library/file_swap_windows.cpp)
+  target_sources(arietta_library PRIVATE src/library/file_swap_windows.cpp)
 else()
-  target_sources(arietta_library PRIVATE src/library/helper_process_posix.cpp src/library/file_swap_posix.cpp)
+  target_sources(arietta_library PRIVATE src/library/file_swap_posix.cpp)
 endif()
 target_include_directories(arietta_library PUBLIC src)
 target_link_libraries(arietta_library PUBLIC arietta_engine PkgConfig::TAGLIB PkgConfig::SQLITE)
@@ -235,17 +271,29 @@ target_compile_options(arietta_library PRIVATE -Wall -Wextra)
 set(ARIETTA_PROGRAM_EXTRAS)
 if(WIN32)
   set(ARIETTA_PROGRAM_EXTRAS ${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/manifest.rc)
+  set_property(SOURCE ${ARIETTA_PROGRAM_EXTRAS} APPEND PROPERTY COMPILE_DEFINITIONS
+    ARIETTA_RC_MAJOR=${PROJECT_VERSION_MAJOR} ARIETTA_RC_MINOR=${PROJECT_VERSION_MINOR} ARIETTA_RC_PATCH=${PROJECT_VERSION_PATCH})
 endif()
+# Which program it is, for the description Windows names it by ("FileDescription": the "Open
+# with" list, the Task Manager, the media controls' overlay; the texts are in manifest.rc).
+function(arietta_describe target which)
+  if(WIN32)
+    target_compile_definitions(${target} PRIVATE ARIETTA_RC_${which})
+  endif()
+endfunction()
 
 add_executable(arietta-probe src/library/probe_main.cpp ${ARIETTA_PROGRAM_EXTRAS})
+arietta_describe(arietta-probe PROBE)
 target_link_libraries(arietta-probe PRIVATE arietta_library)
 target_compile_options(arietta-probe PRIVATE -Wall -Wextra)
 
 add_executable(arietta-library src/cli/library_main.cpp ${ARIETTA_PROGRAM_EXTRAS})
+arietta_describe(arietta-library LIBRARY)
 target_link_libraries(arietta-library PRIVATE arietta_library)
 target_compile_options(arietta-library PRIVATE -Wall -Wextra)
 
 add_executable(arietta-play src/cli/main.cpp src/cli/terminal.cpp ${ARIETTA_PROGRAM_EXTRAS})
+arietta_describe(arietta-play PLAY)
 target_link_libraries(arietta-play PRIVATE arietta_engine arietta_library)
 
 # --- The desktop app (Qt 6 / QML) ---
@@ -258,17 +306,22 @@ if(ARIETTA_APP)
     qt_policy(SET QTP0004 NEW)
     # What the window is made of, apart from the window: also what the app's tests are built on.
     qt_add_library(arietta_app STATIC
-      src/app/library_store.cpp src/app/playback.cpp src/app/cover_provider.cpp src/app/instance.cpp src/app/lookup_client.cpp src/app/discs.cpp src/app/remote.cpp src/app/listenbrainz.cpp src/app/station_finder.cpp
-      src/app/desktop.cpp src/app/desktop.h src/app/languages.cpp src/app/languages.h
+      src/app/library_store.cpp src/app/playback.cpp src/app/cover_provider.cpp src/app/instance.cpp src/app/lookup_client.cpp src/app/discs.cpp src/app/ripper.cpp src/app/remote.cpp src/app/listenbrainz.cpp src/app/station_finder.cpp src/app/lyrics_lookup.cpp src/app/tools.cpp src/app/servers.cpp src/app/system_media.cpp src/app/system_media.h src/app/app_folders.cpp src/app/app_folders.h src/app/window_place.cpp src/app/window_place.h
+      src/app/desktop.cpp src/app/desktop.h src/app/languages.cpp src/app/languages.h src/app/file_manager.cpp src/app/file_manager.h
       src/app/library_store.h src/app/playback.h src/app/cover_provider.h src/app/row_model.h src/app/instance.h src/app/lookup_client.h src/app/remote.h)
     # The page a phone's browser is given (remote.h), built in.
     qt_add_resources(arietta_app "remote" PREFIX "/arietta/remote" BASE "src/app/web"
-      FILES src/app/web/remote.html src/app/web/remote.css src/app/web/remote.js)
+      FILES src/app/web/remote.html src/app/web/remote.css src/app/web/remote.js src/app/web/manifest.webmanifest)
     set_target_properties(arietta_app PROPERTIES AUTOMOC ON)
     target_compile_options(arietta_app PRIVATE -Wall -Wextra)
     target_compile_definitions(arietta_app PRIVATE ARIETTA_VERSION="${PROJECT_VERSION}" ARIETTA_ADDRESS="${ARIETTA_ADDRESS}")
     target_include_directories(arietta_app PUBLIC src)
-    target_link_libraries(arietta_app PUBLIC arietta_library Qt6::Quick Qt6::Network Qt6::Widgets)
+    target_link_libraries(arietta_app PUBLIC arietta_library Qt6::Quick Qt6::Network Qt6::Widgets Qt6::Svg)
+    if(WIN32)
+      # Windows' media controls (system_media.h): the Windows Runtime's activation and strings.
+      target_sources(arietta_app PRIVATE src/app/system_media_windows.cpp)
+      target_link_libraries(arietta_app PUBLIC runtimeobject)
+    endif()
     # The window itself (the QML module "Arietta", the typeface and the logo): a library of its
     # own, so that the app's tests load the very window the program shows and press its keys.
     qt_add_library(arietta_ui STATIC)
@@ -280,10 +333,10 @@ if(ARIETTA_APP)
       QML_FILES
         src/app/qml/Main.qml src/app/qml/Theme.qml src/app/qml/Label2.qml src/app/qml/TextButton.qml src/app/qml/Cover.qml
         src/app/qml/AlbumGrid.qml src/app/qml/TrackList.qml src/app/qml/SeekBar.qml src/app/qml/NowBar.qml
-        src/app/qml/AlbumsPage.qml src/app/qml/AlbumPage.qml src/app/qml/ArtistsPage.qml src/app/qml/ArtistPage.qml
+        src/app/qml/AlbumsPage.qml src/app/qml/AlbumPage.qml src/app/qml/ArtistsPage.qml src/app/qml/ArtistPage.qml src/app/qml/ComposerPage.qml
         src/app/qml/SearchPage.qml src/app/qml/QueuePage.qml src/app/qml/SettingsPage.qml
-        src/app/qml/EditMenu.qml src/app/qml/Field.qml src/app/qml/PlaylistChooser.qml src/app/qml/PlaylistsPage.qml src/app/qml/PlaylistPage.qml src/app/qml/RadioPage.qml
-        src/app/qml/FoldersPage.qml src/app/qml/NowPage.qml src/app/qml/Rating.qml src/app/qml/EqPage.qml src/app/qml/ReportPage.qml src/app/qml/RulePage.qml src/app/qml/NamesPage.qml
+        src/app/qml/EditMenu.qml src/app/qml/Field.qml src/app/qml/PlaylistChooser.qml src/app/qml/PlaylistsPage.qml src/app/qml/PlaylistPage.qml src/app/qml/RadioPage.qml src/app/qml/ServerPage.qml
+        src/app/qml/FoldersPage.qml src/app/qml/NowPage.qml src/app/qml/Rating.qml src/app/qml/EqPage.qml src/app/qml/ReportPage.qml src/app/qml/RulePage.qml src/app/qml/NamesPage.qml src/app/qml/ConvertPage.qml src/app/qml/RipPage.qml
         src/app/qml/ListeningPage.qml
         src/app/qml/Chevron.qml src/app/qml/Choice.qml src/app/qml/BrowseBar.qml src/app/qml/SortHeading.qml src/app/qml/AlbumList.qml src/app/qml/TracksPage.qml src/app/qml/DiscPage.qml
         src/app/qml/Press.qml src/app/qml/RowMenu.qml src/app/qml/Ring.qml src/app/qml/KeyedList.qml src/app/qml/ViewKeys.js)
@@ -331,9 +384,14 @@ if(ARIETTA_APP)
     include(GNUInstallDirs)
     install(TARGETS arietta RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     # The entry for the desktop's menus and "open with" lists names the program by its full
-    # path, which is known only when it is installed (cmake --install build --prefix ...).
+    # path, which is known only when it is installed (cmake --install build --prefix ...); a
+    # Flatpak names it by its name alone (flatpak makes that line "flatpak run ...").
+    set(ARIETTA_DESKTOP_PROGRAM "" CACHE STRING "The program as the desktop entry names it (default: its full installed path)")
     install(CODE "
-      set(ARIETTA_PROGRAM \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/arietta\")
+      set(ARIETTA_EXEC \"${ARIETTA_DESKTOP_PROGRAM}\")
+      if(ARIETTA_EXEC STREQUAL \"\")
+        set(ARIETTA_EXEC \"\\\"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/arietta\\\"\")   # quoted: the path may have spaces
+      endif()
       configure_file(\"${CMAKE_CURRENT_SOURCE_DIR}/packaging/${ARIETTA_APP_ID}.desktop.in\"
                      \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/applications/${ARIETTA_APP_ID}.desktop\" @ONLY)
       message(STATUS \"Installing: \$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/applications/${ARIETTA_APP_ID}.desktop\")

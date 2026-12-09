@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <initializer_list>
+#include <utility>
 
 #include <aifffile.h>
 #include <apefile.h>
@@ -70,6 +71,38 @@ std::vector<std::string> list_of(const TagLib::PropertyMap& map, const char* key
 	return out;
 }
 
+}  // namespace
+
+std::vector<std::string> writers_apart(const std::vector<std::string>& names) {
+	std::vector<std::string> out;
+	const auto words = [](const std::string& s) {
+		int n = 0;
+		bool in = false;
+		for (char c : s) {
+			const bool space = c == ' ' || c == '\t';
+			if (!space && !in) ++n;
+			in = !space;
+		}
+		return n;
+	};
+	for (const std::string& name : names) {
+		std::vector<std::string> parts;
+		size_t start = 0;
+		for (;;) {
+			const size_t at = name.find(',', start);
+			parts.push_back(trimmed(name.substr(start, at == std::string::npos ? std::string::npos : at - start)));
+			if (at == std::string::npos) break;
+			start = at + 1;
+		}
+		const bool apart = parts.size() > 1 && std::all_of(parts.begin(), parts.end(), [&](const std::string& p) { return words(p) >= 2; });
+		for (const std::string& one : apart ? parts : std::vector<std::string>{name})
+			if (std::find(out.begin(), out.end(), one) == out.end()) out.push_back(one);
+	}
+	return out;
+}
+
+namespace {
+
 // The first value of a tag as it is written.
 std::string first_of(const TagLib::PropertyMap& map, const char* key) {
 	const auto it = map.find(key);
@@ -129,7 +162,7 @@ const char* const kOwn[] = {
 	"COMPOSER", "GENRE", "CONDUCTOR", "LYRICIST", "WORK", "MOVEMENTNAME", "MOVEMENT", "MOVEMENTNUMBER", "MOVEMENTCOUNT", "MOVEMENTTOTAL", "DATE", "ORIGINALDATE",
 	"ORIGINALYEAR", "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "DISCSUBTITLE", "COMPILATION", "LABEL", "ORGANIZATION",
 	"CATALOGNUMBER", "COMMENT", "LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS", "SYNCEDLYRICS", "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASEGROUPID", "ISRC",
-	"REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK", "RATING", "FMPS_RATING",
+	"REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK", "R128_TRACK_GAIN", "R128_ALBUM_GAIN", "RATING", "FMPS_RATING",
 };
 
 
@@ -422,8 +455,8 @@ bool read_tags(const std::string& path, Tags& t, FileAudio* audio, std::vector<P
 	t.album_artist_sort = first_of(map, "ALBUMARTISTSORT");
 	// Writers of a song are commonly given as "Lennon/McCartney", genres as "Rock, Pop". (Not so the
 	// artist: AC/DC is one. And not composers at commas: "Bach, Johann Sebastian" is one too.)
-	t.composers = list_of(map, "COMPOSER", "/");
-	t.lyricists = list_of(map, "LYRICIST", "/");
+	t.composers = writers_apart(list_of(map, "COMPOSER", "/"));
+	t.lyricists = writers_apart(list_of(map, "LYRICIST", "/"));
 	t.conductors = list_of(map, "CONDUCTOR");
 	{
 		// One genre has commas in its name, in a catalogue many taggers take their genres from.
@@ -482,6 +515,16 @@ bool read_tags(const std::string& path, Tags& t, FileAudio* audio, std::vector<P
 	t.rating = rating_in(ref.file(), map);
 	t.track_gain = gain_of(map, "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK");
 	t.album_gain = gain_of(map, "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK");
+	// Opus files say it in 1/256 dB against -23 LUFS, 5 dB below ReplayGain's reference (RFC 7845).
+	for (auto [key, gain] : {std::pair{"R128_TRACK_GAIN", &t.track_gain}, std::pair{"R128_ALBUM_GAIN", &t.album_gain}}) {
+		const std::string q = first_of(map, key);
+		size_t used = 0;
+		const double v = q.empty() ? 0 : parse_number(q, 0, &used);
+		if (!gain->known && used > 0 && used == q.size()) {
+			gain->known = true;
+			gain->db = v / 256.0 + 5.0;
+		}
+	}
 
 	// Where the list of properties says nothing, the format's plain tag may: DSDIFF's own texts, tags
 	// of formats that know a handful of fields only.

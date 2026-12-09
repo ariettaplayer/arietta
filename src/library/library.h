@@ -105,6 +105,20 @@ struct TrackRow {
 	std::string format_label() const;  // "FLAC 24/96", "DSD64", "MP3 320k"
 };
 
+// Classical music: one recording of a work, the tracks of one album that are part of it.
+struct WorkRecording {
+	int64_t album = 0;
+	std::string album_title;
+	std::string performers;            // who plays it: the tracks' artists, else the album's (the composer left out)
+	int year = 0;
+	std::vector<int64_t> tracks;       // in the order of their movements
+	double seconds = 0;
+};
+struct WorkRow {
+	std::string title;                 // empty: the composer's pieces that name no work
+	std::vector<WorkRecording> recordings;
+};
+
 struct PersonRow {
 	int64_t id = 0;
 	std::string name;
@@ -165,6 +179,10 @@ struct PlaylistRow {
 	bool smart = false;
 	std::string rule;
 	std::string rule_problem;          // why the rule finds nothing, if it cannot be read (a rule from a newer Arietta)
+	// A playlist found in a music folder: its entries are what the file says (the scanner reads
+	// it again when it changes), and it is changed only by changing the file.
+	bool found = false;
+	std::string file;                  // the file, as a full path
 };
 
 // One line of a playlist.
@@ -211,6 +229,18 @@ struct ImportReport {
 	int left_out = 0;                  // entries of the record that are no file (streams, podcasts)
 	std::vector<std::string> unmatched_examples;          // a few paths that were not found
 };
+
+// Where a track goes on from when the listener starts it by itself again, having left it at
+// `left_at`: there, if it is long (twenty minutes or more; five for talk: an audiobook, a podcast,
+// speech) and that was more than half a minute into it and more than half a minute before its
+// end; otherwise from its beginning (0). A track that comes up by playing on, after the one
+// before, always plays from its beginning: going on in the middle of a long work in an album
+// played in order would be wrong.
+constexpr double kGoOnFrom = 20 * 60, kGoOnFromTalk = 5 * 60, kGoOnMargin = 30;
+double going_on_from(double left_at, double duration, bool ended, bool talk);
+
+// Whether a genre's folded name (text.h) names classical music (Library::classical_composers).
+bool classical_genre_key(const std::string& key);
 
 class Library {
 public:
@@ -295,6 +325,10 @@ public:
 	// disc image in both its forms, of an album in one file, or the one track. None: not known.
 	std::vector<TrackRow> file_tracks(const std::string& path);
 	std::vector<PersonRow> people(Role role = Role::AlbumArtist);
+	// The composers of classical music: those with a track that names its work (WORK) or is of a
+	// classical genre (classical_genre_key), counted with all their tracks. A library's composers
+	// are mostly the writers of songs, hundreds of them, among whom the classical ones are lost.
+	std::vector<PersonRow> classical_composers();
 	std::vector<GenreRow> genres();
 	// The kinds of file there are tracks of ("FLAC", "DSF"), with how many, the most first; and the
 	// decades of the albums (1970, 1980), for the choices above the lists.
@@ -302,6 +336,12 @@ public:
 	std::vector<int> decades();
 	// Tracks a person is credited on in a role, by album and playing order.
 	std::vector<TrackRow> person_tracks(int64_t person, Role role);
+	// A composer's works (the tags' WORK), each with its recordings. Works are told apart by their
+	// folded names and are in the order of those, figures read as numbers ("No. 9" before
+	// "No. 10"); recordings by year, then album; a recording's tracks in the order of their
+	// movements where every one has a number, else in the album's. The pieces that name no work
+	// come last, one recording per album.
+	std::vector<WorkRow> works_of(int64_t composer);
 	// Words in any order, each the beginning of a word in a title, a name, an album: "dav bow her".
 	SearchResult search(const std::string& text, int limit = 50);
 	FolderListing folder(int64_t root, const std::string& folder_in_root);
@@ -315,6 +355,10 @@ public:
 	void set_rating(int64_t track, int rating);           // 0 to 10; 0 takes the rating away
 	void count_play(int64_t track);
 	void count_skip(int64_t track);
+	// Where a long track was left, for it to go on from there when the listener starts it by
+	// itself again (`going_on_from`). Noted whenever it stops being heard; 0: from its beginning.
+	void note_left(int64_t track, double left_at, double duration, bool ended);
+	double left_off(int64_t track);
 	// What another player knows (read by read_player in player_import.h), matched to the library's
 	// tracks by path: the same path, the same with capitals aside, or the only file of the library
 	// whose last two or three parts of the path are the same (so a record from another computer,
@@ -452,6 +496,15 @@ public:
 	std::vector<NamesWork> ratings_work(int64_t album = 0, int64_t track = 0);
 	// What a file says of a track's rating, now that it was written there.
 	void file_says_rating(int64_t track, int rating);
+	// The same for loudness: the files of tracks Arietta has measured (and their album as a
+	// whole, where they belong to one), whose tags do not say what was measured, as ReplayGain
+	// says it: "track_gain" and "album_gain" in dB against -18 LUFS (the reference, whatever
+	// the listener's own target), "track_peak" and "album_peak" as a fraction of full scale,
+	// plain numbers. No album fields for a track of no album. Not DSD: other players make PCM
+	// of it at levels of their own, so a gain measured here would not fit what they play.
+	std::vector<NamesWork> loudness_tags_work(int64_t album = 0, int64_t track = 0);
+	// What a file says of a track's loudness, now that it was written there (a field as above).
+	void file_says_loudness(int64_t track, const std::string& field, double value);
 	// A track's genres as the library has them, in their order; and who is credited on it in a role.
 	std::vector<std::string> genres_of(int64_t track);
 	std::vector<std::string> people_of(int64_t track, Role role);
@@ -487,21 +540,41 @@ public:
 	int64_t add_smart_playlist(const std::string& name, const std::string& rule, QueryError* error = nullptr);
 	// Another rule for it. False if the text is not a rule, or the playlist is not one of that kind.
 	bool set_playlist_rule(int64_t id, const std::string& rule, QueryError* error = nullptr);
+	// A rule read with the library's playlists at hand ("in NAME", query.h). `playlist`: the one
+	// whose rule it is, if it is one (a rule cannot ask for what is in its own playlist).
+	bool parse_rule(std::string_view rule, TrackQuery& out, QueryError* error = nullptr, int64_t playlist = 0);
 	// What a rule finds, as of now. False if the text is not a rule.
-	bool find_by_rule(const std::string& rule, std::vector<TrackRow>& out, QueryError* error = nullptr);
+	bool find_by_rule(const std::string& rule, std::vector<TrackRow>& out, QueryError* error = nullptr, int64_t playlist = 0);
 	std::vector<TrackRow> tracks_where(const TrackQuery& query);
 	// How many that is and how long, without reading the tracks themselves.
 	void totals_where(const TrackQuery& query, int& entries, double& seconds);
-	void rename_playlist(int64_t id, const std::string& name);
-	void remove_playlist(int64_t id);
-	std::vector<PlaylistRow> playlists();                  // by name
+	void rename_playlist(int64_t id, const std::string& name);     // not one found in a folder: its name is the file's
+	void remove_playlist(int64_t id);                              // the same: it goes when its file goes
+	std::vector<PlaylistRow> playlists();                  // the listener's own by name, then those found in the folders by name
 	bool playlist(int64_t id, PlaylistRow& out);
-	int64_t find_playlist(const std::string& name);        // capitals and accents aside; 0: there is none
+	// Capitals and accents aside; the listener's own before one found in a folder (`own_only`: only
+	// those); 0: there is none.
+	int64_t find_playlist(const std::string& name, bool own_only = false);
+	// A copy as one of the listener's own, to change: the entries it holds now (one that keeps
+	// itself: what its rule finds now). 0 if there is no such playlist.
+	int64_t copy_playlist(int64_t id, const std::string& name);
 	std::vector<PlaylistEntry> playlist_entries(int64_t id);
 	// `at`: before the entry at that place; -1 or past the end: at the end.
 	void add_to_playlist(int64_t id, const std::vector<PlaylistAddition>& what, int at = -1);
 	void remove_from_playlist(int64_t id, int at, int count = 1);
 	void move_in_playlist(int64_t id, int from, int to);
+	// Playlists found in the music folders (keep_found_playlists in playlist_file.h does the work).
+	struct FoundPlaylist {
+		int64_t id = 0;                // 0: a file that was passed over
+		int64_t mark = 0;              // the file's size and time when it was read
+	};
+	std::unordered_map<std::string, FoundPlaylist> found_playlists(int64_t root);    // by the path inside the folder
+	// Makes or replaces the playlist of that file, with those entries.
+	int64_t keep_found_playlist(int64_t root, const std::string& path, int64_t mark, const std::string& name, const std::vector<PlaylistAddition>& entries);
+	// The file is no playlist to show (it is noted, so that it is read again only when it changes).
+	void pass_over_list(int64_t root, const std::string& path, int64_t mark);
+	// The file is gone.
+	void forget_found_list(int64_t root, const std::string& path);
 
 	// --- Stations of internet radio ----------------------------------------------------------------
 	// In the order they were kept. An address that is kept already is not kept twice: its row is
@@ -557,6 +630,8 @@ private:
 	void relink_playlists();
 	int64_t zone_at(int64_t when);                        // how far the listener's clock is ahead of `when`, in seconds
 	bool keeps_itself(int64_t playlist);
+	bool changed_by_hand(int64_t playlist);               // neither one that keeps itself nor one found in a folder
+	void put_into_playlist(int64_t id, const std::vector<PlaylistAddition>& what, int at);
 	Statement rule_statement(const TrackQuery& query, const std::string& select, bool ordered);
 	void playlist_changed(int64_t id);
 

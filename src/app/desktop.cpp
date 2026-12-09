@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/desktop.h"
+#include "app/window_place.h"
 
 #include <QAction>
 #include <QCoreApplication>
@@ -63,7 +64,30 @@ void Desktop::setKeepRunning(bool on) {
 	emit changed();
 }
 
-void Desktop::setWindow(QQuickWindow* window) { window_ = window; }
+void Desktop::setWindow(QQuickWindow* window, bool placed) {
+	window_ = window;
+	if (!window) return;
+	normal_ = window->geometry();
+	placed_ = placed;
+	note_place_.setSingleShot(true);
+	note_place_.setInterval(250);
+	connect(&note_place_, &QTimer::timeout, this, [this] {
+		if (!window_ || window_->visibility() != QWindow::Windowed) return;
+		normal_ = window_->geometry();
+		placed_ = !QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+	});
+	const auto moved = [this] { note_place_.start(); };
+	connect(window, &QWindow::xChanged, this, moved);
+	connect(window, &QWindow::yChanged, this, moved);
+	connect(window, &QWindow::widthChanged, this, moved);
+	connect(window, &QWindow::heightChanged, this, moved);
+	connect(window, &QWindow::visibilityChanged, this, [this](QWindow::Visibility v) {
+		if (v == QWindow::Windowed || v == QWindow::Maximized || v == QWindow::FullScreen) shown_as_ = v;
+		note_place_.start();
+	});
+}
+
+QVariantMap Desktop::windowKept() const { return window_kept(normal_, placed_, shown_as_ == QWindow::Maximized); }
 
 void Desktop::startAgain() {
 	again_ = true;
@@ -75,8 +99,12 @@ void Desktop::showWindow(const QString& token) {
 	// On Wayland a window comes to the front by itself only with proof that the listener
 	// asked for it; Qt takes that proof from this variable when the window asks.
 	if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
-	if (window_->visibility() == QWindow::Minimized) window_->showNormal();
-	else window_->show();
+	const QWindow::Visibility now = window_->visibility();
+	if (now == QWindow::Minimized || now == QWindow::Hidden) {
+		if (shown_as_ == QWindow::Maximized) window_->showMaximized();
+		else if (shown_as_ == QWindow::FullScreen) window_->showFullScreen();
+		else window_->showNormal();
+	}
 	window_->raise();
 	window_->requestActivate();
 }

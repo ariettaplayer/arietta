@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +16,8 @@
 
 #include <aifffile.h>
 #include <apefile.h>
+#include <asffile.h>
+#include <asftag.h>
 #include <apetag.h>
 #include <dsdifffile.h>
 #include <dsffile.h>
@@ -24,8 +27,12 @@
 #include <id3v2header.h>
 #include <id3v2tag.h>
 #include <infotag.h>
+#include <mp4file.h>
+#include <mp4itemfactory.h>
+#include <mp4tag.h>
 #include <mpcfile.h>
 #include <oggfile.h>
+#include <opusfile.h>
 #include <mpegfile.h>
 #include <popularimeterframe.h>
 #include <textidentificationframe.h>
@@ -46,6 +53,8 @@ namespace arietta {
 namespace fs = std::filesystem;
 
 namespace {
+
+constexpr double kR128Below = 5.0;           // -23 LUFS is 5 dB below ReplayGain's -18
 
 std::string text(const TagLib::String& s) { return s.to8Bit(true); }
 TagLib::String wide(const std::string& s) { return TagLib::String(s, TagLib::String::UTF8); }
@@ -72,7 +81,7 @@ struct Field {
 	const char* name;
 	const char* key;
 	std::vector<const char*> stale;
-	enum Kind { Text, Names, Number, Rating } kind;
+	enum Kind { Text, Names, Number, Rating, Gain, Peak } kind;
 };
 
 const std::vector<Field>& fields() {
@@ -88,6 +97,12 @@ const std::vector<Field>& fields() {
 		{"disc", "DISCNUMBER", {}, Field::Number},
 		// 0 to 10 as the library counts; see rating_fields() for where it goes.
 		{"rating", "FMPS_RATING", {}, Field::Rating},
+		// How loud, as ReplayGain says it: gains in dB against -18 LUFS, peaks as a fraction of
+		// full scale (the values as plain numbers; written in the form other programs write).
+		{"track_gain", "REPLAYGAIN_TRACK_GAIN", {}, Field::Gain},
+		{"track_peak", "REPLAYGAIN_TRACK_PEAK", {}, Field::Peak},
+		{"album_gain", "REPLAYGAIN_ALBUM_GAIN", {}, Field::Gain},
+		{"album_peak", "REPLAYGAIN_ALBUM_PEAK", {}, Field::Peak},
 	};
 	return all;
 }
@@ -100,9 +115,34 @@ const Field* field_called(const std::string& name) {
 
 int number_in(const std::string& value) { return std::max(0, std::atoi(value.c_str())); }
 
+// What kind of file it is, as far as loudness goes: Opus keeps its gains as R128_TRACK_GAIN
+// and R128_ALBUM_GAIN (in 1/256 dB against -23 LUFS; RFC 7845 says REPLAYGAIN_* must not be
+// used there) and no peaks; DSD is made into PCM by other players at levels of their own.
+struct FileKind {
+	bool opus = false, dsd = false;
+};
+
+FileKind kind_of(TagLib::File* file) {
+	FileKind k;
+	k.opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file) != nullptr;
+	k.dsd = dynamic_cast<TagLib::DSF::File*>(file) != nullptr || dynamic_cast<TagLib::DSDIFF::File*>(file) != nullptr;
+	return k;
+}
+
+FileKind kind_of(const std::string& path) {
+	TagLib::FileRef ref(path.c_str(), false);
+	return ref.isNull() ? FileKind{} : kind_of(ref.file());
+}
+
 // Whether the tags, as the library reads them, say this already.
-bool says(const Tags& t, const Field& f, const std::string& value) {
+bool says(const Tags& t, const Field& f, const std::string& value, const FileKind& kind = {}) {
 	const std::string name = f.name;
+	if (f.kind == Field::Gain || f.kind == Field::Peak) {
+		const Tags::Gain& g = name.rfind("track", 0) == 0 ? t.track_gain : t.album_gain;
+		const double v = parse_number(value);
+		if (f.kind == Field::Gain) return g.known && std::fabs(g.db - v) < (kind.opus ? 0.0025 : 0.005);
+		return kind.opus || std::fabs(g.peak - v) < 0.0000006;     // (Opus files keep no peak)
+	}
 	if (name == "title") return t.title == value;
 	if (name == "artist") return t.artists == names_in(value);
 	if (name == "album") return t.album == value;
@@ -169,8 +209,67 @@ struct Look {
 	// above is what TagLib makes of the frames, and two frames can come to the same there.
 	bool has_frames = false;
 	std::vector<std::string> frames;
+	// An MP4 tag atom by atom, the same way: TagLib's list of names takes a freeform atom's name
+	// in capitals ("iTunNORM" is "ITUNNORM"), so two atoms can come to one name there too.
+	bool has_atoms = false;
+	std::vector<std::string> atoms;
 	int rate = 0, channels = 0, ms = 0;
 };
+
+std::string lower_text(std::string s) {
+	for (char& c : s) c = (char)std::tolower((unsigned char)c);
+	return s;
+}
+
+// Where a file of these kinds keeps a rating outside its list of names (MP4's "rate", WMA's
+// attributes), and the freeform atoms of MP4 that hold one: left out of the comparison while a
+// rating is being written, like POPM's rating.
+bool holds_a_rating(const std::string& name) {
+	const std::string n = lower_text(name);
+	return n == "rate" || n == "----:com.apple.itunes:fmps_rating" || n == "----:com.apple.itunes:rating" || n == "fmps/rating" || n == "wm/shareduserrating";
+}
+
+// An MP4 atom's value as text that is equal where the value is.
+std::string rendered(const TagLib::MP4::Item& item) {
+	using Type = TagLib::MP4::Item::Type;
+	const auto bytes = [](const TagLib::ByteVector& b) { return std::string(b.data(), b.size()); };
+	std::string out = std::to_string((int)item.atomDataType()) + ":";
+	switch (item.type()) {
+	case Type::Bool: return out + "b" + std::to_string(item.toBool());
+	case Type::Int: return out + "i" + std::to_string(item.toInt());
+	case Type::IntPair: return out + "p" + std::to_string(item.toIntPair().first) + "/" + std::to_string(item.toIntPair().second);
+	case Type::Byte: return out + "y" + std::to_string(item.toByte());
+	case Type::UInt: return out + "u" + std::to_string(item.toUInt());
+	case Type::LongLong: return out + "l" + std::to_string(item.toLongLong());
+	case Type::StringList:
+		out += "s";
+		for (const TagLib::String& s : item.toStringList()) out += text(s) + '\x01';
+		return out;
+	case Type::ByteVectorList:
+		out += "v";
+		for (const TagLib::ByteVector& b : item.toByteVectorList()) out += bytes(b) + '\x01';
+		return out;
+	case Type::CoverArtList:
+		out += "c";
+		for (const TagLib::MP4::CoverArt& art : item.toCoverArtList()) out += std::to_string((int)art.format()) + bytes(art.data()) + '\x01';
+		return out;
+	default: return out + "?";
+	}
+}
+
+// An MP4 atom's name as TagLib keeps it: Latin-1 bytes ("\xA9nam" for the title).
+std::string atom_bytes(const TagLib::String& name) { return name.to8Bit(false); }
+std::string atom_bytes(const TagLib::ByteVector& name) { return std::string(name.data(), name.size()); }
+
+// The atoms an edit of an MP4 tag is about, by their names in small letters.
+std::vector<std::string> atoms_of(const std::vector<std::pair<std::string, std::vector<std::string>>>& edits) {
+	std::vector<std::string> names;
+	for (const auto& [key, values] : edits) {
+		const TagLib::ByteVector name = TagLib::MP4::ItemFactory::instance()->nameForPropertyKey(TagLib::String(key, TagLib::String::UTF8));
+		if (!name.isEmpty()) names.push_back(lower_text(atom_bytes(name)));
+	}
+	return names;
+}
 
 // A POPM frame without its rating: whose it is and how often it counts the song played.
 std::string popm_kept(const TagLib::ID3v2::Frame* frame) {
@@ -179,11 +278,13 @@ std::string popm_kept(const TagLib::ID3v2::Frame* frame) {
 }
 
 // `rating`: the rating is being written, so of a POPM frame only owner and counter must stay.
-Look look_at(TagLib::File* file, const TagLib::AudioProperties* audio, const std::vector<std::string>& my_frames, bool rating = false) {
+Look look_at(TagLib::File* file, const TagLib::AudioProperties* audio, const std::vector<std::string>& my_frames, bool rating = false,
+             const std::vector<std::string>& my_atoms = {}) {
 	Look l;
 	const TagLib::PropertyMap map = file->properties();
 	l.props = props_of(map);
-	for (const TagLib::String& s : map.unsupportedData()) l.beyond.push_back(text(s));
+	for (const TagLib::String& s : map.unsupportedData())
+		if (!rating || !holds_a_rating(text(s))) l.beyond.push_back(text(s));
 	std::sort(l.beyond.begin(), l.beyond.end());
 	for (const TagLib::String& key : file->complexPropertyKeys()) l.things[text(key)] = file->complexProperties(key);
 	if (const TagLib::ID3v2::Tag* tag = id3_of(file)) {
@@ -202,6 +303,16 @@ Look look_at(TagLib::File* file, const TagLib::AudioProperties* audio, const std
 			l.frames.push_back(name + "=" + (words ? text(frame->toString()) : std::string(bytes.data(), bytes.size())));
 		}
 		std::sort(l.frames.begin(), l.frames.end());
+	}
+	if (const auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file); mp4 && mp4->tag()) {
+		l.has_atoms = true;
+		for (const auto& [name, item] : mp4->tag()->itemMap()) {
+			const std::string n = atom_bytes(name);
+			if (std::find(my_atoms.begin(), my_atoms.end(), lower_text(n)) != my_atoms.end()) continue;
+			if (rating && holds_a_rating(n)) continue;
+			l.atoms.push_back(n + "=" + rendered(item));
+		}
+		std::sort(l.atoms.begin(), l.atoms.end());
 	}
 	if (audio) {
 		l.rate = audio->sampleRate();
@@ -364,8 +475,84 @@ bool edit_popm(TagLib::ID3v2::Tag* tag, int rating) {
 // The tags set and the file written. `rest`: what the file's main tag has no place for.
 // `popm`: a rating for the POPM frames of an ID3v2 tag (-1: none); `popm_added` says whether a
 // frame had to be added for it.
+std::string rating_fraction(int rating);
+
+// An MP4 tag, atom by atom: only the atoms of the names asked about, each under the name the file
+// has for it. Not the list of names as a whole (MP4::Tag::setProperties()): that writes every
+// freeform atom back under its name in capitals beside the one that is there, so that iTunes'
+// "iTunNORM" and "iTunSMPB" and Strawberry's "FMPS_Rating" came twice, and a gain written over
+// foobar2000's "replaygain_track_gain" left that one with the old value.
+void edit_mp4(TagLib::MP4::Tag* tag, const Edits& edits, TagLib::PropertyMap& rest) {
+	using namespace TagLib;
+	const MP4::ItemFactory* factory = MP4::ItemFactory::instance();
+	// The names of the atoms the file has of it, in whatever letters.
+	const auto spellings = [&](const ByteVector& made) {
+		std::vector<String> found;
+		const std::string wanted = lower_text(atom_bytes(made));
+		for (const auto& [name, item] : tag->itemMap())
+			if (lower_text(atom_bytes(name)) == wanted) found.push_back(name);
+		return found;
+	};
+	for (const auto& [key, values] : edits) {
+		const String k(key, String::UTF8);
+		const ByteVector made = factory->nameForPropertyKey(k);
+		if (made.isEmpty()) {
+			if (!values.empty()) rest.insert(k, list_of(values));
+			continue;
+		}
+		std::vector<String> there = spellings(made);
+		if (values.empty()) {
+			for (const String& name : there) tag->removeItem(name);
+			continue;
+		}
+		const auto [name, item] = factory->itemFromProperty(k, list_of(values));
+		if (!item.isValid()) {
+			rest.insert(k, list_of(values));
+			continue;
+		}
+		// A new atom of a rating gets the spelling Strawberry looks for (TagLib's would be "FMPS_RATING").
+		String atom = !there.empty() ? there.front() : key == "FMPS_RATING" ? String("----:com.apple.iTunes:FMPS_Rating") : String(name, String::Latin1);
+		for (size_t i = 1; i < there.size(); ++i) tag->removeItem(there[i]);   // the name once
+		tag->setItem(atom, item);
+	}
+}
+
+// MP4's own atom for a rating, "rate" (Kid3's: a hundred for five stars), where it is there: as
+// text or as a number, as it was; taken out for no rating. `rating` below 0: untouched.
+void edit_mp4_rate(TagLib::MP4::Tag* tag, int rating) {
+	using namespace TagLib;
+	if (!tag || rating < 0 || !tag->contains("rate")) return;
+	if (rating <= 0) {
+		tag->removeItem("rate");
+		return;
+	}
+	const MP4::Item old = tag->item("rate");
+	if (old.type() == MP4::Item::Type::StringList) tag->setItem("rate", MP4::Item(StringList(String(std::to_string(rating * 10)))));
+	else tag->setItem("rate", MP4::Item(rating * 10));
+}
+
+// WMA's ratings: "WM/SharedUserRating" (Windows': 1, 25, 50, 75, 99 for one to five whole stars)
+// and Strawberry's "FMPS/Rating" (a fraction), each where it is; where neither is, the first.
+// Taken out for no rating. `rating` below 0: untouched.
+void edit_asf_rating(TagLib::ASF::Tag* tag, int rating) {
+	using namespace TagLib;
+	if (!tag || rating < 0) return;
+	const bool shared = tag->contains("WM/SharedUserRating"), fmps = tag->contains("FMPS/Rating");
+	if (rating <= 0) {
+		if (shared) tag->removeItem("WM/SharedUserRating");
+		if (fmps) tag->removeItem("FMPS/Rating");
+		return;
+	}
+	if (fmps) tag->setAttribute("FMPS/Rating", ASF::Attribute(String(rating_fraction(rating), String::UTF8)));
+	if (shared || !fmps) {
+		static const unsigned kStars[] = {0, 1, 25, 50, 75, 99};
+		tag->setAttribute("WM/SharedUserRating", ASF::Attribute(kStars[(rating + 1) / 2]));
+	}
+}
+
+// `own_rating`: a rating for where MP4 and WMA keep one outside their list of names (-1: none).
 bool set_and_save(TagLib::File* file, const TagLib::PropertyMap& wanted, const Edits& edits, const Custom& custom, TagLib::PropertyMap& rest, int popm,
-                  bool& popm_added) {
+                  bool& popm_added, int own_rating) {
 	using namespace TagLib;
 	popm_added = false;
 	// Not File::setProperties() and save() as they are: for several kinds of file those fill in
@@ -434,15 +621,22 @@ bool set_and_save(TagLib::File* file, const TagLib::PropertyMap& wanted, const E
 		if (v1) edit_other(f->ID3v1Tag(), edits);
 		return f->save();
 	}
-	// One tag, one way to write it: MP4, Ogg, WMA.
+	if (auto* f = dynamic_cast<MP4::File*>(file)) {
+		edit_mp4(f->tag(), edits, rest);
+		edit_mp4_rate(f->tag(), own_rating);
+		return f->save();
+	}
+	// One tag, one way to write it: Ogg, WMA.
 	rest = file->setProperties(wanted);
+	if (auto* f = dynamic_cast<ASF::File*>(file)) edit_asf_rating(f->tag(), own_rating);
 	return file->save();
 }
 
-// Whether the file's kind keeps its tags in ID3v2 (a rating goes into POPM there), or in a list
-// of names and values that takes FMPS_RATING (Vorbis comments, APE tags); else a rating is not
-// written (MP4 and WMA: not yet).
-enum class RatingHome { Id3, List, None };
+// Whether the file's kind keeps its tags in ID3v2 (a rating goes into POPM there), in a list of
+// names and values that takes FMPS_RATING (Vorbis comments, APE tags), in MP4's atoms (the
+// freeform FMPS_Rating and RATING through the list, "rate" by itself) or in WMA's attributes;
+// else a rating is not written.
+enum class RatingHome { Id3, List, Mp4, Asf, None };
 
 RatingHome rating_home(TagLib::File* file) {
 	using namespace TagLib;
@@ -452,6 +646,8 @@ RatingHome rating_home(TagLib::File* file) {
 	if (dynamic_cast<FLAC::File*>(file) || dynamic_cast<Ogg::File*>(file) || dynamic_cast<APE::File*>(file) || dynamic_cast<WavPack::File*>(file) ||
 	    dynamic_cast<MPC::File*>(file))
 		return RatingHome::List;
+	if (dynamic_cast<MP4::File*>(file)) return RatingHome::Mp4;
+	if (dynamic_cast<ASF::File*>(file)) return RatingHome::Asf;
 	return RatingHome::None;
 }
 
@@ -510,6 +706,27 @@ std::string with_total(const std::string& old, int number) {
 
 }  // namespace
 
+// A gain or peak in the form taggers write it: "+1.20 dB", "-6.48 dB" (metaflac's form); a
+// peak with six figures behind the point; an Opus gain as a whole count of 1/256 dB.
+std::string gain_text(double db) {
+	char text[32];
+	const double r = std::round(db * 100.0) / 100.0;
+	const auto [end, error] = std::to_chars(text, text + sizeof text, std::fabs(r), std::chars_format::fixed, 2);
+	return (r < 0 ? "-" : "+") + (error == std::errc() ? std::string(text, end) : std::string("0.00")) + " dB";
+}
+
+std::string peak_text(double peak) {
+	char text[32];
+	const auto [end, error] = std::to_chars(text, text + sizeof text, std::max(0.0, peak), std::chars_format::fixed, 6);
+	return error == std::errc() ? std::string(text, end) : std::string("0.000000");
+}
+
+std::string r128_text(double replaygain_db) {
+	const double q = std::round((replaygain_db - kR128Below) * 256.0);
+	return std::to_string((long)std::clamp(q, -32768.0, 32767.0));
+}
+
+
 bool takes_names(std::string_view path, std::string* why_not) {
 	const std::string ending = lower_ending(path);
 	const auto no = [&](const char* why) {
@@ -534,9 +751,10 @@ std::vector<std::string> names_missing(const std::string& path, const std::vecto
 		if (problem) *problem = "its tags cannot be read";
 		return out;
 	}
+	const FileKind kind = kind_of(path);
 	for (const NameChange& c : changes) {
 		const Field* f = field_called(c.field);
-		if (f && !says(tags, *f, trimmed(c.value))) out.push_back(c.field);
+		if (f && !says(tags, *f, trimmed(c.value), kind)) out.push_back(c.field);
 	}
 	return out;
 }
@@ -560,7 +778,10 @@ bool same_audio(const std::string& one, const std::string& other, std::string* p
 		uint64_t total = 0;
 		const auto more = [&](Source& from, std::vector<uint8_t>& to, bool& ended) {
 			if (ended || to.size() >= piece.size()) return;
-			const size_t n = from.read(piece.data(), piece.size());
+			size_t n = from.read(piece.data(), piece.size());
+			// Audio that becomes another kind (a recording that changes its rate) is compared on
+			// to its end, not to the change.
+			for (double at = 0; n == 0 && from.again() && from.go_on(at);) n = from.read(piece.data(), piece.size());
 			if (n == 0) ended = true;
 			else to.insert(to.end(), piece.begin(), piece.begin() + (ptrdiff_t)n);
 		};
@@ -617,13 +838,20 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 		// What it says now, and what is left to write.
 		Tags before;
 		if (!read_tags(out.file, before, nullptr, nullptr, &why)) return fail("its tags cannot be read");
+		const FileKind kind = kind_of(out.file);
 		std::vector<std::pair<const Field*, std::string>> todo;
 		for (const NameChange& change : changes) {
 			const Field* f = field_called(change.field);
 			if (!f) return fail("\"" + change.field + "\" is not a name that can be written");
 			const std::string value = trimmed(change.value);
 			if (value.find('\n') != std::string::npos || value.find('\r') != std::string::npos) return fail("a name cannot have a line break in it");
-			if (!says(before, *f, value)) todo.emplace_back(f, value);
+			if (f->kind == Field::Gain || f->kind == Field::Peak) {
+				size_t used = 0;
+				const double v = parse_number(value, 0, &used);
+				if (used != value.size() || !std::isfinite(v) || std::fabs(v) > 100.0 || (f->kind == Field::Peak && v < 0)) return fail("\"" + value + "\" is no " + f->name);
+				if (kind.dsd) return fail("other players make PCM of DSD at levels of their own, so the loudness measured here would not fit what they play");
+			}
+			if (!says(before, *f, value, kind)) todo.emplace_back(f, value);
 		}
 		if (todo.empty()) {
 			out.ok = true;
@@ -647,11 +875,13 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 
 		Look was, is;
 		Props wanted_props;
-		std::vector<std::string> my_keys, my_frames;
+		std::vector<std::string> my_keys, my_frames, my_atoms;
 		Edits edits;
 		bool own_flac = false;                       // a FLAC file's comments, written by our own writer (flac_tags.h)
 		int popm = -1;                               // a rating for the POPM frames of an ID3v2 tag
 		bool popm_added = false;
+		int own_rating = -1;                         // for MP4's "rate" and WMA's attributes
+		bool rating = false;                         // a rating is being written
 		{
 			// The copy is the file, so far: what is read here is what the file holds.
 			TagLib::FileRef ref(out.copy.c_str(), true, TagLib::AudioProperties::Average);
@@ -665,10 +895,28 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 				if (field->kind == Field::Rating) {
 					const RatingHome home = rating_home(file);
 					if (home == RatingHome::None) return fail("a rating cannot be written into this kind of file yet");
-					const int rating = std::min(number_in(value), 10);
+					const int stars = std::min(number_in(value), 10);
 					out.written.push_back(field->name);
-					rating_edits(wanted, rating, home, edits, my_keys);
-					if (home == RatingHome::Id3) popm = rating;
+					rating = true;
+					if (home == RatingHome::Asf) {
+						own_rating = stars;            // its attributes are no names of the list
+						continue;
+					}
+					// MP4: the freeform atoms through the list (an FMPS_Rating added where it has no
+					// rating at all), "rate" by itself.
+					const bool rate_atom = home == RatingHome::Mp4 && dynamic_cast<TagLib::MP4::File*>(file)->tag()->contains("rate");
+					rating_edits(wanted, stars, home == RatingHome::Mp4 ? (rate_atom ? RatingHome::None : RatingHome::List) : home, edits, my_keys);
+					if (home == RatingHome::Id3) popm = stars;
+					if (home == RatingHome::Mp4) own_rating = stars;
+					continue;
+				}
+				if (field->kind == Field::Gain || field->kind == Field::Peak) {
+					const double v = parse_number(value);
+					const bool track = std::string(field->name).rfind("track", 0) == 0;
+					const std::string key = !kind.opus ? field->key : track ? "R128_TRACK_GAIN" : "R128_ALBUM_GAIN";
+					my_keys.push_back(key);
+					out.written.push_back(field->name);
+					edits.emplace_back(key, std::vector<std::string>{field->kind == Field::Peak ? peak_text(v) : kind.opus ? r128_text(v) : gain_text(v)});
 					continue;
 				}
 				const TagLib::String key(field->key);
@@ -695,13 +943,14 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 			edit_map(wanted, edits, false);
 			wanted_props = props_of(wanted);
 			my_frames = frames_of(edits);
-			was = look_at(file, ref.audioProperties(), my_frames, popm >= 0);
+			my_atoms = atoms_of(edits);
+			was = look_at(file, ref.audioProperties(), my_frames, rating, my_atoms);
 			// A FLAC file whose names are read from its block of comments: that block is written here, not by TagLib.
 			if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file))
 				own_flac = flac->hasXiphComment() && props_of(flac->xiphComment()->properties()) == props_of(file->properties());
 			if (!own_flac) {
 				TagLib::PropertyMap rest;
-				if (!set_and_save(file, wanted, edits, custom, rest, popm, popm_added)) return fail("the tags could not be written into the copy beside it");
+				if (!set_and_save(file, wanted, edits, custom, rest, popm, popm_added, own_rating)) return fail("the tags could not be written into the copy beside it");
 				for (const std::string& key : my_keys)
 					if (rest.contains(TagLib::String(key))) return fail("this kind of file has no tag for that name (" + key + ")");
 			}
@@ -713,12 +962,12 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 		Tags after;
 		if (!read_tags(out.copy, after, nullptr, nullptr, &why)) return fail("the copy's tags cannot be read back");
 		for (const auto& [field, value] : todo)
-			if (!says(after, *field, value)) return fail(std::string("written into this kind of file, the ") + field->name + " would not read back as it was typed");
+			if (!says(after, *field, value, kind)) return fail(std::string("written into this kind of file, the ") + field->name + " would not read back as it was typed");
 		// 2. Everything else is as it was.
 		{
 			TagLib::FileRef ref(out.copy.c_str(), true, TagLib::AudioProperties::Average);
 			if (ref.isNull() || !ref.file() || !ref.file()->isValid()) return fail("the copy's tags cannot be read back");
-			is = look_at(ref.file(), ref.audioProperties(), my_frames, popm >= 0);
+			is = look_at(ref.file(), ref.audioProperties(), my_frames, rating, my_atoms);
 		}
 		if (popm_added && was.has_frames) {
 			// The one frame that was to come: no owner, no count.
@@ -745,6 +994,14 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 			for (const std::string& frame : is.frames)
 				if (which.empty() && !std::binary_search(was.frames.begin(), was.frames.end(), frame)) which = frame.substr(0, frame.find('='));
 			return fail("its other tags would not all stay as they are (the frame " + which + ")");
+		}
+		if (was.has_atoms && is.atoms != was.atoms) {
+			std::string which;
+			for (const std::string& atom : was.atoms)
+				if (which.empty() && !std::binary_search(is.atoms.begin(), is.atoms.end(), atom)) which = atom.substr(0, atom.find('='));
+			for (const std::string& atom : is.atoms)
+				if (which.empty() && !std::binary_search(was.atoms.begin(), was.atoms.end(), atom)) which = atom.substr(0, atom.find('='));
+			return fail("its other tags would not all stay as they are (the atom " + which + ")");
 		}
 		if (is.rate != was.rate || is.channels != was.channels || std::abs(is.ms - was.ms) > 1) return fail("the copy does not describe the same audio");
 		if (own_flac && !only_comments_differ(out.file, out.copy, edits, &why)) return fail(why);

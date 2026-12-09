@@ -26,7 +26,8 @@ KeyedList {
         list.offer([{ text: qsTr("Play from here"), act: () => list.played(index) },
                     { text: qsTr("Play next"), act: () => list.queued(id, true) },
                     { text: qsTr("Add to the queue"), act: () => list.queued(id, false) },
-                    { text: qsTr("Add to a playlist…"), act: () => list.listed(id) }], over.line)
+                    { text: qsTr("Add to a playlist…"), act: () => list.listed(id) },
+                    { text: qsTr("Show the file"), act: () => library.showFile(id) }].concat((playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, id, 0) }))), over.line)
     }
     onOtherKey: event => {
         if (event.modifiers !== Qt.NoModifier || !currentItem) return

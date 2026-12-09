@@ -36,7 +36,12 @@
 // A rating (the field "rating", 0 to 10) goes where other programs look for one: an ID3v2
 // tag's POPM frames (each in its owner's scale, owner and counter kept; one without an owner
 // where there is none), the FMPS_RATING, RATING and RATING:<who> a file has in their own form,
-// and FMPS_RATING in Vorbis comments and APE tags that have none. Not yet into MP4 and WMA.
+// and FMPS_RATING in Vorbis comments and APE tags that have none; in MP4 Strawberry's
+// "----:com.apple.iTunes:FMPS_Rating" and Kid3's "rate" where they are (the first where neither
+// is), in WMA "WM/SharedUserRating" (whole stars) and "FMPS/Rating" where they are (the first
+// where neither is).
+//
+// MP4 is written atom by atom, each under the name the file has for it, and checked atom by atom.
 //
 // Not written to: disc images, files that hold several tracks (their names are a cue sheet's
 // or the image's own), files that are protected against writing or have a second name on the
@@ -55,6 +60,13 @@ namespace arietta {
 struct NameChange {
 	std::string field, value;
 };
+
+// A gain or peak in the form taggers write it: "+1.20 dB", "-6.48 dB" (metaflac's form); a peak
+// with six figures behind the point; an Opus gain (R128_TRACK_GAIN) as a whole count of 1/256 dB
+// against -23 LUFS, from a ReplayGain gain.
+std::string gain_text(double db);
+std::string peak_text(double peak);
+std::string r128_text(double replaygain_db);
 
 // Whether names can be written into a file of this name at all (going by its ending); if
 // not, `why_not` says so in words for the listener.

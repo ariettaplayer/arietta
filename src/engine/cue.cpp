@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 
 #include "engine/sacd_text.h"
@@ -88,11 +89,163 @@ bool may_hold_cue(const std::string& audio_path) {
 	return ending == ".flac" || ending == ".wv" || ending == ".ape" || ending == ".tak" || ending == ".tta";
 }
 
+namespace {
+std::string ending_of(const std::string& path) {
+	std::string ending = fs::path(path).extension().generic_string();
+	for (char& c : ending) c = (char)std::tolower((unsigned char)c);
+	return ending;
+}
+
+uint64_t be(const uint8_t* p, int bytes) {
+	uint64_t v = 0;
+	for (int i = 0; i < bytes; ++i) v = (v << 8) | p[i];
+	return v;
+}
+}  // namespace
+
+bool parse_flac_cue_block(const uint8_t* block, size_t size, uint32_t rate, const std::string& path, CueSheet& sheet) {
+	sheet = CueSheet{};
+	// The catalogue number (128), the lead-in (8), "is a CD" and room (259), the number of tracks.
+	if (rate == 0 || size < 396) return false;
+	const unsigned count = block[395];
+	size_t at = 396;
+	struct Begins {
+		uint64_t sample;
+		int number;
+		std::string isrc;
+		bool audio, preemphasis;
+	};
+	std::vector<Begins> tracks;
+	for (unsigned i = 0; i < count; ++i) {
+		if (size - at < 36) return false;
+		const uint64_t offset = be(block + at, 8);
+		const int number = block[at + 8];
+		std::string isrc(reinterpret_cast<const char*>(block + at + 9), 12);
+		const uint8_t flags = block[at + 21];
+		const unsigned indices = block[at + 35];
+		at += 36;
+		if ((size - at) / 12 < indices) return false;
+		// Where the track is heard from: its index 1 (index 0 is the pause before it), else its
+		// first index; the lead-out has none.
+		bool found = false;
+		uint64_t start = 0;
+		for (unsigned k = 0; k < indices; ++k) {
+			const uint64_t index = be(block + at + 12 * k, 8);
+			const unsigned which = block[at + 12 * k + 8];
+			if (!found || which == 1) start = index;
+			found = true;
+			if (which == 1) break;
+		}
+		at += 12 * (size_t)indices;
+		if (!found || number == 0 || number == 170 || number == 255) continue;
+		if (offset > UINT64_MAX / 2 || start > UINT64_MAX / 2) return false;
+		for (char& c : isrc)
+			if (!std::isalnum((unsigned char)c)) {
+				isrc.clear();
+				break;
+			}
+		tracks.push_back({offset + start, number, isrc, (flags & 0x80) == 0, (flags & 0x40) != 0});
+	}
+	for (size_t i = 1; i < tracks.size(); ++i)
+		if (tracks[i].sample <= tracks[i - 1].sample) return false;       // not in order: no use
+	for (size_t i = 0; i < tracks.size(); ++i) {
+		if (!tracks[i].audio) continue;
+		CueTrack t;
+		t.number = tracks[i].number;
+		t.isrc = tracks[i].isrc;
+		t.preemphasis = tracks[i].preemphasis;
+		t.file = path;
+		t.from = (double)tracks[i].sample / rate;
+		t.to = i + 1 < tracks.size() ? (double)tracks[i + 1].sample / rate : 0;   // the last: to the end
+		sheet.tracks.push_back(std::move(t));
+	}
+	if (sheet.tracks.size() < 2) {
+		sheet = CueSheet{};
+		return false;
+	}
+	return true;
+}
+
+bool read_flac_cue_block(const std::string& path, CueSheet& sheet) {
+	sheet = CueSheet{};
+	if (ending_of(path) != ".flac") return false;
+	std::FILE* f = std::fopen(path.c_str(), "rb");
+	if (!f) return false;
+	const auto read = [&](uint8_t* into, size_t n) { return std::fread(into, 1, n, f) == n; };
+	bool found = false;
+	uint8_t head[10];
+	if (read(head, 4) && std::memcmp(head, "ID3", 3) == 0 && read(head + 4, 6)) {
+		// An ID3 tag in front, which some programs write: passed over.
+		const long length = (long)(((head[6] & 0x7F) << 21) | ((head[7] & 0x7F) << 14) | ((head[8] & 0x7F) << 7) | (head[9] & 0x7F)) + ((head[5] & 0x10) ? 20 : 10);
+		if (std::fseek(f, length, SEEK_SET) != 0 || !read(head, 4)) head[0] = 0;
+	}
+	if (std::memcmp(head, "fLaC", 4) == 0) {
+		uint32_t rate = 0;
+		std::vector<uint8_t> block;
+		for (int blocks = 0; blocks < 1000; ++blocks) {
+			uint8_t h[4];
+			if (!read(h, 4)) break;
+			const size_t length = (size_t)be(h + 1, 3);
+			const unsigned type = h[0] & 0x7F;
+			if (type == 0 || type == 5) {
+				block.resize(length);
+				if (!read(block.data(), length)) break;
+				if (type == 0 && length >= 18) rate = (uint32_t)(be(block.data() + 10, 3) >> 4);
+				if (type == 5) {
+					found = parse_flac_cue_block(block.data(), block.size(), rate, path, sheet);
+					break;
+				}
+			} else if (std::fseek(f, (long)length, SEEK_CUR) != 0) {
+				break;
+			}
+			if (h[0] & 0x80) break;   // the last block before the audio
+		}
+	}
+	std::fclose(f);
+	return found;
+}
+
+bool may_hold_chapters(const std::string& audio_path) {
+	const std::string e = ending_of(audio_path);
+	return e == ".m4a" || e == ".m4b" || e == ".mka" || e == ".ogg" || e == ".oga" || e == ".opus" || e == ".mp3" || e == ".wv";
+}
+
+bool read_chapters(const std::string& path, CueSheet& sheet) {
+	sheet = CueSheet{};
+	if (!may_hold_chapters(path)) return false;
+	double seconds = 0;
+	std::vector<FileChapter> chapters = file_chapters(path, &seconds);
+	if (chapters.size() < 2 || seconds < kChaptersFrom) return false;
+	std::stable_sort(chapters.begin(), chapters.end(), [](const FileChapter& a, const FileChapter& b) { return a.from < b.from; });
+	std::vector<FileChapter> kept;
+	for (FileChapter& c : chapters) {
+		// Inside the file, and after the one before (two at one place are one).
+		if (c.from >= seconds - 0.5 || (!kept.empty() && c.from < kept.back().from + 0.5)) continue;
+		kept.push_back(std::move(c));
+	}
+	if (kept.size() < 2) return false;
+	for (size_t i = 0; i < kept.size(); ++i) {
+		CueTrack t;
+		t.number = (int)i + 1;
+		t.title = kept[i].title;
+		t.performer = kept[i].artist;
+		t.file = path;
+		t.from = i == 0 ? 0 : kept[i].from;
+		t.to = i + 1 < kept.size() ? kept[i + 1].from : 0;
+		sheet.tracks.push_back(std::move(t));
+	}
+	return true;
+}
+
+bool may_hold_parts(const std::string& audio_path) { return may_hold_cue(audio_path) || may_hold_chapters(audio_path); }
+
 bool read_embedded_cue(const std::string& audio_path, CueSheet& sheet) {
 	sheet = CueSheet{};
-	if (!may_hold_cue(audio_path)) return false;
-	std::string text = file_tag(audio_path, "cuesheet");
-	return !text.empty() && parse_cue(std::move(text), fs::path(audio_path).parent_path().generic_string(), sheet, audio_path);
+	if (may_hold_cue(audio_path)) {
+		std::string text = file_tag(audio_path, "cuesheet");
+		if (!text.empty() && parse_cue(std::move(text), fs::path(audio_path).parent_path().generic_string(), sheet, audio_path)) return true;
+	}
+	return read_flac_cue_block(audio_path, sheet) || read_chapters(audio_path, sheet);
 }
 
 std::vector<TrackRef> embedded_cue_tracks(const std::string& audio_path) {

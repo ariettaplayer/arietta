@@ -61,9 +61,11 @@ struct SessionState {
 	LevelMode level = LevelMode::Off;  // everything played equally loud, and how (see level.h)
 	double level_target = -18.0;       // and how loud that is, in LUFS
 	bool deemphasis = true;            // pre-emphasis is undone where a disc or its sheet says so
+	CrossfadeSetting crossfade;        // the end of a track laid over the beginning of the next; off: none
 	std::string equaliser;             // the name of the equaliser's profile; empty: none
 	std::string correction;            // the name of the correction filter; empty: none
 	CrossfeedSetting crossfeed;        // crossfeed for headphones; off: none
+	SpeedSetting speed, talk_speed;    // another speed or pitch for music, and for talk; as recorded: off
 	uint32_t to_dsd = 0;               // everything as DSD at this rate (Player::set_dsd_output); 0: off
 	bool streams = true;               // coded streams go to a receiver that takes them (Player::set_stream_mode)
 	bool upsampling = false;           // PCM goes out at the device's highest rate that suits it
@@ -85,6 +87,8 @@ struct Listened {
 	double seconds = 0;
 	double duration = 0;               // how long it is; 0: not known
 	bool counted = false;              // to its end, or half of it, or four minutes: a play
+	double left_at = 0;                // where it was when it stopped being heard
+	bool ended = false;                // it was heard to its end
 	std::string codec;                 // "FLAC", "DSF" ...
 	bool dsd = false;                  // the file holds DSD
 	bool whole_numbers = true;         // its samples are whole numbers (false: decoded from a lossy kind of file, or a file of fractions)
@@ -112,14 +116,15 @@ public:
 	Player& player() { return player_; }                     // for its settings (DSD mode and the like), before anything plays
 	SessionState state(uint64_t have_queue = 0) const;
 
-	// A new queue, playing from `index`. With shuffle on, that entry comes first and the rest follow shuffled.
-	void play(std::vector<QueueItem> items, size_t index = 0);
+	// A new queue, playing from `index` (from `seconds` into it). With shuffle on, that entry comes
+	// first and the rest follow shuffled.
+	void play(std::vector<QueueItem> items, size_t index = 0, double seconds = 0);
 	void append(std::vector<QueueItem> items);                // at the end
 	void play_next(std::vector<QueueItem> items);             // behind what is being heard
 	void remove(uint64_t id);
 	void move(uint64_t id, size_t to);                        // to that place in the queue
 	void clear();                                             // empties the queue; the music stops
-	void play_entry(uint64_t id);
+	void play_entry(uint64_t id, double seconds = 0);
 	// New names for entries already in the queue (a disc's, looked up after it was queued):
 	// `change` is given each entry and says whether it changed it. Only what is shown changes.
 	void rename(const std::function<bool(QueueItem&)>& change);
@@ -161,6 +166,10 @@ public:
 	void set_dsd_to_pcm(const DsdConversion& choice);
 	// Whether pre-emphasis is undone (Player::set_deemphasis; on unless switched off).
 	void set_deemphasis(bool on);
+	// The end of a track laid over the beginning of the next (Player::set_crossfade).
+	void set_crossfade(const CrossfadeSetting& setting);
+	// Another speed or pitch for music, or for talk (Player::set_speed).
+	void set_speed(const SpeedSetting& setting, bool talk = false);
 	// Everything as DSD (Player::set_dsd_output); 0: off.
 	void set_dsd_output(uint32_t dsd_rate);
 	// Upsampling and the filter that does it (Player::set_upsampling, set_resample_filter).
@@ -196,9 +205,11 @@ private:
 	std::shared_ptr<const EqProfile> equaliser_;
 	std::shared_ptr<const Correction> correction_;
 	CrossfeedSetting crossfeed_;
+	SpeedSetting speed_, talk_speed_;
 	MixLevels downmix_levels_;
 	DsdConversion dsd_to_pcm_;
 	bool deemphasis_ = true;
+	CrossfadeSetting crossfade_;
 	uint32_t to_dsd_ = 0;
 	bool upsampling_ = false;
 	bool streams_ = true;

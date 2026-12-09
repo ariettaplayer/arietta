@@ -19,7 +19,8 @@ KeyedList {
         list.offer([{ text: qsTr("Open"), act: () => list.opened(id) },
                     { text: qsTr("Play"), act: () => list.played(id) },
                     { text: qsTr("Play next"), act: () => list.queued(id, true) },
-                    { text: qsTr("Add to the queue"), act: () => list.queued(id, false) }], over)
+                    { text: qsTr("Add to the queue"), act: () => list.queued(id, false) },
+                    { text: qsTr("Show the folder"), act: () => library.showFolder(id) }].concat((playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, 0, id) }))), over)
     }
     signal sortAsked(string key)
     property string sortedBy

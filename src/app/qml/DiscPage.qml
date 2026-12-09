@@ -82,11 +82,15 @@ Item {
             RowLayout {
                 Layout.topMargin: 10
                 spacing: 8
-                TextButton { text: qsTr("Play"); strong: true; onClicked: discs.play(0) }
-                TextButton { text: qsTr("Next"); onClicked: { discs.queue(true); said(qsTr("is next")) } }
-                TextButton { text: qsTr("Queue"); onClicked: { discs.queue(false); said(qsTr("added")) } }
+                TextButton { text: qsTr("Play"); strong: true; enabledNow: !discs.ripping; onClicked: discs.play(0) }
+                TextButton { text: qsTr("Next"); enabledNow: !discs.ripping; onClicked: { discs.queue(true); said(qsTr("is next")) } }
+                TextButton { text: qsTr("Queue"); enabledNow: !discs.ripping; onClicked: { discs.queue(false); said(qsTr("added")) } }
             }
-            TextButton { text: qsTr("Eject"); onClicked: discs.eject() }
+            RowLayout {
+                spacing: 8
+                TextButton { text: discs.ripping ? qsTr("Being ripped") : qsTr("Rip"); lit: discs.ripping; onClicked: ApplicationWindow.window.openRip() }
+                TextButton { text: qsTr("Eject"); enabledNow: !discs.ripping; onClicked: discs.eject() }
+            }
 
             // Where the names are from, and what the lookup is doing or found.
             Label2 {

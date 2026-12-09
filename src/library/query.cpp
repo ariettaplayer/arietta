@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "library/query.h"
 
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 
@@ -195,6 +196,9 @@ struct Parser {
 	TrackQuery& q;
 	std::vector<Token> tokens;
 	size_t at = 0;
+	const RuleContext* context = nullptr;
+	std::vector<std::string> within = {};   // the playlists whose rules are being read, the outermost first
+	int* readings = nullptr;           // how many rules of playlists the whole reading has read so far
 
 	const Token& peek(size_t ahead = 0) const { return tokens[std::min(at + ahead, tokens.size() - 1)]; }
 	bool word(const char* w, size_t ahead = 0) const { return peek(ahead).kind == Token::Kind::Word && peek(ahead).low == w; }
@@ -432,6 +436,115 @@ struct Parser {
 		throw Fail{how.at, "after \"" + name + "\" one of these is expected: in (30 days), before, after (a date); not " + shown(how)};
 	}
 
+	// Whether the token after "tag mood" or "in playlist" names what is wanted, or is already the
+	// rule's own next word.
+	bool names_something(size_t ahead) const {
+		const Token& t = peek(ahead);
+		if (t.kind == Token::Kind::Text) return true;
+		if (t.kind != Token::Kind::Word) return false;
+		return t.low != "and" && t.low != "or" && t.low != "order" && t.low != "sorted" && t.low != "limit";
+	}
+
+	// "tag mood", "tag mood is calm", "tag grouping has live".
+	std::string tag_condition() {
+		const Token& key_token = peek();
+		if (key_token.kind != Token::Kind::Word && key_token.kind != Token::Kind::Text)
+			throw Fail{key_token.at, "the name of a field of the files is expected after \"tag\" (MOOD, GROUPING)"};
+		++at;
+		if (key_token.text.empty()) throw Fail{key_token.at, "a field has a name"};
+		std::string sql = "t.id IN (SELECT x.track FROM track_tags x WHERE x.key = ? COLLATE NOCASE";
+		q.values.emplace_back(key_token.text);
+		const bool has_test = word("is") || sign("=") || sign("!=") || word("has") || word("contains") || word("starts") || word("ends");
+		if (!has_test) return sql + ")";
+		bool negated = false;
+		std::string how;
+		if (word("is") || sign("=")) {
+			++at;
+			how = "is";
+			negated = take_word("not");
+		} else if (sign("!=")) {
+			++at;
+			how = "is";
+			negated = true;
+		} else if (word("has") || word("contains")) {
+			++at;
+			how = "has";
+		} else {
+			how = peek().low;
+			++at;
+			take_word("with");
+		}
+		const std::string typed = text_value(how.c_str());
+		const std::string folded = fold(typed);
+		sql += " AND " + (folded.empty() && !typed.empty() ? text_test("x.value", how, typed) : text_test("fold(x.value)", how, folded)) + ")";
+		return negated ? "NOT " + sql : sql;
+	}
+
+	// "in Favourites", "in playlist "Road trip"".
+	std::string in_playlist() {
+		if (word("playlist") && names_something(1)) ++at;
+		const Token& name_token = peek();
+		const std::string name = text_value("in");
+		const std::string folded = fold(name);
+		if (folded.empty()) throw Fail{name_token.at, "a playlist is named here"};
+		if (context && context->playlist) {
+			std::string rule;
+			const int kind = context->playlist(folded, rule);
+			if (kind == 0) throw Fail{name_token.at, "there is no playlist called \"" + name + "\""};
+			if (kind == 2) return in_rule(name_token.at, name, folded, rule);
+		}
+		q.values.emplace_back(folded);
+		// The one of that name the lookup took: the listener's own before one found in a folder.
+		return "t.id IN (SELECT track FROM playlist_items WHERE playlist = (SELECT id FROM playlists WHERE folded = ? ORDER BY found_path IS NOT NULL, id LIMIT 1)"
+		       " AND track IS NOT NULL)";
+	}
+
+	// Playlists that keep themselves within each other's rules, at most this deep; and at most this
+	// many readings of their rules in all (a rule that names one playlist many times, at each of
+	// eight levels, would otherwise be read that many times to the eighth power).
+	static constexpr size_t kDeepestPlaylists = 8;
+	static constexpr int kMostReadings = 64;
+
+	// What a playlist that keeps itself finds, with its order and its limit, as a statement of its
+	// own inside this rule. Its values are those of its conditions, in their order (an order holds
+	// none), so they go here, at the place of the statement.
+	std::string in_rule(size_t place, const std::string& name, const std::string& folded, const std::string& rule) {
+		if (std::find(within.begin(), within.end(), folded) != within.end())
+			throw Fail{place, "the playlist \"" + name + "\" asks, by way of its own rule, for what is in itself: that has no end"};
+		if (within.size() >= kDeepestPlaylists)
+			throw Fail{place, "playlists go deeper within each other's rules here than a rule may (" + std::to_string(kDeepestPlaylists) + ")"};
+		if (readings && ++*readings > kMostReadings)
+			throw Fail{place, "the rule reads the rules of more playlists, within each other, than a rule may (" + std::to_string(kMostReadings) + " in all)"};
+		TrackQuery sub;
+		Parser inner{now, sub, tokens_of(rule)};
+		inner.context = context;
+		inner.readings = readings;
+		inner.within = within;
+		inner.within.push_back(folded);
+		try {
+			inner.rule();
+		} catch (const Fail& fail) {
+			throw Fail{place, "the rule of the playlist \"" + name + "\" is not one: " + fail.what};
+		}
+		std::string from = "FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root LEFT JOIN albums a ON a.id = t.album WHERE t.present = 1";
+		if (!sub.any_form) from += " AND t.alternate = 0";
+		if (!sub.where.empty()) from += " AND (" + sub.where + ")";
+		std::string sql;
+		if (sub.limit_seconds > 0) {
+			// As many as fit into the time, from the front (Library::tracks_where): the running sum.
+			sql = "t.id IN (SELECT id FROM (SELECT t.id AS id, SUM(t.seconds) OVER (ORDER BY " + sub.order + " ROWS UNBOUNDED PRECEDING) AS upto " + from + " ORDER BY " + sub.order +
+			      (sub.limit_tracks > 0 ? " LIMIT " + std::to_string(sub.limit_tracks) : std::string()) + ") WHERE upto <= " + plain_number(sub.limit_seconds) + ")";
+		} else if (sub.limit_tracks > 0) {
+			sql = "t.id IN (SELECT t.id " + from + " ORDER BY " + sub.order + " LIMIT " + std::to_string(sub.limit_tracks) + ")";
+		} else {
+			sql = "t.id IN (SELECT t.id " + from + ")";
+		}
+		for (auto& value : sub.values) q.values.push_back(std::move(value));
+		// What it holds of a disc's other form (it asks about channels) counts here too.
+		q.any_form = q.any_form || sub.any_form;
+		return sql;
+	}
+
 	std::string condition() {
 		const Token& t = peek();
 		if (t.kind != Token::Kind::Word) throw Fail{t.at, "a condition is expected here, not " + shown(t)};
@@ -452,8 +565,16 @@ struct Parser {
 			++at;
 			return number_condition(*field);
 		}
+		if (t.low == "tag") {
+			++at;
+			return tag_condition();
+		}
+		if (t.low == "in") {
+			++at;
+			return in_playlist();
+		}
 		throw Fail{t.at, shown(t) + " is not something a rule can ask about. Texts: " + names_of(kTextFields) + ". Numbers: " + names_of(kNumberFields) +
-		                     ". Times: added, played. Words: " + names_of(kFlags) + "."};
+		                     ". Times: added, played. Words: " + names_of(kFlags) + ". And: tag (a field of the files), in (a playlist)."};
 	}
 
 	// Brackets and "not" within each other, at most this deep: each is a call of `unary`, and a
@@ -505,8 +626,9 @@ struct Parser {
 			std::string key;
 			if (t.kind == Token::Kind::Word && t.low == "random") {
 				// Another order every day, the same within one: a list does not change at every look.
-				key = "((t.id + ?) * 2654435761) % 4294967291";
-				q.values.emplace_back(now / 86400);
+				// The day is written into the order (it is no value typed), so that an order holds no
+				// value to bind and a rule can stand inside another one (in_playlist).
+				key = "((t.id + " + std::to_string(now / 86400) + ") * 2654435761) % 4294967291";
 			} else if (const OrderKey* found = t.kind == Token::Kind::Word ? find(kOrderKeys, t.low) : nullptr) {
 				key = found->sql;
 			} else {
@@ -564,10 +686,14 @@ struct Parser {
 
 }  // namespace
 
-bool parse_query(std::string_view text, int64_t now, TrackQuery& out, QueryError* error) {
+bool parse_query(std::string_view text, int64_t now, TrackQuery& out, QueryError* error, const RuleContext* context) {
 	out = TrackQuery{};
 	try {
 		Parser parser{now, out, tokens_of(text)};
+		parser.context = context;
+		int readings = 0;
+		parser.readings = &readings;
+		if (context && !context->self.empty()) parser.within.push_back(context->self);
 		parser.rule();
 		return true;
 	} catch (const Fail& fail) {

@@ -22,6 +22,8 @@ public:
 	uint64_t damaged_frames() const override { return inner_->damaged_frames(); }
 	bool converted_from_dsd() const override { return inner_->converted_from_dsd(); }
 	CodedStream coded_stream() const override { return inner_->coded_stream(); }
+	bool again() const override { return inner_->again(); }
+	bool go_on(double& from) override;
 
 private:
 	uint64_t bytes_at(double seconds) const;
@@ -31,6 +33,7 @@ private:
 	double from_ = 0, duration_ = 0;
 	bool bounded_ = false;
 	uint64_t length_ = 0, left_ = 0;   // in bytes, if bounded
+	double to_ = 0;                    // the end, in the file's seconds, if bounded
 };
 
 }  // namespace arietta

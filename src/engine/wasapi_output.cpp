@@ -368,6 +368,72 @@ WasapiOutput::WasapiOutput(std::string id, bool exclusive) : id_(std::move(id)),
 
 WasapiOutput::~WasapiOutput() { close(); }
 
+// Told by Windows when its default output changes. An output opened as "the default" follows
+// it: Windows moves a stream to the new default by itself only for programs that open "the
+// default" through another call (ActivateAudioInterfaceAsync); a stream on the device that was
+// the default stays there (headphones plugged in, and the music went on in the loudspeakers).
+// Windows calls this on a thread of its own and wants it quick: it notes the new device and
+// wakes the device thread, which does the rest. Kept alive by COM's count for as long as
+// Windows holds it.
+class DefaultWatch final : public IMMNotificationClient {
+public:
+	DefaultWatch(HANDLE wake, std::string now) : now_(std::move(now)) {
+		DuplicateHandle(GetCurrentProcess(), wake, GetCurrentProcess(), &wake_, 0, FALSE, DUPLICATE_SAME_ACCESS);
+	}
+	// The device that is the default now, if it is not the one the stream plays on; empty otherwise.
+	std::string moved_to() const {
+		std::lock_guard lock(mutex_);
+		return moved_;
+	}
+
+	ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)++count_; }
+	ULONG STDMETHODCALLTYPE Release() override {
+		const long left = --count_;
+		if (left == 0) delete this;
+		return (ULONG)left;
+	}
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+		if (!out) return E_POINTER;
+		if (iid == __uuidof(IUnknown) || iid == __uuidof(IMMNotificationClient)) {
+			*out = static_cast<IMMNotificationClient*>(this);
+			AddRef();
+			return S_OK;
+		}
+		*out = nullptr;
+		return E_NOINTERFACE;
+	}
+	HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR id) override {
+		// The default for music (Windows sets "console" and "multimedia" together; the one for
+		// calls is another matter). None at all: the device is gone too, which the stream notices.
+		if (flow != eRender || role != eConsole || !id) return S_OK;
+		const std::string next = utf8(id);
+		{
+			std::lock_guard lock(mutex_);
+			if (next == now_) {
+				moved_.clear();          // back to where it plays before it was acted on
+				return S_OK;
+			}
+			moved_ = next;
+		}
+		if (wake_) SetEvent(wake_);
+		return S_OK;
+	}
+	HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+	HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+	HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { return S_OK; }
+	HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+
+private:
+	~DefaultWatch() {
+		if (wake_) CloseHandle(wake_);
+	}
+	std::atomic<long> count_{1};
+	HANDLE wake_ = nullptr;
+	mutable std::mutex mutex_;
+	const std::string now_;
+	std::string moved_;
+};
+
 std::string WasapiOutput::last_error() const {
 	std::lock_guard lock(text_mutex_);
 	return error_;
@@ -380,6 +446,11 @@ void WasapiOutput::fail(const std::string& text, bool retry) {
 	}
 	retry_ = retry;
 	failed_ = true;
+}
+
+std::string WasapiOutput::moved() const {
+	std::lock_guard lock(text_mutex_);
+	return moved_;
 }
 
 bool WasapiOutput::open(const AudioFormat& fmt, std::string* error) {
@@ -409,6 +480,7 @@ bool WasapiOutput::open(const AudioFormat& fmt, std::string* error) {
 	{
 		std::lock_guard lock(text_mutex_);
 		error_.clear();
+		moved_.clear();
 		facts_ = PathFacts{};
 	}
 	wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -569,7 +641,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		in_group_ = transport_ == Transport::Dop ? 2 * (size_t)channels : fmt_.frame_bytes();
 		dither_.reset();
 		if (transport_ == Transport::Dop) dop_packer_ = DopPacker(channels);
-		else if (fmt_.pcm == PcmFormat::F32 && sample_ != S::F32 && valid_bits(sample_) < 32) dither_ = std::make_unique<Dither>(channels, valid_bits(sample_));
+		else if (fmt_.pcm == PcmFormat::F32 && sample_ != S::F32 && valid_bits(sample_) < 32) dither_ = std::make_unique<Dither>(channels, valid_bits(sample_), fmt_.rate);
 		if (transport_ == Transport::Pcm) {
 			const VolumeKernel::Container container = sample_ == S::S16 ? VolumeKernel::Container::S16
 			                                        : sample_ == S::S24_3 ? VolumeKernel::Container::S24_3
@@ -600,6 +672,25 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		CloseHandle(event);
 		if (task) AvRevertMmThreadCharacteristics(task);
 		return;
+	}
+	// Opened as "the default": told when Windows' default output becomes another one.
+	struct Watching {
+		IMMDeviceEnumerator* enumerator = nullptr;
+		DefaultWatch* watch = nullptr;
+		~Watching() {
+			if (!watch) return;
+			enumerator->UnregisterEndpointNotificationCallback(watch);
+			watch->Release();
+		}
+	} watching;
+	if (id_.empty()) {
+		watching.watch = new DefaultWatch((HANDLE)wake_, endpoint.id);
+		if (SUCCEEDED(enumerator->RegisterEndpointNotificationCallback(watching.watch))) {
+			watching.enumerator = enumerator.p;
+		} else {
+			watching.watch->Release();
+			watching.watch = nullptr;
+		}
 	}
 
 	// Facts for the path line: what is known from the start, then what changes (volumes, other programs).
@@ -712,6 +803,8 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 	bool held = false;             // paused: silence goes out
 	bool held_faded = false;       // ... and it began with a fade, so the end of the pause fades in
 	bool stopped = false;          // paused long enough that the device was stopped
+	bool moving = false;           // Windows' default output is another one now: what plays fades, then the stream ends
+	std::string moved_words;
 	int64_t held_since = 0;
 	int64_t facts_at = now_ms();
 	const int64_t hold_ms = transport_ == Transport::Dop || hold_signal_ ? 600'000 : 500;
@@ -762,7 +855,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 					finish_discard();
 				}
 			}
-			if (paused_.load() && !held && cut == Cut::None) {
+			if ((paused_.load() || moving) && !held && cut == Cut::None) {
 				if (audible()) {
 					volume_.fade_out();
 					peeked = 0;
@@ -773,7 +866,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 					held_since = now_ms();
 				}
 			}
-			if (!paused_.load() && held) {
+			if (!paused_.load() && !moving && held) {
 				held = false;
 				if (held_faded) volume_.fade_in();
 				held_faded = false;
@@ -848,6 +941,31 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 	while (!quit_.load()) {
 		const DWORD woke = WaitForMultipleObjects(2, waits, FALSE, stopped ? 50 : timed ? tick_ms : 2000);
 		if (quit_.load()) break;
+		if (watching.watch && !moving) {
+			const std::string to = watching.watch->moved_to();
+			if (!to.empty()) {
+				// What plays fades out here (as at a pause, the read position stays, so the player
+				// goes on from what was heard), then the stream ends and is opened on the new default.
+				Com<IMMDevice> next;
+				std::string name;
+				if (SUCCEEDED(enumerator->GetDevice(wide(to).c_str(), next.out()))) name = read_endpoint(next.p).name;
+				moved_words = "Windows' default output is now " + (name.empty() ? std::string("another one") : name) + "; the music goes on there";
+				moving = true;
+				if (debug) std::fprintf(stderr, "[wasapi] the default output is now %s\n", name.c_str());
+			}
+		}
+		const auto move_now = [&] {
+			{
+				std::lock_guard lock(text_mutex_);
+				moved_ = moved_words;
+			}
+			fail(moved_words, true);
+		};
+		if (moving && (stopped || (held && cut == Cut::None && measure() <= (int64_t)idle_run) || (!audible() && cut == Cut::None && !held))) {
+			// Nothing audible, or the fade has been heard to its end.
+			move_now();
+			break;
+		}
 		if (stopped) {
 			// Paused long enough that the device was stopped: requests are carried out without it.
 			if (discard_req_.load()) finish_discard();
@@ -1189,6 +1307,7 @@ OutputPath WasapiOutput::path() const {
 	if (transport_ == Transport::Pcm) {
 		f.own_gain = volume_.gain();
 		f.own_bits = volume_.working_bits();
+		f.own_shaped = volume_.working_shaped();
 		f.own_reduces = volume_.reducing();
 	}
 	return describe_path(f, exclusive_ ? (f.hardware ? "exclusive: nothing of Windows' in between" : "") : "through Windows' audio engine, shared");

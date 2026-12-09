@@ -46,13 +46,13 @@ class MprisPlayer : public QDBusAbstractAdaptor {
 	Q_CLASSINFO("D-Bus Interface", "org.mpris.MediaPlayer2.Player")
 	Q_PROPERTY(QString PlaybackStatus READ playbackStatus)
 	Q_PROPERTY(QString LoopStatus READ loopStatus WRITE setLoopStatus)
-	Q_PROPERTY(double Rate READ one WRITE setRate)
+	Q_PROPERTY(double Rate READ rate WRITE setRate)
 	Q_PROPERTY(bool Shuffle READ shuffle WRITE setShuffle)
 	Q_PROPERTY(QVariantMap Metadata READ metadata)
 	Q_PROPERTY(double Volume READ volume WRITE setVolume)
 	Q_PROPERTY(qlonglong Position READ position)
-	Q_PROPERTY(double MinimumRate READ one CONSTANT)
-	Q_PROPERTY(double MaximumRate READ one CONSTANT)
+	Q_PROPERTY(double MinimumRate READ minimumRate CONSTANT)
+	Q_PROPERTY(double MaximumRate READ maximumRate CONSTANT)
 	Q_PROPERTY(bool CanGoNext READ canGo)
 	Q_PROPERTY(bool CanGoPrevious READ canGo)
 	Q_PROPERTY(bool CanPlay READ canGo)
@@ -65,8 +65,11 @@ public:
 	QString playbackStatus() const;
 	QString loopStatus() const;
 	void setLoopStatus(const QString& status);
-	double one() const { return 1.0; }
-	void setRate(double) {}
+	// The speed (engine/speed.h): 1 where this build cannot change it, as the standard asks.
+	double rate() const;
+	void setRate(double rate);
+	double minimumRate() const;
+	double maximumRate() const;
 	bool shuffle() const;
 	void setShuffle(bool shuffle);
 	QVariantMap metadata() const;
@@ -97,6 +100,7 @@ private:
 
 	Playback* playback_;
 	double last_position_ = 0;
+	double last_rate_ = 1;
 };
 
 // Puts the two on the bus. False if there is no session bus or the name is taken.

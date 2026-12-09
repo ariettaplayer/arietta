@@ -11,6 +11,8 @@
 #include <QFileInfo>
 #include <QLocale>
 
+#include "app/file_manager.h"
+#include "app/tools.h"
 #include "app/languages.h"
 #include <QMetaObject>
 #include <QRandomGenerator>
@@ -21,6 +23,7 @@
 #include "engine/m3u.h"
 #include "engine/radio.h"
 #include "library/loudness_job.h"
+#include "library/convert.h"
 #include "library/names_job.h"
 #include "library/player_import.h"
 #include "library/playlist_file.h"
@@ -34,8 +37,9 @@ namespace {
 const QStringList kAlbumRoles = {"albumId", "title", "artist", "year", "format", "channels", "tracks", "cover", "seconds"};
 const QStringList kTrackRoles = {"trackId", "albumId", "disc", "number", "title", "artist", "album", "seconds", "format", "discHeader", "alternate", "guessed", "rating", "year", "plays", "played", "added"};
 const QStringList kPersonRoles = {"personId", "name", "albums", "tracks"};
+const QStringList kWorkRoles = {"key", "work", "albumId", "albumTitle", "performers", "year", "tracks", "count", "seconds"};
 const QStringList kFolderRoles = {"key", "name"};
-const QStringList kPlaylistRoles = {"playlistId", "name", "entries", "seconds", "smart"};
+const QStringList kPlaylistRoles = {"playlistId", "name", "entries", "seconds", "smart", "found", "file"};
 const QStringList kStationRoles = {"stationId", "name", "url", "genre", "plays"};
 const QStringList kEntryRoles = {"entryId", "trackId", "albumId", "title", "artist", "album", "seconds", "format", "missing", "outside"};
 
@@ -50,10 +54,14 @@ QString cover_url(const AlbumRow& a) {
 }  // namespace
 
 LibraryStore::LibraryStore(const QString& file, QObject* parent)
-	: QObject(parent), file_(file.toStdString()), library_(file_), tracks_(kTrackRoles), albums_(kAlbumRoles), artists_(kPersonRoles), album_tracks_(kTrackRoles), artist_albums_(kAlbumRoles),
+	: QObject(parent), file_(file.toStdString()), library_(file_), tracks_(kTrackRoles), composers_(kPersonRoles), composer_works_(kWorkRoles), albums_(kAlbumRoles), artists_(kPersonRoles), album_tracks_(kTrackRoles), artist_albums_(kAlbumRoles),
 	  found_artists_(kPersonRoles), found_albums_(kAlbumRoles), found_tracks_(kTrackRoles), playlists_(kPlaylistRoles), playlist_entries_(kEntryRoles),
 	  rule_tracks_(kTrackRoles),
 	  folder_folders_(kFolderRoles), folder_tracks_(kTrackRoles), stations_(kStationRoles) {
+	// What another computer changes on a network share no watch sees: such folders are looked
+	// through again a while after each scan (watch.h).
+	share_look_.setSingleShot(true);
+	connect(&share_look_, &QTimer::timeout, this, [this] { rescan(); });
 	smart_later_.setSingleShot(true);
 	smart_later_.setInterval(1500);
 	connect(&smart_later_, &QTimer::timeout, this, [this] { reloadPlaylists(); });
@@ -77,6 +85,8 @@ LibraryStore::~LibraryStore() {
 	stop_names_ = true;
 	if (names_thread_.joinable()) names_thread_.join();
 	if (import_thread_.joinable()) import_thread_.join();
+	stop_convert_ = true;
+	if (convert_thread_.joinable()) convert_thread_.join();
 	watch_.reset();
 }
 
@@ -149,6 +159,8 @@ void LibraryStore::measureLoudness() {
 
 void LibraryStore::watchFolders(FolderWatch::Options options) {
 	guarded([&] {
+		look_at_shares_ = true;
+		share_look_.setInterval((int)std::min<long long>(options.look_at_shares.count(), 24LL * 3600 * 1000));
 		if (!watch_ && FolderWatch::available()) {
 			// The watch speaks from a thread of its own; the scan is started from this one.
 			watch_ = std::make_unique<FolderWatch>([this] { QMetaObject::invokeMethod(this, [this] { rescan(); }, Qt::QueuedConnection); }, options);
@@ -174,6 +186,10 @@ QString LibraryStore::watchText() const {
 	if (s.unreachable > 0) said += QLatin1Char(' ') + tr("%n folder(s) cannot be reached now and will be looked for again.", "", s.unreachable);
 	if (s.refused > 0)
 		said += QLatin1Char(' ') + tr("%1 of %n folder(s) are not watched, because the system allows no more (fs.inotify.max_user_watches): what changes there is found by \"Scan again\".", "", s.refused + s.folders).arg(s.refused);
+	if (shares_ > 0 && look_at_shares_)
+		said += QLatin1Char(' ') +
+		        tr("%n library folder(s) lie on a network share, where nothing tells this computer what another one changes: they are looked through again every %1 minutes.", "", shares_)
+		            .arg(std::max(1, share_look_.interval() / 60000));
 	return said.trimmed();
 }
 
@@ -323,6 +339,8 @@ void LibraryStore::reload() {
 		QVector<QVariantList> rows;
 		for (const PersonRow& p : library_.people(Role::AlbumArtist)) rows.push_back({(qint64)p.id, text(p.name), p.albums, p.tracks});
 		artists_.update(std::move(rows));
+		reloadComposers();
+		if (shown_composer_ != 0) fillComposerWorks(true);
 		const LibrarySummary s = library_.summary();
 		empty_ = s.tracks == 0;
 		albums_all_ = s.albums;
@@ -440,7 +458,8 @@ std::vector<QueueItem> LibraryStore::folderItems(const QString& key, bool below)
 void LibraryStore::reloadPlaylists() {
 	guarded([&] {
 		QVector<QVariantList> rows;
-		for (const PlaylistRow& p : library_.playlists()) rows.push_back({(qint64)p.id, text(p.name), p.entries, p.seconds, p.smart});
+		for (const PlaylistRow& p : library_.playlists())
+			rows.push_back({(qint64)p.id, text(p.name), p.entries, p.seconds, p.smart, p.found, QDir::toNativeSeparators(text(p.file))});
 		playlists_.update(std::move(rows));
 		if (open_playlist_) openPlaylist(open_playlist_);
 	});
@@ -502,14 +521,10 @@ int LibraryStore::importStations(const QUrl& file) {
 	const std::string path = (file.isLocalFile() ? file.toLocalFile() : file.toString()).toStdString();
 	std::vector<StationEntry> found;
 	std::string error;
-	if (is_pls_file(path)) {
-		read_pls(path, found, &error);
-	} else {
-		PlaylistFile list;
-		if (read_m3u(path, list, &error))
-			for (const PlaylistFileEntry& e : list.entries)
-				if (is_stream_url(e.ref.path)) found.push_back({e.ref.path, e.title});
-	}
+	PlaylistFile list;
+	if (read_playlist(path, list, &error))
+		for (const PlaylistFileEntry& e : list.entries)
+			if (is_stream_url(e.ref.path)) found.push_back({e.ref.path, e.title});
 	int added = 0;
 	guarded([&] {
 		for (const StationEntry& e : found) {
@@ -541,7 +556,8 @@ void LibraryStore::openPlaylist(qint64 id) {
 		PlaylistRow p;
 		if (library_.playlist(id, p)) {
 			playlist_ = {{"playlistId", (qint64)p.id}, {"name", text(p.name)},  {"entries", p.entries},          {"duration", timeText(p.seconds)},
-			             {"smart", p.smart},           {"rule", text(p.rule)},  {"problem", text(p.rule_problem)}};
+			             {"smart", p.smart},           {"rule", text(p.rule)},  {"problem", text(p.rule_problem)}, {"found", p.found},
+			             {"file", QDir::toNativeSeparators(text(p.file))}};
 			for (const PlaylistEntry& e : library_.playlist_entries(id)) {
 				const TrackRow& t = e.track;
 				rows.push_back({(qint64)e.id, (qint64)(e.in_library ? t.id : 0), (qint64)t.album_id, text(t.title), text(!t.artist.empty() ? t.artist : t.album_artist), text(t.album),
@@ -554,14 +570,14 @@ void LibraryStore::openPlaylist(qint64 id) {
 	});
 }
 
-QVariantMap LibraryStore::tryRule(const QString& rule, bool show) {
+QVariantMap LibraryStore::tryRule(const QString& rule, bool show, qint64 playlist) {
 	QVariantMap said;
 	guarded([&] {
 		const std::string typed = rule.toStdString();
 		TrackQuery query;
 		QueryError error;
 		QVector<QVariantList> rows;
-		if (!parse_query(typed, (int64_t)QDateTime::currentSecsSinceEpoch(), query, &error)) {
+		if (!library_.parse_rule(typed, query, &error, playlist)) {
 			// The place is counted in bytes there and in letters here.
 			said = {{"ok", false}, {"error", text(error.what)}, {"at", (int)QString::fromUtf8(typed.data(), (qsizetype)std::min(error.at, typed.size())).size()}};
 		} else {
@@ -616,8 +632,9 @@ void LibraryStore::renamePlaylist(qint64 id, const QString& name) {
 
 void LibraryStore::removePlaylist(qint64 id) {
 	guarded([&] {
-		library_.remove_playlist(id);
-		if (open_playlist_ == id) openPlaylist(0);       // nothing is open any more
+		library_.remove_playlist(id);                    // not one found in a folder: it goes with its file
+		PlaylistRow still;
+		if (open_playlist_ == id && !library_.playlist(id, still)) openPlaylist(0);       // nothing is open any more
 		reloadPlaylists();
 	});
 }
@@ -700,6 +717,28 @@ qint64 LibraryStore::importPlaylist(const QUrl& file) {
 	return id;
 }
 
+qint64 LibraryStore::copyPlaylist(qint64 id) {
+	qint64 copy = 0;
+	guarded([&] {
+		copy = library_.copy_playlist(id, "");
+		reloadPlaylists();
+	});
+	return copy;
+}
+
+void LibraryStore::showPlaylistFile(qint64 id) {
+	guarded([&] {
+		PlaylistRow p;
+		if (!library_.playlist(id, p) || !p.found) return;
+		const QString file = text(p.file);
+		if (!QFileInfo::exists(file)) {
+			say(tr("The file is not there (any more): %1").arg(QDir::toNativeSeparators(file)));
+			return;
+		}
+		show_in_file_manager(file, false);
+	});
+}
+
 bool LibraryStore::exportPlaylist(qint64 id, const QUrl& file) {
 	bool done = false;
 	guarded([&] {
@@ -778,6 +817,48 @@ void LibraryStore::showArtist(qint64 person) {
 	});
 }
 
+void LibraryStore::showComposer(qint64 person) {
+	guarded([&] {
+		const bool same = person == shown_composer_;
+		shown_composer_ = person;
+		fillComposerWorks(same);
+	});
+}
+
+void LibraryStore::reloadComposers() {
+	QVector<QVariantList> composers;
+	for (const PersonRow& p : every_composer_ ? library_.people(Role::Composer) : library_.classical_composers())
+		composers.push_back({(qint64)p.id, text(p.name), p.albums, p.tracks});
+	composers_.update(std::move(composers));
+}
+
+void LibraryStore::setEveryComposer(bool every) {
+	if (every == every_composer_) return;
+	every_composer_ = every;
+	guarded([&] { reloadComposers(); });
+	emit everyComposerChanged();
+}
+
+void LibraryStore::fillComposerWorks(bool same) {
+	composer_name_.clear();
+	for (int i = 0; i < composers_.count(); ++i)
+		if (composers_.value(i, "personId").toLongLong() == shown_composer_) composer_name_ = composers_.value(i, "name").toString();
+	if (composer_name_.isEmpty())     // one the list does not show (a writer of songs while it shows the classical ones)
+		for (const PersonRow& p : library_.people(Role::Composer))
+			if (p.id == shown_composer_) composer_name_ = text(p.name);
+	QVector<QVariantList> rows;
+	for (const WorkRow& w : library_.works_of(shown_composer_))
+		for (const WorkRecording& r : w.recordings) {
+			QVariantList tracks;
+			for (int64_t id : r.tracks) tracks.push_back((qint64)id);
+			rows.push_back({text(w.title) + QLatin1Char('|') + QString::number(r.album), text(w.title), (qint64)r.album, text(r.album_title), text(r.performers), r.year, tracks,
+			                (int)r.tracks.size(), r.seconds});
+		}
+	if (same) composer_works_.update(std::move(rows));
+	else composer_works_.reset(std::move(rows));
+	emit composerChanged();
+}
+
 void LibraryStore::search(const QString& words) {
 	guarded([&] {
 		last_search_ = words;
@@ -837,10 +918,14 @@ void LibraryStore::rescan() {
 	// The scan has its own connection to the library file; this one goes on answering the window.
 	scan_thread_ = std::thread([this] {
 		QString outcome;
+		int shares = 0;
 		try {
 			// First the watch, then the look: nothing can change unseen between the two.
 			if (watch_) watch_->wait_until_watching();
 			Library library(file_);
+			// Asked here, not in the window's thread: a share that does not answer holds up whoever asks.
+			for (const Library::Root& r : library.roots())
+				if (on_network_share(r.path)) ++shares;
 			ScanOptions options;
 			options.cancelled = [this] { return stop_scan_.load(); };
 			// What a long scan has so far is shown while it reads on.
@@ -867,8 +952,11 @@ void LibraryStore::rescan() {
 		} catch (const std::exception& e) {
 			outcome = QString::fromUtf8(e.what());
 		}
-		QMetaObject::invokeMethod(this, [this, outcome] {
+		QMetaObject::invokeMethod(this, [this, outcome, shares] {
 			scanning_ = false;
+			shares_ = shares;
+			if (shares_ > 0 && look_at_shares_ && !stop_scan_) share_look_.start();
+			else share_look_.stop();
 			scan_text_ = outcome;
 			emit scanChanged();
 			reload();
@@ -949,6 +1037,43 @@ QJsonObject LibraryStore::remoteAlbum(qint64 id) {
 		QJsonArray tracks;
 		for (const TrackRow& t : library_.album_tracks(id)) tracks.push_back(track_for_remote(t));
 		out["list"] = tracks;
+	});
+	return out;
+}
+
+QJsonObject LibraryStore::remotePlaylists() {
+	QJsonArray list;
+	for (int i = 0; i < playlists_.count(); ++i)
+		list.push_back(QJsonObject{{"id", playlists_.value(i, "playlistId").toLongLong()}, {"name", playlists_.value(i, "name").toString()},
+		                           {"entries", playlists_.value(i, "entries").toInt()}, {"seconds", playlists_.value(i, "seconds").toDouble()},
+		                           {"smart", playlists_.value(i, "smart").toBool()}});
+	return {{"playlists", list}};
+}
+
+bool LibraryStore::hasPlaylist(qint64 playlist) const {
+	for (int i = 0; i < playlists_.count(); ++i)
+		if (playlists_.value(i, "playlistId").toLongLong() == playlist) return true;
+	return false;
+}
+
+QJsonObject LibraryStore::remotePlaylist(qint64 playlist) {
+	QJsonObject out;
+	for (int i = 0; i < playlists_.count(); ++i)
+		if (playlists_.value(i, "playlistId").toLongLong() == playlist)
+			out = QJsonObject{{"id", playlist}, {"name", playlists_.value(i, "name").toString()}, {"smart", playlists_.value(i, "smart").toBool()}};
+	if (out.isEmpty()) return out;
+	guarded([&] {
+		// A playlist that keeps itself may find a whole library: the phone is given a stretch of it.
+		constexpr int kMost = 500;
+		const std::vector<PlaylistEntry> entries = library_.playlist_entries(playlist);
+		QJsonArray list;
+		for (size_t i = 0; i < entries.size() && i < (size_t)kMost; ++i) {
+			const TrackRow& t = entries[i].track;
+			list.push_back(QJsonObject{{"title", text(t.title)}, {"artist", text(!t.artist.empty() ? t.artist : t.album_artist)}, {"albumTitle", text(t.album)},
+			                           {"album", entries[i].in_library ? (qint64)t.album_id : 0}, {"seconds", t.seconds}, {"there", entries[i].there}});
+		}
+		out["total"] = (int)entries.size();
+		out["list"] = list;
 	});
 	return out;
 }
@@ -1142,83 +1267,284 @@ void LibraryStore::writeNames(qint64 album) {
 	});
 }
 
-// The library's ratings into the files: looked at, then written, each in names_thread_ (the
-// plan reads the files' tags, which for a library of many rated tracks takes a while).
-void LibraryStore::planRatings() {
+// The library's ratings, or its loudness, into the files: looked at, then written, each in
+// names_thread_ (the plan reads the files' tags, which for a library of many tracks takes a while).
+QVariantMap& LibraryStore::write_state(Written what) { return what == Written::Loudness ? loudness_write_ : ratings_write_; }
+
+void LibraryStore::write_state_changed(Written what) {
+	if (what == Written::Loudness) emit loudnessWriteChanged();
+	else emit ratingsWriteChanged();
+}
+
+void LibraryStore::planWriting(Written what) {
 	if (writing_names_) return;
 	if (names_thread_.joinable()) names_thread_.join();
 	writing_names_ = true;
-	ratings_write_ = {{"state", "looking"}};
-	emit ratingsWriteChanged();
+	write_state(what) = {{"state", "looking"}};
+	write_state_changed(what);
 	emit namesWriteChanged();
-	names_thread_ = std::thread([this] {
+	names_thread_ = std::thread([this, what] {
 		NamesResult plan;
 		QString failed;
 		try {
 			Library library(file_);
-			plan = names_plan(library, 0, 0, true);
+			plan = names_plan(library, 0, 0, what);
 		} catch (const std::exception& e) {
 			failed = QString::fromUtf8(e.what());
 		}
-		QMetaObject::invokeMethod(this, [this, plan, failed] {
+		QMetaObject::invokeMethod(this, [this, what, plan, failed] {
 			writing_names_ = false;
 			emit namesWriteChanged();
 			if (!failed.isEmpty()) {
-				ratings_write_.clear();
+				write_state(what).clear();
 				say(failed);
 			} else {
-				ratings_write_ = {{"state", "plan"}, {"files", (int)plan.written}, {"already", (int)plan.already}, {"kept", kept_list(plan)}};
+				write_state(what) = {{"state", "plan"}, {"files", (int)plan.written}, {"already", (int)plan.already}, {"kept", kept_list(plan)}};
 			}
-			emit ratingsWriteChanged();
+			write_state_changed(what);
 		}, Qt::QueuedConnection);
 	});
 }
 
-void LibraryStore::writeRatings() {
-	if (writing_names_ || ratings_write_.value(QStringLiteral("state")).toString() != QStringLiteral("plan")) return;
+void LibraryStore::startWriting(Written what) {
+	if (writing_names_ || write_state(what).value(QStringLiteral("state")).toString() != QStringLiteral("plan")) return;
 	if (names_thread_.joinable()) names_thread_.join();
 	writing_names_ = true;
 	stop_names_ = false;
-	ratings_write_ = {{"state", "writing"}, {"text", tr("Looking at the files")}};
-	emit ratingsWriteChanged();
+	write_state(what) = {{"state", "writing"}, {"text", tr("Looking at the files")}};
+	write_state_changed(what);
 	emit namesWriteChanged();
-	names_thread_ = std::thread([this] {
+	names_thread_ = std::thread([this, what] {
 		NamesResult result;
 		QString failed;
 		try {
 			Library library(file_);
 			NamesOptions options;
-			options.ratings = true;
+			options.what = what;
 			options.cancelled = [this] { return stop_names_.load(); };
-			options.progress = [this](const NamesProgress& p) {
+			options.progress = [this, what](const NamesProgress& p) {
 				if (p.files == 0) return;
 				const QString said = p.done < p.files ? tr("Writing and checking file %1 of %2").arg(p.done + 1).arg(p.files) : tr("Written: %n file(s)", "", (int)p.files);
-				QMetaObject::invokeMethod(this, [this, said] {
-					if (ratings_write_.value(QStringLiteral("state")).toString() != QStringLiteral("writing")) return;
-					ratings_write_[QStringLiteral("text")] = said;
-					emit ratingsWriteChanged();
+				QMetaObject::invokeMethod(this, [this, what, said] {
+					if (write_state(what).value(QStringLiteral("state")).toString() != QStringLiteral("writing")) return;
+					write_state(what)[QStringLiteral("text")] = said;
+					write_state_changed(what);
 				}, Qt::QueuedConnection);
 			};
 			result = write_library_names(library, 0, 0, options);
 		} catch (const std::exception& e) {
 			failed = QString::fromUtf8(e.what());
 		}
-		QMetaObject::invokeMethod(this, [this, result, failed] {
+		QMetaObject::invokeMethod(this, [this, what, result, failed] {
 			writing_names_ = false;
 			emit namesWriteChanged();
 			if (!failed.isEmpty()) say(failed);
-			ratings_write_ = {{"state", "done"}, {"files", (int)result.written}, {"already", (int)result.already}, {"kept", kept_list(result)}, {"cancelled", result.cancelled}};
-			emit ratingsWriteChanged();
+			write_state(what) = {{"state", "done"}, {"files", (int)result.written}, {"already", (int)result.already}, {"kept", kept_list(result)}, {"cancelled", result.cancelled}};
+			write_state_changed(what);
 			// The files are read again: what they say now is what the library shows.
 			rescan();
 		}, Qt::QueuedConnection);
 	});
 }
 
+void LibraryStore::planRatings() { planWriting(Written::Ratings); }
+void LibraryStore::writeRatings() { startWriting(Written::Ratings); }
+void LibraryStore::planLoudness() { planWriting(Written::Loudness); }
+void LibraryStore::writeLoudness() { startWriting(Written::Loudness); }
+
 void LibraryStore::forgetRatingsWrite() {
 	if (writing_names_) return;
 	ratings_write_.clear();
 	emit ratingsWriteChanged();
+}
+
+void LibraryStore::forgetLoudnessWrite() {
+	if (writing_names_) return;
+	loudness_write_.clear();
+	emit loudnessWriteChanged();
+}
+
+// --- Into files of another kind -----------------------------------------------------------------
+
+QVariantList LibraryStore::convertKinds() const {
+	QVariantList out;
+	for (const EncodeKind& k : encode_kinds())
+		out.push_back(QVariantMap{{"id", QString::fromUtf8(k.id)}, {"name", QString::fromUtf8(k.name)}, {"lossless", k.lossless}, {"can", can_encode(k.as)}});
+	return out;
+}
+
+std::vector<int64_t> LibraryStore::convertTracks(const QVariantMap& what, QString* name) {
+	std::vector<int64_t> ids;
+	guarded([&] {
+		if (const qint64 album = what.value(QStringLiteral("albumId")).toLongLong(); album > 0) {
+			const std::vector<TrackRow> all = library_.album_tracks(album, true);
+			const bool has_other = std::any_of(all.begin(), all.end(), [](const TrackRow& t) { return t.alternate; });
+			const bool other = what.value(QStringLiteral("otherForm")).toBool() && has_other;
+			for (const TrackRow& t : all)
+				if (t.alternate == other) ids.push_back(t.id);
+			AlbumRow row;
+			if (name && library_.album(album, row)) *name = QString::fromStdString(row.title);
+		} else if (const qint64 list = what.value(QStringLiteral("playlistId")).toLongLong(); list > 0) {
+			for (const PlaylistEntry& e : library_.playlist_entries(list))
+				if (e.in_library && e.track.id != 0) ids.push_back(e.track.id);
+			PlaylistRow row;
+			if (name && library_.playlist(list, row)) *name = QString::fromStdString(row.name);
+		}
+	});
+	return ids;
+}
+
+QVariantMap LibraryStore::convertWhat(const QVariantMap& what) {
+	QString name;
+	const std::vector<int64_t> ids = convertTracks(what, &name);
+	int lossy = 0;
+	guarded([&] {
+		for (const TrackRow& t : library_.tracks(ids))
+			if (!t.lossless) ++lossy;
+	});
+	return {{"name", name}, {"tracks", (int)ids.size()}, {"lossy", lossy}};
+}
+
+namespace {
+
+ConvertOptions convert_options(const QVariantMap& o) {
+	ConvertOptions options;
+	if (const EncodeKind* k = encode_kind(o.value(QStringLiteral("kind")).toString().toStdString())) options.as = k->as;
+	options.kbps = (unsigned)std::clamp(o.value(QStringLiteral("kbps")).toInt(), 0, 1000);
+	options.highest_rate = (uint32_t)std::clamp(o.value(QStringLiteral("rate")).toInt(), 0, 768000);
+	const int bits = o.value(QStringLiteral("bits")).toInt();
+	options.bits = bits == 16 || bits == 24 ? (unsigned)bits : 0;
+	options.stereo = o.value(QStringLiteral("stereo")).toBool();
+	return options;
+}
+
+// The music of a track as the library knows it, near enough to say what it becomes.
+AudioFormat music_of(const TrackRow& t) {
+	AudioFormat f;
+	f.rate = (uint32_t)std::max(t.rate, 0);
+	f.channels = (uint32_t)std::clamp(t.channels, 1, (int)kMaxChannels);
+	if (t.bits == 1) {
+		f.kind = SampleKind::DSD;
+		f.bits = 1;
+	} else if (t.lossless && t.bits > 0) {
+		f.pcm = t.bits <= 16 ? PcmFormat::S16 : PcmFormat::S32;
+		f.bits = (uint32_t)t.bits;
+	} else {
+		f.pcm = PcmFormat::F32;
+		f.bits = 24;
+	}
+	return f;
+}
+
+}  // namespace
+
+QStringList LibraryStore::convertBecomes(const QVariantMap& what, const QVariantMap& o) {
+	const ConvertOptions options = convert_options(o);
+	QStringList lines;
+	guarded([&] {
+		// Each kind of music there is once, in the order met.
+		for (const TrackRow& t : library_.tracks(convertTracks(what))) {
+			const AudioFormat music = music_of(t);
+			if (music.rate == 0) continue;
+			// A lossy file by its kind alone: its bit rate varies from file to file.
+			QString from = QString::fromStdString(t.lossless || t.bits == 1 ? t.format_label() : t.format);
+			if (t.channels > 2) from = tr("%1 in %n channel(s)", "", t.channels).arg(from);
+			const AudioFormat made = converted_format(music, options);
+			QString to = QString::fromStdString(converted_label(made, options));
+			if (made.channels != music.channels) to = tr("%1, mixed down to stereo").arg(to);
+			else if (made.channels > 2) to = tr("%1 in %n channel(s)", "", (int)made.channels).arg(to);
+			const QString line = tr("%1 becomes %2").arg(from, to);
+			if (!lines.contains(line)) lines << line;
+		}
+	});
+	return lines;
+}
+
+ConvertJob LibraryStore::convertJob(const QVariantMap& what, const QVariantMap& o) {
+	ConvertJob job;
+	QString name;
+	job.tracks = convertTracks(what, &name);
+	// What the files are made for, so that the folder can be kept in step with it.
+	QString owner;
+	if (const qint64 album = what.value(QStringLiteral("albumId")).toLongLong(); album > 0)
+		owner = QStringLiteral("album:%1%2").arg(album).arg(what.value(QStringLiteral("otherForm")).toBool() ? QStringLiteral(":other") : QString());
+	else if (const qint64 list = what.value(QStringLiteral("playlistId")).toLongLong(); list > 0)
+		owner = QStringLiteral("playlist:%1").arg(list);
+	job.owners.assign(job.tracks.size(), owner.toStdString());
+	const QString folder = o.value(QStringLiteral("folder")).toString();
+	job.folder = (folder.startsWith(QStringLiteral("file:")) ? QUrl(folder).toLocalFile() : folder).toStdString();
+	job.options = convert_options(o);
+	job.replace = o.value(QStringLiteral("again")).toBool();
+	job.in_step = o.value(QStringLiteral("inStep")).toBool();
+	if (what.contains(QStringLiteral("playlistId"))) job.playlist = name.toStdString();
+	return job;
+}
+
+QStringList LibraryStore::convertPlan(const QVariantMap& what, const QVariantMap& o) {
+	QStringList lines;
+	const ConvertJob job = convertJob(what, o);
+	std::error_code e;
+	if (job.tracks.empty() || job.folder.empty() || !std::filesystem::is_directory(job.folder, e)) return lines;
+	ConvertPlan plan;
+	guarded([&] { plan = convert_plan(library_, job); });
+	if (plan.fresh > 0) lines << tr("%n file(s) to make.", "", (int)plan.fresh);
+	if (plan.outdated > 0) lines << tr("%n file(s) made here before from music, names or choices that have changed since: made again.", "", (int)plan.outdated);
+	if (plan.current > 0)
+		lines << (job.replace ? tr("%n file(s) made here before as they would be made now: made again all the same.", "", (int)plan.current)
+		                      : tr("%n file(s) made here before as they would be made now: left as they are.", "", (int)plan.current));
+	if (plan.foreign > 0)
+		lines << (job.replace ? tr("%n file(s) there that Arietta did not make, or that were changed since: made again.", "", (int)plan.foreign)
+		                      : tr("%n file(s) there that Arietta did not make, or that were changed since: left as they are.", "", (int)plan.foreign));
+	if (plan.removed > 0) lines << tr("%n file(s) made here before for this alone and no longer part of it: removed.", "", (int)plan.removed);
+	return lines;
+}
+
+void LibraryStore::convert(const QVariantMap& what, const QVariantMap& o) {
+	if (converting_.value(QStringLiteral("state")).toString() == QStringLiteral("working")) return;
+	if (convert_thread_.joinable()) convert_thread_.join();
+	ConvertJob job = convertJob(what, o);
+	if (job.tracks.empty() || job.folder.empty()) return;
+	stop_convert_ = false;
+	converting_ = {{"state", "working"}, {"done", 0}, {"total", (int)job.tracks.size()}, {"folder", QString::fromStdString(job.folder)}};
+	emit convertingChanged();
+	convert_thread_ = std::thread([this, job = std::move(job)]() mutable {
+		ConvertReport report;
+		QString failed;
+		job.cancelled = [this] { return stop_convert_.load(); };
+		try {
+			Library library(file_);
+			report = convert_tracks(library, job, [this](const ConvertProgress& p) {
+				const QString current = QString::fromStdString(p.current);
+				QMetaObject::invokeMethod(this, [this, p, current] {
+					if (converting_.value(QStringLiteral("state")).toString() != QStringLiteral("working")) return;
+					converting_[QStringLiteral("done")] = (int)p.done;
+					converting_[QStringLiteral("total")] = (int)p.total;
+					converting_[QStringLiteral("current")] = current;
+					emit convertingChanged();
+				}, Qt::QueuedConnection);
+			});
+		} catch (const std::exception& e) {
+			failed = QString::fromUtf8(e.what());
+		}
+		QStringList problems, notes;
+		for (const auto& [track, why] : report.problems) problems << QString::fromStdString(track) + QStringLiteral(": ") + QString::fromStdString(why);
+		if (!failed.isEmpty()) problems << failed;
+		for (const std::string& n : report.notes) notes << QString::fromStdString(n);
+		const QString folder = QString::fromStdString(job.folder);
+		QMetaObject::invokeMethod(this, [this, report, problems, notes, folder] {
+			converting_ = {{"state", "done"},       {"made", (int)report.made},         {"kept", (int)report.kept}, {"removed", (int)report.removed},
+			               {"problems", problems},  {"notes", notes},                   {"playlist", QString::fromStdString(report.playlist_file)},
+			               {"folder", folder},      {"cancelled", report.cancelled}, {"folderUrl", QUrl::fromLocalFile(folder).toString()}};
+			emit convertingChanged();
+		}, Qt::QueuedConnection);
+	});
+}
+
+void LibraryStore::stopConvert() { stop_convert_ = true; }
+
+void LibraryStore::waitForConvert() {
+	if (convert_thread_.joinable()) convert_thread_.join();
+	QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
 }
 
 // --- From another player ------------------------------------------------------------------------
@@ -1384,6 +1710,81 @@ void LibraryStore::smartListsLater() {
 		}
 }
 
+QString LibraryStore::fileOf(qint64 track) {
+	QString file;
+	guarded([&] {
+		TrackRow row;
+		if (track > 0 && library_.track(track, row)) file = QString::fromStdString(row.path);
+	});
+	return file;
+}
+
+QString LibraryStore::folderOf(qint64 album) {
+	// The folder its files are in; an album of several discs in folders of their own: the one
+	// above them all.
+	QString folder;
+	guarded([&] {
+		bool first = true;
+		const auto within = [](const QString& here, const QString& in) {
+			return here == in || here.startsWith(in.endsWith(QLatin1Char('/')) ? in : in + QLatin1Char('/'));
+		};
+		for (const TrackRow& t : library_.album_tracks(album)) {
+			const QString here = QFileInfo(QString::fromStdString(t.path)).absolutePath();
+			if (first) folder = here;
+			first = false;
+			while (!folder.isEmpty() && !within(here, folder)) {
+				const QString up = QFileInfo(folder).absolutePath();
+				folder = up == folder ? QString() : up;        // above the top: nothing in common
+			}
+		}
+	});
+	return folder;
+}
+
+void LibraryStore::runTool(const QVariantMap& tool, qint64 track, qint64 album) {
+	const QString name = tool.value(QStringLiteral("name")).toString();
+	QStringList files;
+	QString folder;
+	guarded([&] {
+		if (track > 0) {
+			TrackRow row;
+			if (library_.track(track, row)) files << QString::fromStdString(row.path);
+			if (!files.isEmpty()) folder = QFileInfo(files.front()).absolutePath();
+		} else {
+			for (const TrackRow& t : library_.album_tracks(album))
+				if (const QString f = QString::fromStdString(t.path); !files.contains(f)) files << f;
+		}
+	});
+	if (track <= 0) folder = folderOf(album);
+	files.removeIf([](const QString& f) { return f.isEmpty() || !QFileInfo::exists(f); });
+	if (files.isEmpty()) {
+		say(tr("The files are not there (any more), so %1 was not started.").arg(name));
+		return;
+	}
+	QString why;
+	if (!start_tool(tool_call(tool.value(QStringLiteral("command")).toString(), files, folder), folder, &why)) say(tr("%1 could not be started: %2").arg(name, why));
+}
+
+void LibraryStore::showFile(qint64 track) {
+	const QString file = fileOf(track);
+	if (file.isEmpty()) return;
+	if (!QFileInfo::exists(file)) {
+		say(tr("The file is not there (any more): %1").arg(QDir::toNativeSeparators(file)));
+		return;
+	}
+	show_in_file_manager(file, false);
+}
+
+void LibraryStore::showFolder(qint64 album) {
+	const QString folder = folderOf(album);
+	if (folder.isEmpty()) return;
+	if (!QFileInfo(folder).isDir()) {
+		say(tr("The folder is not there (any more): %1").arg(QDir::toNativeSeparators(folder)));
+		return;
+	}
+	show_in_file_manager(folder, true);
+}
+
 int LibraryStore::ratingOf(qint64 track) {
 	int rating = 0;
 	guarded([&] {
@@ -1441,6 +1842,24 @@ void LibraryStore::noteListened(const arietta::Listened& what) {
 		if (library_.add_listen(l)) emit listeningChanged();
 	} catch (const std::exception&) {
 		// Like counting: not worth a word to the listener.
+	}
+}
+
+void LibraryStore::noteLeft(const arietta::Listened& what) {
+	if (what.library_track <= 0) return;
+	try {
+		library_.note_left(what.library_track, what.left_at, what.duration, what.ended);
+	} catch (const std::exception&) {
+		// As with the record: not worth a word. The track begins at its beginning next time.
+	}
+}
+
+double LibraryStore::leftOff(qint64 track) {
+	if (track <= 0) return 0;
+	try {
+		return library_.left_off(track);
+	} catch (const std::exception&) {
+		return 0;
 	}
 }
 

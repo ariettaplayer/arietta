@@ -17,7 +17,8 @@
 // With `ratings`, the same is done for the library's ratings instead (Library::ratings_work):
 // each file whose track is rated otherwise than the file says gets the rating, where other
 // programs look for one (tag_writer.cpp: rating_edits, edit_popm), and the library notes
-// that the file says it now.
+// that the file says it now. With loudness, the same for what Arietta measured
+// (Library::loudness_tags_work): ReplayGain's tags, or an Opus file's R128 gains.
 #include <functional>
 #include <string>
 #include <utility>
@@ -26,6 +27,9 @@
 #include "library/library.h"
 
 namespace arietta {
+
+// What is written into the files.
+enum class Written { Names, Ratings, Loudness };
 
 struct NamesProgress {
 	size_t files = 0, done = 0;
@@ -38,7 +42,7 @@ struct NamesOptions {
 	double seconds_per_file = 0;       // a file that takes longer is given up; 0: by the file's length
 	std::function<void(const NamesProgress&)> progress;
 	std::function<bool()> cancelled;
-	bool ratings = false;              // the ratings, not the names
+	Written what = Written::Names;
 };
 
 struct NamesResult {
@@ -51,7 +55,7 @@ struct NamesResult {
 
 // What would be done, without doing any of it: the same lists, from reading the files' tags.
 // `written` then counts the files that would be written.
-NamesResult names_plan(Library& library, int64_t album = 0, int64_t track = 0, bool ratings = false);
+NamesResult names_plan(Library& library, int64_t album = 0, int64_t track = 0, Written what = Written::Names);
 
 NamesResult write_library_names(Library& library, int64_t album = 0, int64_t track = 0, const NamesOptions& options = {});
 

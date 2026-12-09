@@ -7,7 +7,7 @@
 // The watch does not say what changed: the scan finds that out, and finds it cheaply (scanner.h).
 // It says "now", once, after things have been quiet for a moment: a copied album is a thousand
 // events and one scan. Only what the scan looks at counts (audio files, images, cue sheets,
-// folders), and nothing whose name begins with a dot.
+// playlist files, folders), and nothing whose name begins with a dot.
 //
 // A folder that cannot be reached (a drive that is not plugged in) is looked for again every few
 // seconds, and its return is a change like any other.
@@ -16,7 +16,9 @@
 // all. watch_inotify.cpp is the one for Linux: it needs one watch per folder, and a system allows
 // only so many (`refused` counts the folders that got none; changes there wait for the next scan).
 // watch_windows.cpp is Windows': one watch takes in a library folder with all that is in it.
-// Changes made on another computer to a folder on a network share are not seen by any of this.
+// Changes made on another computer to a folder on a network share are not seen by any of this:
+// such a folder is looked through again now and then instead (`on_network_share`; the app does
+// it every quarter of an hour, and a scan where nothing changed only compares sizes and times).
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -31,6 +33,8 @@ public:
 		std::chrono::milliseconds quiet{2000};         // a change is reported once nothing more happened for this long ...
 		std::chrono::milliseconds at_most{20000};      // ... but no later than this after the first one
 		std::chrono::milliseconds look_again{10000};   // how often a folder that could not be reached is looked for
+		std::chrono::milliseconds look_at_shares{15 * 60 * 1000};   // for the app: a library folder on a network share is
+		                                                            // looked through again this long after the last scan
 	};
 	struct State {
 		size_t folders = 0;                            // folders being watched
@@ -57,5 +61,18 @@ private:
 	struct Impl;
 	std::unique_ptr<Impl> impl_;
 };
+
+// Whether a folder lies on a network share: NFS, SMB, and the like, or a FUSE file system that
+// reaches another computer (sshfs, rclone, a share the desktop mounted through gvfs). Linux: read
+// from /proc/self/mountinfo, which never touches the share (a share that does not answer cannot
+// hold the caller up there; the folder's path is made canonical first, which can). Windows: a
+// drive the system says is remote, or a path that begins with two slashes. Elsewhere: never.
+// ARIETTA_TEST_NETWORK_SHARES ("|" between them) names folders to be taken for shares, for tests.
+bool on_network_share(const std::string& folder);
+
+// The pure parts of that, for tests: the mount point and file system type of the mount a path
+// lies on, from the text of a mountinfo file; and whether a file system type is a network's.
+bool mount_of(const std::string& path, const std::string& mountinfo, std::string& point, std::string& type);
+bool network_file_system(const std::string& type);
 
 }  // namespace arietta

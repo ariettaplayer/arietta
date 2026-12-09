@@ -132,6 +132,8 @@ public:
 		}
 		out.resize(kChunk);
 		out.resize(src_.read(out.data(), out.size()));
+		// A stream carried in the samples cannot follow them into another kind of audio.
+		if (out.empty() && src_.again()) throw SourceError("its samples change their kind in the middle (another rate or other channels), and what they carry ends there");
 	}
 	size_t read(uint8_t* dst, size_t max) {
 		if (head_.bytes.empty()) {
@@ -179,6 +181,8 @@ public:
 	uint64_t damaged_frames() const override { return pcm_->damaged_frames(); }
 	bool converted_from_dsd() const override { return pcm_->converted_from_dsd(); }
 	CodedStream coded_stream() const override { return pcm_->coded_stream(); }
+	bool again() const override { return pcm_->again(); }
+	bool go_on(double& from) override { return pcm_->go_on(from); }
 
 private:
 	std::unique_ptr<Source> pcm_;

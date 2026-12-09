@@ -77,7 +77,7 @@ public:
 			end_thread();
 			throw SourceError(why);
 		}
-		cushion_frames_ = std::max<uint64_t>(1, (uint64_t)(times_.cushion * format_.rate));
+		cushion_frames_ = std::max<uint64_t>(1, (uint64_t)(times_.cushion * format_.frame_rate()));
 	}
 	~StationSource() override { end_thread(); }
 
@@ -85,7 +85,28 @@ public:
 	std::string codec() const override { return codec_; }
 	const TrackInfo& info() const override { return info_; }
 	double duration() const override { return duration_; }
-	bool seek(double) override { return false; }
+	// A station cannot be jumped in; a file on a web server that takes ranges can (`seekable_`):
+	// what was read ahead is dropped, and the thread reads on from the place.
+	bool seek(double seconds) override {
+		if (!seekable_) return false;
+		{
+			std::lock_guard lock(mutex_);
+			if (ended_ && !error_.empty()) return false;
+			ring_.clear();
+			head_ = 0;
+			produced_ = handed_ = 0;
+			titles_.clear();
+			seek_to_ = std::clamp(seconds, 0.0, duration_);
+			at_ = seek_to_;
+			++generation_;
+			ended_ = false;
+		}
+		retitle_.reset();
+		cushioned_ = false;
+		dry_since_ = {};
+		changed_.notify_all();
+		return true;
+	}
 	uint64_t damaged_frames() const override {
 		std::lock_guard lock(mutex_);
 		return damaged_;
@@ -193,6 +214,7 @@ private:
 		int tries = 0;
 		double rest = 0.25;
 		uint64_t damaged_before = 0;
+		uint64_t skip = 0;                 // frames to read and drop (a file that broke off, its server takes no ranges)
 		std::vector<uint8_t> piece;
 		while (!stop_) {
 			std::unique_ptr<FfmpegSource> src;
@@ -207,14 +229,16 @@ private:
 			if (src) {
 				const AudioFormat f = src->format();
 				if (!ever) {
-					if (f.kind != SampleKind::PCM) {
-						finish("the station sends " + f.describe() + ", which is not played from the network");
+					// PCM, or DSD (a DSF file on a server, read where FFmpeg hands DSD out as DSD).
+					if (f.kind == SampleKind::Coded) {
+						finish("it comes as " + f.describe() + ", which is not played from the network");
 						return;
 					}
 					std::lock_guard lock(mutex_);
 					format_ = f;
 					codec_ = src->codec();
 					duration_ = src->duration();
+					seekable_ = src->can_seek();
 					const std::string headers = src->icy_headers();
 					base_.album = trimmed(text_to_utf8(icy_value(headers, "icy-name")));
 					base_.genre = trimmed(text_to_utf8(icy_value(headers, "icy-genre")));
@@ -227,6 +251,16 @@ private:
 					again_ = true;
 					finish({});
 					return;
+				} else if (duration_ > 0) {
+					// A file on a web server that broke off goes on where it was, not from its beginning.
+					double from;
+					{
+						std::lock_guard lock(mutex_);
+						from = at_ + (double)produced_ / format_.frame_rate();
+					}
+					skip = 0;
+					if (from > 0 && !src->seek(from)) skip = (uint64_t)std::llround(from * format_.frame_rate());
+					note("on from", std::to_string(from) + " s" + (skip ? " (read up to there)" : ""));
 				}
 				changed_.notify_all();
 				ever = true;
@@ -234,15 +268,38 @@ private:
 				rest = 0.25;
 				why.clear();
 				const size_t fb = f.frame_bytes();
-				piece.resize(std::max<size_t>(1, (size_t)(f.rate / 20)) * fb);
-				const uint64_t ahead = (uint64_t)(times_.ahead * f.rate);
+				piece.resize(std::max<size_t>(1, (size_t)(f.frame_rate() / 20)) * fb);
+				const uint64_t ahead = (uint64_t)(times_.ahead * f.frame_rate());
 				bool clean_end = false;
+				uint64_t got = 0;            // frames this connection gave
+				bool at_end = false;         // a file that can be jumped in, read to its end: waits for a jump
+				uint64_t generation;
+				{
+					std::lock_guard lock(mutex_);
+					generation = generation_;
+				}
 				for (;;) {
+					double jump = -1;
 					{
 						std::unique_lock lock(mutex_);
-						changed_.wait(lock, [&] { return stop_ || (ring_.size() - head_) / fb < ahead; });
+						changed_.wait(lock, [&] { return stop_ || seek_to_ >= 0 || (!at_end && (ring_.size() - head_) / fb < ahead); });
+						if (stop_) return;
+						if (seek_to_ >= 0) {
+							jump = seek_to_;
+							seek_to_ = -1;
+							generation = generation_;
+						}
 					}
-					if (stop_) return;
+					if (jump >= 0) {
+						at_end = false;
+						skip = 0;
+						if (!src->seek(jump)) {
+							// Taken up as a connection that broke: opened again, and on from the place.
+							why = "the server did not take a jump";
+							break;
+						}
+						continue;
+					}
 					size_t n = 0;
 					try {
 						n = src->read_some(piece.data(), piece.size());
@@ -250,14 +307,51 @@ private:
 					} catch (const std::exception& e) {
 						why = e.what();
 					}
+					// A file that ends more than a second short of the length it said broke off
+					// (FFmpeg takes a connection that ends early for the end of the file), unless
+					// nothing came at all since it was reached again (then the length was wrong).
+					if (n == 0 && clean_end && duration_ > 0 && got > 0) {
+						double reached;
+						{
+							std::lock_guard lock(mutex_);
+							reached = at_ + (double)produced_ / format_.frame_rate();
+						}
+						if (reached < duration_ - 1.0) {
+							clean_end = false;
+							why = "the file ended early";
+							break;
+						}
+					}
+					if (n == 0 && clean_end && seekable_) {
+						{
+							std::lock_guard lock(mutex_);
+							if (generation == generation_) {
+								ended_ = true;
+								error_.clear();
+								at_end = true;
+							}
+						}
+						changed_.notify_all();
+						continue;
+					}
 					if (n == 0) break;
+					// Read up to the place a connection that broke off had got to.
+					size_t first = 0;
+					if (skip > 0) {
+						const uint64_t drop = std::min<uint64_t>(skip, n / fb);
+						skip -= drop;
+						first = (size_t)drop * fb;
+						if (first == n) continue;
+					}
 					TrackInfo names;
 					const bool renamed = names_now(*src, names);
 					{
 						std::lock_guard lock(mutex_);
+						if (generation != generation_) continue;   // read before a jump: not heard
 						if (renamed) titles_.push_back({produced_, std::move(names)});
-						ring_.insert(ring_.end(), piece.data(), piece.data() + n);
-						produced_ += n / fb;
+						ring_.insert(ring_.end(), piece.data() + first, piece.data() + n);
+						produced_ += (n - first) / fb;
+						got += (n - first) / fb;
 						damaged_ = damaged_before + src->damaged_frames();
 					}
 					changed_.notify_all();
@@ -298,6 +392,7 @@ private:
 	AudioFormat format_;
 	std::string codec_;
 	double duration_ = 0;
+	bool seekable_ = false;
 	TrackInfo info_, base_;
 	uint64_t cushion_frames_ = 1;
 	// The thread's own.
@@ -308,6 +403,9 @@ private:
 	std::vector<uint8_t> ring_;      // decoded audio not yet handed out, from head_ on
 	size_t head_ = 0;
 	uint64_t produced_ = 0, handed_ = 0;
+	double seek_to_ = -1;            // a jump asked for and not yet made
+	double at_ = 0;                  // the file's second at the first frame produced since the last jump
+	uint64_t generation_ = 0;        // one more at every jump
 	std::deque<Title> titles_;
 	uint64_t damaged_ = 0;
 	// The reader's own (the player's thread).
@@ -392,55 +490,6 @@ StationTimes station_times() {
 std::unique_ptr<Source> open_station(const std::string& url) {
 	if (!is_stream_url(url)) throw SourceError("not an address of a station: " + url);
 	return std::make_unique<StationSource>(url);
-}
-
-bool is_pls_file(std::string_view name) {
-	const size_t dot = name.rfind('.');
-	return dot != std::string_view::npos && lower(name.substr(dot)) == ".pls";
-}
-
-std::vector<StationEntry> parse_pls(std::string_view bytes) {
-	const std::string text = text_to_utf8(bytes);
-	std::map<long, StationEntry> by_number;
-	size_t at = 0;
-	while (at < text.size()) {
-		size_t end = text.find('\n', at);
-		if (end == std::string::npos) end = text.size();
-		const std::string line = trimmed(std::string_view(text).substr(at, end - at));
-		at = end + 1;
-		const size_t eq = line.find('=');
-		if (eq == std::string::npos) continue;
-		const std::string key = lower(trimmed(std::string_view(line).substr(0, eq)));
-		const std::string value = trimmed(std::string_view(line).substr(eq + 1));
-		const auto numbered = [&](std::string_view word) -> long {
-			if (key.rfind(word, 0) != 0 || key.size() == word.size()) return -1;
-			size_t used = 0;
-			const double n = parse_number(std::string_view(key).substr(word.size()), -1, &used);
-			return used == key.size() - word.size() && n >= 0 && n < 1e6 ? (long)n : -1;
-		};
-		if (const long n = numbered("file"); n >= 0) by_number[n].url = value;
-		else if (const long t = numbered("title"); t >= 0) by_number[t].title = value;
-	}
-	std::vector<StationEntry> out;
-	for (auto& [n, e] : by_number)
-		if (is_stream_url(e.url)) out.push_back(std::move(e));
-	return out;
-}
-
-bool read_pls(const std::string& path, std::vector<StationEntry>& out, std::string* error) {
-	out.clear();
-	std::FILE* f = std::fopen(path.c_str(), "rb");
-	if (!f) {
-		if (error) *error = "cannot read " + path;
-		return false;
-	}
-	std::string all;
-	char buffer[16384];
-	size_t n;
-	while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0 && all.size() < (1u << 20)) all.append(buffer, n);
-	std::fclose(f);
-	out = parse_pls(all);
-	return true;
 }
 
 std::string station_name_of(std::string_view url) {

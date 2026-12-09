@@ -39,15 +39,15 @@
   <screenshots>
     <screenshot type="default">
       <caption>An album playing bit-perfect, with the way from the file to the device</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.1.0/docs/screenshots/now.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.2.0/docs/screenshots/now.png</image>
     </screenshot>
     <screenshot>
       <caption>The albums of a library</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.1.0/docs/screenshots/albums.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.2.0/docs/screenshots/albums.png</image>
     </screenshot>
     <screenshot>
       <caption>Tracks narrowed by kind of file and sorted</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.1.0/docs/screenshots/tracks.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.2.0/docs/screenshots/tracks.png</image>
     </screenshot>
   </screenshots>
   <categories>
@@ -77,6 +77,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-09" type="stable">
+      <description>
+        <p>CDs ripped and checked against AccurateRip and the CUETools database, with damage put right from the latter's parity; music on a server of your own (Jellyfin, Navidrome and others speaking the Subsonic API); albums and playlists written as files of another kind; speed and pitch, crossfade, game music, classical music by work, and much more.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-07" type="stable">
       <description>
         <p>The first release: an early one, for those who want to try it.</p>

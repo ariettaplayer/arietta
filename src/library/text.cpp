@@ -89,6 +89,51 @@ std::vector<std::string> fold_words(std::string_view text) {
 	return words;
 }
 
+bool written_without_spaces(uint32_t c) {
+	return (c >= 0x0E00 && c <= 0x0EFF)          // Thai, Lao
+	       || (c >= 0x1000 && c <= 0x109F)       // Myanmar
+	       || (c >= 0x1780 && c <= 0x17FF)       // Khmer
+	       || (c >= 0x1950 && c <= 0x19FF)       // Tai Le, New Tai Lue, Khmer symbols
+	       || (c >= 0x1A20 && c <= 0x1AAF)       // Tai Tham
+	       || (c >= 0x2E80 && c <= 0x2FDF)       // CJK and Kangxi radicals
+	       || (c >= 0x3005 && c <= 0x3007)       // 々 〆 〇
+	       || (c >= 0x3021 && c <= 0x3029) || (c >= 0x3031 && c <= 0x3035) || (c >= 0x3038 && c <= 0x303C)
+	       || (c >= 0x3041 && c <= 0x30FF)       // Hiragana, Katakana (with ー)
+	       || (c >= 0x3100 && c <= 0x312F)       // Bopomofo
+	       || (c >= 0x31A0 && c <= 0x31BF) || (c >= 0x31F0 && c <= 0x31FF)
+	       || (c >= 0x3400 && c <= 0x4DBF)       // CJK extension A
+	       || (c >= 0x4E00 && c <= 0x9FFF)       // CJK unified ideographs
+	       || (c >= 0xA9E0 && c <= 0xA9FF) || (c >= 0xAA60 && c <= 0xAADF)   // Myanmar extensions, Tai Viet
+	       || (c >= 0xF900 && c <= 0xFAFF)       // CJK compatibility ideographs
+	       || (c >= 0xFF66 && c <= 0xFF9F)       // halfwidth Katakana
+	       || (c >= 0x1B000 && c <= 0x1B16F)     // Kana supplement and extensions
+	       || (c >= 0x20000 && c <= 0x323AF);    // CJK extensions B to H
+}
+
+bool has_unspaced_letters(std::string_view text) {
+	for (size_t i = 0; i < text.size();) {
+		size_t n = 1;
+		if (written_without_spaces(decode(text, i, n))) return true;
+		i += n;
+	}
+	return false;
+}
+
+std::string search_words(std::string_view folded) {
+	std::string out;
+	out.reserve(folded.size() + folded.size() / 2);
+	bool apart = false;                                  // the last letter put stands apart: what follows does too
+	for (size_t i = 0; i < folded.size();) {
+		size_t n = 1;
+		const bool unspaced = written_without_spaces(decode(folded, i, n));
+		if ((unspaced || apart) && !out.empty() && out.back() != ' ' && folded[i] != ' ') out.push_back(' ');
+		out.append(folded, i, n);
+		apart = unspaced;
+		i += n;
+	}
+	return out;
+}
+
 std::string sort_key(std::string_view text) {
 	std::string folded = fold(text);
 	if (folded.rfind("the ", 0) == 0 && folded.size() > 4) folded.erase(0, 4);

@@ -25,6 +25,15 @@ namespace arietta {
 // A tag of a file as FFmpeg reads it ("cuesheet", "title"), whatever the case of its name. Empty
 // if the file has no such tag or cannot be opened.
 std::string file_tag(const std::string& path, const char* name);
+
+// The chapters a file names of itself (MP4 and M4B, Matroska, Ogg's CHAPTERxx comments, ID3's
+// CHAP frames), as FFmpeg reads them, in the file's order; and how long the file is (0 if
+// nothing says). `to` is 0 where a chapter says nothing of its end.
+struct FileChapter {
+	double from = 0, to = 0;
+	std::string title, artist;
+};
+std::vector<FileChapter> file_chapters(const std::string& path, double* seconds = nullptr);
 // Music of trackers (a score and its instruments in one file: MOD, XM, IT, S3M and their kin),
 // which FFmpeg plays where it is built with libopenmpt, rendered as float in two channels.
 bool is_tracker_module(std::string_view name);         // by the ending of the name
@@ -53,7 +62,11 @@ public:
 	// What is decoded already, or the next frame decoded (read() fills all it is asked for, and
 	// so waits for a station to send that much). 0 at the end.
 	size_t read_some(uint8_t* dst, size_t max_bytes);
+	// From the network: only a file of a known length on a server that takes ranges (`can_seek`).
 	bool seek(double seconds) override;
+	bool can_seek() const;
+	bool again() const override { return changed_ != nullptr; }
+	bool go_on(double& from) override;
 	uint64_t damaged_frames() const override { return bad_frames_; }
 	bool converted_from_dsd() const override { return converted_from_dsd_; }
 	CodedStream coded_stream() const override { return coded_; }
@@ -67,6 +80,7 @@ public:
 
 private:
 	bool decode_more();
+	bool another_kind(const AVFrame* f) const;    // of another format than format_
 	void release();
 	void append(const AVFrame* frame);
 
@@ -96,6 +110,14 @@ private:
 	// The time (in the stream's time base) the first decoded frame of the file carries. That frame is
 	// second 0 for us, whatever the file calls it: an MP3 starts 25 ms in, a WMA file two packets in.
 	int64_t origin_ = INT64_MIN;
+	// The audio became another kind (a recording that changes its rate or its channels): the
+	// first frame of that kind, kept for go_on(), and where it begins (seconds from origin_).
+	AVFrame* changed_ = nullptr;
+	double changed_at_ = 0;
+	// Where the end of the last frame handed out lies (seconds from origin_), for a frame that
+	// has no time of its own; below 0 where that is not known.
+	double clock_ = 0;
+	bool reprime_ = false;         // the first frame kept after a seek has the format from there on
 	unsigned bad_frames_ = 0;      // frames or packets the decoder rejected
 	bool network_ = false;
 };

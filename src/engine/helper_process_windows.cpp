@@ -3,7 +3,7 @@
 // helper_process.h on Windows: two anonymous pipes are the helper's input and output. A pipe of
 // that kind cannot be waited on together with others, so a thread per helper reads its output
 // as it comes and tells everyone who waits.
-#include "library/helper_process.h"
+#include "engine/helper_process.h"
 
 #include <windows.h>
 

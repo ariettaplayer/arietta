@@ -21,6 +21,11 @@
 #include "library/library.h"
 #include "library/lyrics.h"
 #include "library/loudness_job.h"
+#include "library/convert.h"
+#include "library/rip_drives.h"
+#include "library/rip_job.h"
+#include "engine/cd_drive.h"
+#include "engine/rip_drive.h"
 #include "library/names_job.h"
 #include "library/paths.h"
 #include "library/player_import.h"
@@ -75,6 +80,30 @@ const char* const kUsage =
 	"                       takes the file's place; disc images are never written to.\n"
 	"  write-ratings [N [K]] [--write]   the library's ratings written into the files, the same\n"
 	"                       way, where other programs look for them (ID3's POPM, FMPS_RATING)\n"
+	"  write-loudness [N [K]] [--write]   the loudness Arietta measured written into the files\n"
+	"                       the same way, as ReplayGain's tags (R128 gains in Opus files), for\n"
+	"                       other players; DSD files are left alone\n"
+	"  convert --to FOLDER [--as KIND] [--kbps N] [--rate HZ] [--bits 16|24] [--stereo] [--again]\n"
+	"          [--in-step] (--album N | --track N | --playlist NAME)...\n"
+	"                       the tracks written as files of another kind into FOLDER/Artist/Album/,\n"
+	"                       with their names and their album's picture: KIND is flac (the usual),\n"
+	"                       alac, wav, opus, aac or mp3; --rate is the highest rate (88.2 kHz goes\n"
+	"                       to 44.1); --stereo mixes more channels down; a playlist also gets an\n"
+	"                       M3U file in FOLDER. What was made is noted in FOLDER: run again, only\n"
+	"                       what is new or changed is made (all of it with --again), and with\n"
+	"                       --in-step what was made for these albums and playlists and is no\n"
+	"                       longer part of them is removed (never a file Arietta did not make)\n"
+	"  rip --to FOLDER [--drive DEVICE] [--as KIND] [--kbps N] [--one-file] [--test-all]\n"
+	"          [--offset N] [--no-hidden-track] [--offline] [--album TITLE] [--artist NAME]\n"
+	"                       the audio CD in the drive, read securely into FOLDER/Artist/Album/ with\n"
+	"                       a cue sheet and a log: each track is read once where AccurateRip or the\n"
+	"                       CUETools database prove it, and read again with the drive's cache\n"
+	"                       emptied where they do not (every track with --test-all), a sector that\n"
+	"                       came two ways until one way comes three times. Both databases are asked\n"
+	"                       by the disc's table of contents (not with --offline). --offset N sets\n"
+	"                       the drive's read offset; otherwise it is found on the disc, or taken\n"
+	"                       from what the drive was found to do before (kept beside the library).\n"
+	"                       The names are the disc's own (CD-Text) unless given. Ctrl+C stops it.\n"
 	"  listened [DAYS]      what was listened to, in all or in the last so many days: how long,\n"
 	"                       what most, and the latest\n"
 	"  lyrics FILE          the words of a song as Arietta finds them, beside the file (.lrc, .txt)\n"
@@ -207,6 +236,134 @@ int main(int argc, char** argv) {
 			else std::printf("%3d:%05.2f  %s\n", (int)(line.at / 60), line.at - 60.0 * (int)(line.at / 60), words.c_str());
 		}
 		return 0;
+	}
+	// A disc is ripped without the library: only the file of drives beside it is used.
+	if (command == "rip") {
+		RipOptions options;
+		std::string device, album, artist;
+		bool offline = false, offset_given = false;
+		int offset = 0;
+		for (int i = 0; i < count; ++i) {
+			const std::string a = rest[i];
+			const bool has_value = i + 1 < count;
+			if (a == "--one-file") options.one_file = true;
+			else if (a == "--test-all") options.always_test = true;
+			else if (a == "--no-hidden-track") options.hidden_track = false;
+			else if (a == "--offline") offline = true;
+			else if (!has_value) {
+				std::fprintf(stderr, "%s wants a value after it\n", a.c_str());
+				return 2;
+			} else if (a == "--to") options.folder = rest[++i];
+			else if (a == "--drive") device = rest[++i];
+			else if (a == "--album") album = rest[++i];
+			else if (a == "--artist") artist = rest[++i];
+			else if (a == "--kbps") options.kbps = (unsigned)std::clamp(std::atol(rest[++i]), 0L, 1000L);
+			else if (a == "--offset") {
+				offset = (int)std::clamp(std::atol(rest[++i]), -5000L, 5000L);
+				offset_given = true;
+			} else if (a == "--as") {
+				const EncodeKind* kind = encode_kind(rest[++i]);
+				if (!kind) {
+					std::fprintf(stderr, "no such kind of file: %s (flac, alac, wav, opus, aac or mp3)\n", rest[i]);
+					return 2;
+				}
+				if (!can_encode(kind->as)) {
+					std::fprintf(stderr, "this FFmpeg cannot make %s files (it has no encoder %s)\n", kind->name, kind->encoder);
+					return 1;
+				}
+				options.as = kind->as;
+			} else {
+				std::fprintf(stderr, "rip: what is %s?\n", a.c_str());
+				return 2;
+			}
+		}
+		if (options.folder.empty()) {
+			std::fputs("rip wants --to FOLDER\n", stderr);
+			return 2;
+		}
+		if (device.empty()) {
+			const std::vector<std::string> drives = cd_drives();
+			if (drives.empty()) {
+				std::fputs("no optical drive was found (name one with --drive)\n", stderr);
+				return 1;
+			}
+			device = drives.front();
+		}
+		std::string why;
+		std::unique_ptr<RipDrive> drive = open_rip_drive(device, &why);
+		if (!drive) {
+			std::fprintf(stderr, "%s: %s\n", device.c_str(), why.c_str());
+			return 1;
+		}
+		RipNames names;
+		CdText disc_text;
+		std::vector<CdText> track_text;
+		if (drive->cd_text(disc_text, track_text)) {
+			names.album = disc_text.title;
+			names.album_artist = disc_text.performer;
+			names.genre = disc_text.genre;
+			for (const CdText& t : track_text) names.tracks.push_back({t.title, t.performer, t.composer});
+		}
+		if (!album.empty()) names.album = album;
+		if (!artist.empty()) names.album_artist = artist;
+		if (!offline) options.fetch = plain_fetch();
+		const std::string memory = drive_memory_path(db_path.empty() ? default_library_path() : db_path);
+		std::string how;
+		std::printf("Drive: %s (%s)\n", drive->identity().name().c_str(), device.c_str());
+		if (const std::string way = drive->reached(); !way.empty()) std::printf("  through %s\n", way.c_str());
+		std::printf("Finding out what the drive does...\n");
+		std::fflush(stdout);
+		DriveTraits traits = prepare_drive(*drive, memory, options.fetch, &how);
+		if (offset_given) {
+			traits.offset = offset;
+			traits.offset_known = true;
+			traits.offset_from = "given";
+		}
+		std::printf("  %s: offset %+d (%s), %s, %s\n", how.c_str(), traits.offset, traits.offset_from.empty() ? "to be found" : traits.offset_from.c_str(),
+		            traits.caches ? (traits.cache_sectors > 0 ? ("a cache of about " + std::to_string(traits.cache_sectors) + " sectors").c_str() : "a cache") : "no cache",
+		            traits.c2 ? "error pointers" : "no error pointers");
+		static std::atomic<bool> stop{false};
+		std::signal(SIGINT, [](int) { stop = true; });
+		std::signal(SIGTERM, [](int) { stop = true; });
+		std::string last, last_doing;
+		const bool console = isatty(fileno(stdout));
+		const RipReport report = rip_disc(*drive, traits, names, options, [&](const RipProgress& p) {
+			char line[200];
+			std::snprintf(line, sizeof line, "\r%-60s %3d %%", p.doing.c_str(), (int)(p.part * 100 + 0.5));
+			if (console && line != last) {
+				std::fputs(line, stdout);
+				std::fflush(stdout);
+				last = line;
+			} else if (!console && p.doing != last_doing) {
+				std::printf("%s\n", p.doing.c_str());
+				std::fflush(stdout);
+			}
+			last_doing = p.doing;
+			return !stop.load();
+		});
+		if (console) std::printf("\n");
+		remember_drive(memory, drive->identity(), report.traits);
+		for (const RipTrack& t : report.tracks) {
+			const char* verdict = t.verdict == RipVerdict::Accurate   ? "accurate"
+			                      : t.verdict == RipVerdict::Repaired ? "repaired with the CUETools database"
+			                      : t.verdict == RipVerdict::Mended   ? "MENDED as far as the parity reaches, not proven"
+			                      : t.verdict == RipVerdict::Agreed   ? "read twice alike"
+			                      : t.verdict == RipVerdict::Doubtful ? "DOUBTFUL"
+			                                                          : "not finished";
+			std::string proof;
+			if (t.ar_match.accurate()) proof += " AccurateRip " + std::to_string(t.ar_match.confidence);
+			if (t.ctdb_confidence > 0) proof += " CTDB " + std::to_string(t.ctdb_confidence);
+			std::printf("  %2d  %-40.40s %s%s\n", t.number, t.title.empty() ? (t.number ? "" : "(hidden track)") : t.title.c_str(), verdict, proof.c_str());
+		}
+		if (report.repair.tried) std::printf("Mending with the CUETools database: %s%s\n", report.repair.done ? "" : "not done, ", report.repair.said.c_str());
+		std::printf("%s\n", report.folder.c_str());
+		if (!report.ok) {
+			std::fprintf(stderr, "the rip %s\n", report.problem == "stopped" ? "was stopped" : ("failed: " + report.problem).c_str());
+			return 1;
+		}
+		bool doubtful = false;
+		for (const RipTrack& t : report.tracks) doubtful = doubtful || t.verdict == RipVerdict::Doubtful || t.verdict == RipVerdict::Mended;
+		return doubtful ? 3 : 0;
 	}
 	try {
 		Library library(db_path.empty() ? default_library_path() : db_path);
@@ -416,9 +573,10 @@ int main(int argc, char** argv) {
 			}
 			return 0;
 		}
-		if (command == "write-names" || command == "write-ratings") {
-			const bool ratings = command == "write-ratings";
-			const char* what = ratings ? "ratings" : "names";
+		if (command == "write-names" || command == "write-ratings" || command == "write-loudness") {
+			const Written kind = command == "write-ratings" ? Written::Ratings : command == "write-loudness" ? Written::Loudness : Written::Names;
+			const bool ratings = kind == Written::Ratings, loudness = kind == Written::Loudness;
+			const char* what = ratings ? "ratings" : loudness ? "loudness" : "names";
 			bool really = false;
 			std::vector<const char*> words;
 			for (int i = 0; i < count; ++i) {
@@ -446,14 +604,16 @@ int main(int argc, char** argv) {
 				for (const auto& [path, why] : r.kept) std::printf("  %s\n      %s\n", path.c_str(), why.c_str());
 			};
 			if (!really) {
-				const NamesResult plan = names_plan(library, album, track, ratings);
+				const NamesResult plan = names_plan(library, album, track, kind);
 				if (plan.written == 0 && plan.already == 0 && plan.kept.empty()) {
 					if (ratings) std::printf("nothing to write: every file says the rating the library has\n");
+					else if (loudness) std::printf("nothing to write: every file that was measured says so already (DSD files are left alone)\n");
 					else std::printf("nothing to write: no name is put right here ('arietta-library correct' does that)\n");
 					return 0;
 				}
-				std::printf("%zu %s would get %s", plan.written, plan.written == 1 ? "file" : "files", ratings ? "the library's rating" : "the names that were put right");
-				if (plan.already > 0) std::printf("; %zu more say %s already", plan.already, ratings ? "it" : "them");
+				std::printf("%zu %s would get %s", plan.written, plan.written == 1 ? "file" : "files",
+				            ratings ? "the library's rating" : loudness ? "the loudness that was measured" : "the names that were put right");
+				if (plan.already > 0) std::printf("; %zu more say %s already", plan.already, ratings || loudness ? "it" : "them");
 				std::printf("\n");
 				if (!plan.kept.empty()) {
 					std::printf("these would not be written to, and keep their %s in the library only:\n", what);
@@ -463,7 +623,7 @@ int main(int argc, char** argv) {
 				return 0;
 			}
 			NamesOptions options;
-			options.ratings = ratings;
+			options.what = kind;
 			static std::atomic<bool> stop{false};
 			std::signal(SIGINT, [](int) { stop = true; });
 			std::signal(SIGTERM, [](int) { stop = true; });
@@ -550,8 +710,91 @@ int main(int argc, char** argv) {
 			for (const PlaylistRow& p : library.playlists()) {
 				std::printf("%6lld  %s  (%d %s, %s)\n", (long long)p.id, p.name.c_str(), p.entries, p.entries == 1 ? "entry" : "entries", length_text(p.seconds).c_str());
 				if (p.smart) std::printf("        keeps itself by: %s%s%s\n", p.rule.c_str(), p.rule_problem.empty() ? "" : "\n        which is not a rule: ", p.rule_problem.c_str());
+				if (p.found) std::printf("        found in a music folder, as the file says: %s\n", p.file.c_str());
 			}
 			return 0;
+		}
+		if (command == "convert" && count >= 1) {
+			ConvertJob job;
+			std::string list_name;
+			int lists = 0;
+			for (int i = 0; i < count; ++i) {
+				const std::string a = rest[i];
+				const bool has_value = i + 1 < count;
+				if (a == "--stereo") job.options.stereo = true;
+				else if (a == "--again") job.replace = true;
+				else if (a == "--in-step") job.in_step = true;
+				else if (!has_value) {
+					std::fprintf(stderr, "%s wants a value after it\n", a.c_str());
+					return 2;
+				} else if (a == "--to") job.folder = rest[++i];
+				else if (a == "--as") {
+					const EncodeKind* kind = encode_kind(rest[++i]);
+					if (!kind) {
+						std::fprintf(stderr, "no such kind of file: %s (flac, alac, wav, opus, aac or mp3)\n", rest[i]);
+						return 2;
+					}
+					if (!can_encode(kind->as)) {
+						std::fprintf(stderr, "this FFmpeg cannot make %s files (it has no encoder %s)\n", kind->name, kind->encoder);
+						return 1;
+					}
+					job.options.as = kind->as;
+				} else if (a == "--kbps") job.options.kbps = (unsigned)std::clamp(std::atol(rest[++i]), 0L, 1000L);
+				else if (a == "--rate") job.options.highest_rate = (uint32_t)std::clamp(std::atol(rest[++i]), 0L, 768000L);
+				else if (a == "--bits") {
+					job.options.bits = (unsigned)std::atoi(rest[++i]);
+					if (job.options.bits != 16 && job.options.bits != 24) {
+						std::fprintf(stderr, "--bits is 16 or 24\n");
+						return 2;
+					}
+				} else if (a == "--album") {
+					const int64_t album = std::atoll(rest[++i]);
+					for (const TrackRow& t : library.album_tracks(album)) {
+						job.tracks.push_back(t.id);
+						job.owners.push_back("album:" + std::to_string(album));
+					}
+				} else if (a == "--track") {
+					job.tracks.push_back(std::atoll(rest[++i]));
+					job.owners.emplace_back();
+				} else if (a == "--playlist") {
+					const int64_t id = playlist_named(library, rest[++i]);
+					if (id == 0) return 1;
+					PlaylistRow row;
+					if (library.playlist(id, row)) list_name = row.name;
+					++lists;
+					for (const PlaylistEntry& e : library.playlist_entries(id))
+						if (e.in_library && e.track.id != 0) {
+							job.tracks.push_back(e.track.id);
+							job.owners.push_back("playlist:" + std::to_string(id));
+						}
+				} else {
+					std::fprintf(stderr, "what is %s?\n", a.c_str());
+					return 2;
+				}
+			}
+			if (job.folder.empty() || job.tracks.empty()) {
+				std::fprintf(stderr, job.folder.empty() ? "where to? (--to FOLDER)\n" : "nothing to convert: no album, track or playlist with tracks of the library\n");
+				return 2;
+			}
+			if (lists == 1) job.playlist = list_name;
+			static std::atomic<bool> stop{false};
+			std::signal(SIGINT, [](int) { stop = true; });
+			std::signal(SIGTERM, [](int) { stop = true; });
+			job.cancelled = [] { return stop.load(); };
+			const bool terminal = isatty(STDERR_FILENO);
+			const ConvertReport r = convert_tracks(library, job, [&](const ConvertProgress& p) {
+				if (terminal) std::fprintf(stderr, "\r\033[K%zu of %zu  %s", p.done, p.total, p.current.substr(0, 60).c_str());
+			});
+			if (terminal) std::fprintf(stderr, "\r\033[K");
+			std::printf("%zu file(s) made as %s in %s (%s of music)", r.made, encode_kind(job.options.as).name, job.folder.c_str(), length_text(r.music_seconds).c_str());
+			if (r.kept > 0) std::printf("; %zu there already and left (--again makes them anew)", r.kept);
+			if (r.removed > 0) std::printf("; %zu made before and no longer part of it removed", r.removed);
+			std::printf("\n");
+			for (const std::string& n : r.notes) std::printf("note: %s\n", n.c_str());
+			for (const auto& [track, why] : r.problems) std::printf("not converted: %s\n    %s\n", track.c_str(), why.c_str());
+			if (!r.playlist_file.empty()) std::printf("the playlist: %s\n", r.playlist_file.c_str());
+			if (r.cancelled) std::printf("stopped before it was done; the files made are whole and stay\n");
+			return r.problems.empty() ? 0 : 1;
 		}
 		if (command == "playlist" && count == 1) {
 			const int64_t id = playlist_named(library, rest[0]);

@@ -19,6 +19,11 @@ let state = null;            // what Arietta last said plays
 let stateAt = 0;             // when it said so, by this phone's clock
 let holding = false;         // a slider is being moved: what Arietta says does not move it
 let timer = 0;
+// The library's parts, one of them shown under "Library": the one looked at last.
+const kParts = [["albums", "Albums"], ["artists", "Artists"], ["playlists", "Playlists"], ["radio", "Radio"]];
+const kInLibrary = ["albums", "album", "artists", "artist", "playlists", "playlist", "radio"];
+let part = localStorage.getItem("arietta-part") || "albums";
+let wordsShown = localStorage.getItem("arietta-words") === "1";
 
 // --- Small things -----------------------------------------------------------------------------
 
@@ -64,6 +69,7 @@ const kShapes = {
   pause: "M6 4 H10.5 V20 H6 Z M13.5 4 H18 V20 H13.5 Z",
   previous: "M5 5 H7.5 V19 H5 Z M20 5 L9 12 L20 19 Z",
   next: "M16.5 5 H19 V19 H16.5 Z M4 5 L15 12 L4 19 Z",
+  mark: "M12 2.8 L14.7 8.9 L21.2 9.5 L16.3 13.9 L17.7 20.4 L12 17 L6.3 20.4 L7.7 13.9 L2.8 9.5 L9.3 8.9 Z",
 };
 function shape(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -131,15 +137,29 @@ said.addEventListener("click", () => tell("dismiss"));
 // --- The pages --------------------------------------------------------------------------------
 
 function show(name, about) {
+  if (name === "library") name = part;
+  if (kParts.some(p => p[0] === name)) {
+    part = name;
+    localStorage.setItem("arietta-part", name);
+  }
   view = name;
   viewOf = about === undefined ? null : about;
   tabs.hidden = name === "pair";
-  for (const b of tabs.querySelectorAll("button")) b.classList.toggle("here", b.dataset.view === name || (name === "album" && b.dataset.view === "albums") || (name === "artist" && b.dataset.view === "artists") || (name === "outputs" && b.dataset.view === "now"));
+  for (const b of tabs.querySelectorAll("button")) b.classList.toggle("here", b.dataset.view === name || (b.dataset.view === "library" && kInLibrary.includes(name)) || (name === "outputs" && b.dataset.view === "now"));
   main.scrollTop = 0;
   main.replaceChildren();
-  ({ pair: drawPair, now: drawNow, queue: drawQueue, albums: drawAlbums, album: drawAlbum, artists: drawArtists, artist: drawArtist, radio: drawRadio, search: drawSearch, outputs: drawOutputs })[name]();
+  ({ pair: drawPair, now: drawNow, queue: drawQueue, albums: drawAlbums, album: drawAlbum, artists: drawArtists, artist: drawArtist, playlists: drawPlaylists, playlist: drawPlaylist, radio: drawRadio, search: drawSearch, outputs: drawOutputs })[name]();
 }
 for (const b of tabs.querySelectorAll("button")) b.addEventListener("click", () => show(b.dataset.view));
+
+// The row of the library's parts, at the top of each.
+function parts(here) {
+  return el("div", "parts", null, kParts.map(([name, words]) => {
+    const b = el("button", name === here ? "here" : "", words);
+    b.addEventListener("click", () => show(name));
+    return b;
+  }));
+}
 
 // Letting this phone in: the figures Arietta shows under Settings.
 function drawPair() {
@@ -155,6 +175,7 @@ function drawPair() {
     if (answer.key) {
       key = answer.key;
       localStorage.setItem("arietta-key", key);
+      history.replaceState(null, "", "/");
       show("now");
       look();
     } else {
@@ -165,9 +186,14 @@ function drawPair() {
   field.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
   main.appendChild(el("div", "pair", null, [
     el("h1", "", "This phone, as Arietta's remote"),
-    el("p", "", "In Arietta on the computer, open Settings and look under “From a phone”. Type the six figures shown there."),
+    el("p", "", "In Arietta on the computer, open Settings and look under “From a phone”. Type the six figures shown there, or point the phone's camera at the code beside them."),
     field, wrong, el("p"), word("Let me in", go, "strong")]));
-  field.focus();
+  // Opened from the code on the computer's screen: the figures came with the address.
+  const given = /^#pair=(\d{6})$/.exec(location.hash);
+  if (given) {
+    field.value = given[1];
+    go();
+  } else field.focus();
 }
 
 // What plays, with the keys.
@@ -195,6 +221,24 @@ function drawNow() {
     next.setAttribute("aria-label", "Next");
     previous.addEventListener("click", () => tell("previous"));
     next.addEventListener("click", () => tell("next"));
+    p.marks = el("div", "marks");
+    p.markKeys = [1, 2, 3, 4, 5].map(n => {
+      const b = el("button", "", null, [shape("mark")]);
+      b.setAttribute("aria-label", n === 1 ? "1 mark" : n + " marks");
+      // A tap on the mark the track has takes its rating away, as in Arietta's window.
+      b.addEventListener("click", () => tell("rate", { marks: state && state.rating === n * 2 ? 0 : n }));
+      p.marks.appendChild(b);
+      return b;
+    });
+    p.words = el("div", "words");
+    p.wordsKey = el("button", "", "words");
+    p.wordsKey.addEventListener("click", () => {
+      wordsShown = !wordsShown;
+      localStorage.setItem("arietta-words", wordsShown ? "1" : "0");
+      drawNow();
+    });
+    p.lyrics = null;
+    p.line = -2;
     p.shuffle = el("button");
     p.shuffle.addEventListener("click", () => tell("shuffle"));
     p.repeat = el("button");
@@ -211,10 +255,10 @@ function drawNow() {
     p.bars = el("span", "bars", null, [el("i"), el("i")]);
     p.pathText = el("span");
     p.box = el("div", "now", null, [
-      p.cover, p.title, p.by,
+      p.cover, p.words, p.title, p.by, p.marks,
       el("div", "seek", null, [p.seek, el("div", "times", null, [p.at, p.length])]),
       el("div", "keys", null, [previous, p.play, next]),
-      el("div", "ways", null, [p.shuffle, p.repeat]),
+      el("div", "ways", null, [p.shuffle, p.wordsKey, p.repeat]),
       el("div", "label", "Volume"),
       el("div", "row", null, [el("div", "grow", null, [p.volume]), p.loud]),
       el("div", "label section", "Plays on"),
@@ -236,6 +280,21 @@ function drawNow() {
     p.play.replaceChildren(shape(key));
     p.play.setAttribute("aria-label", key === "pause" ? "Pause" : "Play");
   }
+  // Rated where it is a track of the library.
+  p.marks.hidden = !(s.rating >= 0);
+  p.markKeys.forEach((b, i) => {
+    b.classList.toggle("lit", s.rating >= (i + 1) * 2);
+    b.classList.toggle("half", s.rating === i * 2 + 1);
+  });
+  // The words, where it has any and they are asked for.
+  const words = s.lyrics > 0;
+  p.wordsKey.hidden = !words;
+  p.wordsKey.classList.toggle("lit", words && wordsShown);
+  p.words.hidden = !(words && wordsShown);
+  p.cover.hidden = words && wordsShown;
+  if (words && wordsShown && (!p.lyrics || p.lyrics.version !== s.lyrics)) fetchWords(s.lyrics);
+  if (!words) p.lyrics = null;
+  followWords();
   p.shuffle.textContent = s.shuffle === 2 ? "shuffle albums" : s.shuffle === 1 ? "shuffle tracks" : "shuffle";
   p.shuffle.classList.toggle("lit", s.shuffle > 0);
   p.repeat.textContent = s.repeat === 2 ? "repeat track" : s.repeat === 1 ? "repeat queue" : "repeat";
@@ -258,10 +317,51 @@ function drawNow() {
   }
 }
 function loudness(db) { return !(db < 0) ? "full" : db <= -40 ? "silent" : db.toFixed(1) + " dB"; }
+
+// The song's words, asked for when they are another song's.
+let wordsAsked = 0;
+async function fetchWords(version) {
+  if (wordsAsked === version) return;
+  wordsAsked = version;
+  const w = await ask("/api/lyrics").catch(() => null);
+  const p = nowParts;
+  if (!w || !p || view !== "now") return;
+  p.lyrics = { version: w.version, timed: !!w.timed, lines: w.lines || [] };
+  p.line = -2;
+  p.words.classList.toggle("timed", p.lyrics.timed);
+  const rows = p.lyrics.lines.map(line => el("p", "", line.text || "\u00a0"));
+  if (w.from) rows.push(el("p", "from", "Words from " + w.from));
+  p.words.replaceChildren(...rows);
+  p.words.scrollTop = 0;
+  followWords();
+}
+// Where the music is now, by the phone's clock since Arietta last said.
+function placeNow() {
+  if (!state) return 0;
+  if (!state.playing || state.paused || holding) return state.position || 0;
+  return (state.position || 0) + (Date.now() - stateAt) / 1000 * (state.rate || 1);
+}
+// The line being sung: the last whose time has come; kept in the middle of the box.
+function followWords() {
+  const p = nowParts;
+  if (!p || !p.lyrics || !p.lyrics.timed || p.words.hidden) return;
+  const at = placeNow();
+  let line = -1;
+  p.lyrics.lines.forEach((l, i) => { if (l.at >= 0 && l.at <= at) line = i; });
+  if (line === p.line) return;
+  const rows = p.words.children;
+  if (p.line >= 0 && rows[p.line]) rows[p.line].classList.remove("here");
+  p.line = line;
+  if (line >= 0 && rows[line]) {
+    rows[line].classList.add("here");
+    p.words.scrollTop = rows[line].offsetTop - p.words.offsetTop - p.words.clientHeight / 2 + rows[line].clientHeight / 2;
+  }
+}
 // Between two answers the place moves on by this phone's clock.
 setInterval(() => {
   if (view !== "now" || !nowParts || !state || holding || !state.playing || state.paused) return;
-  const later = state.position + (Date.now() - stateAt) / 1000;
+  followWords();
+  const later = state.position + (Date.now() - stateAt) / 1000 * (state.rate || 1);
   if (state.live) {
     nowParts.at.textContent = time(later);
     return;
@@ -300,7 +400,7 @@ function tile(a) {
 async function drawAlbums() {
   const grid = el("div", "grid");
   const more = el("div", "dim small section");
-  main.replaceChildren(
+  main.replaceChildren(parts("albums"),
     el("div", "", null, [word("Play all", () => tell("all", { how: 0 })), word("Albums at random", () => tell("all", { how: 2 })), word("Tracks at random", () => tell("all", { how: 1 }))]),
     grid, more);
   let from = 0, total = 1, busy = false;
@@ -354,7 +454,7 @@ async function drawArtists() {
     li.addEventListener("click", () => show("artist", person.id));
     list.appendChild(li);
   }
-  main.replaceChildren(el("h1", "", "Artists"), list);
+  main.replaceChildren(parts("artists"), list);
 }
 
 // The stations of internet radio kept on the computer; a tap plays one.
@@ -368,7 +468,46 @@ async function drawRadio() {
     list.appendChild(li);
   }
   if (!r.stations.length) list.appendChild(el("li", "", null, [el("div", "what dim", "No stations are kept. They are kept on the computer, on Arietta's page “Radio”.")]));
-  main.replaceChildren(el("h1", "", "Radio"), list);
+  main.replaceChildren(parts("radio"), list);
+}
+
+// The playlists of the library, those that keep themselves too.
+async function drawPlaylists() {
+  const r = await ask("/api/playlists").catch(() => null);
+  if (view !== "playlists" || !r) return;
+  const list = el("ul", "list");
+  for (const pl of r.playlists) {
+    const li = el("li", "", null, [
+      el("div", "what", null, [el("div", "", pl.name), el("div", "dim small", (pl.entries === 1 ? "1 track" : pl.entries + " tracks") + (pl.smart ? " · keeps itself" : ""))]),
+      el("span", "t", time(pl.seconds))]);
+    li.addEventListener("click", () => show("playlist", pl.id));
+    list.appendChild(li);
+  }
+  if (!r.playlists.length) list.appendChild(el("li", "", null, [el("div", "what dim", "No playlists yet. They are made on the computer, on Arietta's page “Playlists”.")]));
+  main.replaceChildren(parts("playlists"), list);
+}
+
+async function drawPlaylist() {
+  const id = viewOf;
+  const pl = await ask("/api/playlist?id=" + id).catch(() => null);
+  if (view !== "playlist" || viewOf !== id || !pl || !pl.id) return;
+  const back = el("button", "back", "← playlists");
+  back.addEventListener("click", () => show("playlists"));
+  const list = el("ul", "list");
+  (pl.list || []).forEach((t, i) => {
+    const li = el("li", t.there ? "" : "gone", null, [
+      el("span", "n", String(i + 1)),
+      el("div", "what", null, [el("div", "", t.title), el("div", "dim small", t.there ? [t.artist, t.albumTitle].filter(x => x).join(" · ") : "its file is gone")]),
+      el("span", "t", time(t.seconds))]);
+    if (t.there) li.addEventListener("click", () => tell("playlist", { id: pl.id, index: i }).then(() => show("now")));
+    list.appendChild(li);
+  });
+  const shown = [back, el("h1", "", pl.name),
+    el("div", "", null, [word("Play", () => tell("playlist", { id: pl.id, index: 0 }).then(() => show("now")), "strong"),
+      word("Next", () => tell("queue-playlist", { id: pl.id, next: true })), word("+ Queue", () => tell("queue-playlist", { id: pl.id }))]),
+    list];
+  if (pl.total > (pl.list || []).length) shown.push(el("div", "dim small section", "And " + (pl.total - pl.list.length) + " more."));
+  main.replaceChildren(...shown);
 }
 
 async function drawArtist() {
@@ -450,6 +589,8 @@ async function drawOutputs() {
 
 // --- Begin ------------------------------------------------------------------------------------
 
+// A phone that has its key already has no use for figures that came with the address.
+if (key && location.hash.startsWith("#pair=")) history.replaceState(null, "", "/");
 show(key ? "now" : "pair");
 watch();
 look();

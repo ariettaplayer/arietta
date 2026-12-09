@@ -75,6 +75,8 @@ Item {
             TextButton { text: qsTr("Into a playlist"); onClicked: ApplicationWindow.window.choosePlaylist([], page.album.albumId, false) }
             // Wrong or missing names are put right in the library; the files are left as they are.
             TextButton { text: qsTr("Correct the names"); onClicked: ApplicationWindow.window.openNames(page.album.albumId) }
+            // Copies in another kind of file (for a phone, a car, a player without DSD); the music stays as it is.
+            TextButton { text: qsTr("Write as other files"); onClicked: ApplicationWindow.window.openConvert({ albumId: page.album.albumId, otherForm: page.otherForm }) }
             TextButton {
                 visible: page.album.otherForm === true
                 text: page.otherForm ? qsTr("%1 channels").arg(page.album.channels) : qsTr("Stereo")

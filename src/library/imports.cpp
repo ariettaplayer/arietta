@@ -204,7 +204,7 @@ ImportReport Library::import_player(const PlayerRecord& record, bool write) {
 	};
 	std::vector<NewList> lists;
 	for (const ImportedPlaylist& p : record.playlists) {
-		if (find_playlist(p.name) != 0 || std::any_of(lists.begin(), lists.end(), [&](const NewList& l) { return fold(l.name) == fold(p.name); })) {
+		if (find_playlist(p.name, true) != 0 || std::any_of(lists.begin(), lists.end(), [&](const NewList& l) { return fold(l.name) == fold(p.name); })) {
 			report.playlists_there.push_back(p.name);
 			continue;
 		}

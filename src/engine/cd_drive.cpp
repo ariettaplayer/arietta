@@ -455,18 +455,33 @@ DiscState disc_state(const std::string& device, bool* changed, bool known) {
 	::close(fd);
 	return state;
 #else
+	// The disc is known by its table of contents, read at every look: nothing cheaper tells a
+	// disc taken out from one that stayed here (on Linux the drive's status does, and drivers may
+	// not report the change), so a known disc is not taken on trust. Neither libcdio's kind of
+	// disc nor its "changed" is asked: on Windows, libcdio up to 2.4.0 asks the drive a question
+	// about DVDs first, and takes the refusal a CD drive gives for an answer (it says a command
+	// succeeded whenever Windows passed it on), so every CD was a DVD there and the window saw no
+	// music (2026-12-09, the first CD in a real Windows computer's drive). The kinds of the tracks
+	// come from the table itself.
+	(void)known;
+	static std::mutex tables_mutex;
+	static std::map<std::string, std::string> tables;   // each drive's table at the last look
 	Disc cd(open_disc(device));
-	if (!cd) return DiscState::Empty;
-	const bool other = cdio_get_media_changed(cd.get()) > 0;
-	if (changed) *changed = other;
-	if (known && !other) return DiscState::Disc;
-	switch (cdio_get_discmode(cd.get())) {
-	case CDIO_DISC_MODE_CD_DA:
-	case CDIO_DISC_MODE_CD_MIXED: return DiscState::Disc;
-	case CDIO_DISC_MODE_NO_INFO:
-	case CDIO_DISC_MODE_ERROR: return DiscState::Empty;
-	default: return DiscState::NoAudio;
+	CdToc toc;
+	const bool read = cd && toc_of(cd.get(), toc);
+	std::string table;
+	if (read) {
+		for (const CdTocTrack& t : toc.tracks) table += std::to_string(t.start) + (t.audio ? "a " : "d ");
+		table += std::to_string(toc.leadout);
 	}
+	{
+		std::lock_guard lock(tables_mutex);
+		std::string& before = tables[device];
+		if (changed) *changed = read && !before.empty() && before != table;
+		before = table;
+	}
+	if (!read) return DiscState::Empty;
+	return std::any_of(toc.tracks.begin(), toc.tracks.end(), [](const CdTocTrack& t) { return t.audio; }) ? DiscState::Disc : DiscState::NoAudio;
 #endif
 }
 
@@ -504,8 +519,11 @@ bool read_cd(const std::string& device, CdDisc& disc, std::string* why) {
 	if (char* mcn = cdio_get_mcn(cd.get())) {
 		const std::string number = mcn;
 		cdio_free(mcn);
-		// Discs without one say zeros.
-		if (std::any_of(number.begin(), number.end(), [](char c) { return c >= '1' && c <= '9'; })) disc.barcode = number;
+		// Discs without one say zeros. Only in its form (thirteen digits): libcdio's way to it may
+		// hand over what a refused command left in its buffer (see disc_state).
+		if (number.size() == 13 && std::all_of(number.begin(), number.end(), [](char c) { return c >= '0' && c <= '9'; }) &&
+		    std::any_of(number.begin(), number.end(), [](char c) { return c >= '1' && c <= '9'; }))
+			disc.barcode = number;
 	}
 	return true;
 }

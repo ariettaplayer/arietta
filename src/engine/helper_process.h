@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// A program started to work for this one (the library's reader, probe_pool.h): what is sent to
-// it arrives on its input, what it writes to its output comes back here, what it says on its
-// error output goes nowhere. It has no window of its own. The one part of the pool that differs
-// from system to system: helper_process_posix.cpp, helper_process_windows.cpp.
+// A program started to work for this one (arietta-probe: the library's reader, probe_pool.h, and
+// the emulator of game music, game_music.h): what is sent to it arrives on its input, what it
+// writes to its output comes back here, what it says on its error output goes nowhere. It has no
+// window of its own. What differs from system to system: helper_process_posix.cpp,
+// helper_process_windows.cpp.
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -41,5 +42,9 @@ private:
 
 // The path of the program that runs (where its helpers are looked for); empty if not known.
 std::string own_program_path();
+
+// Where the helper is: what ARIETTA_PROBE names, or the file "arietta-probe" beside the running
+// program, or the name alone (to be found on the PATH).
+std::string default_helper_path();
 
 }  // namespace arietta

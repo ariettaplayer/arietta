@@ -14,6 +14,9 @@ namespace arietta {
 // What stands inside every element of that name, in the document's order, as it is written
 // (with the elements inside it). Elements of the name inside one another are found one by one.
 std::vector<std::string> xml_elements(std::string_view xml, std::string_view name);
+// The same, of the elements whose opening tag gives `attribute` (named without a prefix) this
+// value, read as text ("&amp;" as "&"), in either kind of quotes.
+std::vector<std::string> xml_elements_with(std::string_view xml, std::string_view name, std::string_view attribute, std::string_view value);
 // The text of the first element of that name, with "&lt;" and the like read as the signs they
 // stand for; empty if there is none.
 std::string xml_value(std::string_view xml, std::string_view name);

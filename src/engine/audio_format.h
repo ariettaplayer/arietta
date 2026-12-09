@@ -65,6 +65,8 @@ struct AudioFormat {
 
 	// Bytes per frame in the source layout. For DSD one "frame" = 8 samples per channel (1 byte each).
 	size_t frame_bytes() const;
+	// Frames (of frame_bytes()) a second: the rate, but for DSD a byte a channel holds eight samples.
+	double frame_rate() const { return kind == SampleKind::DSD ? rate / 8.0 : (double)rate; }
 	// Silence byte for DSD (canonical, MSB first); 0 for PCM.
 	uint8_t silence_byte() const { return kind == SampleKind::DSD ? 0x69 : 0x00; }
 	bool same_stream_format(const AudioFormat& o) const {

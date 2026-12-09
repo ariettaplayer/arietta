@@ -44,9 +44,10 @@ void VolumeKernel::configure(unsigned channels, uint32_t rate, Container contain
 	fade_dir_ = 0;
 	fade_cmd_ = 0;
 	silent_ = false;
+	rate_.store(rate, std::memory_order_relaxed);
 	dithers_.clear();
 	dithers_.reserve(17);
-	for (unsigned bits = 8; bits <= 24; ++bits) dithers_.emplace_back(channels_, bits, 0x9E3779B97F4A7C15ull + bits);
+	for (unsigned bits = 8; bits <= 24; ++bits) dithers_.emplace_back(channels_, bits, rate, true, 0x9E3779B97F4A7C15ull + bits);
 }
 
 // The bits the device gets: what it takes, but no more than the buffer's samples hold.

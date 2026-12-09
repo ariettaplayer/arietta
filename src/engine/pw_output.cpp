@@ -435,6 +435,7 @@ PathFacts PwOutput::facts() const {
 	if (transport_ == Transport::Pcm) {
 		f.own_gain = volume_.gain();
 		f.own_bits = volume_.working_bits();
+		f.own_shaped = volume_.working_shaped();
 		f.own_reduces = volume_.reducing();
 	}
 	return f;

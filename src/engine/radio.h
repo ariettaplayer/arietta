@@ -61,15 +61,10 @@ StationTimes station_times();
 // A station's source. Throws SourceError with the reason if no audio came in time.
 std::unique_ptr<Source> open_station(const std::string& url);
 
-// Station files: the ".pls" kind SHOUTcast and station directories hand out ("File1=http://...",
-// "Title1=..."). The addresses with their titles, in the order of their numbers; what is no
-// http or https address is passed over.
+// A station named in a playlist file (m3u.h reads them all: M3U, PLS, XSPF), with its title.
 struct StationEntry {
 	std::string url, title;
 };
-bool is_pls_file(std::string_view name);
-std::vector<StationEntry> parse_pls(std::string_view text);
-bool read_pls(const std::string& path, std::vector<StationEntry>& out, std::string* error = nullptr);
 
 // A name for a station that has not said its own: the address's host ("radio.example.org").
 std::string station_name_of(std::string_view url);

@@ -8,7 +8,8 @@
 //     --queue-next       ... or behind what is being heard
 //     --silent           play into nothing (no sound is made): for trying the app out
 //     --state FILE       where the queue and the place in it are kept between starts (default:
-//                        ~/.local/state/arietta/session.json)
+//                        ~/.local/state/arietta/session.json; on Windows
+//                        %LOCALAPPDATA%\Arietta\session.json: app_folders.h)
 //     --no-mpris         do not appear to the desktop as a media player
 //   There is one Arietta per listener (instance.h): started while it runs, this program hands
 //   the files to the one that runs, or brings its window to the front, and leaves. The same way
@@ -16,6 +17,18 @@
 //     --play-pause, --play, --pause, --stop, --next, --previous
 //     --show             bring its window to the front
 //     --what             print what plays
+//     --list-queue       print the queue
+//     --seek PLACE       +10, -10 (seconds from where it is), 83, 1:23
+//     --volume V         up, down (3 dB), mute (and back), or a level in dB: 0, -12
+//     --rate MARKS       0 to 5, what plays
+//     --speed S          faster, slower, as-recorded (and back), or 0.25 to 4 (of music or talk, as what plays is)
+//     --shuffle HOW      off, tracks, albums
+//     --repeat HOW       off, queue, track
+//     --play-entry N     play the Nth entry of the queue (as --list-queue numbers them)
+//     --remove N         take it out of the queue
+//     --move N,M         move the Nth entry to place M
+//     --clear-queue      empty the queue
+//     --json             with any of these: the answer as JSON, for programs (docs/control.md)
 //     --quit
 //   (--play, --play-pause and --show start Arietta if it does not run; the others then say so.)
 //   For looking at the app without a screen (used to check its looks while it is being made):
@@ -59,6 +72,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScreen>
 #include <QSGRendererInterface>
 #include <QSocketNotifier>
 #include <QTimer>
@@ -77,14 +91,21 @@
 #include <memory>
 #include <vector>
 
+#include "app/app_folders.h"
+#include "app/window_place.h"
 #include "app/cover_provider.h"
 #include "app/desktop.h"
 #include "app/instance.h"
 #include "app/library_store.h"
 #include "app/discs.h"
+#include "app/ripper.h"
+#include "library/rip_drives.h"
 #include "app/languages.h"
 #include "app/listenbrainz.h"
+#include "app/servers.h"
 #include "app/station_finder.h"
+#include "app/system_media.h"
+#include "app/lyrics_lookup.h"
 #include "app/lookup_client.h"
 #include "app/playback.h"
 #include "app/remote.h"
@@ -136,7 +157,10 @@ namespace {
 struct Asked {
 	QStringList paths;                 // music handed over, as full paths
 	int how = 0;                       // 0: play it now, 1: at the queue's end, 2: behind what is heard
+	bool together = false;             // one of several opened at once (Playback::openTogether)
 	QString command;                   // "play-pause", "next" ...; empty: none
+	QString value;                     // what a command with a value says ("+10" for "seek")
+	bool json = false;                 // the answer printed as it came, for programs
 };
 
 // Somebody else holds the lock: the Arietta that runs gets what this start was asked for.
@@ -144,8 +168,28 @@ struct Asked {
 // (see Instance::hand_over) and this start holds it now.
 int hand_over(Instance& instance, const Asked& asked) {
 	QJsonObject request;
-	if (!asked.paths.isEmpty()) request = QJsonObject{{"do", "open"}, {"paths", QJsonArray::fromStringList(asked.paths)}, {"how", asked.how}};
+	if (!asked.paths.isEmpty()) request = QJsonObject{{"do", "open"}, {"paths", QJsonArray::fromStringList(asked.paths)}, {"how", asked.how}, {"together", asked.together}};
 	else request["do"] = asked.command.isEmpty() ? QStringLiteral("show") : asked.command;
+	if (asked.command == QLatin1String("rate")) {
+		bool number = false;
+		const int marks = asked.value.toInt(&number);
+		request["marks"] = number ? marks : -1;
+	} else if (asked.command == QLatin1String("play-entry") || asked.command == QLatin1String("remove") || asked.command == QLatin1String("move")) {
+		// Places in the queue as --list-queue numbers them; for --move two: FROM,TO.
+		const QStringList parts = asked.value.split(QLatin1Char(','));
+		bool number = false, also = true;
+		const int place = parts.value(0).trimmed().toInt(&number);
+		const int to = parts.size() > 1 ? parts[1].trimmed().toInt(&also) : 0;
+		if (!number || !also || parts.size() != (asked.command == QLatin1String("move") ? 2 : 1)) {
+			std::fprintf(stderr, "arietta: --%s takes %s, as --list-queue numbers the queue\n", qPrintable(asked.command),
+			             asked.command == QLatin1String("move") ? "two places, FROM,TO (3,1 moves the third entry to the top)" : "a place in the queue (1 is the first)");
+			return 1;
+		}
+		request["entry"] = place;
+		if (asked.command == QLatin1String("move")) request["to"] = to;
+	} else if (!asked.value.isEmpty()) {
+		request["to"] = asked.value;
+	}
 	// The desktop's proof that the listener asked for this, without which a window may not come forward.
 	const QString token = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
 	if (!token.isEmpty()) request["token"] = token;
@@ -158,11 +202,14 @@ int hand_over(Instance& instance, const Asked& asked) {
 		std::fprintf(stderr, "arietta: %s\n", qPrintable(error));
 		return 1;
 	}
+	// For programs: the answer as it came (docs/control.md).
+	if (asked.json) std::fputs((QJsonDocument(answer).toJson(QJsonDocument::Compact) + "\n").constData(), stdout);
 	if (!answer.value("ok").toBool()) {
 		std::fprintf(stderr, "arietta: %s\n", qPrintable(answer.value("error").toString()));
 		return 1;
 	}
-	if (asked.command == QLatin1String("what")) std::fputs(qPrintable(describe_what(answer)), stdout);
+	if (asked.command == QLatin1String("what") && !asked.json) std::fputs(qPrintable(describe_what(answer)), stdout);
+	if (asked.command == QLatin1String("queue") && !asked.json) std::fputs(qPrintable(describe_queue(answer)), stdout);
 	if (answer.value("other").toBool() && asked.command != QLatin1String("quit"))
 		std::fprintf(stderr, "arietta: the Arietta that runs is an older one than this (it was started before this one was built or installed). Quit it and start again to use this one.\n");
 	return 0;
@@ -233,6 +280,7 @@ static int run(int argc, char** argv, QStringList& again) {
 	args.addPositionalArgument(QStringLiteral("files"), QStringLiteral("Music to play now: files, folders, playlist files, cue sheets."), QStringLiteral("[FILE...]"));
 	args.addOptions({{"queue", "Put the files at the end of the queue instead of playing them now."},
 	                 {"queue-next", "Put the files behind what is being heard."},
+	                 {"together", "One of several files opened at the same moment by a file manager that starts the program once for each: those that come within half a second are taken as one, in the order of their names."},
 	                 {"play-pause", "Play, or pause: as the key does."},
 	                 {"play", "Play (go on where the listener was)."},
 	                 {"pause", "Pause."},
@@ -241,6 +289,18 @@ static int run(int argc, char** argv, QStringList& again) {
 	                 {"previous", "The track before, or this one from its beginning."},
 	                 {"show", "Bring the window to the front."},
 	                 {"what", "Print what plays."},
+	                 {"list-queue", "Print the queue."},
+	                 {"seek", "Jump: +10 or -10 seconds from where it is, or to a place: 83, 1:23, 1:02:03.", "place"},
+	                 {"volume", "Louder or quieter: up, down (3 dB), mute (and back), or a level in dB: 0 (full), -12.", "volume"},
+	                 {"rate", "Rate what plays: 0 (no rating) to 5 marks.", "marks"},
+	                 {"speed", "The speed of what plays (music or talk): faster, slower, as-recorded (and back), or 0.25 to 4.", "speed"},
+	                 {"shuffle", "Shuffle: off, tracks, albums.", "how"},
+	                 {"repeat", "Repeat: off, queue, track.", "how"},
+	                 {"play-entry", "Play this entry of the queue (1 is the first, as --list-queue numbers them).", "place"},
+	                 {"remove", "Take this entry out of the queue.", "place"},
+	                 {"move", "Move an entry of the queue: FROM,TO (3,1 makes the third the first).", "places"},
+	                 {"clear-queue", "Empty the queue (the music stops)."},
+	                 {"json", "With a command: print the answer of the Arietta that runs as JSON, for programs."},
 	                 {"quit", "End the Arietta that runs."},
 	                 {"library", "The library file, if it is not the usual one.", "file"},
 	                 {"target", "An output of the sound system to play to (as arietta-play --outputs lists them).", "output"},
@@ -291,12 +351,27 @@ static int run(int argc, char** argv, QStringList& again) {
 			if (!path.isEmpty()) asked.paths.push_back(QFileInfo(path).absoluteFilePath());
 		}
 		asked.how = args.isSet("queue-next") ? 2 : args.isSet("queue") ? 1 : 0;
+		asked.together = args.isSet("together");
 		for (const char* command : {"play-pause", "play", "pause", "stop", "next", "previous", "show", "what", "quit"})
 			if (asked.command.isEmpty() && args.isSet(command)) asked.command = QLatin1String(command);
+		if (asked.command.isEmpty() && args.isSet("list-queue")) asked.command = QStringLiteral("queue");
+		if (asked.command.isEmpty() && args.isSet("clear-queue")) asked.command = QStringLiteral("clear");
+		asked.json = args.isSet("json");
+		for (const char* command : {"seek", "volume", "rate", "speed", "shuffle", "repeat", "play-entry", "remove", "move"})
+			if (asked.command.isEmpty() && args.isSet(command)) {
+				asked.command = QLatin1String(command);
+				asked.value = args.value(command);
+			}
 		// The queue of last time. A picture taken for looking at the app starts from nothing unless told otherwise.
 		state_file = args.value("state");
-		if (state_file.isEmpty() && !shot)
-			state_file = qEnvironmentVariable("XDG_STATE_HOME", QDir::homePath() + QStringLiteral("/.local/state")) + QStringLiteral("/arietta/session.json");
+		if (state_file.isEmpty() && !shot) {
+			state_file = default_state_file();
+#ifdef _WIN32
+			// Where an Arietta before 0.2 kept its things on Windows (the folders of Linux).
+			if (qEnvironmentVariableIsEmpty("XDG_STATE_HOME") && qEnvironmentVariableIsEmpty("XDG_CACHE_HOME"))
+				std::fputs(qPrintable(bring_along_older_folders(QDir::homePath(), state_file, cache_folder())), stderr);
+#endif
+		}
 		// One Arietta per file the queue is kept in. A picture taken in passing keeps none and is
 		// nobody's player: it neither hands over nor is handed anything.
 		if (state_file.isEmpty()) return Next::BeTheApp;
@@ -413,7 +488,8 @@ static int run(int argc, char** argv, QStringList& again) {
 	// Another language is kept. (The library and the session make their words again by themselves.)
 	QObject::connect(&languages, &Languages::changed, &playback, [&playback](const QString& code) { playback.setSetting(QStringLiteral("language"), code); });
 	// Small copies of the album pictures are kept between starts; a picture taken in passing leaves none.
-	const QString copies = shot ? QString() : qEnvironmentVariable("XDG_CACHE_HOME", QDir::homePath() + QStringLiteral("/.cache")) + QStringLiteral("/arietta/covers");
+	const QString cache = cache_folder();
+	const QString copies = shot ? QString() : cache + QStringLiteral("/covers");
 	playback.setCoverCopies(copies);
 	playback.setLookForPlayers(!shot);             // players on the network are looked for when the outputs are listed
 	Desktop desktop(&playback, !shot);
@@ -421,7 +497,6 @@ static int run(int argc, char** argv, QStringList& again) {
 	// Looking albums up on the internet (lookup_client.h): only when the listener asks. A picture
 	// of the app asks nobody: the addresses then lead nowhere, unless a test names its own
 	// catalogue (ARIETTA_LOOKUP_URLS, "catalogue|covers": for tests and pictures only).
-	const QString cache = qEnvironmentVariable("XDG_CACHE_HOME", QDir::homePath() + QStringLiteral("/.cache")) + QStringLiteral("/arietta");
 	Lookup lookup(library.get(), shot ? QDir::tempPath() + QStringLiteral("/arietta-looked-up") : cache + QStringLiteral("/looked-up"));
 	// Arietta from a phone (off unless switched on; a picture of the app opens nothing on the
 	// network). Made before the pages, like everything they use.
@@ -449,6 +524,9 @@ static int run(int argc, char** argv, QStringList& again) {
 		disc_lookup.setAddresses(QStringLiteral("http://127.0.0.1:9"), QStringLiteral("http://127.0.0.1:9"));
 	}
 	Discs discs(&playback, &disc_lookup, shot ? QString() : cache + QStringLiteral("/discs"), !shot || lookup_at.size() == 2);
+	// The disc ripped (ripper.h): AccurateRip and the CUETools database asked only when the
+	// listener rips. A picture of the app asks nobody.
+	Ripper ripper(&discs, &playback, QString::fromStdString(arietta::drive_memory_path(library->file())), !shot);
 
 	// What was listened to, to the listener's own ListenBrainz account (listenbrainz.h): nothing
 	// until they give a token. A picture of the app sends nothing anywhere (it keeps no state, so
@@ -461,6 +539,15 @@ static int run(int argc, char** argv, QStringList& again) {
 	StationFinder station_finder(library.get(), &playback);
 	if (const QString directory = qEnvironmentVariable("ARIETTA_RADIO_DIRECTORY"); !directory.isEmpty()) station_finder.setAddress(directory);
 	else if (shot) station_finder.setAddress(QStringLiteral("http://127.0.0.1:9"));
+	// The words of a song looked up in LRCLIB (lyrics_lookup.h), when the listener asks. The same
+	// for pictures (ARIETTA_LYRICS_URL: for tests and pictures only).
+	LyricsLookup lyrics_lookup(&playback);
+	if (const QString words = qEnvironmentVariable("ARIETTA_LYRICS_URL"); !words.isEmpty()) lyrics_lookup.setAddress(words);
+	else if (shot) lyrics_lookup.setAddress(QStringLiteral("http://127.0.0.1:9"));
+
+	// Servers of the listener's own (servers.h): asked only once the listener has added one, and
+	// then only for what is shown and played. A picture of the app keeps no state, so knows none.
+	Servers servers(&playback, shot ? QString() : cache + QStringLiteral("/server-pictures"));
 
 	QQmlApplicationEngine engine;
 	engine.addImageProvider(QStringLiteral("cover"), new CoverProvider(library->file(), copies));
@@ -469,23 +556,43 @@ static int run(int argc, char** argv, QStringList& again) {
 	engine.rootContext()->setContextProperty(QStringLiteral("desktop"), &desktop);
 	engine.rootContext()->setContextProperty(QStringLiteral("lookup"), &lookup);
 	engine.rootContext()->setContextProperty(QStringLiteral("discs"), &discs);
+	engine.rootContext()->setContextProperty(QStringLiteral("ripper"), &ripper);
 	engine.rootContext()->setContextProperty(QStringLiteral("remote"), &remote);
 	engine.rootContext()->setContextProperty(QStringLiteral("listenbrainz"), &listenbrainz);
 	engine.rootContext()->setContextProperty(QStringLiteral("stationFinder"), &station_finder);
+	engine.rootContext()->setContextProperty(QStringLiteral("lyricsLookup"), &lyrics_lookup);
+	engine.rootContext()->setContextProperty(QStringLiteral("servers"), &servers);
+	engine.addImageProvider(QStringLiteral("server"), new ServerPictures(&servers));
 	engine.rootContext()->setContextProperty(QStringLiteral("languages"), &languages);
 	engine.rootContext()->setContextProperty(QStringLiteral("textSizeInUse"), text_size_in_use);
 	engine.rootContext()->setContextProperty(QStringLiteral("textSizeBySystem"), scaled_by_system);
 	languages.attach(&engine);
-	QStringList size = args.value("size").split(QLatin1Char('x'));
-	engine.rootContext()->setContextProperty(QStringLiteral("startWidth"), size.size() == 2 ? size[0].toInt() : 1280);
-	engine.rootContext()->setContextProperty(QStringLiteral("startHeight"), size.size() == 2 ? size[1].toInt() : 800);
+	// The window as it was left (window_place.h), unless a size is asked for; a picture taken in
+	// passing is the size asked for or the first start's, wherever it is drawn.
+	const QStringList size = args.value("size").split(QLatin1Char('x'));
+	QList<QRect> screens;
+	if (QScreen* primary = QGuiApplication::primaryScreen()) screens.push_back(primary->availableGeometry());
+	for (QScreen* s : QGuiApplication::screens())
+		if (s != QGuiApplication::primaryScreen()) screens.push_back(s->availableGeometry());
+	const bool can_place = !QGuiApplication::platformName().startsWith(QLatin1String("wayland")) && !shot;
+	WindowStart start = window_start(shot ? QVariantMap() : playback.setting(QStringLiteral("window")).toMap(), shot ? QList<QRect>() : screens, can_place);
+	if (size.size() == 2 && size[0].toInt() > 0 && size[1].toInt() > 0) start = {QSize(size[0].toInt(), size[1].toInt()), std::nullopt, false};
+	engine.rootContext()->setContextProperty(QStringLiteral("startWidth"), start.size.width());
+	engine.rootContext()->setContextProperty(QStringLiteral("startHeight"), start.size.height());
 	engine.rootContext()->setContextProperty(QStringLiteral("startPage"), args.value("page"));
 	QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
 	engine.loadFromModule("Arietta", "Main");
 	if (engine.rootObjects().isEmpty()) return 1;
 
 	auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
-	desktop.setWindow(window);
+	// Shown here, once it is where it belongs (Main.qml leaves it unshown).
+	if (window && start.at) window->setPosition(*start.at);
+	desktop.setWindow(window, start.at.has_value());
+	if (window) {
+		if (start.maximized) window->showMaximized();
+		else window->show();
+	}
+	if (!shot) QObject::connect(&app, &QCoreApplication::aboutToQuit, &playback, [&playback, &desktop] { playback.setSetting(QStringLiteral("window"), desktop.windowKept()); });
 #if ARIETTA_HAVE_QTDBUS
 	// Media keys and the desktop's media widget. Not for a picture taken in passing: that must
 	// not show up on anybody's desktop as a player.
@@ -494,6 +601,12 @@ static int run(int argc, char** argv, QStringList& again) {
 		if (start_mpris(&app, &playback, &program) && program) QObject::connect(program, &MprisRoot::raiseAsked, &desktop, [&desktop] { desktop.showWindow(); });
 	}
 #endif
+	// Windows' media controls: the media keys, and what plays in the system's overlay. Not for a
+	// picture, nor where it is asked not to appear as a media player.
+	if (!args.isSet("no-mpris") && !shot && window) {
+		auto* media = new SystemMedia(&playback, &app);
+		media->setPanel(system_media_panel((quintptr)window->winId(), media));
+	}
 	// From here on, later starts find this one.
 	if (instance) {
 		const RemoteDoors doors{[&desktop](const QString& token) { desktop.showWindow(token); }, [] { QCoreApplication::quit(); }, started_as};
@@ -504,7 +617,10 @@ static int run(int argc, char** argv, QStringList& again) {
 	if (!shot) library->watchFolders();
 	if (args.isSet("quit-after")) QTimer::singleShot((int)(args.value("quit-after").toDouble() * 1000), &app, [] { QCoreApplication::quit(); });
 	if (args.isSet("play-album")) playback.playAlbum(args.value("play-album").toLongLong());
-	if (!asked.paths.isEmpty()) playback.openPaths(asked.paths, asked.how);
+	if (!asked.paths.isEmpty()) {
+		if (asked.together) playback.openTogether(asked.paths, asked.how);
+		else playback.openPaths(asked.paths, asked.how);
+	}
 	else if (asked.command == QLatin1String("play") || asked.command == QLatin1String("play-pause")) playback.togglePause();
 	if (args.isSet("drop") && window) {
 		// The events a desktop sends when something is dragged over the window and let go.

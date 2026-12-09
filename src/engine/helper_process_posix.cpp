@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // helper_process.h on POSIX systems: one socket of a pair is the helper's input and output.
-#include "library/helper_process.h"
+#include "engine/helper_process.h"
 
 #include <fcntl.h>
 #include <poll.h>

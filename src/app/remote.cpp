@@ -7,8 +7,12 @@
 #include <cstdio>
 #include <future>
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QImage>
+#include <QPainter>
+#include <QSvgRenderer>
 #include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -20,6 +24,7 @@
 #include "app/library_store.h"
 #include "app/playback.h"
 #include "engine/net.h"
+#include "engine/qr_code.h"
 
 using namespace arietta;
 
@@ -81,6 +86,7 @@ const Built kBuilt[] = {{"/", ":/arietta/remote/remote.html", "text/html; charse
                         {"/remote.css", ":/arietta/remote/remote.css", "text/css; charset=utf-8"},
                         {"/remote.js", ":/arietta/remote/remote.js", "text/javascript; charset=utf-8"},
                         {"/mark.svg", ":/arietta/branding/logo/arietta-mark-on-dark.svg", "image/svg+xml"},
+                        {"/manifest.webmanifest", ":/arietta/remote/manifest.webmanifest", "application/manifest+json"},
                         {"/font/regular.ttf", ":/arietta/branding/font/AriettaSans-Regular.ttf", "font/ttf"},
                         {"/font/light.ttf", ":/arietta/branding/font/AriettaSans-Light.ttf", "font/ttf"},
                         {"/font/bold.ttf", ":/arietta/branding/font/AriettaSans-Bold.ttf", "font/ttf"}};
@@ -91,6 +97,7 @@ Remote::Remote(Playback* playback, LibraryStore* library, QString covers, uint16
 	: QObject(parent), playback_(playback), library_(library), covers_(std::move(covers)), port_(port), only_here_(only_here), allowed_(allowed) {
 	for (const QVariant& key : playback_->setting(QStringLiteral("remotePhones")).toList()) keys_.push_back(key.toByteArray());
 	connect(playback_, &Playback::queueChanged, this, [this] { ++queue_changes_; });
+	connect(playback_, &Playback::lyricsChanged, this, [this] { ++lyrics_changes_; });
 	newCode();
 	if (playback_->setting(QStringLiteral("remote"), false).toBool()) setOn(true);
 }
@@ -139,6 +146,51 @@ QStringList Remote::addresses() const {
 }
 
 QString Remote::code() const { return code_.left(3) + QLatin1Char(' ') + code_.mid(3); }
+
+QString Remote::pairAddress() const {
+	const QStringList at = addresses();
+	return at.isEmpty() ? QString() : at.front() + QStringLiteral("/#pair=") + code_;
+}
+
+QStringList Remote::qr() const {
+	const QString address = pairAddress();
+	QStringList rows;
+	if (address.isEmpty()) return rows;
+	const auto code = qr_code(address.toStdString(), QrLevel::Medium);
+	if (!code) return rows;
+	for (int y = 0; y < code->size; ++y) {
+		QString row(code->size, QLatin1Char('0'));
+		for (int x = 0; x < code->size; ++x)
+			if (code->dark(x, y)) row[x] = QLatin1Char('1');
+		rows.push_back(row);
+	}
+	return rows;
+}
+
+QByteArray Remote::icon(int size) {
+	static std::mutex mutex;
+	static QMap<int, QByteArray> made;
+	std::lock_guard lock(mutex);
+	if (made.contains(size)) return made.value(size);
+	// The whole square on the night (a phone cuts its own shape out of it), the mark a little
+	// inside, so that a round cut-out leaves it whole.
+	QImage picture(size, size, QImage::Format_ARGB32_Premultiplied);
+	picture.fill(QColor(0x13, 0x13, 0x16));
+	QSvgRenderer drawing(QStringLiteral(":/arietta/branding/icons/hicolor/scalable/apps/arietta.svg"));
+	if (!drawing.isValid()) return {};
+	{
+		QPainter painter(&picture);
+		painter.setRenderHint(QPainter::Antialiasing);
+		const double inset = size * 0.06;
+		drawing.render(&painter, QRectF(inset, inset, size - 2 * inset, size - 2 * inset));
+	}
+	QByteArray png;
+	QBuffer buffer(&png);
+	buffer.open(QIODevice::WriteOnly);
+	picture.convertToFormat(QImage::Format_RGB32).save(&buffer, "PNG");
+	made.insert(size, png);
+	return png;
+}
 
 int Remote::phones() const {
 	std::lock_guard lock(mutex_);
@@ -206,6 +258,12 @@ void Remote::take(net::Stream& connection, const HttpRequest& request) {
 				if (!file.open(QIODevice::ReadOnly)) return send(connection, 404, "text/plain", "");
 				return send(connection, 200, built.type, file.readAll(), std::strncmp(built.asked, "/font/", 6) == 0 ? "max-age=86400" : "no-cache");
 			}
+	// The icon for a phone's home screen: also for anybody.
+	if (request.method == "GET" && (path == QLatin1String("/icon-180.png") || path == QLatin1String("/icon-192.png") || path == QLatin1String("/icon-512.png"))) {
+		const QByteArray png = icon(path.mid(6, 3).toInt());
+		if (png.isEmpty()) return send(connection, 404, "text/plain", "");
+		return send(connection, 200, "image/png", png, "max-age=86400");
+	}
 	const QJsonObject body = QJsonDocument::fromJson(QByteArray::fromStdString(request.body)).object();
 	const auto reply = [&](const Reply& r) { send(connection, r.status, r.type, r.body); };
 
@@ -280,7 +338,12 @@ Remote::Reply Remote::state() const {
 	for (int i = 0; i < outputs->count(); ++i)
 		if (outputs->value(i, "chosen").toBool()) output["name"] = outputs->value(i, "name").toString();
 	if (playback_->outputKind() == QLatin1String("none")) output["name"] = QStringLiteral("No sound");
+	// The rating of what plays, where it is a track of the library (-1 where it can have none).
+	const qint64 track = playback_->trackId();
+	const int rating = track > 0 ? library_->ratingOf(track) : -1;
 	return {200, json({{"playing", playback_->playing()},
+	                   {"rating", rating},
+	                   {"lyrics", playback_->lyrics().isEmpty() ? 0 : lyrics_changes_ + 1},
 	                   {"paused", playback_->paused()},
 	                   {"title", playback_->title()},
 	                   {"artist", playback_->artist()},
@@ -289,6 +352,7 @@ Remote::Reply Remote::state() const {
 	                   {"position", playback_->position()},
 	                   {"duration", playback_->duration()},
 	                   {"live", playback_->live()},
+	                   {"rate", playback_->pace()},
 	                   {"volumeDb", playback_->volumeDb()},
 	                   {"repeat", playback_->repeat()},
 	                   {"shuffle", playback_->shuffleMode()},
@@ -349,6 +413,15 @@ Remote::Reply Remote::act(const QJsonObject& a) {
 		playback_->chooseOutput(kind, output);
 	}
 	else if (what == QLatin1String("outputs")) playback_->listOutputs();
+	else if (what == QLatin1String("rate")) {
+		if (playback_->trackId() <= 0) return {400, json({{"error", "only a track of the library can be rated"}})};
+		playback_->rateWhatPlays(std::clamp(a.value("marks").toInt(), 0, 5));
+	}
+	else if (what == QLatin1String("playlist") || what == QLatin1String("queue-playlist")) {
+		if (!library_->hasPlaylist(id)) return {400, json({{"error", "there is no such playlist"}})};
+		if (what == QLatin1String("playlist")) playback_->playPlaylist(id, std::max(0, a.value("index").toInt()));
+		else playback_->queuePlaylist(id, a.value("next").toBool());
+	}
 	else if (what == QLatin1String("dismiss")) playback_->dismissMessage();
 	else return {400, json({{"error", "Arietta does not know what that asks of it"}})};
 	return {200, json({{"ok", true}})};
@@ -361,6 +434,17 @@ Remote::Reply Remote::lists(const QString& what, const QMap<QString, QString>& w
 	if (what == QLatin1String("artists")) return {200, json(library_->remoteArtists())};
 	if (what == QLatin1String("artist")) return {200, json(library_->remoteArtist(id))};
 	if (what == QLatin1String("search")) return {200, json(library_->remoteSearch(with.value(QStringLiteral("q"))))};
+	if (what == QLatin1String("playlists")) return {200, json(library_->remotePlaylists())};
+	if (what == QLatin1String("playlist")) return {200, json(library_->remotePlaylist(id))};
+	if (what == QLatin1String("lyrics")) {
+		// The words of what plays, with their times (the listener's shift in them) where they have any.
+		QJsonArray lines;
+		for (const QVariant& line : playback_->lyrics()) {
+			const QVariantMap m = line.toMap();
+			lines.push_back(QJsonObject{{"at", m.value(QStringLiteral("at")).toDouble()}, {"text", m.value(QStringLiteral("text")).toString()}});
+		}
+		return {200, json({{"timed", playback_->lyricsTimed()}, {"from", playback_->lyricsFrom()}, {"lines", lines}, {"version", lines.isEmpty() ? 0 : lyrics_changes_ + 1}})};
+	}
 	if (what == QLatin1String("stations")) {
 		// Their names, not their addresses: the phone plays them by number.
 		QJsonArray list;

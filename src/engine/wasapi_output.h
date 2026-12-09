@@ -73,6 +73,7 @@ public:
 	bool failed() const override { return failed_.load(); }
 	std::string last_error() const override;
 	bool can_retry() const override { return retry_.load(); }
+	std::string moved() const override;
 	bool set_gain(double linear) override;
 	void begin_softly() override;
 	OutputPath path() const override;
@@ -123,6 +124,7 @@ private:
 	uint64_t dop_frames_ = 0;
 	mutable std::mutex text_mutex_;
 	std::string error_;
+	std::string moved_;                              // under text_mutex_: Windows' default output moved (Output::moved())
 	PathFacts facts_;                                // under text_mutex_; kept up to date by the device thread
 	mutable DeviceCaps caps_;
 	mutable bool have_caps_ = false;

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <system_error>
 
+#include "engine/numbers.h"
 #include "library/probe.h"
 #include "library/probe_pool.h"
 #include "library/tag_writer.h"
@@ -22,6 +23,12 @@ std::vector<NameChange> changes_of(const Library::NamesWork& work) {
 	return changes;
 }
 
+std::vector<Library::NamesWork> work_of(Library& library, Written what, int64_t album, int64_t track) {
+	if (what == Written::Ratings) return library.ratings_work(album, track);
+	if (what == Written::Loudness) return library.loudness_tags_work(album, track);
+	return library.names_work(album, track);
+}
+
 // Whatever a helper that did not come to its end left beside the file.
 void remove_leftover(const std::string& path) {
 	std::error_code ec;
@@ -32,9 +39,9 @@ void remove_leftover(const std::string& path) {
 
 }  // namespace
 
-NamesResult names_plan(Library& library, int64_t album, int64_t track, bool ratings) {
+NamesResult names_plan(Library& library, int64_t album, int64_t track, Written what) {
 	NamesResult plan;
-	for (const Library::NamesWork& work : ratings ? library.ratings_work(album, track) : library.names_work(album, track)) {
+	for (const Library::NamesWork& work : work_of(library, what, album, track)) {
 		std::string why = work.why_not;
 		if (why.empty() && !takes_names(work.path, &why)) {
 			// `why` says it.
@@ -53,7 +60,7 @@ NamesResult names_plan(Library& library, int64_t album, int64_t track, bool rati
 
 NamesResult write_library_names(Library& library, int64_t album, int64_t track, const NamesOptions& options) {
 	NamesResult result;
-	const std::vector<Library::NamesWork> all = options.ratings ? library.ratings_work(album, track) : library.names_work(album, track);
+	const std::vector<Library::NamesWork> all = work_of(library, options.what, album, track);
 	std::vector<const Library::NamesWork*> todo;
 	for (const Library::NamesWork& work : all) {
 		if (!work.why_not.empty()) result.kept.emplace_back(work.path, work.why_not);
@@ -87,7 +94,8 @@ NamesResult write_library_names(Library& library, int64_t album, int64_t track, 
 			library.begin();
 			for (const int64_t id : work.tracks)
 				for (const auto& [field, value] : work.names) {
-					if (options.ratings) library.file_says_rating(id, std::atoi(value.c_str()));
+					if (options.what == Written::Ratings) library.file_says_rating(id, std::atoi(value.c_str()));
+					else if (options.what == Written::Loudness) library.file_says_loudness(id, field, parse_number(value));
 					else library.uncorrect(id, field);
 				}
 			library.commit();

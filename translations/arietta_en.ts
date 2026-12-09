@@ -73,6 +73,61 @@
     </message>
 </context>
 <context>
+    <name>ComposerPage</name>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n track</numerusform>
+            <numerusform>%n tracks</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>ConvertPage</name>
+    <message numerus="yes">
+        <source>“%1”: %n track(s)</source>
+        <translation>
+            <numerusform>“%1”: %n track</numerusform>
+            <numerusform>“%1”: %n tracks</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Of these, %n track(s) are lossy already: in a lossless file they sound as they did, and take more room.</source>
+        <translation>
+            <numerusform>Of these, %n track is lossy already: in a lossless file it sounds as it did, and takes more room.</numerusform>
+            <numerusform>Of these, %n tracks are lossy already: in a lossless file they sound as they did, and take more room.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Of these, %n track(s) are lossy already: made lossy again, they lose a little more.</source>
+        <translation>
+            <numerusform>Of these, %n track is lossy already: made lossy again, it loses a little more.</numerusform>
+            <numerusform>Of these, %n tracks are lossy already: made lossy again, they lose a little more.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made.</source>
+        <translation>
+            <numerusform>%n file made.</numerusform>
+            <numerusform>%n files made.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) were there already and are left as they are.</source>
+        <translation>
+            <numerusform>%n file was there already and is left as it is.</numerusform>
+            <numerusform>%n files were there already and are left as they are.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before and no longer part of it were removed.</source>
+        <translation>
+            <numerusform>%n file made here before and no longer part of it was removed.</numerusform>
+            <numerusform>%n files made here before and no longer part of it were removed.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>DiscPage</name>
     <message numerus="yes">
         <source>%n track(s)</source>
@@ -144,6 +199,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n library folder(s) lie on a network share, where nothing tells this computer what another one changes: they are looked through again every %1 minutes.</source>
+        <translation>
+            <numerusform>%n library folder lies on a network share, where nothing tells this computer what another one changes: it is looked through again every %1 minutes.</numerusform>
+            <numerusform>%n library folders lie on a network share, where nothing tells this computer what another one changes: they are looked through again every %1 minutes.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n track(s)</source>
         <translation>
             <numerusform>%n track</numerusform>
@@ -211,6 +273,62 @@
         <translation>
             <numerusform>Written: %n file</numerusform>
             <numerusform>Written: %n files</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 in %n channel(s)</source>
+        <translation>
+            <numerusform>%1 in %n channel</numerusform>
+            <numerusform>%1 in %n channels</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) to make.</source>
+        <translation>
+            <numerusform>%n file to make.</numerusform>
+            <numerusform>%n files to make.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before from music, names or choices that have changed since: made again.</source>
+        <translation>
+            <numerusform>%n file made here before from music, names or choices that have changed since: made again.</numerusform>
+            <numerusform>%n files made here before from music, names or choices that have changed since: made again.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before as they would be made now: made again all the same.</source>
+        <translation>
+            <numerusform>%n file made here before as it would be made now: made again all the same.</numerusform>
+            <numerusform>%n files made here before as they would be made now: made again all the same.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before as they would be made now: left as they are.</source>
+        <translation>
+            <numerusform>%n file made here before as it would be made now: left as it is.</numerusform>
+            <numerusform>%n files made here before as they would be made now: left as they are.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) there that Arietta did not make, or that were changed since: made again.</source>
+        <translation>
+            <numerusform>%n file there that Arietta did not make, or that was changed since: made again.</numerusform>
+            <numerusform>%n files there that Arietta did not make, or that were changed since: made again.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) there that Arietta did not make, or that were changed since: left as they are.</source>
+        <translation>
+            <numerusform>%n file there that Arietta did not make, or that was changed since: left as it is.</numerusform>
+            <numerusform>%n files there that Arietta did not make, or that were changed since: left as they are.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before for this alone and no longer part of it: removed.</source>
+        <translation>
+            <numerusform>%n file made here before for this alone and no longer part of it: removed.</numerusform>
+            <numerusform>%n files made here before for this alone and no longer part of it: removed.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -378,6 +496,16 @@
     </message>
 </context>
 <context>
+    <name>LyricsLookup</name>
+    <message numerus="yes">
+        <source>LRCLIB asked Arietta to wait %n second(s) before asking again.</source>
+        <translation>
+            <numerusform>LRCLIB asked Arietta to wait %n second before asking again.</numerusform>
+            <numerusform>LRCLIB asked Arietta to wait %n seconds before asking again.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>NamesPage</name>
     <message numerus="yes">
         <source>%n file(s) have the names now.</source>
@@ -453,10 +581,31 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%1 semitone(s) higher</source>
+        <translation>
+            <numerusform>%1 semitone higher</numerusform>
+            <numerusform>%1 semitones higher</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 semitone(s) lower</source>
+        <translation>
+            <numerusform>%1 semitone lower</numerusform>
+            <numerusform>%1 semitones lower</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n line(s) of the profile are filters of a kind not known here; they are left out.</source>
         <translation>
             <numerusform>One line of the profile is a filter of a kind not known here; it is left out.</numerusform>
             <numerusform>%n lines of the profile are filters of a kind not known here; they are left out.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>“%1”: %n mark(s).</source>
+        <translation>
+            <numerusform>“%1”: %n mark.</numerusform>
+            <numerusform>“%1”: %n marks.</numerusform>
         </translation>
     </message>
 </context>
@@ -501,12 +650,98 @@
     </message>
 </context>
 <context>
+    <name>RipPage</name>
+    <message numerus="yes">
+        <source>AccurateRip, %n rip(s)</source>
+        <translation>
+            <numerusform>AccurateRip, %n rip</numerusform>
+            <numerusform>AccurateRip, %n rips</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>CUETools database, %n rip(s)</source>
+        <translation>
+            <numerusform>CUETools database, %n rip</numerusform>
+            <numerusform>CUETools database, %n rips</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Repaired with the CUETools database (%n sample(s) put right), and then accurate</source>
+        <translation>
+            <numerusform>Repaired with the CUETools database (%n sample put right), and then accurate</numerusform>
+            <numerusform>Repaired with the CUETools database (%n samples put right), and then accurate</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Mended with the CUETools database (%n sample(s) put right) as far as its parity reaches, but not proven: the log says where</source>
+        <translation>
+            <numerusform>Mended with the CUETools database (%n sample put right) as far as its parity reaches, but not proven: the log says where</numerusform>
+            <numerusform>Mended with the CUETools database (%n samples put right) as far as its parity reaches, but not proven: the log says where</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n track</numerusform>
+            <numerusform>%n tracks</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</source>
+        <translation>
+            <numerusform>%n track may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</numerusform>
+            <numerusform>%n tracks may not be right: a sector was never read the same way often enough, or the databases know the tracks otherwise.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The whole disc is as %n other rip(s) in the CUETools database have it.</source>
+        <translation>
+            <numerusform>The whole disc is as %n other rip in the CUETools database has it.</numerusform>
+            <numerusform>The whole disc is as %n other rips in the CUETools database have it.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>Ripper</name>
+    <message numerus="yes">
+        <source>The CD is ripped; %n track(s) may not be right (the log says where).</source>
+        <translation>
+            <numerusform>The CD is ripped; %n track may not be right (the log says where).</numerusform>
+            <numerusform>The CD is ripped; %n tracks may not be right (the log says where).</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The CD is ripped: %1 of %n track(s) proved accurate.</source>
+        <translation>
+            <numerusform>The CD is ripped: %1 of %n track proved accurate.</numerusform>
+            <numerusform>The CD is ripped: %1 of %n tracks proved accurate.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>RulePage</name>
     <message numerus="yes">
         <source>finds %n track(s)</source>
         <translation>
             <numerusform>finds %n track</numerusform>
             <numerusform>finds %n tracks</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>ServerPage</name>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n track</numerusform>
+            <numerusform>%n tracks</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n album(s)</source>
+        <translation>
+            <numerusform>%n album</numerusform>
+            <numerusform>%n albums</numerusform>
         </translation>
     </message>
 </context>
@@ -559,6 +794,20 @@
         <translation>
             <numerusform>%n listen waits to be sent.</numerusform>
             <numerusform>%n listens wait to be sent.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) would get the loudness that was measured.</source>
+        <translation>
+            <numerusform>%n file would get the loudness that was measured.</numerusform>
+            <numerusform>%n files would get the loudness that was measured.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) cannot take it:</source>
+        <translation>
+            <numerusform>%n file cannot take it:</numerusform>
+            <numerusform>%n files cannot take it:</numerusform>
         </translation>
     </message>
 </context>

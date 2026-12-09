@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QHash>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -17,6 +18,7 @@
 
 #include <atomic>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -83,6 +85,26 @@ class Playback : public QObject {
 	Q_PROPERTY(double levelTarget READ levelTarget NOTIFY progressChanged)   // how loud, in LUFS: -23, -18 or -14
 	// Pre-emphasis undone where a disc or its sheet says the music was mastered with it (on by default).
 	Q_PROPERTY(bool deemphasis READ deemphasis NOTIFY progressChanged)
+	// The end of a track laid over the beginning of the next (0: off), and whether also between
+	// tracks of one album; kept in the state file, not per output (it is about the music).
+	Q_PROPERTY(double crossfade READ crossfade NOTIFY progressChanged)
+	Q_PROPERTY(bool crossfadeWithinAlbums READ crossfadeWithinAlbums NOTIFY progressChanged)
+	// Another speed and pitch (engine/speed.h), for everything but stations; kept between starts.
+	// `speedPossible`: this build has what it takes (Rubber Band). `speedWords`: the setting in a
+	// sentence ("" as recorded). Talk (an audiobook, a podcast: engine/speed.h, is_talk) has a
+	// speed of its own (`talkSpeed`, `talkWords`); `talkNow`: what plays is talk. `speedShort`:
+	// for the bar, the setting of the kind that plays, on, or the one toggleSpeed() brings back
+	// ("" if none). The keys, the bar and MPRIS change the speed of the kind that plays.
+	Q_PROPERTY(double talkSpeed READ talkSpeed NOTIFY progressChanged)
+	Q_PROPERTY(bool talkSpeedOn READ talkSpeedOn NOTIFY progressChanged)
+	Q_PROPERTY(QString talkWords READ talkWords NOTIFY progressChanged)
+	Q_PROPERTY(bool talkNow READ talkNow NOTIFY progressChanged)
+	Q_PROPERTY(double speed READ speed NOTIFY progressChanged)
+	Q_PROPERTY(double pitch READ pitch NOTIFY progressChanged)
+	Q_PROPERTY(bool speedOn READ speedOn NOTIFY progressChanged)
+	Q_PROPERTY(bool speedPossible READ speedPossible CONSTANT)
+	Q_PROPERTY(QString speedWords READ speedWords NOTIFY progressChanged)
+	Q_PROPERTY(QString speedShort READ speedShort NOTIFY progressChanged)
 	Q_PROPERTY(QStringList eqProfiles READ eqProfiles NOTIFY eqChanged)
 	Q_PROPERTY(QString eqName READ eqName NOTIFY eqChanged)
 	// The profile in use, for changing it: its filters as a list (kind in words, hz, gain in dB,
@@ -102,6 +124,10 @@ class Playback : public QObject {
 	Q_PROPERTY(bool dsdUp READ dsdUp NOTIFY progressChanged)
 	Q_PROPERTY(int toDsd READ toDsd NOTIFY progressChanged)                 // 0 off, or 64, 128, 256
 	Q_PROPERTY(QString toDsdNow READ toDsdNow NOTIFY progressChanged)
+	// What the settings of the Sound part do to what plays now, where they do nothing to it or it
+	// would not be plain (a station plays at its own level and speed and fades into nothing):
+	// a sentence under "level", "speed", "crossfade" and "noiseShaping", for each that is set.
+	Q_PROPERTY(QVariantMap soundNow READ soundNow NOTIFY progressChanged)
 	Q_PROPERTY(bool upsampling READ upsampling NOTIFY progressChanged)
 	// Dolby and DTS streams to a receiver as the file has them (where the output says its receiver
 	// decodes them), or decoded here; and what that means for what plays now.
@@ -121,6 +147,10 @@ class Playback : public QObject {
 	Q_PROPERTY(bool lyricsTimed READ lyricsTimed NOTIFY lyricsChanged)
 	Q_PROPERTY(QString lyricsFrom READ lyricsFrom NOTIFY lyricsChanged)
 	Q_PROPERTY(int lyricLine READ lyricLine NOTIFY lyricLineChanged)
+	// How much later (or, below 0, sooner) than its file says the lines of this song are taken to
+	// be sung, in seconds: the listener's to set where a file's times are off; kept per track.
+	// The times in `lyrics` have it in them already.
+	Q_PROPERTY(double lyricsShift READ lyricsShift NOTIFY lyricsChanged)
 
 public:
 	// `state_file`: where the queue and the settings of the bar are kept between starts; empty: nowhere.
@@ -172,6 +202,32 @@ public:
 	double levelTarget() const { return state_.level_target; }
 	bool deemphasis() const { return state_.deemphasis; }
 	Q_INVOKABLE void setDeemphasis(bool on);
+	double crossfade() const { return state_.crossfade.seconds; }
+	bool crossfadeWithinAlbums() const { return state_.crossfade.within_albums; }
+	Q_INVOKABLE void setCrossfade(double seconds, bool withinAlbums);
+	double talkSpeed() const { return state_.talk_speed.speed; }
+	bool talkSpeedOn() const { return state_.talk_speed.on(); }
+	QString talkWords() const;
+	bool talkNow() const;
+	double speed() const { return state_.speed.speed; }
+	double pitch() const { return state_.speed.semitones; }
+	bool speedOn() const { return state_.speed.on(); }
+	bool speedPossible() const;
+	QString speedWords() const;
+	QString speedShort() const;
+	// Seconds of the track per second heard: the speed, where it applies to what plays.
+	double pace() const;
+	// The music's speed and pitch; the speed of talk; the speed of the kind that plays.
+	Q_INVOKABLE void setSpeed(double speed);
+	Q_INVOKABLE void setPitch(double semitones);
+	Q_INVOKABLE void setTalkSpeed(double speed);
+	Q_INVOKABLE void setSpeedNow(double speed);
+	// One step faster (1) or slower (-1) along the usual speeds (1.1, 1.25, 1.5 ...): of the kind
+	// that plays, or of music or talk; `said`: by a key.
+	Q_INVOKABLE void stepSpeed(int direction, bool said = false);
+	Q_INVOKABLE void stepSpeedOf(bool talk, int direction, bool said = false);
+	// Back to as recorded, and again to the speed and pitch set before, for the kind that plays.
+	Q_INVOKABLE void toggleSpeed(bool said = false);
 	Q_INVOKABLE void setLevelTarget(double lufs);
 	// Everything equally loud, and how. Kept between starts; while it is on, the library measures new music by itself.
 	Q_INVOKABLE void setLevelMode(int mode);
@@ -232,6 +288,7 @@ public:
 	// that goes out as it is, and a listener who plays such a file sees the buttons do nothing).
 	// Empty while the setting is off or nothing plays.
 	QString toDsdNow() const;
+	QVariantMap soundNow() const;
 	// Upsampling (PCM at the output's highest rate that is a power of two times the file's) and
 	// the filter wherever Arietta changes the sample rate (see engine/resampler.h). Kept
 	// between starts, for each output its own.
@@ -292,6 +349,10 @@ public:
 	void setLookForPlayers(bool on) { look_for_players_ = on; }
 	Q_INVOKABLE void setDop(bool dop);
 	int currentIndex() const { return state_.playing ? state_.current : state_.resume; }
+	// What "play" begins with while nothing plays (the place kept in the queue), or nothing.
+	const arietta::QueueItem* waitingEntry() const {
+		return !state_.playing && state_.resume >= 0 && (size_t)state_.resume < state_.queue.size() ? &state_.queue[(size_t)state_.resume] : nullptr;
+	}
 	QString message() const { return message_; }
 
 	// An album from a place in it; with `otherForm` the multichannel form of a disc that has two.
@@ -308,6 +369,7 @@ public:
 	// The tracks of the tracks page as it is narrowed and sorted: from a row on (`how` 0), or at random (1).
 	Q_INVOKABLE void playShownTracks(int row, int how = 0);
 	Q_INVOKABLE void queueTrack(qint64 track, bool next = false);
+	Q_INVOKABLE void queueTracks(const QVariantList& tracks, bool next = false);
 	// A folder (LibraryStore::openFolder says how one is named): its own tracks from one of
 	// them on, or with `below` everything in it and under it.
 	Q_INVOKABLE void playFolder(const QString& key, int row = 0, bool below = false);
@@ -328,6 +390,11 @@ public:
 	// meanwhile); `opened` says how many tracks came of it.
 	Q_INVOKABLE void open(const QList<QUrl>& what, int how = 0);
 	void openPaths(const QStringList& paths, int how = 0);
+	// Files opened together in a file manager that starts the program once for each (Windows'
+	// Explorer: several chosen and opened, or "Play with Arietta"): what comes within half a
+	// second of the last is taken as one, in the order of the names (numbers as numbers), and
+	// then opened as openPaths does. Played one by one, the last would take the others' place.
+	void openTogether(const QStringList& paths, int how = 0);
 	// The same things put into a playlist instead of the queue (at its end; what plays is not
 	// touched). A file the library does not hold can be in a playlist too.
 	Q_INVOKABLE void addToPlaylist(qint64 playlist, const QList<QUrl>& what);
@@ -336,6 +403,14 @@ public:
 	bool lyricsTimed() const { return lyrics_.timed; }
 	QString lyricsFrom() const { return QString::fromStdString(lyrics_.from); }
 	int lyricLine() const { return lyric_line_; }
+	double lyricsShift() const { return lyrics_shift_; }
+	// The lines a little later (`by` above 0) or sooner; 0: as the file has them.
+	Q_INVOKABLE void shiftLyrics(double by);
+	// The song whose words are shown (false: none, or a station); and where words looked up
+	// online are kept (lyrics_lookup.h). `lookForLyricsAgain` reads its words anew.
+	bool lyricsRef(arietta::TrackRef& out) const;
+	QString lyricsFolder() const { return lyrics_dir_; }
+	void lookForLyricsAgain();
 	// The words alone, for whatever shows text only (the desktop's media widget).
 	QString lyricsText() const { return QString::fromStdString(lyrics_.plain()); }
 	// Things about the app itself that are kept between starts with the queue (whether a note
@@ -344,7 +419,12 @@ public:
 	Q_INVOKABLE void setSetting(const QString& name, const QVariant& value);
 	// Told of every entry that was left after something of it was heard (in the window's thread),
 	// whatever is kept of it in the record: for what sends it elsewhere (listenbrainz.h).
-	void alsoWhenListened(std::function<void(const arietta::Listened&)> f) { also_listened_ = std::move(f); }
+	// Whoever else is to be told of every entry left (ListenBrainz, the servers); an empty
+	// function takes `who` off the list.
+	void alsoWhenListened(const void* who, std::function<void(const arietta::Listened&)> f) {
+		if (f) also_listened_[who] = std::move(f);
+		else also_listened_.erase(who);
+	}
 	Q_INVOKABLE void playEntry(qint64 entry);
 	Q_INVOKABLE void removeEntry(qint64 entry);
 	Q_INVOKABLE void moveEntry(qint64 entry, int to);
@@ -354,7 +434,14 @@ public:
 	Q_INVOKABLE void previous();
 	Q_INVOKABLE void seek(double seconds);
 	Q_INVOKABLE void setVolumeDb(double db);
-	Q_INVOKABLE void cycleRepeat();
+	// Louder (1) or quieter (-1) by 3 dB over the slider's range, below -60 dB silent (the keys).
+	Q_INVOKABLE void stepVolume(int direction);
+	// `said`: asked for by a key, so the bar says what it is now (the words in the bar may be out of view).
+	Q_INVOKABLE void cycleRepeat(bool said = false);
+	// Silence, and the sound back at the level it had (a key: Ctrl+Shift+Down).
+	Q_INVOKABLE void toggleMute();
+	// What plays rated in whole marks, 0 to 5 (0 takes the rating away; a key: Ctrl+0 to Ctrl+5).
+	Q_INVOKABLE void rateWhatPlays(int marks);
 	Q_INVOKABLE void setRepeat(int repeat);
 	Q_INVOKABLE void stop();
 	void saveState();
@@ -376,8 +463,10 @@ public:
 	// library): a file, shown and given to the desktop while one of them plays. "": none.
 	void setPictureOf(const QString& path, const QString& file);
 	Q_INVOKABLE void toggleShuffle();
+	// 0 off, 1 single tracks, 2 whole albums.
+	Q_INVOKABLE void setShuffleMode(int mode);
 	// Off, single tracks, whole albums (each in its own order), and off again.
-	Q_INVOKABLE void cycleShuffle();
+	Q_INVOKABLE void cycleShuffle(bool said = false);
 	// Stop when the track being heard has ended; holds for one stop.
 	Q_INVOKABLE void toggleStopAfter();
 	Q_INVOKABLE void dismissMessage();
@@ -409,6 +498,18 @@ protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+	double unmuted_db_ = 1;            // the level before toggleMute() silenced it (1: none)
+	arietta::SpeedSetting speed_back_, talk_back_;   // what toggleSpeed() brings back for music, for talk (as recorded: nothing)
+	const arietta::SpeedSetting& speedOf(bool talk) const { return talk ? state_.talk_speed : state_.speed; }
+	void changeSpeed(const arietta::SpeedSetting& to, bool said, bool talk = false);
+	QString speedWordsOf(const arietta::SpeedSetting& s) const;
+	// A new queue from `first`, where that track goes on from where the listener left it, if
+	// it is a long one (library.h: going_on_from) and the setting "goOn" says so; the bar says
+	// that it does. Not where the first track is not one the listener chose (`chosen` false:
+	// the library or a list at random, or "Play all", which begins with whatever comes first).
+	void start(std::vector<arietta::QueueItem> items, size_t first, bool chosen = true);
+	double goOnFrom(const arietta::QueueItem& item);
+	void sayGoingOn(const arietta::QueueItem& item, double from);
 	// The equaliser, crossfeed, the correction filter and "everything as DSD" belong to the output
 	// in use: headphones on one output and loudspeakers on another each keep their own. What is
 	// set now, as it is written down; and the same taken up again (nothing named: all off).
@@ -417,7 +518,7 @@ private:
 	static QString outputKey(const OutputChoice& output) { return output.kind + QLatin1Char(':') + output.id; }
 	QJsonObject per_output_;           // what each output was last set to, by outputKey()
 	QString queueFile() const;         // where the queue is kept: a file of its own beside the state file
-	std::function<void(const arietta::Listened&)> also_listened_;
+	std::map<const void*, std::function<void(const arietta::Listened&)>> also_listened_;
 	uint64_t queue_handed_ = 0;        // which queue was last handed to the writer (SessionState::queue_version)
 	void writeQueueFile();             // in queue_pool_: the newest queue handed over, to its file
 	std::mutex queue_file_m_;
@@ -435,6 +536,8 @@ private:
 	void say(const QString& text);
 	void note(const QString& text);
 	QTimer message_timer_;
+	QTimer together_timer_;
+	QMap<int, QStringList> together_;   // files opened together, by how, not yet handed on
 	QTimer retranslate_;            // another language: the words made here, asked for again
 	int note_time_ = 0;
 
@@ -517,6 +620,10 @@ private:
 	arietta::Lyrics lyrics_;
 	QVariantList lyrics_list_;
 	std::string lyrics_key_;
+	arietta::TrackRef lyrics_ref_;
+	QString lyrics_dir_;
+	double lyrics_shift_ = 0;
+	void showLyrics();
 	int lyric_line_ = -1;
 	std::atomic<unsigned> lyrics_generation_{0};
 	std::atomic<bool> lyrics_stop_{false};

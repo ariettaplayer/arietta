@@ -9,6 +9,9 @@
 #include <set>
 #include <unordered_map>
 
+#include "engine/game_music.h"
+#include "engine/m3u.h"
+#include "library/playlist_file.h"
 #include "library/probe.h"
 #include "library/probe_pool.h"
 #include "library/walk.h"
@@ -24,13 +27,16 @@ struct Found {
 	int64_t size = 0, mtime = 0;
 };
 
-// Every audio file under a folder (walk.h says which folders are gone into), and the images beside them.
+// Every audio file under a folder (walk.h says which folders are gone into), and the images and
+// playlist files beside them.
 void list_files(const fs::path& root, const std::set<std::string>& other_roots, std::vector<Found>& out, std::vector<Library::FolderImage>& images,
-                const std::function<bool(const std::string&)>& tick) {
+                std::vector<FoundPlaylistFile>& playlists, const std::function<bool(const std::string&)>& tick) {
 	walk_folders(root, other_roots, [&](const WalkedFolder& folder) {
 		if (!tick(folder.inside)) return false;
 		const size_t first_here = out.size();
 		uint64_t sheets = 0;               // the cue sheets of this folder, as a number that changes when one of them does
+		std::map<std::string, uint64_t> lists;   // the same for the lists of a game's songs, by the name before the ending
+		const size_t first_list = playlists.size();
 		for (const fs::directory_entry& entry : folder.entries) {
 			const std::string name = entry.path().filename().generic_string();
 			std::error_code e;
@@ -47,6 +53,13 @@ void list_files(const fs::path& root, const std::set<std::string>& other_roots, 
 				const uint64_t size = (uint64_t)entry.file_size(e);
 				const uint64_t time = e ? 0 : (uint64_t)entry.last_write_time(e).time_since_epoch().count();
 				sheets += size * 1000003u + time + 1;
+			} else if (is_playlist_file(name)) {
+				const uint64_t size = (uint64_t)entry.file_size(e);
+				if (e) continue;
+				const uint64_t time = (uint64_t)entry.last_write_time(e).time_since_epoch().count();
+				if (e) continue;
+				if (name.size() > 4 && (name.ends_with(".m3u") || name.ends_with(".M3U"))) lists[name.substr(0, name.size() - 4)] = size * 1000003u + time + 1;
+				playlists.push_back({folder.inside.empty() ? name : folder.inside + "/" + name, (int64_t)size, (int64_t)time});
 			} else if (is_image_file(name)) {
 				// Pictures that lie beside the music: an album's cover is chosen among them.
 				const int64_t size = (int64_t)entry.file_size(e);
@@ -57,6 +70,27 @@ void list_files(const fs::path& root, const std::set<std::string>& other_roots, 
 		// changes, the audio files of its folder count as changed and are read again.
 		if (sheets != 0)
 			for (size_t i = first_here; i < out.size(); ++i) out[i].mtime = (int64_t)((uint64_t)out[i].mtime + sheets);
+		// A list of a game's songs beside its file (game_music.h) says which songs it holds and what
+		// they are called: the same, for that file alone.
+		if (!lists.empty()) {
+			std::set<std::string> of_games;    // such a list is no playlist: by the name before the ending
+			for (size_t i = first_here; i < out.size(); ++i) {
+				if (!is_game_music(out[i].path)) continue;
+				const std::string name = out[i].path.substr(out[i].path.rfind('/') + 1);   // (npos + 1: from the beginning)
+				const size_t dot = name.rfind('.');
+				const auto list = lists.find(name.substr(0, dot));
+				if (list == lists.end()) continue;
+				out[i].mtime = (int64_t)((uint64_t)out[i].mtime + list->second);
+				of_games.insert(list->first);
+			}
+			if (!of_games.empty())
+				playlists.erase(std::remove_if(playlists.begin() + (ptrdiff_t)first_list, playlists.end(),
+				                               [&](const FoundPlaylistFile& f) {
+					                               const std::string name = f.path.substr(f.path.rfind('/') + 1);
+					                               return name.size() > 4 && (name.ends_with(".m3u") || name.ends_with(".M3U")) && of_games.count(name.substr(0, name.size() - 4));
+				                               }),
+				                playlists.end());
+		}
 		return true;
 	});
 }
@@ -99,6 +133,7 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 	std::vector<ToRead> to_read;
 	std::vector<Lost> lost;
 	std::vector<int64_t> scanned_roots;
+	std::map<int64_t, std::pair<std::string, std::vector<FoundPlaylistFile>>> found_lists;   // by root: its path and the playlist files in it
 	struct NewFile {
 		int64_t root;
 		Found file;
@@ -116,10 +151,11 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		}
 		std::vector<Found> found;
 		std::vector<Library::FolderImage> images;
+		std::vector<FoundPlaylistFile> lists;
 		std::set<std::string> others = root_paths;
 		others.erase(root.path);
 		bool go_on = true;
-		list_files(root.path, others, found, images, [&](const std::string& folder) {
+		list_files(root.path, others, found, images, lists, [&](const std::string& folder) {
 			progress.current = folder;
 			progress.found = result.found + found.size();
 			report();
@@ -142,6 +178,7 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		result.found += found.size();
 		scanned_roots.push_back(root.id);
 		library.set_folder_images(root.id, images);
+		found_lists[root.id] = {root.path, std::move(lists)};
 		const std::string base = root.path == "/" ? std::string() : root.path;
 		for (Found& f : found) {
 			const auto it = known.find(f.path);
@@ -290,6 +327,8 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 				++result.missing;
 			}
 		for (const int64_t root : scanned_roots) library.scanned(root);
+		// Playlists in the folders, now that the tracks they name are known.
+		for (const auto& [root, lists] : found_lists) keep_found_playlists(library, root, lists.first, lists.second);
 	}
 	library.finish_changes();
 	if (!scanned_roots.empty()) library.refresh_covers();

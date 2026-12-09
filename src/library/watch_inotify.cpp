@@ -16,6 +16,7 @@
 #include <thread>
 #include <unordered_set>
 
+#include "engine/m3u.h"
 #include "library/probe.h"
 #include "library/walk.h"
 
@@ -121,7 +122,7 @@ struct FolderWatch::Impl {
 				if (event->mask & IN_ISDIR) {
 					// A folder came, went or was renamed: the watches have to follow.
 					if (event->mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)) again = counts = true;
-				} else if (is_audio_file(name) || is_image_file(name) || is_cue_file(name)) {
+				} else if (is_audio_file(name) || is_image_file(name) || is_cue_file(name) || is_playlist_file(name)) {
 					counts = true;
 				}
 			}

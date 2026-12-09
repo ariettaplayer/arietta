@@ -4,7 +4,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
-// The playlists: to open, play, make, and take in from files.
+// The playlists: to open, play, make, and take in from files; the listener's own, then those
+// found in the music folders.
 Item {
     id: page
     signal playlistOpened(var playlistId)
@@ -14,7 +15,7 @@ Item {
     FileDialog {
         id: importer
         title: qsTr("A playlist file")
-        nameFilters: [qsTr("Playlists (*.m3u *.m3u8)"), qsTr("All files (*)")]
+        nameFilters: [qsTr("Playlists (*.m3u *.m3u8 *.pls *.xspf)"), qsTr("All files (*)")]
         onAccepted: {
             const made = library.importPlaylist(selectedFile)
             if (made) page.playlistOpened(made)
@@ -47,7 +48,7 @@ Item {
         visible: library.playlists.count === 0
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: qsTr("No playlists yet.\nMake one here, put tracks or an album into one from where they are shown, take in a playlist file,\nor make one that keeps itself by a rule (\"rated four or more\", \"new this month\").")
+        text: qsTr("No playlists yet.\nMake one here, put tracks or an album into one from where they are shown, take in a playlist file,\nor make one that keeps itself by a rule (\"rated four or more\", \"new this month\").\nPlaylist files in the music folders appear here by themselves.")
         font.pixelSize: Theme.normal + 2
         lineHeight: 1.4
     }
@@ -69,6 +70,21 @@ Item {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        section.property: "found"
+        section.delegate: Item {
+            required property string section
+            width: list.width
+            height: section === "true" ? 52 : 0
+            Label2 {
+                visible: parent.section === "true"
+                x: 14
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 8
+                text: qsTr("Found in the music folders")
+                caps: true
+                color: Theme.dim
+            }
+        }
         delegate: Rectangle {
             id: row
             required property var playlistId
@@ -76,12 +92,15 @@ Item {
             required property int entries
             required property double seconds
             required property bool smart
+            required property bool found
+            required property string file
             required property int index
             width: list.width
             height: 44
             color: over.hovered ? Theme.raised : "transparent"
             Accessible.role: Accessible.ListItem
-            Accessible.name: [row.name].concat(row.smart ? [qsTr("keeps itself")] : []).concat([qsTr("%n track(s)", "", row.entries), library.timeText(row.seconds)]).join(", ")
+            Accessible.name: [row.name].concat(row.smart ? [qsTr("keeps itself")] : []).concat(row.found ? [qsTr("the file %1").arg(row.file)] : [])
+                             .concat([qsTr("%n track(s)", "", row.entries), library.timeText(row.seconds)]).join(", ")
             Accessible.focusable: true
             Accessible.selected: ListView.isCurrentItem
             Accessible.onPressAction: page.playlistOpened(row.playlistId)
@@ -101,9 +120,11 @@ Item {
                 anchors.left: title.right
                 anchors.leftMargin: 14
                 anchors.verticalCenter: parent.verticalCenter
-                visible: row.smart
-                text: qsTr("keeps itself")
+                width: Math.min(implicitWidth, row.width - title.width - 520)
+                visible: row.smart || row.found
+                text: row.found ? row.file : qsTr("keeps itself")
                 color: Theme.faint
+                elide: Text.ElideMiddle
             }
             // keys: Enter, the list's
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { list.clickedAt(row.index); page.playlistOpened(row.playlistId) } }

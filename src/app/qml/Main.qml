@@ -11,7 +11,8 @@ ApplicationWindow {
     height: startHeight
     minimumWidth: 900
     minimumHeight: 560
-    visible: true
+    // Shown by main.cpp once it is placed where it was left (window_place.h).
+    visible: false
     title: playback.playing ? playback.title + qsTr(" · Arietta") : "Arietta"
     color: Theme.night
 
@@ -98,7 +99,7 @@ ApplicationWindow {
                 stack.pop(null, StackView.Immediate)
                 return
             }
-            const pages = { now: nowPage, disc: discPage, playlists: playlistsPage, radio: radioPage, folders: foldersPage, queue: queuePage, listening: listeningPage, settings: settingsPage }
+            const pages = { now: nowPage, disc: discPage, playlists: playlistsPage, server: serverPage, radio: radioPage, folders: foldersPage, queue: queuePage, listening: listeningPage, settings: settingsPage }
             stack.replace(null, kept ?? pages[name] ?? keptPage("albums"), StackView.Immediate)
         })
     }
@@ -122,6 +123,9 @@ ApplicationWindow {
     function openEq() { stack.push(eqPage, {}, StackView.Immediate) }
     function openReport() { stack.push(reportPage, {}, StackView.Immediate) }
     // What an album and its tracks are called, to be put right.
+    // An album's or a playlist's tracks written as files of another kind: what = {albumId, otherForm} or {playlistId}.
+    function openConvert(what) { stack.push(convertPage, { what: what }, StackView.Immediate) }
+    function openRip() { stack.push(ripPage, {}, StackView.Immediate) }
     function openNames(albumId, asked, lookedUp) { stack.push(namesPage, { albumId: albumId, askAtOnce: asked === true, lookUpAtOnce: lookedUp === true }, StackView.Immediate) }
     // The rule of a playlist that keeps itself: of a new one (no id), or of one that is there.
     function openRule(playlistId, name, rule) { stack.push(rulePage, { playlistId: playlistId, playlistName: name, startRule: rule }, StackView.Immediate) }
@@ -129,17 +133,28 @@ ApplicationWindow {
         library.showArtist(personId)
         stack.push(artistPage, {}, StackView.Immediate)
     }
+    function openComposer(personId) {
+        library.showComposer(personId)
+        stack.push(composerPage, {}, StackView.Immediate)
+    }
 
     Component.onCompleted: {
         Theme.more = playback.setting("contrast", false) === true
         stack.push(keptPage("albums"), {}, StackView.Immediate)
         // A page named when the app was started (for looking at it without a screen).
         const page = startPage
-        if (page === "now" || page === "disc" || page === "tracks" || page === "artists" || page === "playlists" || page === "radio" || page === "folders" || page === "queue" || page === "listening" || page === "settings") show(page)
+        if (page === "now" || page === "disc" || page === "tracks" || page === "artists" || page === "playlists" || page === "server" || page === "radio" || page === "folders" || page === "queue" || page === "listening" || page === "settings") show(page)
         else if (page === "radio:find" || page.startsWith("radio:find:")) {
             // The directory of stations, with these words looked for ("radio:find:jazz").
             show("radio")
             stack.currentItem.find(page.slice(11))
+        }
+        else if (page.startsWith("server:")) {
+            // The music on the first server kept: "server:artists", "server:album:ID", "server:search:WORDS".
+            show("server")
+            if (page === "server:artists") servers.showArtists()
+            else if (page.startsWith("server:album:")) servers.openAlbum(page.slice(13))
+            else if (page.startsWith("server:search:")) servers.search(page.slice(14))
         }
         else if (page.startsWith("folder:")) {
             library.openFolder(page.slice(7))
@@ -179,7 +194,21 @@ ApplicationWindow {
             openAlbum(parseInt(page.slice(6)))
             openNames(parseInt(page.slice(6)), page.endsWith(":write"), page.endsWith(":lookup"))
         }
+        else if (page.startsWith("convert:album:")) {
+            openAlbum(parseInt(page.slice(14)))
+            openConvert({ albumId: parseInt(page.slice(14)) })
+        }
+        else if (page.startsWith("convert:playlist:")) openConvert({ playlistId: parseInt(page.slice(17)) })
+        else if (page === "rip") {
+            show("disc")
+            openRip()
+        }
         else if (page.startsWith("artist:")) openArtist(parseInt(page.slice(7)))
+        else if (page === "composers") {
+            keptPage("artists").showComposers(true)
+            show("artists")
+        }
+        else if (page.startsWith("composer:")) openComposer(parseInt(page.slice(9)))
         else if (page.startsWith("search:")) searchField.text = page.slice(7)
     }
 
@@ -192,7 +221,7 @@ ApplicationWindow {
             Qt.quit()
         }
     }
-    Shortcut { sequences: [StandardKey.Quit]; onActivated: Qt.quit() }
+    Shortcut { sequences: [StandardKey.Quit, "Ctrl+Q"]; onActivated: Qt.quit() }   // (Windows has no standard key for it)
 
     // Music dropped on the window (from a file manager): files, folders, playlists. It goes to
     // the end of the queue, so that a drop never interrupts what plays; into an empty queue it
@@ -241,8 +270,24 @@ ApplicationWindow {
     // The volume in steps of 3 dB over the slider's range (down to -60 dB, below that silent),
     // and jumps of ten seconds (not in a station). A field being typed in keeps Shift+arrows
     // for itself (it claims them before shortcuts are looked at).
-    Shortcut { sequence: "Ctrl+Up"; onActivated: playback.setVolumeDb(Math.min(0, Math.max(-63, playback.volumeDb) + 3)) }
-    Shortcut { sequence: "Ctrl+Down"; onActivated: playback.setVolumeDb(playback.volumeDb - 3 < -60 ? -100 : playback.volumeDb - 3) }
+    // As other players have them (Ctrl+S, Ctrl+R and Ctrl+Shift+Down as in Spotify's). Ratings
+    // with Ctrl and a figure, not Ctrl+Alt: AltGr comes as Ctrl+Alt on Windows, and with a
+    // figure it types brackets on German keyboards.
+    Shortcut { sequence: "Ctrl+S"; onActivated: playback.cycleShuffle(true) }
+    Shortcut { sequence: "Ctrl+R"; onActivated: playback.cycleRepeat(true) }
+    Shortcut { sequence: "Ctrl+Shift+Down"; onActivated: playback.toggleMute() }
+    // Slower, faster, and as recorded and back (VLC's and mpv's keys; a text field takes them as letters first).
+    Shortcut { sequence: "["; enabled: playback.speedPossible; onActivated: playback.stepSpeed(-1, true) }
+    Shortcut { sequence: "]"; enabled: playback.speedPossible; onActivated: playback.stepSpeed(1, true) }
+    Shortcut { sequence: "="; enabled: playback.speedPossible; onActivated: playback.toggleSpeed(true) }
+    Shortcut { sequence: "Ctrl+0"; onActivated: playback.rateWhatPlays(0) }
+    Shortcut { sequence: "Ctrl+1"; onActivated: playback.rateWhatPlays(1) }
+    Shortcut { sequence: "Ctrl+2"; onActivated: playback.rateWhatPlays(2) }
+    Shortcut { sequence: "Ctrl+3"; onActivated: playback.rateWhatPlays(3) }
+    Shortcut { sequence: "Ctrl+4"; onActivated: playback.rateWhatPlays(4) }
+    Shortcut { sequence: "Ctrl+5"; onActivated: playback.rateWhatPlays(5) }
+    Shortcut { sequence: "Ctrl+Up"; onActivated: playback.stepVolume(1) }
+    Shortcut { sequence: "Ctrl+Down"; onActivated: playback.stepVolume(-1) }
     Shortcut { sequence: "Shift+Right"; enabled: playback.playing && !playback.live; onActivated: playback.seek(Math.min(playback.duration, playback.position + 10)) }
     Shortcut { sequence: "Shift+Left"; enabled: playback.playing && !playback.live; onActivated: playback.seek(Math.max(0, playback.position - 10)) }
     // Escape: out of the whole screen; the search emptied; the keys taken off the control they are
@@ -282,8 +327,8 @@ ApplicationWindow {
                 }
                 Repeater {
                     // A CD in the drive (or one being read, or a drive that may not be opened) has a page of its own.
-                    model: [{ name: "now", word: qsTr("Now playing") }].concat(discs.present || discs.state !== "" ? [{ name: "disc", word: qsTr("CD") }] : []).concat([{ name: "albums", word: qsTr("Albums") }, { name: "tracks", word: qsTr("Tracks") }, { name: "artists", word: qsTr("Artists") }, { name: "playlists", word: qsTr("Playlists") },
-                            { name: "radio", word: qsTr("Radio") }, { name: "folders", word: qsTr("Folders") }, { name: "queue", word: qsTr("Queue") }, { name: "listening", word: qsTr("Listening") }])
+                    model: [{ name: "now", word: qsTr("Now playing") }].concat(discs.present || discs.state !== "" ? [{ name: "disc", word: qsTr("CD") }] : []).concat([{ name: "albums", word: qsTr("Albums") }, { name: "tracks", word: qsTr("Tracks") }, { name: "artists", word: qsTr("Artists") }, { name: "playlists", word: qsTr("Playlists") }].concat(servers.kept.count > 0 ? [{ name: "server", word: qsTr("Server") }] : []).concat([
+                            { name: "radio", word: qsTr("Radio") }, { name: "folders", word: qsTr("Folders") }, { name: "queue", word: qsTr("Queue") }, { name: "listening", word: qsTr("Listening") }]))
                     Text {
                         textFormat: Text.PlainText
                         Accessible.ignored: true
@@ -472,10 +517,12 @@ ApplicationWindow {
     // Where the kept pages are while another is shown.
     Item { id: pageKeeper; visible: false }
     Component { id: albumPage; AlbumPage {} }
-    Component { id: artistsPage; ArtistsPage { onArtistOpened: personId => window.openArtist(personId) } }
+    Component { id: artistsPage; ArtistsPage { onArtistOpened: personId => window.openArtist(personId); onComposerOpened: personId => window.openComposer(personId) } }
+    Component { id: composerPage; ComposerPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
     Component { id: artistPage; ArtistPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
     Component { id: searchPage; SearchPage { onAlbumOpened: albumId => window.openAlbum(albumId); onArtistOpened: personId => window.openArtist(personId) } }
     Component { id: radioPage; RadioPage {} }
+    Component { id: serverPage; ServerPage {} }
     Component { id: playlistsPage; PlaylistsPage { onPlaylistOpened: playlistId => window.openPlaylist(playlistId); onRuleAsked: window.openRule(0, "", "") } }
     Component {
         id: playlistPage
@@ -511,6 +558,8 @@ ApplicationWindow {
             }
         }
     }
+    Component { id: convertPage; ConvertPage {} }
+    Component { id: ripPage; RipPage {} }
     Component { id: nowPage; NowPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
     Component { id: discPage; DiscPage {} }
     PlaylistChooser { id: playlistChooser }

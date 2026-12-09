@@ -108,9 +108,9 @@ PathFindings examine_path(const PathFacts& f) {
 		r.changes.push_back("muted by Arietta");
 	} else if (!is_unity(f.own_gain)) {
 		r.changes.push_back("volume " + decibels(f.own_gain) + " by Arietta" +
-		                    (f.own_bits != 0 && f.own_bits <= 24 ? ", with dither to " + std::to_string(f.own_bits) + " bits" : ""));
+		                    (f.own_bits != 0 && f.own_bits <= 24 ? (f.own_shaped ? ", with noise-shaped dither to " : ", with dither to ") + std::to_string(f.own_bits) + " bits" : ""));
 	} else if (f.own_bits != 0 && f.own_reduces) {
-		r.changes.push_back("reduced to " + std::to_string(f.own_bits) + " bits with dither by Arietta");
+		r.changes.push_back("reduced to " + std::to_string(f.own_bits) + (f.own_shaped ? " bits with noise-shaped dither by Arietta" : " bits with dither by Arietta"));
 	} else if (f.own_bits != 0) {
 		r.changes.push_back("volume gliding back to full");      // for a few milliseconds after it was set to full
 	}
@@ -159,6 +159,7 @@ OutputPath describe_path(const PathFacts& f, const std::string& way) {
 	p.unchanged = r.changes.empty();
 	p.verified = r.changes.empty() && r.unknown.empty();
 	p.exact = p.verified && !(f.transport == PathFacts::Transport::Pcm && f.stream.pcm == PcmFormat::F32);
+	p.shaped = f.own_shaped && f.own_bits != 0 && f.own_gain > 0.0 && (!is_unity(f.own_gain) || f.own_reduces);
 
 	const std::string to = f.have_target ? " to " + f.target : std::string();
 	std::string what;

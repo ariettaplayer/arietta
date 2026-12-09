@@ -12,10 +12,12 @@ Item {
     signal removed()
     signal ruleAsked(var playlistId, string name, string rule)       // the rule of one that keeps itself is to be changed
     readonly property bool smart: list.smart ?? false
+    readonly property bool found: list.found ?? false        // a playlist file in a music folder: it is as the file says
+    readonly property bool byHand: !smart && !found
     property bool sure: false          // "remove" was asked once
     // Files and folders dropped on the window while this page is shown go into the playlist
-    // (the window asks: see Main.qml), unless a rule decides what it holds.
-    readonly property bool takesDrops: !smart && list.playlistId !== undefined
+    // (the window asks: see Main.qml), unless a rule or a file decides what it holds.
+    readonly property bool takesDrops: byHand && list.playlistId !== undefined
     function dropped(urls) { playback.addToPlaylist(list.playlistId, urls) }
 
     FileDialog {
@@ -34,8 +36,9 @@ Item {
         id: exporter
         title: qsTr("Write the playlist as a file")
         fileMode: FileDialog.SaveFile
-        defaultSuffix: "m3u8"
-        nameFilters: [qsTr("Playlists (*.m3u8 *.m3u)")]
+        // The kind chosen below the name, where the name gives none.
+        defaultSuffix: (selectedNameFilter.extensions ?? []).length > 0 ? selectedNameFilter.extensions[0] : "m3u8"
+        nameFilters: [qsTr("Playlists (*.m3u8 *.m3u)"), qsTr("XSPF playlists (*.xspf)"), qsTr("PLS playlists (*.pls)")]
         onAccepted: library.exportPlaylist(page.list.playlistId, selectedFile)
     }
 
@@ -49,10 +52,20 @@ Item {
         TextButton { text: qsTr("Play"); strong: true; enabledNow: (page.list.entries ?? 0) > 0; onClicked: playback.playPlaylist(page.list.playlistId, 0) }
         TextButton { text: qsTr("Next"); enabledNow: (page.list.entries ?? 0) > 0; onClicked: { playback.queuePlaylist(page.list.playlistId, true); said(qsTr("is next")) } }
         TextButton { text: qsTr("Queue"); enabledNow: (page.list.entries ?? 0) > 0; onClicked: { playback.queuePlaylist(page.list.playlistId, false); said(qsTr("added")) } }
-        TextButton { visible: !page.smart; text: qsTr("Add files"); onClicked: adder.open() }
-        TextButton { visible: !page.smart; text: qsTr("Add a folder"); onClicked: folderAdder.open() }
+        TextButton { visible: page.byHand; text: qsTr("Add files"); onClicked: adder.open() }
+        TextButton { visible: page.byHand; text: qsTr("Add a folder"); onClicked: folderAdder.open() }
+        TextButton {
+            visible: page.found
+            text: qsTr("Make a copy of your own")
+            onClicked: {
+                const made = library.copyPlaylist(page.list.playlistId)
+                if (made) library.openPlaylist(made)
+            }
+        }
+        TextButton { visible: page.found; text: qsTr("Show the file"); onClicked: library.showPlaylistFile(page.list.playlistId) }
         Field {
             id: name
+            visible: !page.found
             width: 220
             hint: qsTr("Another name")
             onAccepted: {
@@ -61,7 +74,9 @@ Item {
             }
         }
         TextButton { text: qsTr("Write as a file"); enabledNow: (page.list.entries ?? 0) > 0; onClicked: exporter.open() }
+        TextButton { text: qsTr("Write as other files"); enabledNow: (page.list.entries ?? 0) > 0; onClicked: ApplicationWindow.window.openConvert({ playlistId: page.list.playlistId }) }
         TextButton {
+            visible: !page.found
             text: page.sure ? qsTr("Really remove it?") : qsTr("Remove")
             lit: page.sure
             onClicked: {
@@ -100,6 +115,16 @@ Item {
         }
         TextButton { text: qsTr("Change the rule"); onClicked: page.ruleAsked(page.list.playlistId, page.list.name, page.list.rule ?? "") }
     }
+    // One found in a music folder: where its file is, and what follows from that.
+    Label2 {
+        id: foundLine
+        visible: page.found
+        x: 24
+        y: tools.y + tools.height + 12
+        width: page.width - 48
+        wrapMode: Text.Wrap
+        text: qsTr("A playlist file in a music folder: %1. It holds what the file says, and changes when the file does; to change it here, make a copy of your own.").arg(page.list.file ?? "")
+    }
     Label2 {
         anchors.centerIn: parent
         width: parent.width - 80
@@ -118,30 +143,30 @@ Item {
         width: Math.min(parent.width - 80, 640)
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        visible: !page.smart && library.playlistEntries.count === 0
+        visible: page.byHand && library.playlistEntries.count === 0
         text: qsTr("\"Add files\" and \"Add a folder\" above take music from anywhere, and so does dropping files on this page. From the library: the words \"+ playlist\" at the end of a track's line (they appear under the pointer, and are in the track's menu: the menu key), \"Into a playlist\" on an album's page, and \"Keep as a playlist\" on the queue's.")
     }
     KeyedList {
         id: entries
         anchors.fill: parent
         anchors.margins: 12
-        anchors.topMargin: page.smart ? ruleLine.y + ruleLine.height + 12 : tools.y + tools.height + 16
+        anchors.topMargin: page.smart ? ruleLine.y + ruleLine.height + 12 : page.found ? foundLine.y + foundLine.height + 12 : tools.y + tools.height + 16
         model: library.playlistEntries
         name: page.list.name ?? ""
         function move(index, by) {
-            if (page.smart || index + by < 0 || index + by >= count) return
+            if (!page.byHand || index + by < 0 || index + by >= count) return
             library.moveInPlaylist(page.list.playlistId, index, index + by)
             Qt.callLater(() => entries.currentIndex = index + by)
         }
         function remove(index) {
-            if (page.smart) return
+            if (!page.byHand) return
             library.removeFromPlaylist(page.list.playlistId, index)
             Qt.callLater(() => entries.currentIndex = Math.min(index, entries.count - 1))
         }
         onChosen: index => { if (!currentItem.missing) playback.playPlaylist(page.list.playlistId, index) }
         onMenuAsked: (index, over) => {
             const play = over.missing ? [] : [{ text: qsTr("Play from here"), act: () => playback.playPlaylist(page.list.playlistId, index) }]
-            offer(page.smart ? play : play.concat([{ text: qsTr("Move up"), act: () => entries.move(index, -1) },
+            offer(!page.byHand ? play : play.concat([{ text: qsTr("Move up"), act: () => entries.move(index, -1) },
                                                    { text: qsTr("Move down"), act: () => entries.move(index, 1) },
                                                    { text: qsTr("Take out of the playlist"), act: () => entries.remove(index) }]), over)
         }
@@ -213,7 +238,7 @@ Item {
                     model: [{ word: qsTr("up"), by: -1 }, { word: qsTr("down"), by: 1 }, { word: qsTr("remove"), by: 0 }]
                     Label2 {
                         required property var modelData
-                        visible: over.hovered && !page.smart         // a rule decides what such a list holds, and in what order
+                        visible: over.hovered && page.byHand         // a rule or a file decides what such a list holds, and in what order
                         text: modelData.word
                         caps: true
                         color: wordArea.containsMouse ? Theme.signal : Theme.dim

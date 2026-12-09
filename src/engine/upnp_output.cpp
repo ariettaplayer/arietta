@@ -361,7 +361,7 @@ bool UpnpOutput::open(const AudioFormat& fmt, std::string* error) {
 			wire_frame_ = (size_t)fmt.channels * wire_bits_ / 8;
 			// More bits than go out (a file of 32, or of fractions): brought down with dither.
 			const unsigned has = fmt.pcm == PcmFormat::F32 ? 32 : fmt.pcm == PcmFormat::S16 ? 16 : std::max<unsigned>(fmt.bits, 16);
-			if (has > wire_bits_) dither_ = std::make_unique<Dither>(fmt.channels, wire_bits_);
+			if (has > wire_bits_) dither_ = std::make_unique<Dither>(fmt.channels, wire_bits_, fmt.rate);
 			volume_.configure(fmt.channels, fmt.rate, wire_bits_ == 16 ? VolumeKernel::Container::S16 : VolumeKernel::Container::S24_3, std::min(has, wire_bits_));
 			volume_.set_device_bits(wire_bits_);
 			volume_.settle();

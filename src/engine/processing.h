@@ -15,6 +15,7 @@
 #include "engine/downmix.h"
 #include "engine/dsd_to_pcm.h"
 #include "engine/eq.h"
+#include "engine/speed.h"
 
 namespace arietta {
 
@@ -30,10 +31,14 @@ struct Processing {
 	DsdConversion dsd_to_pcm;
 	// Pre-emphasis undone where the disc or its sheet says it was mastered with it (deemphasis.h).
 	bool deemphasis = true;
+	// Another speed or pitch (speed.h), for whatever is not a station: one for music, one for
+	// talk (is_talk).
+	SpeedSetting speed, talk_speed;
+	const SpeedSetting& speed_for(bool talk) const { return talk ? talk_speed : speed; }
 
 	// Which of them would work on audio like this (its channels as they are after any mixing
 	// down), by name: "the equaliser", "the correction filter", "the crossfeed".
-	std::vector<std::string> at_work_on(const AudioFormat& audio) const;
+	std::vector<std::string> at_work_on(const AudioFormat& audio, bool talk = false) const;
 };
 
 // "the equaliser is", "the equaliser and the crossfeed are" ...

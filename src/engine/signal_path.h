@@ -54,6 +54,7 @@ struct PathFacts {
 	double own_gain = 1.0;
 	unsigned own_bits = 0;
 	bool own_reduces = false;           // it is at work at full volume too: the audio has more bits than the device takes
+	bool own_shaped = false;            // its dither is noise-shaped (dither.h)
 
 	std::vector<std::string> others;    // other programs whose audio is mixed into the same device
 	// What the sound system may do to the samples that cannot be checked from here (Windows' sound

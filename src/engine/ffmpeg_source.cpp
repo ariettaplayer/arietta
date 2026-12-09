@@ -178,6 +178,49 @@ std::string file_tag(const std::string& path, const char* name) {
 	return value;
 }
 
+std::vector<FileChapter> file_chapters(const std::string& path, double* seconds) {
+	static const bool chatty = std::getenv("ARIETTA_FFMPEG_LOG") != nullptr;
+	av_log_set_level(chatty ? AV_LOG_WARNING : AV_LOG_QUIET);
+	if (seconds) *seconds = 0;
+	std::vector<FileChapter> out;
+	const std::string url = "file:" + path;
+	AVDictionary* options = nullptr;
+	av_dict_set(&options, "protocol_whitelist", "file", 0);
+	AVFormatContext* fmt = nullptr;
+	const int r = avformat_open_input(&fmt, url.c_str(), nullptr, &options);
+	av_dict_free(&options);
+	if (r < 0) return out;
+	const auto text = [](const AVDictionary* d, const char* key) {
+		const AVDictionaryEntry* e = av_dict_get(d, key, nullptr, 0);
+		return e && e->value ? std::string(e->value) : std::string();
+	};
+	for (unsigned i = 0; i < fmt->nb_chapters && out.size() < 10000; ++i) {
+		const AVChapter* c = fmt->chapters[i];
+		if (!c || c->time_base.num <= 0 || c->time_base.den <= 0 || c->start == AV_NOPTS_VALUE) continue;
+		FileChapter chapter;
+		chapter.from = (double)c->start * av_q2d(c->time_base);
+		chapter.to = c->end != AV_NOPTS_VALUE && c->end > c->start ? (double)c->end * av_q2d(c->time_base) : 0;
+		if (!std::isfinite(chapter.from) || !std::isfinite(chapter.to)) continue;
+		chapter.title = text(c->metadata, "title");
+		chapter.artist = text(c->metadata, "artist");
+		if (chapter.artist.empty()) chapter.artist = text(c->metadata, "performer");
+		out.push_back(std::move(chapter));
+	}
+	if (seconds && !out.empty()) {
+		// The length the container says, else its longest stream's; only where neither says,
+		// what reading its beginning tells (an MP3 without a frame count: by its bit rate).
+		double length = fmt->duration > 0 ? (double)fmt->duration / AV_TIME_BASE : 0;
+		for (unsigned i = 0; length <= 0 && i < fmt->nb_streams; ++i) {
+			const AVStream* st = fmt->streams[i];
+			if (st->duration > 0 && st->time_base.den > 0) length = std::max(length, (double)st->duration * av_q2d(st->time_base));
+		}
+		if (length <= 0 && avformat_find_stream_info(fmt, nullptr) >= 0 && fmt->duration > 0) length = (double)fmt->duration / AV_TIME_BASE;
+		*seconds = std::isfinite(length) ? length : 0;
+	}
+	avformat_close_input(&fmt);
+	return out;
+}
+
 namespace {
 int interrupted(void* stop) { return static_cast<const std::atomic<bool>*>(stop)->load() ? 1 : 0; }
 }  // namespace
@@ -271,6 +314,13 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	// A tracker's module comes out of its reader as float samples: it is named by its kind.
 	if (fmt_->iformat && fmt_->iformat->name && std::string_view(fmt_->iformat->name) == "libopenmpt" && path.rfind('.') != std::string::npos)
 		name = path.substr(path.rfind('.') + 1);
+	// DSD comes in kinds of byte order and planes that are the container's, not a codec's: named
+	// by the container as Arietta's own readers name them (a DSF file on a server, read here).
+	if (dec_->codec_id == AV_CODEC_ID_DSD_LSBF || dec_->codec_id == AV_CODEC_ID_DSD_MSBF || dec_->codec_id == AV_CODEC_ID_DSD_LSBF_PLANAR ||
+	    dec_->codec_id == AV_CODEC_ID_DSD_MSBF_PLANAR) {
+		const std::string_view container = fmt_->iformat && fmt_->iformat->name ? fmt_->iformat->name : "";
+		name = container == "dsf" ? "DSF" : container == "iff" ? "DSDIFF" : "DSD";
+	}
 	std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::toupper(c); });
 	codec_ = name;
 
@@ -320,7 +370,7 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	}
 
 	if (format_.kind == SampleKind::DSD) {
-		codec_ += " (DSD)";
+		if (codec_ != "DSF" && codec_ != "DSDIFF" && codec_ != "DSD") codec_ += " (DSD)";
 	} else if (holds_dsd(dec_->codec_id, network ? std::string() : path)) {
 		converted_from_dsd_ = true;
 		codec_ += " (DSD converted to PCM)";
@@ -388,6 +438,7 @@ std::string FfmpegSource::icy_packet() const {
 }
 
 void FfmpegSource::release() {
+	if (changed_) av_frame_free(&changed_);
 	if (frame_) av_frame_free(&frame_);
 	if (pkt_) av_packet_free(&pkt_);
 	if (dec_) avcodec_free_context(&dec_);
@@ -422,8 +473,9 @@ void FfmpegSource::append(const AVFrame* f) {
 		}
 		frame_format_ = f->format;
 		primed_ = true;
-	} else if (ch != (int)format_.channels || rate != (int64_t)format_.rate || f->format != frame_format_) {
-		// The sample format counts too: copying 16-bit samples as if they were 32-bit would be noise.
+	} else if (another_kind(f)) {
+		// (decode_more() keeps such a frame for go_on(); this is a station's, whose reader ends at
+		// a change of format and is connected anew.)
 		throw SourceError("stream changed format mid-track (not supported)");
 	}
 	if (n <= 0) return;
@@ -459,12 +511,45 @@ void FfmpegSource::append(const AVFrame* f) {
 	}
 }
 
+bool FfmpegSource::another_kind(const AVFrame* f) const {
+	const int64_t rate = is_dsd_format(f->format) ? (int64_t)f->sample_rate * 8 : f->sample_rate;
+	// The sample format counts too: copying 16-bit samples as if they were 32-bit would be noise.
+	return f->ch_layout.nb_channels != (int)format_.channels || rate != (int64_t)format_.rate || f->format != frame_format_;
+}
+
+bool FfmpegSource::go_on(double& from) {
+	if (!changed_) return false;
+	AVFrame* f = changed_;
+	changed_ = nullptr;
+	from = changed_at_;
+	pending_.clear();
+	pending_pos_ = 0;
+	primed_ = false;                 // the format is this frame's
+	try {
+		append(f);
+	} catch (...) {
+		av_frame_free(&f);
+		throw;
+	}
+	if (f->sample_rate > 0) clock_ = changed_at_ + (double)f->nb_samples / f->sample_rate;
+	av_frame_free(&f);
+	return true;
+}
+
 bool FfmpegSource::decode_more() {
+	// After a change to another kind of audio nothing more comes until go_on().
+	if (changed_) return false;
 	// Errors in a row without a new packet going in: a decoder that keeps failing on the same input.
 	unsigned stuck = 0;
 	for (;;) {
 		int r = avcodec_receive_frame(dec_, frame_);
 		if (r == 0) {
+			// FFmpeg's decoders of MPEG audio label the first frame after a change of rate with the
+			// rate before it (the frame's buffer is taken before they set the new rate); by the time
+			// the frame is handed out the context has its own. (Seen with MP2 and MP3, FFmpeg 9.1.)
+			const AVCodecID id = dec_->codec_id;
+			if ((id == AV_CODEC_ID_MP1 || id == AV_CODEC_ID_MP2 || id == AV_CODEC_ID_MP3 || id == AV_CODEC_ID_MP3ADU || id == AV_CODEC_ID_MP3ON4) && dec_->sample_rate > 0)
+				frame_->sample_rate = dec_->sample_rate;
 			if (origin_ == INT64_MIN) {
 				const AVStream* st = fmt_->streams[stream_];
 				origin_ = frame_->best_effort_timestamp != AV_NOPTS_VALUE ? frame_->best_effort_timestamp
@@ -491,8 +576,29 @@ bool FfmpegSource::decode_more() {
 				av_frame_unref(frame_);      // all of it lies before the place: on to the next one
 				continue;
 			}
+			// Where it begins, from its own time or else from the end of the one before.
+			const double unit = av_q2d(fmt_->streams[stream_]->time_base);
+			const int64_t pts = frame_->best_effort_timestamp;
+			const double at = pts != AV_NOPTS_VALUE && unit > 0 ? (double)(pts - origin_) * unit + (double)drop / std::max(1, frame_->sample_rate) : clock_;
+			if (reprime_) {
+				// The first frame kept after a seek: the audio from there on is of its kind (a jump
+				// into the part of a recording after a change of rate).
+				reprime_ = false;
+				if (primed_ && !network_ && another_kind(frame_)) primed_ = false;
+			} else if (primed_ && !network_ && another_kind(frame_)) {
+				// Another kind of audio from here on (a recording that changes its rate): what came
+				// before ends here, and go_on() takes this frame up as the first of the rest. Where
+				// it is not known where it begins, the track ends here, as it did before.
+				if (!(at >= 0)) throw SourceError("stream changed format mid-track, at a place it does not say");
+				changed_ = av_frame_alloc();
+				if (!changed_) throw SourceError("out of memory");
+				av_frame_move_ref(changed_, frame_);
+				changed_at_ = at;
+				return false;
+			}
 			const size_t before = pending_.size();
 			append(frame_);
+			if (at >= 0 && frame_->sample_rate > 0) clock_ = at + (double)(frame_->nb_samples - drop) / frame_->sample_rate;
 			if (drop > 0) {
 				const size_t bytes = std::min((size_t)drop * format_.frame_bytes(), pending_.size() - before);
 				pending_.erase(pending_.begin() + (ptrdiff_t)before, pending_.begin() + (ptrdiff_t)(before + bytes));
@@ -569,8 +675,15 @@ size_t FfmpegSource::read_some(uint8_t* dst, size_t max_bytes) {
 // (MP3, AAC, Vorbis, Opus, WMA) build each block on the one before, so their first output after a
 // jump is not right yet. So decoding starts a little before the place, and what comes out before it
 // is thrown away (see decode_more()).
+bool FfmpegSource::can_seek() const {
+	if (!network_) return true;
+	// A station is heard as it comes; a file on a web server can be jumped in where the server
+	// takes ranges (FFmpeg asks for the bytes from the place on).
+	return duration_ > 0 && fmt_ && fmt_->pb && (fmt_->pb->seekable & AVIO_SEEKABLE_NORMAL);
+}
+
 bool FfmpegSource::seek(double seconds) {
-	if (network_) return false;      // a station is heard as it comes
+	if (!can_seek()) return false;
 	AVStream* st = fmt_->streams[stream_];
 	if (seconds < 0) seconds = 0;
 	const double unit = av_q2d(st->time_base);
@@ -593,6 +706,17 @@ bool FfmpegSource::seek(double seconds) {
 	pending_pos_ = 0;
 	input_eof_ = false;
 	sent_flush_ = false;
+	if (changed_) av_frame_free(&changed_);
+	clock_ = seconds;
+	// The first frame from the place on, now, so that format() says what the audio is there (the
+	// part of a recording after a change of rate is of another kind than its beginning).
+	reprime_ = true;
+	try {
+		decode_more();
+	} catch (const std::exception&) {
+		// What could not be decoded there is passed over: the reading goes on behind it.
+	}
+	reprime_ = false;
 	return true;
 }
 

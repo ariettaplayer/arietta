@@ -22,7 +22,8 @@ GridView {
         menu.offer([{ text: qsTr("Open"), act: () => grid.opened(id) },
                     { text: qsTr("Play"), act: () => grid.played(id) },
                     { text: qsTr("Play next"), act: () => grid.queued(id, true) },
-                    { text: qsTr("Add to the queue"), act: () => grid.queued(id, false) }], over)
+                    { text: qsTr("Add to the queue"), act: () => grid.queued(id, false) },
+                    { text: qsTr("Show the folder"), act: () => library.showFolder(id) }].concat((playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, 0, id) }))), over)
     }
     activeFocusOnTab: count > 0
     keyNavigationEnabled: true

@@ -842,7 +842,7 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 	} else {
 		sample_bytes_ = pcm_format_bytes(format);
 		in_group_ = fmt_.frame_bytes();
-		if (fmt_.pcm == PcmFormat::F32 && pcm_format_bits(format) < 32) dither_ = std::make_unique<Dither>(fmt_.channels, pcm_format_bits(format));
+		if (fmt_.pcm == PcmFormat::F32 && pcm_format_bits(format) < 32) dither_ = std::make_unique<Dither>(fmt_.channels, pcm_format_bits(format), fmt_.rate);
 	}
 	stride_ = sample_bytes_ * fmt_.channels;
 	pause_frames_ = transport == Transport::Coded ? pause_period(fmt_.coding) : 1;
@@ -1852,6 +1852,7 @@ OutputPath AlsaOutput::path() const {
 	if (transport_ == Transport::Pcm) {
 		f.own_gain = volume_.gain();
 		f.own_bits = volume_.working_bits();
+		f.own_shaped = volume_.working_shaped();
 		f.own_reduces = volume_.reducing();
 	}
 	f.unchecked = way_unchecked_;

@@ -20,6 +20,14 @@
         <translation>An die Warteschlange anhängen</translation>
     </message>
     <message>
+        <source>Show the folder</source>
+        <translation>Ordner zeigen</translation>
+    </message>
+    <message>
+        <source>Open in %1</source>
+        <translation>In %1 öffnen</translation>
+    </message>
+    <message>
         <source>Albums</source>
         <translation>Alben</translation>
     </message>
@@ -62,6 +70,14 @@
     <message>
         <source>Add to the queue</source>
         <translation>An die Warteschlange anhängen</translation>
+    </message>
+    <message>
+        <source>Show the folder</source>
+        <translation>Ordner zeigen</translation>
+    </message>
+    <message>
+        <source>Open in %1</source>
+        <translation>In %1 öffnen</translation>
     </message>
     <message>
         <source>Title</source>
@@ -151,6 +167,10 @@
     <message>
         <source>Correct the names</source>
         <translation>Namen berichtigen</translation>
+    </message>
+    <message>
+        <source>Write as other files</source>
+        <translation>Als andere Dateien schreiben</translation>
     </message>
     <message>
         <source>%1 channels</source>
@@ -251,6 +271,26 @@
     <message>
         <source>Artists</source>
         <translation>Interpreten</translation>
+    </message>
+    <message>
+        <source>Composers</source>
+        <translation>Komponisten</translation>
+    </message>
+    <message>
+        <source>Album artists</source>
+        <translation>Album-Interpreten</translation>
+    </message>
+    <message>
+        <source>Of classical music</source>
+        <translation>Der klassischen Musik</translation>
+    </message>
+    <message>
+        <source>Every composer</source>
+        <translation>Alle Komponisten</translation>
+    </message>
+    <message>
+        <source>No composer of classical music was found. A composer is listed here for a track that names its work (the WORK tag, which MusicBrainz Picard writes for classical recordings) or whose genre is classical music. “Every composer” lists the writers of songs too.</source>
+        <translation>Kein Komponist klassischer Musik gefunden. Ein Komponist steht hier, wenn ein Titel sein Werk nennt (das Tag WORK, das MusicBrainz Picard für klassische Aufnahmen schreibt) oder sein Genre klassische Musik ist. „Alle Komponisten“ führt auch die Schreiber von Liedern auf.</translation>
     </message>
     <message numerus="yes">
         <source>%n album(s)</source>
@@ -387,6 +427,245 @@
     </message>
 </context>
 <context>
+    <name>ComposerPage</name>
+    <message>
+        <source>Nothing of this composer&apos;s is in the library now.</source>
+        <translation>Von diesem Komponisten ist derzeit nichts in der Bibliothek.</translation>
+    </message>
+    <message>
+        <source>Works and their recordings</source>
+        <translation>Werke und ihre Aufnahmen</translation>
+    </message>
+    <message>
+        <source>Pieces that name no work</source>
+        <translation>Stücke ohne Werkangabe</translation>
+    </message>
+    <message>
+        <source>Play</source>
+        <translation>Abspielen</translation>
+    </message>
+    <message>
+        <source>Play next</source>
+        <translation>Als Nächstes spielen</translation>
+    </message>
+    <message>
+        <source>Add to the queue</source>
+        <translation>An die Warteschlange anhängen</translation>
+    </message>
+    <message>
+        <source>Open the album</source>
+        <translation>Album öffnen</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n Titel</numerusform>
+            <numerusform>%n Titel</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>next</source>
+        <translation>als nächstes</translation>
+    </message>
+    <message>
+        <source>+ queue</source>
+        <translation>+ Warteschlange</translation>
+    </message>
+</context>
+<context>
+    <name>ConvertPage</name>
+    <message>
+        <source>Written as other files</source>
+        <translation>Als andere Dateien geschrieben</translation>
+    </message>
+    <message>
+        <source>%1 kbit/s</source>
+        <translation>%1 kbit/s</translation>
+    </message>
+    <message>
+        <source>Variable, the best</source>
+        <translation>Variabel, die beste</translation>
+    </message>
+    <message>
+        <source>Where the files are to go</source>
+        <translation>Wohin die Dateien sollen</translation>
+    </message>
+    <message numerus="yes">
+        <source>“%1”: %n track(s)</source>
+        <translation>
+            <numerusform>„%1“: %n Titel</numerusform>
+            <numerusform>„%1“: %n Titel</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Each track becomes a file of the kind chosen, in a folder of its album (“Artist/Album/01 Title”), with the names Arietta has for it and the album&apos;s picture. The music itself stays where it is, as it is.</source>
+        <translation>Jeder Titel wird zu einer Datei der gewählten Art, in einem Ordner seines Albums („Interpret/Album/01 Titel“), mit den Namen, die Arietta für ihn hat, und dem Bild des Albums. Die Musik selbst bleibt, wo sie ist, wie sie ist.</translation>
+    </message>
+    <message>
+        <source>Kind of file</source>
+        <translation>Art der Datei</translation>
+    </message>
+    <message>
+        <source>This FFmpeg cannot make %1 files.</source>
+        <translation>Dieses FFmpeg kann keine %1-Dateien erzeugen.</translation>
+    </message>
+    <message>
+        <source>Lossless: what a player decodes from it is the music as it goes in, sample for sample.</source>
+        <translation>Verlustfrei: Was ein Player daraus dekodiert, ist die Musik, wie sie hineingeht, Sample für Sample.</translation>
+    </message>
+    <message>
+        <source>Lossy: smaller files that sound nearly the same; in two channels, at 48 kHz at most.</source>
+        <translation>Verlustbehaftet: kleinere Dateien, die fast gleich klingen; in zwei Kanälen, mit höchstens 48 kHz.</translation>
+    </message>
+    <message>
+        <source>Bit rate</source>
+        <translation>Bitrate</translation>
+    </message>
+    <message>
+        <source>Highest rate</source>
+        <translation>Höchste Rate</translation>
+    </message>
+    <message>
+        <source>As the music has it</source>
+        <translation>Wie die Musik sie hat</translation>
+    </message>
+    <message>
+        <source>%1 kHz</source>
+        <translation>%1 kHz</translation>
+    </message>
+    <message>
+        <source>Bits</source>
+        <translation>Bits</translation>
+    </message>
+    <message>
+        <source>As the music has them</source>
+        <translation>Wie die Musik sie hat</translation>
+    </message>
+    <message>
+        <source>%1 bits</source>
+        <translation>%1 Bit</translation>
+    </message>
+    <message>
+        <source>Channels</source>
+        <translation>Kanäle</translation>
+    </message>
+    <message>
+        <source>Mixed down to stereo</source>
+        <translation>Auf Stereo heruntergemischt</translation>
+    </message>
+    <message>
+        <source>A lower rate is reached by halving where it can (88.2 kHz becomes 44.1); fewer bits are made with dither. DSD becomes PCM at 88.2 kHz from DSD64, with Arietta&apos;s own filter.</source>
+        <translation>Eine niedrigere Rate wird, wo es geht, durch Halbieren erreicht (88,2 kHz werden zu 44,1); weniger Bits entstehen mit Dither. DSD wird mit Ariettas eigenem Filter zu PCM, bei DSD64 mit 88,2 kHz.</translation>
+    </message>
+    <message numerus="yes">
+        <source>Of these, %n track(s) are lossy already: in a lossless file they sound as they did, and take more room.</source>
+        <translation>
+            <numerusform>Davon ist %n Titel schon verlustbehaftet: In einer verlustfreien Datei klingt er wie zuvor und braucht mehr Platz.</numerusform>
+            <numerusform>Davon sind %n Titel schon verlustbehaftet: In einer verlustfreien Datei klingen sie wie zuvor und brauchen mehr Platz.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Of these, %n track(s) are lossy already: made lossy again, they lose a little more.</source>
+        <translation>
+            <numerusform>Davon ist %n Titel schon verlustbehaftet: Erneut verlustbehaftet gemacht, verliert er noch etwas mehr.</numerusform>
+            <numerusform>Davon sind %n Titel schon verlustbehaftet: Erneut verlustbehaftet gemacht, verlieren sie noch etwas mehr.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Where to</source>
+        <translation>Wohin</translation>
+    </message>
+    <message>
+        <source>Choose a folder</source>
+        <translation>Ordner wählen</translation>
+    </message>
+    <message>
+        <source>No folder chosen yet</source>
+        <translation>Noch kein Ordner gewählt</translation>
+    </message>
+    <message>
+        <source>Files that are there already</source>
+        <translation>Dateien, die schon da sind</translation>
+    </message>
+    <message>
+        <source>Are left as they are</source>
+        <translation>Bleiben, wie sie sind</translation>
+    </message>
+    <message>
+        <source>Are made again</source>
+        <translation>Werden neu erzeugt</translation>
+    </message>
+    <message>
+        <source>Made here before for this, and no longer part of it</source>
+        <translation>Hier früher dafür erzeugt und nicht mehr Teil davon</translation>
+    </message>
+    <message>
+        <source>Is left as it is</source>
+        <translation>Bleibt, wie es ist</translation>
+    </message>
+    <message>
+        <source>Is removed</source>
+        <translation>Wird entfernt</translation>
+    </message>
+    <message>
+        <source>Arietta notes in the folder what it made there. Written again, only what is new or has changed is made, so a card for a player or a folder for a phone can follow a playlist. A file Arietta did not make, or that was changed since, is never removed.</source>
+        <translation>Arietta vermerkt im Ordner, was es dort erzeugt hat. Wird erneut geschrieben, entsteht nur, was neu ist oder sich geändert hat; so kann eine Karte für einen Player oder ein Ordner für ein Telefon einer Wiedergabeliste folgen. Eine Datei, die Arietta nicht erzeugt hat oder die seitdem geändert wurde, wird nie entfernt.</translation>
+    </message>
+    <message>
+        <source>Write the files</source>
+        <translation>Die Dateien schreiben</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>Anhalten</translation>
+    </message>
+    <message>
+        <source>Open the folder</source>
+        <translation>Den Ordner öffnen</translation>
+    </message>
+    <message>
+        <source>Track %1 of %2</source>
+        <translation>Titel %1 von %2</translation>
+    </message>
+    <message>
+        <source>Finishing</source>
+        <translation>Wird abgeschlossen</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made.</source>
+        <translation>
+            <numerusform>%n Datei erzeugt.</numerusform>
+            <numerusform>%n Dateien erzeugt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) were there already and are left as they are.</source>
+        <translation>
+            <numerusform>%n Datei war schon da und bleibt, wie sie ist.</numerusform>
+            <numerusform>%n Dateien waren schon da und bleiben, wie sie sind.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before and no longer part of it were removed.</source>
+        <translation>
+            <numerusform>%n Datei, hier früher erzeugt und nicht mehr Teil davon, wurde entfernt.</numerusform>
+            <numerusform>%n Dateien, hier früher erzeugt und nicht mehr Teil davon, wurden entfernt.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Stopped before the end; the files made are whole.</source>
+        <translation>Vor dem Ende angehalten; die erzeugten Dateien sind vollständig.</translation>
+    </message>
+    <message>
+        <source>The playlist: %1</source>
+        <translation>Die Wiedergabeliste: %1</translation>
+    </message>
+    <message>
+        <source>Not made: %1</source>
+        <translation>Nicht erzeugt: %1</translation>
+    </message>
+</context>
+<context>
     <name>Desktop</name>
     <message>
         <source>Play</source>
@@ -465,6 +744,14 @@
     <message>
         <source>added</source>
         <translation>angehängt</translation>
+    </message>
+    <message>
+        <source>Being ripped</source>
+        <translation>Wird gerippt</translation>
+    </message>
+    <message>
+        <source>Rip</source>
+        <translation>Rippen</translation>
     </message>
     <message>
         <source>Eject</source>
@@ -555,6 +842,10 @@
     <message>
         <source>Names found on MusicBrainz when this disc was in the drive before.</source>
         <translation>Namen, die bei MusicBrainz gefunden wurden, als diese CD schon einmal im Laufwerk lag.</translation>
+    </message>
+    <message>
+        <source>The disc is being ripped; it plays when that is done.</source>
+        <translation>Die CD wird gerippt; sie spielt, wenn das fertig ist.</translation>
     </message>
 </context>
 <context>
@@ -757,6 +1048,13 @@
             <numerusform>Nicht überwacht: %1 von %n Ordnern, weil das System nicht mehr erlaubt (fs.inotify.max_user_watches); was sich dort ändert, findet „Neu einlesen“.</numerusform>
         </translation>
     </message>
+    <message numerus="yes">
+        <source>%n library folder(s) lie on a network share, where nothing tells this computer what another one changes: they are looked through again every %1 minutes.</source>
+        <translation>
+            <numerusform>%n Ordner der Bibliothek liegt auf einer Netzwerkfreigabe, wo diesem Computer nichts sagt, was ein anderer ändert: Er wird alle %1 Minuten erneut durchgesehen.</numerusform>
+            <numerusform>%n Ordner der Bibliothek liegen auf einer Netzwerkfreigabe, wo diesem Computer nichts sagt, was ein anderer ändert: Sie werden alle %1 Minuten erneut durchgesehen.</numerusform>
+        </translation>
+    </message>
     <message>
         <source>Disc %1</source>
         <translation>Disc %1</translation>
@@ -872,6 +1170,70 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%1 in %n channel(s)</source>
+        <translation>
+            <numerusform>%1 in %n Kanal</numerusform>
+            <numerusform>%1 in %n Kanälen</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>%1, mixed down to stereo</source>
+        <translation>%1, auf Stereo heruntergemischt</translation>
+    </message>
+    <message>
+        <source>%1 becomes %2</source>
+        <translation>%1 wird zu %2</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) to make.</source>
+        <translation>
+            <numerusform>%n Datei zu erzeugen.</numerusform>
+            <numerusform>%n Dateien zu erzeugen.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before from music, names or choices that have changed since: made again.</source>
+        <translation>
+            <numerusform>%n Datei, hier früher aus Musik, Namen oder Einstellungen erzeugt, die sich seitdem geändert haben: wird neu erzeugt.</numerusform>
+            <numerusform>%n Dateien, hier früher aus Musik, Namen oder Einstellungen erzeugt, die sich seitdem geändert haben: werden neu erzeugt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before as they would be made now: made again all the same.</source>
+        <translation>
+            <numerusform>%n Datei, hier früher so erzeugt, wie sie jetzt entstünde: wird trotzdem neu erzeugt.</numerusform>
+            <numerusform>%n Dateien, hier früher so erzeugt, wie sie jetzt entstünden: werden trotzdem neu erzeugt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before as they would be made now: left as they are.</source>
+        <translation>
+            <numerusform>%n Datei, hier früher so erzeugt, wie sie jetzt entstünde: bleibt, wie sie ist.</numerusform>
+            <numerusform>%n Dateien, hier früher so erzeugt, wie sie jetzt entstünden: bleiben, wie sie sind.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) there that Arietta did not make, or that were changed since: made again.</source>
+        <translation>
+            <numerusform>%n vorhandene Datei, die Arietta nicht erzeugt hat oder die seitdem geändert wurde: wird neu erzeugt.</numerusform>
+            <numerusform>%n vorhandene Dateien, die Arietta nicht erzeugt hat oder die seitdem geändert wurden: werden neu erzeugt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) there that Arietta did not make, or that were changed since: left as they are.</source>
+        <translation>
+            <numerusform>%n vorhandene Datei, die Arietta nicht erzeugt hat oder die seitdem geändert wurde: bleibt, wie sie ist.</numerusform>
+            <numerusform>%n vorhandene Dateien, die Arietta nicht erzeugt hat oder die seitdem geändert wurden: bleiben, wie sie sind.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) made here before for this alone and no longer part of it: removed.</source>
+        <translation>
+            <numerusform>%n Datei, hier früher nur dafür erzeugt und nicht mehr Teil davon: wird entfernt.</numerusform>
+            <numerusform>%n Dateien, hier früher nur dafür erzeugt und nicht mehr Teil davon: werden entfernt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Found in the library: %1 of the %n file(s) its record names.</source>
         <translation>
             <numerusform>In der Bibliothek gefunden: %1 der %n Datei, die seine Aufzeichnungen nennen.</numerusform>
@@ -945,6 +1307,22 @@
     <message>
         <source>Its record could not be read: %1</source>
         <translation>Seine Aufzeichnungen konnten nicht gelesen werden: %1</translation>
+    </message>
+    <message>
+        <source>The files are not there (any more), so %1 was not started.</source>
+        <translation>Die Dateien sind nicht (mehr) da, deshalb wurde %1 nicht gestartet.</translation>
+    </message>
+    <message>
+        <source>%1 could not be started: %2</source>
+        <translation>%1 konnte nicht gestartet werden: %2</translation>
+    </message>
+    <message>
+        <source>The file is not there (any more): %1</source>
+        <translation>Die Datei ist nicht (mehr) da: %1</translation>
+    </message>
+    <message>
+        <source>The folder is not there (any more): %1</source>
+        <translation>Der Ordner ist nicht (mehr) da: %1</translation>
     </message>
     <message>
         <source>under a minute</source>
@@ -1445,6 +1823,60 @@
     </message>
 </context>
 <context>
+    <name>LyricsLookup</name>
+    <message numerus="yes">
+        <source>LRCLIB asked Arietta to wait %n second(s) before asking again.</source>
+        <translation>
+            <numerusform>LRCLIB hat Arietta gebeten, %n Sekunde zu warten, bevor wieder gefragt wird.</numerusform>
+            <numerusform>LRCLIB hat Arietta gebeten, %n Sekunden zu warten, bevor wieder gefragt wird.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>There is no song to look up words for.</source>
+        <translation>Es gibt kein Lied, dessen Text nachgeschlagen werden könnte.</translation>
+    </message>
+    <message>
+        <source>LRCLIB finds songs by their title and artist, and this one&apos;s are not known.</source>
+        <translation>LRCLIB findet Lieder über Titel und Interpret, und die dieses Liedes sind nicht bekannt.</translation>
+    </message>
+    <message>
+        <source>LRCLIB knows this song as one without words.</source>
+        <translation>LRCLIB kennt dieses Lied als eines ohne Text.</translation>
+    </message>
+    <message>
+        <source>LRCLIB gave an answer Arietta does not understand (%1).</source>
+        <translation>LRCLIB hat eine Antwort gegeben, die Arietta nicht versteht (%1).</translation>
+    </message>
+    <message>
+        <source>LRCLIB has no words for this song (yet: it looks for songs it was asked about).</source>
+        <translation>LRCLIB hat keinen Text zu diesem Lied (noch nicht: es sucht nach Liedern, nach denen gefragt wurde).</translation>
+    </message>
+    <message>
+        <source>Asking LRCLIB…</source>
+        <translation>LRCLIB wird gefragt …</translation>
+    </message>
+    <message>
+        <source>LRCLIB could not be reached: %1</source>
+        <translation>LRCLIB ist nicht erreichbar: %1</translation>
+    </message>
+    <message>
+        <source>LRCLIB&apos;s answer was too long to be words of a song.</source>
+        <translation>Die Antwort von LRCLIB war zu lang für den Text eines Liedes.</translation>
+    </message>
+    <message>
+        <source>The words were found but could not be kept: %1</source>
+        <translation>Der Text wurde gefunden, konnte aber nicht behalten werden: %1</translation>
+    </message>
+    <message>
+        <source>Found in LRCLIB, with the times the lines are sung at.</source>
+        <translation>In LRCLIB gefunden, mit den Zeiten, zu denen die Zeilen gesungen werden.</translation>
+    </message>
+    <message>
+        <source>Found in LRCLIB, without times.</source>
+        <translation>In LRCLIB gefunden, ohne Zeiten.</translation>
+    </message>
+</context>
+<context>
     <name>Main</name>
     <message>
         <source> · Arietta</source>
@@ -1473,6 +1905,10 @@
     <message>
         <source>Playlists</source>
         <translation>Wiedergabelisten</translation>
+    </message>
+    <message>
+        <source>Server</source>
+        <translation>Server</translation>
     </message>
     <message>
         <source>Radio</source>
@@ -1875,8 +2311,28 @@
         <translation>%1 abspielen</translation>
     </message>
     <message>
+        <source>This song&apos;s files have no words.</source>
+        <translation>Die Dateien dieses Liedes enthalten keinen Text.</translation>
+    </message>
+    <message>
+        <source>Looking…</source>
+        <translation>Wird gesucht …</translation>
+    </message>
+    <message>
+        <source>Look them up online</source>
+        <translation>Online nachschlagen</translation>
+    </message>
+    <message>
+        <source>This asks LRCLIB, a free collection of song words on the internet, with the song&apos;s title, artist, album and length, and nothing else. What is found is kept by Arietta, not written into the files.</source>
+        <translation>Dazu wird LRCLIB gefragt, eine freie Sammlung von Liedtexten im Internet, mit Titel, Interpret, Album und Länge des Liedes und sonst nichts. Was gefunden wird, behält Arietta; in die Dateien wird nichts geschrieben.</translation>
+    </message>
+    <message>
         <source>From the file&apos;s tags</source>
         <translation>Aus den Tags der Datei</translation>
+    </message>
+    <message>
+        <source>Found in LRCLIB and kept by Arietta</source>
+        <translation>In LRCLIB gefunden und von Arietta behalten</translation>
     </message>
     <message>
         <source>From %1, beside the file</source>
@@ -1885,6 +2341,42 @@
     <message>
         <source>without times, so the lines are not followed</source>
         <translation>ohne Zeitangaben, die Zeilen laufen also nicht mit</translation>
+    </message>
+    <message>
+        <source>The lines come as the file says</source>
+        <translation>Die Zeilen kommen, wie die Datei es sagt</translation>
+    </message>
+    <message>
+        <source>The lines come %1 s later than the file says</source>
+        <translation>Die Zeilen kommen %1 s später, als die Datei sagt</translation>
+    </message>
+    <message>
+        <source>The lines come %1 s sooner than the file says</source>
+        <translation>Die Zeilen kommen %1 s früher, als die Datei sagt</translation>
+    </message>
+    <message>
+        <source>sooner</source>
+        <translation>früher</translation>
+    </message>
+    <message>
+        <source>The lines a quarter of a second sooner</source>
+        <translation>Die Zeilen eine Viertelsekunde früher</translation>
+    </message>
+    <message>
+        <source>later</source>
+        <translation>später</translation>
+    </message>
+    <message>
+        <source>The lines a quarter of a second later</source>
+        <translation>Die Zeilen eine Viertelsekunde später</translation>
+    </message>
+    <message>
+        <source>as the file says</source>
+        <translation>wie die Datei sagt</translation>
+    </message>
+    <message>
+        <source>Forget these words</source>
+        <translation>Diesen Text vergessen</translation>
     </message>
     <message>
         <source>the file</source>
@@ -1966,6 +2458,14 @@
         <translation>Unter %1 wurde kein Player gefunden: %2</translation>
     </message>
     <message>
+        <source>%1 is in the list of outputs already.</source>
+        <translation>%1 steht schon in der Liste der Ausgaben.</translation>
+    </message>
+    <message>
+        <source>%1 was in the list of outputs already, since it answered when players were looked for. Now it stays there also when it does not answer.</source>
+        <translation>%1 stand schon in der Liste der Ausgaben, weil er bei der Suche nach Playern geantwortet hat. Jetzt bleibt er dort, auch wenn er nicht antwortet.</translation>
+    </message>
+    <message>
         <source>Found: %1. It is in the list of outputs now.</source>
         <translation>Gefunden: %1. Er steht jetzt in der Liste der Ausgaben.</translation>
     </message>
@@ -2035,6 +2535,10 @@
         <translation>Ans Ende der Warteschlange angehängt: %1.</translation>
     </message>
     <message>
+        <source>“%1” goes on at %2, where it was left. “Previous” takes it back to its beginning.</source>
+        <translation>„%1“ geht bei %2 weiter, wo er unterbrochen wurde. „Vorheriger Titel“ bringt ihn an seinen Anfang zurück.</translation>
+    </message>
+    <message>
         <source>Arietta plays files and stations of internet radio; %1 is neither.</source>
         <translation>Arietta spielt Dateien und Internetradio-Sender; %1 ist keins von beidem.</translation>
     </message>
@@ -2055,6 +2559,60 @@
             <numerusform>%n Titel wurde zur Wiedergabeliste hinzugefügt.</numerusform>
             <numerusform>%n Titel wurden zur Wiedergabeliste hinzugefügt.</numerusform>
         </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 semitone(s) higher</source>
+        <translation>
+            <numerusform>%1 Halbton höher</numerusform>
+            <numerusform>%1 Halbtöne höher</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 semitone(s) lower</source>
+        <translation>
+            <numerusform>%1 Halbton tiefer</numerusform>
+            <numerusform>%1 Halbtöne tiefer</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>At its own speed, %1.</source>
+        <translation>In eigener Geschwindigkeit, %1.</translation>
+    </message>
+    <message>
+        <source>At %1 times its speed, at its own pitch.</source>
+        <translation>In %1-facher Geschwindigkeit, in eigener Tonhöhe.</translation>
+    </message>
+    <message>
+        <source>At %1 times its speed, %2.</source>
+        <translation>In %1-facher Geschwindigkeit, %2.</translation>
+    </message>
+    <message>
+        <source>speed %1×</source>
+        <translation>Tempo %1×</translation>
+    </message>
+    <message>
+        <source>pitch %1</source>
+        <translation>Tonhöhe %1</translation>
+    </message>
+    <message>
+        <source>speed %1×, pitch %2</source>
+        <translation>Tempo %1×, Tonhöhe %2</translation>
+    </message>
+    <message>
+        <source>Audiobooks and podcasts now: %1</source>
+        <translation>Hörbücher und Podcasts jetzt: %1</translation>
+    </message>
+    <message>
+        <source>Audiobooks and podcasts now: as recorded.</source>
+        <translation>Hörbücher und Podcasts jetzt: wie aufgenommen.</translation>
+    </message>
+    <message>
+        <source>Now: %1</source>
+        <translation>Jetzt: %1</translation>
+    </message>
+    <message>
+        <source>Now: as recorded.</source>
+        <translation>Jetzt: wie aufgenommen.</translation>
     </message>
     <message>
         <source>The profile could not be kept in %1</source>
@@ -2144,6 +2702,38 @@
         <translation>Was jetzt läuft, geht als PCM hinaus: Die Ausgabe hat DSD%1 nicht genommen.</translation>
     </message>
     <message>
+        <source>What plays now is a station: its loudness cannot be measured before it is heard, so it plays at its own level.</source>
+        <translation>Was jetzt spielt, ist ein Sender: Seine Lautheit lässt sich nicht messen, bevor er zu hören ist; er spielt daher mit seinem eigenen Pegel.</translation>
+    </message>
+    <message>
+        <source>What plays now is a disc in the drive, which is not measured: it plays at its own level.</source>
+        <translation>Was jetzt spielt, ist eine Disc im Laufwerk, die nicht gemessen wird: Sie spielt mit ihrem eigenen Pegel.</translation>
+    </message>
+    <message>
+        <source>What plays now is DSD that goes out as it is: it plays at its own level, untouched.</source>
+        <translation>Was jetzt spielt, ist DSD, das unverändert ausgegeben wird: Es spielt mit seinem eigenen Pegel, unberührt.</translation>
+    </message>
+    <message>
+        <source>What plays now has not been measured yet, so it plays at its own level (“Measure now” measures it).</source>
+        <translation>Was jetzt spielt, ist noch nicht gemessen und spielt daher mit seinem eigenen Pegel („Jetzt messen“ misst es).</translation>
+    </message>
+    <message>
+        <source>What plays now is a station, heard as it comes: at its own speed and pitch.</source>
+        <translation>Was jetzt spielt, ist ein Sender und ist so zu hören, wie er kommt: mit seiner eigenen Geschwindigkeit und Tonhöhe.</translation>
+    </message>
+    <message>
+        <source>What plays now is a station: it has no end to fade into the next.</source>
+        <translation>Was jetzt spielt, ist ein Sender: Er hat kein Ende, das in das Nächste übergeblendet werden könnte.</translation>
+    </message>
+    <message>
+        <source>At work on what plays now.</source>
+        <translation>Bei dem, was jetzt spielt, am Werk.</translation>
+    </message>
+    <message>
+        <source>Not at work on what plays now: nothing brings it down to 16 bits or fewer at 44.1 or 48 kHz. That happens only on the way to a device that takes no more than 16 bits, never through the sound system.</source>
+        <translation>Bei dem, was jetzt spielt, nicht am Werk: Nichts bringt es auf 16 Bit oder weniger bei 44,1 oder 48 kHz. Das geschieht nur auf dem Weg zu einem Gerät, das nicht mehr als 16 Bit annimmt, nie über das Soundsystem.</translation>
+    </message>
+    <message>
         <source>The filter could not be kept in %1</source>
         <translation>Der Filter konnte nicht in %1 gespeichert werden</translation>
     </message>
@@ -2154,6 +2744,53 @@
     <message>
         <source>The filter could not be given another name.</source>
         <translation>Der Filter konnte nicht umbenannt werden.</translation>
+    </message>
+    <message>
+        <source>Now: repeat queue.</source>
+        <translation>Jetzt: Warteschlange wiederholen.</translation>
+    </message>
+    <message>
+        <source>Now: repeat track.</source>
+        <translation>Jetzt: Titel wiederholen.</translation>
+    </message>
+    <message>
+        <source>Now: no repeating.</source>
+        <translation>Jetzt: keine Wiederholung.</translation>
+    </message>
+    <message>
+        <source>Silent. Ctrl+Shift+Down again brings the sound back.</source>
+        <translation>Stumm. Strg+Umschalt+Runter noch einmal bringt den Ton zurück.</translation>
+    </message>
+    <message>
+        <source>The volume was turned all the way down; Ctrl+Up turns it up step by step.</source>
+        <translation>Die Lautstärke wurde ganz heruntergedreht; Strg+Hoch dreht sie Schritt für Schritt auf.</translation>
+    </message>
+    <message>
+        <source>Only a track of the library can be rated.</source>
+        <translation>Nur ein Titel der Bibliothek kann bewertet werden.</translation>
+    </message>
+    <message numerus="yes">
+        <source>“%1”: %n mark(s).</source>
+        <translation>
+            <numerusform>„%1“: %n Punkt.</numerusform>
+            <numerusform>„%1“: %n Punkte.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>“%1”: no rating.</source>
+        <translation>„%1“: keine Bewertung.</translation>
+    </message>
+    <message>
+        <source>Now: shuffle tracks.</source>
+        <translation>Jetzt: Titel zufällig.</translation>
+    </message>
+    <message>
+        <source>Now: shuffle albums.</source>
+        <translation>Jetzt: Alben zufällig.</translation>
+    </message>
+    <message>
+        <source>Now: no shuffling.</source>
+        <translation>Jetzt: nicht zufällig.</translation>
     </message>
     <message>
         <source>The queue holds one album, so there are no albums to shuffle: it plays in its order. “Albums at random” on the albums page plays all of them that way.</source>
@@ -2213,6 +2850,14 @@
         <translation>Wiedergabelisten (*.m3u8 *.m3u)</translation>
     </message>
     <message>
+        <source>XSPF playlists (*.xspf)</source>
+        <translation>XSPF-Wiedergabelisten (*.xspf)</translation>
+    </message>
+    <message>
+        <source>PLS playlists (*.pls)</source>
+        <translation>PLS-Wiedergabelisten (*.pls)</translation>
+    </message>
+    <message>
         <source>Play</source>
         <translation>Abspielen</translation>
     </message>
@@ -2241,12 +2886,24 @@
         <translation>Ordner hinzufügen</translation>
     </message>
     <message>
+        <source>Make a copy of your own</source>
+        <translation>Eigene Kopie anlegen</translation>
+    </message>
+    <message>
+        <source>Show the file</source>
+        <translation>Datei zeigen</translation>
+    </message>
+    <message>
         <source>Another name</source>
         <translation>Neuer Name</translation>
     </message>
     <message>
         <source>Write as a file</source>
         <translation>Als Datei speichern</translation>
+    </message>
+    <message>
+        <source>Write as other files</source>
+        <translation>Als andere Dateien schreiben</translation>
     </message>
     <message>
         <source>Really remove it?</source>
@@ -2274,6 +2931,10 @@
     <message>
         <source>Change the rule</source>
         <translation>Regel ändern</translation>
+    </message>
+    <message>
+        <source>A playlist file in a music folder: %1. It holds what the file says, and changes when the file does; to change it here, make a copy of your own.</source>
+        <translation>Eine Wiedergabelisten-Datei in einem Musikordner: %1. Sie enthält, was in der Datei steht, und ändert sich mit ihr; um sie hier zu ändern, legen Sie eine eigene Kopie an.</translation>
     </message>
     <message>
         <source>Nothing in it yet</source>
@@ -2339,12 +3000,12 @@
         <translation>Eine Wiedergabelisten-Datei</translation>
     </message>
     <message>
-        <source>Playlists (*.m3u *.m3u8)</source>
-        <translation>Wiedergabelisten (*.m3u *.m3u8)</translation>
-    </message>
-    <message>
         <source>All files (*)</source>
         <translation>Alle Dateien (*)</translation>
+    </message>
+    <message>
+        <source>Playlists (*.m3u *.m3u8 *.pls *.xspf)</source>
+        <translation>Wiedergabelisten (*.m3u *.m3u8 *.pls *.xspf)</translation>
     </message>
     <message>
         <source>A new playlist</source>
@@ -2365,10 +3026,12 @@
     <message>
         <source>No playlists yet.
 Make one here, put tracks or an album into one from where they are shown, take in a playlist file,
-or make one that keeps itself by a rule (&quot;rated four or more&quot;, &quot;new this month&quot;).</source>
+or make one that keeps itself by a rule (&quot;rated four or more&quot;, &quot;new this month&quot;).
+Playlist files in the music folders appear here by themselves.</source>
         <translation>Noch keine Wiedergabelisten.
 Legen Sie hier eine an, fügen Sie Titel oder ein Album dort, wo sie angezeigt werden, zu einer hinzu, lesen Sie eine Wiedergabelisten-Datei ein,
-oder legen Sie eine an, die sich selbst nach einer Regel pflegt („Mit vier oder mehr bewertet“, „Neu in diesem Monat“).</translation>
+oder legen Sie eine an, die sich selbst nach einer Regel pflegt („Mit vier oder mehr bewertet“, „Neu in diesem Monat“).
+Wiedergabelisten-Dateien in den Musikordnern erscheinen hier von selbst.</translation>
     </message>
     <message>
         <source>Open</source>
@@ -2387,8 +3050,16 @@ oder legen Sie eine an, die sich selbst nach einer Regel pflegt („Mit vier ode
         <translation>An die Warteschlange anhängen</translation>
     </message>
     <message>
+        <source>Found in the music folders</source>
+        <translation>In den Musikordnern gefunden</translation>
+    </message>
+    <message>
         <source>keeps itself</source>
         <translation>pflegt sich selbst</translation>
+    </message>
+    <message>
+        <source>the file %1</source>
+        <translation>die Datei %1</translation>
     </message>
     <message numerus="yes">
         <source>%n track(s)</source>
@@ -2472,12 +3143,12 @@ oder legen Sie eine an, die sich selbst nach einer Regel pflegt („Mit vier ode
         <translation>Eine Senderdatei</translation>
     </message>
     <message>
-        <source>Station files (*.pls *.m3u *.m3u8)</source>
-        <translation>Senderdateien (*.pls *.m3u *.m3u8)</translation>
-    </message>
-    <message>
         <source>All files (*)</source>
         <translation>Alle Dateien (*)</translation>
+    </message>
+    <message>
+        <source>Station files (*.pls *.m3u *.m3u8 *.xspf)</source>
+        <translation>Senderdateien (*.pls *.m3u *.m3u8 *.xspf)</translation>
     </message>
     <message>
         <source>Kept stations</source>
@@ -2689,6 +3360,291 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     </message>
 </context>
 <context>
+    <name>RipPage</name>
+    <message>
+        <source>Rip the CD</source>
+        <translation>CD rippen</translation>
+    </message>
+    <message>
+        <source>the music hidden before track 1</source>
+        <translation>die vor Titel 1 versteckte Musik</translation>
+    </message>
+    <message>
+        <source>track %1</source>
+        <translation>Titel %1</translation>
+    </message>
+    <message>
+        <source>Reading the disc&apos;s table</source>
+        <translation>Inhaltsverzeichnis der CD wird gelesen</translation>
+    </message>
+    <message>
+        <source>Asking AccurateRip</source>
+        <translation>AccurateRip wird gefragt</translation>
+    </message>
+    <message>
+        <source>Asking the CUETools database</source>
+        <translation>Die CUETools-Datenbank wird gefragt</translation>
+    </message>
+    <message>
+        <source>Finding the drive&apos;s read offset</source>
+        <translation>Leseversatz des Laufwerks wird ermittelt</translation>
+    </message>
+    <message>
+        <source>Reading %1</source>
+        <translation>%1 wird gelesen</translation>
+    </message>
+    <message>
+        <source>Reading the ends of %1 again (the databases prove the rest)</source>
+        <translation>Die Enden von %1 werden erneut gelesen (den Rest belegen die Datenbanken)</translation>
+    </message>
+    <message>
+        <source>Reading %1 again, to compare</source>
+        <translation>%1 wird zum Vergleich erneut gelesen</translation>
+    </message>
+    <message>
+        <source>Reading what differed in %1</source>
+        <translation>Was in %1 abwich, wird erneut gelesen</translation>
+    </message>
+    <message>
+        <source>Putting the rip right with the CUETools database&apos;s parity</source>
+        <translation>Der Rip wird mit der Parität der CUETools-Datenbank berichtigt</translation>
+    </message>
+    <message numerus="yes">
+        <source>AccurateRip, %n rip(s)</source>
+        <translation>
+            <numerusform>AccurateRip, %n Rip</numerusform>
+            <numerusform>AccurateRip, %n Rips</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>CUETools database, %n rip(s)</source>
+        <translation>
+            <numerusform>CUETools-Datenbank, %n Rip</numerusform>
+            <numerusform>CUETools-Datenbank, %n Rips</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Accurate</source>
+        <translation>Fehlerfrei</translation>
+    </message>
+    <message numerus="yes">
+        <source>Repaired with the CUETools database (%n sample(s) put right), and then accurate</source>
+        <translation>
+            <numerusform>Mit der CUETools-Datenbank repariert (%n Sample berichtigt), danach fehlerfrei</numerusform>
+            <numerusform>Mit der CUETools-Datenbank repariert (%n Samples berichtigt), danach fehlerfrei</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Read twice, alike; no database knows it</source>
+        <translation>Zweimal gleich gelesen; keine Datenbank kennt ihn</translation>
+    </message>
+    <message numerus="yes">
+        <source>Mended with the CUETools database (%n sample(s) put right) as far as its parity reaches, but not proven: the log says where</source>
+        <translation>
+            <numerusform>Mit der CUETools-Datenbank ausgebessert (%n Sample berichtigt), soweit ihre Parität reicht, aber nicht bestätigt: das Protokoll sagt, wo</numerusform>
+            <numerusform>Mit der CUETools-Datenbank ausgebessert (%n Samples berichtigt), soweit ihre Parität reicht, aber nicht bestätigt: das Protokoll sagt, wo</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Doubtful: the log says where</source>
+        <translation>Zweifelhaft: das Protokoll sagt, wo</translation>
+    </message>
+    <message>
+        <source>Not finished</source>
+        <translation>Nicht fertig</translation>
+    </message>
+    <message>
+        <source>Where the rip is to go</source>
+        <translation>Wohin gerippt werden soll</translation>
+    </message>
+    <message>
+        <source>Audio CD</source>
+        <translation>Audio-CD</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n Titel</numerusform>
+            <numerusform>%n Titel</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Each track is read and compared with what other people&apos;s drives read from the same pressing (AccurateRip and the CUETools database). Where they prove it right, it is read once; where they do not, it is read again with the drive&apos;s cache emptied, and a sector that came two ways is read until one way comes three times. The names are those the CD page shows.</source>
+        <translation>Jeder Titel wird gelesen und mit dem verglichen, was die Laufwerke anderer von derselben Pressung gelesen haben (AccurateRip und die CUETools-Datenbank). Wo sie ihn als richtig belegen, wird er einmal gelesen; wo nicht, wird er mit geleertem Laufwerkspuffer erneut gelesen, und ein Sektor, der auf zwei Arten kam, wird gelesen, bis eine Art dreimal kommt. Die Namen sind die, die die CD-Seite zeigt.</translation>
+    </message>
+    <message>
+        <source>Kind of file</source>
+        <translation>Dateiart</translation>
+    </message>
+    <message>
+        <source>This FFmpeg cannot make %1 files.</source>
+        <translation>Dieses FFmpeg kann keine %1-Dateien erzeugen.</translation>
+    </message>
+    <message>
+        <source>Lossless: the CD&apos;s samples as they are.</source>
+        <translation>Verlustfrei: die Samples der CD, wie sie sind.</translation>
+    </message>
+    <message>
+        <source>Lossy: smaller files that sound nearly the same, but not the CD&apos;s samples. The checks are made on what was read, before it is made lossy.</source>
+        <translation>Verlustbehaftet: kleinere Dateien, die fast gleich klingen, aber nicht die Samples der CD. Geprüft wird das Gelesene, bevor es verlustbehaftet wird.</translation>
+    </message>
+    <message>
+        <source>Files</source>
+        <translation>Dateien</translation>
+    </message>
+    <message>
+        <source>One for each track</source>
+        <translation>Eine je Titel</translation>
+    </message>
+    <message>
+        <source>The whole disc in one, with a cue sheet</source>
+        <translation>Die ganze CD in einer, mit Cue-Sheet</translation>
+    </message>
+    <message>
+        <source>Reading</source>
+        <translation>Lesen</translation>
+    </message>
+    <message>
+        <source>Again where unproved</source>
+        <translation>Erneut, wo nicht belegt</translation>
+    </message>
+    <message>
+        <source>Every track twice</source>
+        <translation>Jeder Titel zweimal</translation>
+    </message>
+    <message>
+        <source>Music hidden before track 1</source>
+        <translation>Vor Titel 1 versteckte Musik</translation>
+    </message>
+    <message>
+        <source>Is ripped as track 0</source>
+        <translation>Wird als Titel 0 gerippt</translation>
+    </message>
+    <message>
+        <source>Is left out</source>
+        <translation>Wird ausgelassen</translation>
+    </message>
+    <message>
+        <source>The databases</source>
+        <translation>Die Datenbanken</translation>
+    </message>
+    <message>
+        <source>Are asked</source>
+        <translation>Werden gefragt</translation>
+    </message>
+    <message>
+        <source>Are not asked</source>
+        <translation>Werden nicht gefragt</translation>
+    </message>
+    <message>
+        <source>They are asked by the disc&apos;s table of contents, which is the same for every copy of the pressing; nothing else is sent.</source>
+        <translation>Sie werden anhand des Inhaltsverzeichnisses der CD gefragt, das für jedes Exemplar der Pressung gleich ist; sonst wird nichts gesendet.</translation>
+    </message>
+    <message>
+        <source>Without them nothing proves a track, so every track is read twice; the rip cannot be compared with anybody else&apos;s.</source>
+        <translation>Ohne sie belegt nichts einen Titel, daher wird jeder Titel zweimal gelesen; der Rip lässt sich mit keinem anderen vergleichen.</translation>
+    </message>
+    <message>
+        <source>Where to</source>
+        <translation>Wohin</translation>
+    </message>
+    <message>
+        <source>Choose a folder</source>
+        <translation>Ordner wählen</translation>
+    </message>
+    <message>
+        <source>If it is one of the library&apos;s folders, the album comes into the library by itself.</source>
+        <translation>Ist es einer der Ordner der Bibliothek, kommt das Album von selbst in die Bibliothek.</translation>
+    </message>
+    <message>
+        <source>Rip</source>
+        <translation>Rippen</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>Anhalten</translation>
+    </message>
+    <message>
+        <source>Open the folder</source>
+        <translation>Ordner öffnen</translation>
+    </message>
+    <message>
+        <source>How far the rip is</source>
+        <translation>Wie weit der Rip ist</translation>
+    </message>
+    <message>
+        <source>The CD could not be ripped: %1</source>
+        <translation>Die CD konnte nicht gerippt werden: %1</translation>
+    </message>
+    <message>
+        <source>Stopped. The tracks ripped before are whole; the log says how far it got.</source>
+        <translation>Angehalten. Die zuvor gerippten Titel sind vollständig; das Protokoll sagt, wie weit es kam.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</source>
+        <translation>
+            <numerusform>%n Titel ist womöglich nicht richtig: ein Sektor wurde nie oft genug gleich gelesen, oder die Datenbanken kennen den Titel anders.</numerusform>
+            <numerusform>%n Titel sind womöglich nicht richtig: ein Sektor wurde nie oft genug gleich gelesen, oder die Datenbanken kennen die Titel anders.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>No errors.</source>
+        <translation>Keine Fehler.</translation>
+    </message>
+    <message numerus="yes">
+        <source>The whole disc is as %n other rip(s) in the CUETools database have it.</source>
+        <translation>
+            <numerusform>Die ganze CD ist so, wie %n anderer Rip in der CUETools-Datenbank sie hat.</numerusform>
+            <numerusform>Die ganze CD ist so, wie %n andere Rips in der CUETools-Datenbank sie haben.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Hidden track</source>
+        <translation>Versteckter Titel</translation>
+    </message>
+    <message>
+        <source>Track %1</source>
+        <translation>Titel %1</translation>
+    </message>
+    <message>
+        <source>sectors read again</source>
+        <translation>Sektoren erneut gelesen</translation>
+    </message>
+    <message>
+        <source>The log of the rip</source>
+        <translation>Das Protokoll des Rips</translation>
+    </message>
+</context>
+<context>
+    <name>Ripper</name>
+    <message numerus="yes">
+        <source>The CD is ripped; %n track(s) may not be right (the log says where).</source>
+        <translation>
+            <numerusform>Die CD ist gerippt; %n Titel ist womöglich nicht richtig (das Protokoll sagt, wo).</numerusform>
+            <numerusform>Die CD ist gerippt; %n Titel sind womöglich nicht richtig (das Protokoll sagt, wo).</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The CD is ripped: %1 of %n track(s) proved accurate.</source>
+        <translation>
+            <numerusform>Die CD ist gerippt: %1 von %n Titel als fehlerfrei belegt.</numerusform>
+            <numerusform>Die CD ist gerippt: %1 von %n Titeln als fehlerfrei belegt.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>The CD could not be ripped: %1</source>
+        <translation>Die CD konnte nicht gerippt werden: %1</translation>
+    </message>
+    <message>
+        <source>There is no CD in the drive.</source>
+        <translation>Im Laufwerk liegt keine CD.</translation>
+    </message>
+    <message>
+        <source>No folder is chosen.</source>
+        <translation>Es ist kein Ordner gewählt.</translation>
+    </message>
+</context>
+<context>
     <name>RulePage</name>
     <message>
         <source>A playlist that keeps itself</source>
@@ -2771,6 +3727,224 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Nothing found</source>
         <translation>Nichts gefunden</translation>
+    </message>
+</context>
+<context>
+    <name>ServerPage</name>
+    <message>
+        <source>Server</source>
+        <translation>Server</translation>
+    </message>
+    <message>
+        <source>The music on %1</source>
+        <translation>Die Musik auf %1</translation>
+    </message>
+    <message>
+        <source>Albums</source>
+        <translation>Alben</translation>
+    </message>
+    <message>
+        <source>Artists</source>
+        <translation>Interpreten</translation>
+    </message>
+    <message>
+        <source>Words of a name on the server</source>
+        <translation>Wörter eines Namens auf dem Server</translation>
+    </message>
+    <message>
+        <source>Look</source>
+        <translation>Suchen</translation>
+    </message>
+    <message>
+        <source>Look on the server</source>
+        <translation>Auf dem Server suchen</translation>
+    </message>
+    <message>
+        <source>Back</source>
+        <translation>Zurück</translation>
+    </message>
+    <message>
+        <source>No server yet.
+A server of your own, Jellyfin or one that speaks the Subsonic API (Navidrome, Gonic, Airsonic, Ampache and others), is added under Settings, Library, with its address, your name there and your password.</source>
+        <translation>Noch kein Server.
+Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht (Navidrome, Gonic, Airsonic, Ampache und andere), wird unter Einstellungen, Bibliothek hinzugefügt, mit seiner Adresse, Ihrem Namen dort und Ihrem Passwort.</translation>
+    </message>
+    <message>
+        <source>Found for “%1”</source>
+        <translation>Gefunden für „%1“</translation>
+    </message>
+    <message>
+        <source>Play</source>
+        <translation>Abspielen</translation>
+    </message>
+    <message>
+        <source>Play the album</source>
+        <translation>Das Album abspielen</translation>
+    </message>
+    <message>
+        <source>Play next</source>
+        <translation>Als Nächstes abspielen</translation>
+    </message>
+    <message>
+        <source>Play the album next</source>
+        <translation>Das Album als Nächstes abspielen</translation>
+    </message>
+    <message>
+        <source>Add to the queue</source>
+        <translation>Zur Warteschlange hinzufügen</translation>
+    </message>
+    <message>
+        <source>Add the album to the queue</source>
+        <translation>Das Album zur Warteschlange hinzufügen</translation>
+    </message>
+    <message>
+        <source>Songs (%1)</source>
+        <translation>Titel (%1)</translation>
+    </message>
+    <message>
+        <source>Albums (%1)</source>
+        <translation>Alben (%1)</translation>
+    </message>
+    <message>
+        <source>Artists (%1)</source>
+        <translation>Interpreten (%1)</translation>
+    </message>
+    <message>
+        <source>Asking the server…</source>
+        <translation>Der Server wird gefragt …</translation>
+    </message>
+    <message>
+        <source>Albums on the server</source>
+        <translation>Alben auf dem Server</translation>
+    </message>
+    <message>
+        <source>Open</source>
+        <translation>Öffnen</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n Titel</numerusform>
+            <numerusform>%n Titel</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>play</source>
+        <translation>abspielen</translation>
+    </message>
+    <message>
+        <source>next</source>
+        <translation>als nächstes</translation>
+    </message>
+    <message>
+        <source>+ queue</source>
+        <translation>+ Warteschlange</translation>
+    </message>
+    <message>
+        <source>Artists on the server</source>
+        <translation>Interpreten auf dem Server</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n album(s)</source>
+        <translation>
+            <numerusform>%n Album</numerusform>
+            <numerusform>%n Alben</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Songs on the server</source>
+        <translation>Titel auf dem Server</translation>
+    </message>
+    <message>
+        <source>Play from here</source>
+        <translation>Ab hier abspielen</translation>
+    </message>
+</context>
+<context>
+    <name>Servers</name>
+    <message>
+        <source>The server does not know that name with that password.</source>
+        <translation>Der Server kennt diesen Namen mit diesem Passwort nicht.</translation>
+    </message>
+    <message>
+        <source>The server takes no tokens for passwords.</source>
+        <translation>Der Server nimmt keine Token anstelle von Passwörtern.</translation>
+    </message>
+    <message>
+        <source>The server does not let this name do that.</source>
+        <translation>Der Server erlaubt das diesem Namen nicht.</translation>
+    </message>
+    <message>
+        <source>The server does not have that (any more).</source>
+        <translation>Das hat der Server nicht (mehr).</translation>
+    </message>
+    <message>
+        <source>The server said no.</source>
+        <translation>Der Server hat abgelehnt.</translation>
+    </message>
+    <message>
+        <source>The server said: %1</source>
+        <translation>Der Server sagt: %1</translation>
+    </message>
+    <message>
+        <source>The server could not be reached (%1).</source>
+        <translation>Der Server war nicht zu erreichen (%1).</translation>
+    </message>
+    <message>
+        <source>That is no server of the kind, or not at that address (it answered %1).</source>
+        <translation>Das ist kein Server dieser Art, oder nicht unter dieser Adresse (er antwortete %1).</translation>
+    </message>
+    <message>
+        <source>That is no server of the kind, or not at that address.</source>
+        <translation>Das ist kein Server dieser Art, oder nicht unter dieser Adresse.</translation>
+    </message>
+    <message>
+        <source>The server no longer lets Arietta in: forget it here and add it again.</source>
+        <translation>Der Server lässt Arietta nicht mehr herein: Vergessen Sie ihn hier und fügen Sie ihn wieder hinzu.</translation>
+    </message>
+    <message>
+        <source>A server on this computer</source>
+        <translation>Ein Server auf diesem Computer</translation>
+    </message>
+    <message>
+        <source>A server on %1</source>
+        <translation>Ein Server auf %1</translation>
+    </message>
+    <message>
+        <source>%1 on this computer</source>
+        <translation>%1 auf diesem Computer</translation>
+    </message>
+    <message>
+        <source>%1 on %2</source>
+        <translation>%1 auf %2</translation>
+    </message>
+    <message>
+        <source>That is not the address of a server: it is written like http://192.168.1.10:4533 or https://music.example.org.</source>
+        <translation>Das ist keine Adresse eines Servers: Sie wird geschrieben wie http://192.168.1.10:4533 oder https://music.example.org.</translation>
+    </message>
+    <message>
+        <source>A server needs the name you are known there by, and your password there if you have one.</source>
+        <translation>Ein Server braucht den Namen, unter dem Sie dort bekannt sind, und Ihr Passwort dort, falls Sie eines haben.</translation>
+    </message>
+    <message>
+        <source>Asking %1.</source>
+        <translation>%1 wird gefragt.</translation>
+    </message>
+    <message>
+        <source>%1 lets you in.</source>
+        <translation>%1 lässt Sie herein.</translation>
+    </message>
+    <message>
+        <source>%1 is among your servers already, as %2. It is kept with the password given now.</source>
+        <translation>%1 ist schon unter Ihren Servern, als %2. Er wird mit dem jetzt angegebenen Passwort behalten.</translation>
+    </message>
+    <message>
+        <source>%1, %2</source>
+        <translation>%1, %2</translation>
+    </message>
+    <message>
+        <source>Nothing on %1 has those words in its name.</source>
+        <translation>Nichts auf %1 hat diese Wörter im Namen.</translation>
     </message>
 </context>
 <context>
@@ -3059,6 +4233,150 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Wird Arietta gestartet, während es schon läuft, öffnet es sich kein zweites Mal: Das vorhandene Fenster kommt nach vorne, und Dateien, die im Dateimanager geöffnet werden, spielen darin.</translation>
     </message>
     <message>
+        <source>Programs in the menus</source>
+        <translation>Programme in den Menüs</translation>
+    </message>
+    <message>
+        <source>Remove</source>
+        <translation>Entfernen</translation>
+    </message>
+    <message>
+        <source>Remove %1 from the menus</source>
+        <translation>%1 aus den Menüs entfernen</translation>
+    </message>
+    <message>
+        <source>its name in the menu</source>
+        <translation>sein Name im Menü</translation>
+    </message>
+    <message>
+        <source>its command, such as: kid3 %F</source>
+        <translation>sein Befehl, etwa: kid3 %F</translation>
+    </message>
+    <message>
+        <source>Keys</source>
+        <translation>Tasten</translation>
+    </message>
+    <message>
+        <source>Space</source>
+        <translation>Leertaste</translation>
+    </message>
+    <message>
+        <source>play and pause</source>
+        <translation>abspielen und anhalten</translation>
+    </message>
+    <message>
+        <source>Ctrl+Left, Ctrl+Right</source>
+        <translation>Strg+Links, Strg+Rechts</translation>
+    </message>
+    <message>
+        <source>previous and next track</source>
+        <translation>vorheriger und nächster Titel</translation>
+    </message>
+    <message>
+        <source>Shift+Left, Shift+Right</source>
+        <translation>Umschalt+Links, Umschalt+Rechts</translation>
+    </message>
+    <message>
+        <source>ten seconds back and on</source>
+        <translation>zehn Sekunden zurück und vor</translation>
+    </message>
+    <message>
+        <source>Ctrl+Up, Ctrl+Down</source>
+        <translation>Strg+Hoch, Strg+Runter</translation>
+    </message>
+    <message>
+        <source>louder and quieter, by 3 dB</source>
+        <translation>lauter und leiser, um 3 dB</translation>
+    </message>
+    <message>
+        <source>Ctrl+Shift+Down</source>
+        <translation>Strg+Umschalt+Runter</translation>
+    </message>
+    <message>
+        <source>silent, and the sound back</source>
+        <translation>stumm, und der Ton zurück</translation>
+    </message>
+    <message>
+        <source>Ctrl+S</source>
+        <translation>Strg+S</translation>
+    </message>
+    <message>
+        <source>shuffle: tracks, albums, off</source>
+        <translation>zufällig: Titel, Alben, aus</translation>
+    </message>
+    <message>
+        <source>Ctrl+R</source>
+        <translation>Strg+R</translation>
+    </message>
+    <message>
+        <source>repeat: queue, track, off</source>
+        <translation>wiederholen: Warteschlange, Titel, aus</translation>
+    </message>
+    <message>
+        <source>Ctrl+1 to Ctrl+5, Ctrl+0</source>
+        <translation>Strg+1 bis Strg+5, Strg+0</translation>
+    </message>
+    <message>
+        <source>rate what plays; Ctrl+0 takes the rating away</source>
+        <translation>bewertet, was spielt; Strg+0 nimmt die Bewertung weg</translation>
+    </message>
+    <message>
+        <source>Ctrl+F, /</source>
+        <translation>Strg+F, /</translation>
+    </message>
+    <message>
+        <source>search</source>
+        <translation>suchen</translation>
+    </message>
+    <message>
+        <source>Escape, Alt+Left</source>
+        <translation>Esc, Alt+Links</translation>
+    </message>
+    <message>
+        <source>back</source>
+        <translation>zurück</translation>
+    </message>
+    <message>
+        <source>Tab, arrows, Enter</source>
+        <translation>Tab, Pfeiltasten, Eingabe</translation>
+    </message>
+    <message>
+        <source>everything else; the Menu key or Shift+F10 opens a row&apos;s menu</source>
+        <translation>alles andere; die Menütaste oder Umschalt+F10 öffnet das Menü einer Zeile</translation>
+    </message>
+    <message>
+        <source>Ctrl+Q</source>
+        <translation>Strg+Q</translation>
+    </message>
+    <message>
+        <source>quit</source>
+        <translation>beenden</translation>
+    </message>
+    <message>
+        <source>Playing</source>
+        <translation>Wiedergabe</translation>
+    </message>
+    <message>
+        <source>A long track left in the middle</source>
+        <translation>Ein langer Titel, mittendrin verlassen</translation>
+    </message>
+    <message>
+        <source>Begins again</source>
+        <translation>Beginnt von vorn</translation>
+    </message>
+    <message>
+        <source>Goes on where it was left</source>
+        <translation>Geht dort weiter, wo er verlassen wurde</translation>
+    </message>
+    <message>
+        <source>A track of twenty minutes or more (five for an audiobook, a podcast or speech) that you left more than half a minute from either end goes on where you left it when you start it yourself again; not when it comes up after the track before it. &quot;Previous&quot; takes it back to its beginning.</source>
+        <translation>Ein Titel von zwanzig Minuten oder mehr (fünf bei einem Hörbuch, einem Podcast oder Sprache), den Sie mehr als eine halbe Minute nach seinem Anfang und vor seinem Ende verlassen haben, geht dort weiter, wo Sie ihn verlassen haben, wenn Sie ihn selbst wieder starten; nicht, wenn er nach dem Titel davor an die Reihe kommt. „Vorheriger Titel“ bringt ihn an seinen Anfang zurück.</translation>
+    </message>
+    <message>
+        <source>Every track begins at its beginning.</source>
+        <translation>Jeder Titel beginnt an seinem Anfang.</translation>
+    </message>
+    <message>
         <source>From a phone</source>
         <translation>Vom Smartphone aus</translation>
     </message>
@@ -3088,10 +4406,6 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
             <numerusform>Das zugelassene Smartphone vergessen</numerusform>
             <numerusform>Die %n zugelassenen Smartphones vergessen</numerusform>
         </translation>
-    </message>
-    <message>
-        <source>A phone is let in once and keeps a key from then on; the figures change with every phone. It is the same port as for players on the network (19870), so the same line for a firewall lets phones in. The page is plain HTTP and for your own network only: who comes from elsewhere is turned away.</source>
-        <translation>Ein Smartphone wird einmal zugelassen und behält von da an einen Schlüssel; die Ziffern ändern sich mit jedem Smartphone. Es ist derselbe Port wie für Player im Netzwerk (19870), dieselbe Firewall-Regel lässt also auch Smartphones herein. Die Seite ist einfaches HTTP und nur für Ihr eigenes Netzwerk gedacht: Wer von anderswo kommt, wird abgewiesen.</translation>
     </message>
     <message>
         <source>ListenBrainz</source>
@@ -3127,6 +4441,22 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Disconnect</source>
         <translation>Trennen</translation>
+    </message>
+    <message>
+        <source>[, ]</source>
+        <translation>[, ]</translation>
+    </message>
+    <message>
+        <source>slower and faster, the pitch kept</source>
+        <translation>langsamer und schneller, bei gleicher Tonhöhe</translation>
+    </message>
+    <message>
+        <source>=</source>
+        <translation>=</translation>
+    </message>
+    <message>
+        <source>as recorded, and back to the speed and pitch set</source>
+        <translation>wie aufgenommen, und zurück zu Geschwindigkeit und Tonhöhe wie eingestellt</translation>
     </message>
     <message>
         <source>Where the sound goes</source>
@@ -3221,6 +4551,32 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>-18 LUFS, der Pegel von ReplayGain: der übliche Mittelweg. Die meisten Titel erreichen ihn; ein paar sehr leise mit lauten Stellen bleiben etwas darunter.</translation>
     </message>
     <message>
+        <source>Write the loudness into the files</source>
+        <translation>Die Lautheit in die Dateien schreiben</translation>
+    </message>
+    <message>
+        <source>For other players, so that they can play the music equally loud too: ReplayGain&apos;s tags (in Opus files their own), against -18 LUFS whatever is chosen above. Only what Arietta has measured; DSD files are left alone, since other players make PCM of them at levels of their own. Each file is written as a copy, checked to the last sample, and put in its place.</source>
+        <translation>Für andere Player, damit auch sie die Musik gleich laut spielen können: die Tags von ReplayGain (in Opus-Dateien deren eigene), bezogen auf -18 LUFS, gleich was oben gewählt ist. Nur was Arietta gemessen hat; DSD-Dateien bleiben unberührt, da andere Player daraus PCM auf eigenen Pegeln machen. Jede Datei wird als Kopie geschrieben, bis zum letzten Sample geprüft und an ihre Stelle gesetzt.</translation>
+    </message>
+    <message>
+        <source>Every file that was measured says so already (“Measure now” measures what is not).</source>
+        <translation>Jede gemessene Datei sagt es schon („Jetzt messen“ misst, was noch nicht gemessen ist).</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) would get the loudness that was measured.</source>
+        <translation>
+            <numerusform>%n Datei bekäme die gemessene Lautheit.</numerusform>
+            <numerusform>%n Dateien bekämen die gemessene Lautheit.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) cannot take it:</source>
+        <translation>
+            <numerusform>%n Datei kann sie nicht aufnehmen:</numerusform>
+            <numerusform>%n Dateien können sie nicht aufnehmen:</numerusform>
+        </translation>
+    </message>
+    <message>
         <source>Pre-emphasis</source>
         <translation>Pre-Emphasis</translation>
     </message>
@@ -3237,8 +4593,96 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Manche CDs, meist aus den 1980er-Jahren, wurden mit angehobenen Höhen gemastert, die der Player laut CD-Standard wieder absenken soll. Eine CD gibt das bei einem solchen Titel an, ebenso das Cue-Sheet ihres Rips („FLAGS PRE“). Rückgängig gemacht, klingen sie wie gedacht; unverändert haben sie bis zu 10 dB zu viel Höhen. Andere Musik bleibt immer unberührt.</translation>
     </message>
     <message>
+        <source>Noise shaping</source>
+        <translation>Rauschformung</translation>
+    </message>
+    <message>
+        <source>Hiss where the ear hears least</source>
+        <translation>Rauschen, wo das Ohr am wenigsten hört</translation>
+    </message>
+    <message>
+        <source>Even hiss</source>
+        <translation>Gleichmäßiges Rauschen</translation>
+    </message>
+    <message>
+        <source>Where Arietta takes bits away (the volume turned down, a device that takes 16 bits), it adds a faint hiss so that nothing quieter than the last bit is lost. At 16 bits and fewer, at 44.1 and 48 kHz, that hiss can be moved from the middle of the range, where the ear hears best, to the very top, where it hears least: up to 24 dB less where it matters, more above 15 kHz. Music played as it is, at full volume, is never touched.</source>
+        <translation>Wo Arietta Bits wegnimmt (die Lautstärke verringert, ein Gerät, das 16 Bit nimmt), fügt es ein leises Rauschen hinzu, damit nichts verloren geht, was leiser als das letzte Bit ist. Bei 16 Bit und weniger, bei 44,1 und 48 kHz, lässt sich dieses Rauschen aus der Mitte des Bereichs, wo das Ohr am besten hört, ganz nach oben verschieben, wo es am wenigsten hört: bis zu 24 dB weniger, wo es darauf ankommt, mehr oberhalb von 15 kHz. Musik, die unverändert bei voller Lautstärke spielt, wird nie angetastet.</translation>
+    </message>
+    <message>
+        <source>Audiobooks and podcasts</source>
+        <translation>Hörbücher und Podcasts</translation>
+    </message>
+    <message>
+        <source>Audiobooks and podcasts: %1</source>
+        <translation>Hörbücher und Podcasts: %1</translation>
+    </message>
+    <message>
+        <source>Audiobooks and podcasts slower</source>
+        <translation>Hörbücher und Podcasts langsamer</translation>
+    </message>
+    <message>
+        <source>Audiobooks and podcasts faster</source>
+        <translation>Hörbücher und Podcasts schneller</translation>
+    </message>
+    <message>
+        <source>Faster, a voice stays a voice and a chord a chord: what changes the speed keeps the pitch, and the other way round (Rubber Band does it). Meant for audiobooks, talks and practice; nothing so played is bit-perfect, DSD is made into PCM for it, and Dolby and DTS are decoded here instead of going to a receiver. Stations are heard as they come. Audiobooks and podcasts (an .m4b file, or a genre that says so) have a speed of their own. [ and ] change the speed of what plays, = goes back to as recorded and again to what was set.</source>
+        <translation>Auch schneller bleibt eine Stimme eine Stimme und ein Akkord ein Akkord: Was die Geschwindigkeit ändert, lässt die Tonhöhe, wie sie ist, und umgekehrt (das macht Rubber Band). Gedacht für Hörbücher, Vorträge und zum Üben; so Gespieltes ist nie bitgenau, DSD wird dafür zu PCM, und Dolby und DTS werden hier decodiert, statt an einen Receiver zu gehen. Sender sind zu hören, wie sie kommen. Hörbücher und Podcasts (eine .m4b-Datei oder ein Genre, das es sagt) haben eine eigene Geschwindigkeit. [ und ] ändern die Geschwindigkeit dessen, was spielt, = geht zurück zu wie aufgenommen und wieder zum Eingestellten.</translation>
+    </message>
+    <message>
         <source>The settings that follow belong to the output in use. Another output has its own: what suits headphones stays with the headphones.</source>
         <translation>Die folgenden Einstellungen gehören zur verwendeten Ausgabe. Eine andere Ausgabe hat ihre eigenen: Was zu Kopfhörern passt, bleibt bei den Kopfhörern.</translation>
+    </message>
+    <message>
+        <source>A code for the phone&apos;s camera, which opens the page and lets the phone in</source>
+        <translation>Ein Code für die Kamera des Telefons, der die Seite öffnet und das Telefon hereinlässt</translation>
+    </message>
+    <message>
+        <source>Or point the phone&apos;s camera at this code: it opens the page with the figures, and the phone is let in.</source>
+        <translation>Oder richten Sie die Kamera des Telefons auf diesen Code: Er öffnet die Seite mit den Ziffern, und das Telefon wird hereingelassen.</translation>
+    </message>
+    <message>
+        <source>A phone is let in once and keeps a key from then on; the figures change with every phone. It is the same port as for players on the network (19870), so the same line for a firewall lets phones in. The page is plain HTTP and for your own network only: who comes from elsewhere is turned away. Put on the phone&apos;s home screen (“Add to Home screen” in its browser), the page opens as an app of its own; on an iPhone it then asks for figures once more.</source>
+        <translation>Ein Telefon wird einmal hereingelassen und behält von da an einen Schlüssel; die Ziffern ändern sich mit jedem Telefon. Es ist derselbe Port wie für Player im Netzwerk (19870), dieselbe Regel in einer Firewall lässt also auch Telefone herein. Die Seite ist einfaches HTTP und nur für Ihr eigenes Netzwerk: Wer von anderswo kommt, wird abgewiesen. Auf den Startbildschirm des Telefons gelegt („Zum Startbildschirm hinzufügen“ in seinem Browser), öffnet sich die Seite als eigene App; auf einem iPhone fragt sie dann noch einmal nach Ziffern.</translation>
+    </message>
+    <message>
+        <source>Servers of your own</source>
+        <translation>Eigene Server</translation>
+    </message>
+    <message>
+        <source>%1 as %2</source>
+        <translation>%1 als %2</translation>
+    </message>
+    <message>
+        <source>Show</source>
+        <translation>Zeigen</translation>
+    </message>
+    <message>
+        <source>Show the music on %1</source>
+        <translation>Die Musik auf %1 zeigen</translation>
+    </message>
+    <message>
+        <source>Forget</source>
+        <translation>Vergessen</translation>
+    </message>
+    <message>
+        <source>Forget %1</source>
+        <translation>%1 vergessen</translation>
+    </message>
+    <message>
+        <source>its address: http://192.168.1.10:4533</source>
+        <translation>seine Adresse: http://192.168.1.10:4533</translation>
+    </message>
+    <message>
+        <source>your name there</source>
+        <translation>Ihr Name dort</translation>
+    </message>
+    <message>
+        <source>your password there</source>
+        <translation>Ihr Passwort dort</translation>
+    </message>
+    <message>
+        <source>Add the server</source>
+        <translation>Den Server hinzufügen</translation>
     </message>
     <message>
         <source>By tracks: every track is brought to the loudness chosen under “How loud”, each measured by itself.</source>
@@ -3255,6 +4699,82 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Never turned up so far that it clips. DSD that goes out as DSD keeps its level. New music is measured by itself.</source>
         <translation>Nie so weit angehoben, dass etwas übersteuert. DSD, das als DSD hinausgeht, behält seinen Pegel. Neue Musik wird von selbst gemessen.</translation>
+    </message>
+    <message>
+        <source>Crossfade</source>
+        <translation>Überblenden</translation>
+    </message>
+    <message>
+        <source>2 s</source>
+        <translation>2 s</translation>
+    </message>
+    <message>
+        <source>4 s</source>
+        <translation>4 s</translation>
+    </message>
+    <message>
+        <source>6 s</source>
+        <translation>6 s</translation>
+    </message>
+    <message>
+        <source>10 s</source>
+        <translation>10 s</translation>
+    </message>
+    <message>
+        <source>Crossfade of %1 seconds</source>
+        <translation>Überblenden über %1 Sekunden</translation>
+    </message>
+    <message>
+        <source>No crossfade</source>
+        <translation>Kein Überblenden</translation>
+    </message>
+    <message>
+        <source>Not within an album</source>
+        <translation>Nicht innerhalb eines Albums</translation>
+    </message>
+    <message>
+        <source>Also within an album</source>
+        <translation>Auch innerhalb eines Albums</translation>
+    </message>
+    <message>
+        <source>The end of a track fades out as the next one fades in over it, where the next one comes by itself (not after a click or a jump) and is played in the same way. Not for a disc in the drive, radio or talk, nor for DSD that goes out as DSD or a stream for a receiver. Between the tracks of one album it is left out unless asked for: many albums run from one track into the next. While a fade is heard, the path says so and the music is not bit-perfect; everywhere else it is as it was.</source>
+        <translation>Das Ende eines Titels wird ausgeblendet, während der nächste darüber eingeblendet wird, wo der nächste von selbst folgt (nicht nach einem Klick oder Sprung) und auf dieselbe Weise wiedergegeben wird. Nicht für eine CD im Laufwerk, Radio, Hörbücher oder Podcasts, nicht für DSD, das als DSD ausgegeben wird, und nicht für einen Datenstrom an einen Receiver. Zwischen den Titeln eines Albums entfällt es, wenn nicht anders gewünscht: Viele Alben gehen von einem Titel in den nächsten über. Solange eine Überblendung zu hören ist, sagt der Signalweg es, und die Musik ist nicht bitgenau; überall sonst ist sie, wie sie war.</translation>
+    </message>
+    <message>
+        <source>Speed and pitch</source>
+        <translation>Geschwindigkeit und Tonhöhe</translation>
+    </message>
+    <message>
+        <source>As recorded</source>
+        <translation>Wie aufgenommen</translation>
+    </message>
+    <message>
+        <source>%1×</source>
+        <translation>%1×</translation>
+    </message>
+    <message>
+        <source>Slower</source>
+        <translation>Langsamer</translation>
+    </message>
+    <message>
+        <source>Faster</source>
+        <translation>Schneller</translation>
+    </message>
+    <message>
+        <source>A semitone lower</source>
+        <translation>Einen Halbton tiefer</translation>
+    </message>
+    <message>
+        <source>At its own pitch</source>
+        <translation>In eigener Tonhöhe</translation>
+    </message>
+    <message>
+        <source>A semitone higher</source>
+        <translation>Einen Halbton höher</translation>
+    </message>
+    <message>
+        <source>This build of Arietta has no Rubber Band, the library that changes speed and pitch.</source>
+        <translation>Diese Ausgabe von Arietta hat kein Rubber Band, die Bibliothek, die Geschwindigkeit und Tonhöhe ändert.</translation>
     </message>
     <message>
         <source>Equaliser</source>
@@ -3395,6 +4915,14 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Start again now</source>
         <translation>Jetzt neu starten</translation>
+    </message>
+    <message>
+        <source>A program named here is in the menu of every track and album (&quot;Open in …&quot;): a tag editor, a program that shows the sound&apos;s spectrum, one of your own. In its command, %f is the file (of an album, its first), %F every file, %d the folder; a command that names none gets the files at its end. Quotes keep spaces in a word. It is run directly, never through a shell.</source>
+        <translation>Ein hier genanntes Programm steht im Menü jedes Titels und Albums („In … öffnen“): ein Tag-Editor, ein Programm, das das Spektrum des Klangs zeigt, ein eigenes. In seinem Befehl steht %f für die Datei (bei einem Album die erste), %F für alle Dateien, %d für den Ordner; ein Befehl, der nichts davon nennt, bekommt die Dateien an seinem Ende. Anführungszeichen halten Leerzeichen in einem Wort. Er wird direkt ausgeführt, nie über eine Shell.</translation>
+    </message>
+    <message>
+        <source>Music on a server of your own, Jellyfin or one that speaks the Subsonic API (Navidrome, Gonic, Airsonic, Ampache and others), shown under “Server” beside the library and played as the files it holds, untranscoded. Arietta asks the server for what you look at and play, and tells it what was heard so that it counts the plays. Your password is not kept, only the token the server gives or one made from the password (unless a Subsonic server takes no tokens; then the password has to be kept).</source>
+        <translation>Musik auf einem eigenen Server, Jellyfin oder einem, der die Subsonic-Schnittstelle spricht (Navidrome, Gonic, Airsonic, Ampache und andere), gezeigt unter „Server“ neben der Bibliothek und gespielt als die Dateien, die er hat, ohne Umwandlung. Arietta fragt den Server nach dem, was Sie ansehen und abspielen, und sagt ihm, was gehört wurde, damit er die Wiedergaben zählt. Ihr Passwort wird nicht aufbewahrt, nur das Token, das der Server gibt, oder eines, das aus dem Passwort gemacht wird (außer ein Subsonic-Server nimmt keine Token; dann muss das Passwort aufbewahrt werden).</translation>
     </message>
     <message>
         <source>To the output&apos;s highest rate</source>
@@ -3626,6 +5154,21 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     </message>
 </context>
 <context>
+    <name>Tools</name>
+    <message>
+        <source>A quote in the command is not closed.</source>
+        <translation>Ein Anführungszeichen im Befehl ist nicht geschlossen.</translation>
+    </message>
+    <message>
+        <source>The command names no program.</source>
+        <translation>Der Befehl nennt kein Programm.</translation>
+    </message>
+    <message>
+        <source>%F stands for several files and must be a word by itself.</source>
+        <translation>%F steht für mehrere Dateien und muss ein Wort für sich sein.</translation>
+    </message>
+</context>
+<context>
     <name>TrackList</name>
     <message>
         <source>Tracks</source>
@@ -3646,6 +5189,14 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Add to a playlist…</source>
         <translation>Zu einer Wiedergabeliste hinzufügen…</translation>
+    </message>
+    <message>
+        <source>Show the file</source>
+        <translation>Datei zeigen</translation>
+    </message>
+    <message>
+        <source>Open in %1</source>
+        <translation>In %1 öffnen</translation>
     </message>
     <message>
         <source>rated %1 of 5</source>

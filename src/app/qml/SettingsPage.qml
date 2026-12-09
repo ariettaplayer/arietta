@@ -26,6 +26,29 @@ Item {
     readonly property bool importBusy: library.playerImport.state === "reading" || library.playerImport.state === "taking"
     // How large the window's words are (main.cpp reads it at the start: QT_SCALE_FACTOR).
     property real textSize: playback.setting("textSize", 1.0)
+    // A long track left in the middle goes on there when it is started again (library.h: going_on_from).
+    property bool goOn: playback.setting("goOn", true)
+    function setGoOn(on) {
+        playback.setSetting("goOn", on)
+        page.goOn = on
+    }
+    // The dither's hiss moved to where the ear hears least (dither.h).
+    // Programs of the listener's own for the menus: [{ name, command }].
+    property var tools: playback.setting("tools", []) || []
+    function addServer() {
+        if (servers.busy || serverAddress.text.trim().length === 0) return
+        servers.add(serverAddress.text, serverUser.text, serverPassword.text)
+        serverPassword.text = ""
+    }
+    function setTools(list) {
+        playback.setSetting("tools", list)
+        page.tools = list
+    }
+    property bool noiseShaping: playback.setting("noiseShaping", true)
+    function setNoiseShaping(on) {
+        playback.setSetting("noiseShaping", on)
+        page.noiseShaping = on
+    }
     readonly property real textSizeAtStart: textSizeInUse    // what this start of the program has (main.cpp)
     onTextSizeChanged: playback.setSetting("textSize", textSize)
     function contrast(more) {
@@ -184,6 +207,22 @@ Item {
                          : qsTr("Started while it runs, Arietta does not open a second time: the window that is there comes to the front, and files opened from the file manager play in it."))
             }
 
+            // Where a long track that was left in the middle begins when it is started again.
+            Label2 { text: qsTr("Playing"); caps: true; color: Theme.signal; Layout.topMargin: 18 }
+            RowLayout {
+                spacing: 8
+                Label2 { text: qsTr("A long track left in the middle"); Layout.preferredWidth: 260 }
+                TextButton { text: qsTr("Begins again"); lit: !page.goOn; onClicked: page.setGoOn(false) }
+                TextButton { text: qsTr("Goes on where it was left"); lit: page.goOn; onClicked: page.setGoOn(true) }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: page.goOn ? qsTr("A track of twenty minutes or more (five for an audiobook, a podcast or speech) that you left more than half a minute from either end goes on where you left it when you start it yourself again; not when it comes up after the track before it. \"Previous\" takes it back to its beginning.")
+                      : qsTr("Every track begins at its beginning.")
+            }
+
             // Arietta from a phone: a page in the phone's browser that shows what plays and tells this Arietta what to do.
             Label2 { text: qsTr("From a phone"); caps: true; color: Theme.signal; Layout.topMargin: 18 }
             RowLayout {
@@ -218,12 +257,43 @@ Item {
                     onClicked: remote.forgetPhones()
                 }
             }
+            // The same as a code for the phone's camera: the address with the figures behind it.
+            RowLayout {
+                visible: remote.on && remote.qr.length > 0
+                spacing: 18
+                Canvas {
+                    id: qrPicture
+                    readonly property var rows: remote.qr
+                    readonly property int modules: rows.length + 8          // with the four light modules around it a reader needs
+                    readonly property int cell: Math.max(2, Math.floor(200 / Math.max(1, modules)))
+                    Layout.preferredWidth: cell * modules
+                    Layout.preferredHeight: cell * modules
+                    onRowsChanged: requestPaint()
+                    onPaint: {
+                        const c = getContext("2d")
+                        c.fillStyle = Theme.paper
+                        c.fillRect(0, 0, width, height)
+                        c.fillStyle = Theme.night
+                        for (let y = 0; y < rows.length; ++y)
+                            for (let x = 0; x < rows[y].length; ++x)
+                                if (rows[y][x] === "1") c.fillRect((x + 4) * cell, (y + 4) * cell, cell, cell)
+                    }
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: qsTr("A code for the phone's camera, which opens the page and lets the phone in")
+                }
+                Label2 {
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 420
+                    wrapMode: Text.Wrap
+                    text: qsTr("Or point the phone's camera at this code: it opens the page with the figures, and the phone is let in.")
+                }
+            }
             Label2 {
                 visible: remote.on
                 Layout.fillWidth: true
                 Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
-                text: qsTr("A phone is let in once and keeps a key from then on; the figures change with every phone. It is the same port as for players on the network (19870), so the same line for a firewall lets phones in. The page is plain HTTP and for your own network only: who comes from elsewhere is turned away.")
+                text: qsTr("A phone is let in once and keeps a key from then on; the figures change with every phone. It is the same port as for players on the network (19870), so the same line for a firewall lets phones in. The page is plain HTTP and for your own network only: who comes from elsewhere is turned away. Put on the phone's home screen (\u201cAdd to Home screen\u201d in its browser), the page opens as an app of its own; on an iPhone it then asks for figures once more.")
             }
 
             // What was listened to, to the listener's own ListenBrainz account: nothing until a token is given.
@@ -271,6 +341,85 @@ Item {
                 wrapMode: Text.Wrap
                 text: listenbrainz.said
                 color: listenbrainz.failed ? Theme.signal : Theme.dim
+            }
+            // Programs of the listener's own in the menus of tracks and albums (tools.h).
+            Label2 { text: qsTr("Programs in the menus"); caps: true; color: Theme.signal; Layout.topMargin: 18 }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: qsTr("A program named here is in the menu of every track and album (\"Open in …\"): a tag editor, a program that shows the sound's spectrum, one of your own. In its command, %f is the file (of an album, its first), %F every file, %d the folder; a command that names none gets the files at its end. Quotes keep spaces in a word. It is run directly, never through a shell.")
+            }
+            Repeater {
+                model: page.tools
+                RowLayout {
+                    required property var modelData
+                    required property int index
+                    spacing: 8
+                    Label2 { text: modelData.name; Layout.preferredWidth: 180; elide: Text.ElideRight }
+                    Label2 { text: modelData.command; color: Theme.dim; Layout.preferredWidth: 420; elide: Text.ElideRight }
+                    TextButton {
+                        text: qsTr("Remove")
+                        name: qsTr("Remove %1 from the menus").arg(modelData.name)
+                        onClicked: {
+                            const list = page.tools.slice()
+                            list.splice(index, 1)
+                            page.setTools(list)
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                spacing: 8
+                Field {
+                    id: toolName
+                    Layout.preferredWidth: 180
+                    hint: qsTr("its name in the menu")
+                }
+                Field {
+                    id: toolCommand
+                    Layout.preferredWidth: 420
+                    hint: qsTr("its command, such as: kid3 %F")
+                    onAccepted: toolAdd.add()
+                }
+                TextButton {
+                    id: toolAdd
+                    text: qsTr("Add")
+                    enabledNow: toolName.text.trim().length > 0 && toolCommand.text.trim().length > 0
+                    onClicked: add()
+                    function add() {
+                        if (!enabledNow) return
+                        page.setTools(page.tools.concat([{ name: toolName.text.trim(), command: toolCommand.text.trim() }]))
+                        toolName.text = ""
+                        toolCommand.text = ""
+                    }
+                }
+            }
+            // The keys of the window, for those who look for them here (the README has the same).
+            Label2 { text: qsTr("Keys"); caps: true; color: Theme.signal; Layout.topMargin: 18 }
+            Repeater {
+                model: [
+                    [qsTr("Space"), qsTr("play and pause")],
+                    [qsTr("Ctrl+Left, Ctrl+Right"), qsTr("previous and next track")],
+                    [qsTr("Shift+Left, Shift+Right"), qsTr("ten seconds back and on")],
+                    [qsTr("Ctrl+Up, Ctrl+Down"), qsTr("louder and quieter, by 3 dB")],
+                    [qsTr("Ctrl+Shift+Down"), qsTr("silent, and the sound back")],
+                    [qsTr("[, ]"), qsTr("slower and faster, the pitch kept")],
+                    [qsTr("="), qsTr("as recorded, and back to the speed and pitch set")],
+                    [qsTr("Ctrl+S"), qsTr("shuffle: tracks, albums, off")],
+                    [qsTr("Ctrl+R"), qsTr("repeat: queue, track, off")],
+                    [qsTr("Ctrl+1 to Ctrl+5, Ctrl+0"), qsTr("rate what plays; Ctrl+0 takes the rating away")],
+                    [qsTr("Ctrl+F, /"), qsTr("search")],
+                    [qsTr("Escape, Alt+Left"), qsTr("back")],
+                    [qsTr("Tab, arrows, Enter"), qsTr("everything else; the Menu key or Shift+F10 opens a row's menu")],
+                    [qsTr("Ctrl+Q"), qsTr("quit")]
+                ]
+                RowLayout {
+                    required property var modelData
+                    spacing: 8
+                    Label2 { text: modelData[0]; Layout.preferredWidth: 260 }
+                    Label2 { text: modelData[1]; color: Theme.dim; Layout.maximumWidth: 600; wrapMode: Text.Wrap }
+                }
             }
         }
 
@@ -328,6 +477,85 @@ Item {
                 color: Theme.signal
             }
             Label2 { text: library.empty ? qsTr("Nothing in it yet") : library.summary; color: Theme.paper }
+
+            // Servers of the listener's own (servers.h): asked only once added.
+            Label2 { text: qsTr("Servers of your own"); caps: true; color: Theme.signal; Layout.topMargin: 18 }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: qsTr("Music on a server of your own, Jellyfin or one that speaks the Subsonic API (Navidrome, Gonic, Airsonic, Ampache and others), shown under \u201cServer\u201d beside the library and played as the files it holds, untranscoded. Arietta asks the server for what you look at and play, and tells it what was heard so that it counts the plays. Your password is not kept, only the token the server gives or one made from the password (unless a Subsonic server takes no tokens; then the password has to be kept).")
+            }
+            Repeater {
+                model: servers.kept
+                RowLayout {
+                    id: serverRow
+                    required property string key
+                    required property string name
+                    required property string address
+                    required property string user
+                    spacing: 8
+                    Label2 { text: serverRow.name; Layout.preferredWidth: 180; elide: Text.ElideRight; color: Theme.paper }
+                    Label2 { text: qsTr("%1 as %2").arg(serverRow.address).arg(serverRow.user); color: Theme.dim; Layout.preferredWidth: 420; elide: Text.ElideMiddle }
+                    TextButton {
+                        text: qsTr("Show")
+                        name: qsTr("Show the music on %1").arg(serverRow.name)
+                        onClicked: {
+                            servers.show(serverRow.key)
+                            window.show("server")
+                        }
+                    }
+                    TextButton {
+                        text: qsTr("Forget")
+                        name: qsTr("Forget %1").arg(serverRow.name)
+                        onClicked: servers.forget(serverRow.key)
+                    }
+                    Field {
+                        Layout.preferredWidth: 200
+                        hint: qsTr("Another name for it")
+                        onAccepted: {
+                            if (text.trim().length > 0) servers.rename(serverRow.key, text)
+                            text = ""
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                spacing: 8
+                Field {
+                    id: serverAddress
+                    Layout.preferredWidth: 300
+                    hint: qsTr("its address: http://192.168.1.10:4533")
+                    onAccepted: serverUser.take()
+                }
+                Field {
+                    id: serverUser
+                    Layout.preferredWidth: 160
+                    hint: qsTr("your name there")
+                    onAccepted: serverPassword.take()
+                }
+                Field {
+                    id: serverPassword
+                    Layout.preferredWidth: 160
+                    hint: qsTr("your password there")
+                    secret: true
+                    onAccepted: page.addServer()
+                }
+                TextButton {
+                    text: qsTr("Add")
+                    name: qsTr("Add the server")
+                    enabledNow: !servers.busy && serverAddress.text.trim().length > 0
+                    onClicked: page.addServer()
+                }
+            }
+            Label2 {
+                visible: servers.said.length > 0 && page.tab === "library"
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: servers.said
+                color: servers.failed ? Theme.signal : Theme.dim
+            }
 
             // What another player kept: ratings, how often each file was played, playlists.
             Label2 {
@@ -830,6 +1058,15 @@ Item {
                          : qsTr("Automatic: by albums where the track before or after in the queue is of the same album (an album that plays in order), by tracks otherwise (tracks shuffled, a playlist of many albums)."))
                         + " " + qsTr("Never turned up so far that it clips. DSD that goes out as DSD keeps its level. New music is measured by itself.")
             }
+            // What it does to what plays now, where that is not plain (Playback::soundNow).
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                text: playback.soundNow.level || ""
+                color: Theme.paper
+            }
             Label2 {
                 Layout.fillWidth: true
                 Layout.maximumWidth: 860
@@ -861,6 +1098,70 @@ Item {
                       : playback.levelTarget === -14 ? qsTr("-14 LUFS, as streaming services do: the loudest. A quiet track can only be brought up as far as its loudest moment allows, so quiet classical and jazz recordings often stay below the rest.")
                       : qsTr("-18 LUFS, ReplayGain's level: the usual middle way. Most tracks reach it; a few very quiet ones with loud moments stay a little below.")
             }
+            // What was measured, written into the files for other players: only when asked, a plan first.
+            TextButton {
+                Layout.topMargin: 6
+                visible: (library.loudnessWrite.state || "") === ""
+                text: qsTr("Write the loudness into the files")
+                enabledNow: !library.writingNames && !library.scanning && !library.measuring
+                onClicked: if (enabledNow) library.planLoudness()
+            }
+            Label2 {
+                visible: (library.loudnessWrite.state || "") === ""
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                color: Theme.dim
+                text: qsTr("For other players, so that they can play the music equally loud too: ReplayGain's tags (in Opus files their own), against -18 LUFS whatever is chosen above. Only what Arietta has measured; DSD files are left alone, since other players make PCM of them at levels of their own. Each file is written as a copy, checked to the last sample, and put in its place.")
+            }
+            Label2 {
+                readonly property string state: library.loudnessWrite.state || ""
+                readonly property var kept: library.loudnessWrite.kept || []
+                visible: state.length > 0
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: {
+                    if (state === "looking") return qsTr("Looking at the files…")
+                    if (state === "writing") return library.loudnessWrite.text || ""
+                    const files = library.loudnessWrite.files || 0, already = library.loudnessWrite.already || 0
+                    let lines = []
+                    if (state === "plan") {
+                        lines.push(files === 0 && kept.length === 0 ? qsTr("Every file that was measured says so already (“Measure now” measures what is not).")
+                                   : qsTr("%n file(s) would get the loudness that was measured.", "", files))
+                    } else {
+                        lines.push(qsTr("Written: %n file(s).", "", files))
+                        if (library.loudnessWrite.cancelled) lines.push(qsTr("Stopped before it was done; the files that were not reached are as they were."))
+                    }
+                    if (already > 0 && (files > 0 || state === "done")) lines.push(qsTr("%n more say it already.", "", already))
+                    if (kept.length > 0) {
+                        lines.push(qsTr("%n file(s) cannot take it:", "", kept.length))
+                        for (let i = 0; i < Math.min(kept.length, 5); ++i) lines.push("  " + kept[i].file + ": " + kept[i].why)
+                        if (kept.length > 5) lines.push("  …")
+                    }
+                    return lines.join("\n")
+                }
+            }
+            RowLayout {
+                spacing: 8
+                visible: (library.loudnessWrite.state || "") !== "" && (library.loudnessWrite.state || "") !== "looking"
+                TextButton {
+                    visible: library.loudnessWrite.state === "plan" && (library.loudnessWrite.files || 0) > 0
+                    text: qsTr("Write them")
+                    strong: true
+                    onClicked: library.writeLoudness()
+                }
+                TextButton {
+                    visible: library.loudnessWrite.state === "writing"
+                    text: qsTr("Stop")
+                    onClicked: library.stopWritingNames()
+                }
+                TextButton {
+                    visible: library.loudnessWrite.state !== "writing"
+                    text: library.loudnessWrite.state === "done" ? qsTr("Done") : qsTr("Not now")
+                    onClicked: library.forgetLoudnessWrite()
+                }
+            }
 
             // Pre-emphasis: a treble boost some old CDs were mastered with, for the player to undo.
             Label2 {
@@ -887,6 +1188,211 @@ Item {
                 Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
                 text: qsTr("Some CDs, mostly from the 1980s, were mastered with their treble raised, for the player to lower again as the CD standard says. A disc says so of such a track, and so does the cue sheet of its rip (\u201cFLAGS PRE\u201d). Undone, they sound as they were meant to; left as they are, they have up to 10 dB too much treble. Other music is never touched.")
+            }
+
+            // The end of a track laid over the beginning of the next (crossfade.h); off unless asked for.
+            Label2 {
+                Layout.topMargin: 18
+                text: qsTr("Crossfade")
+                caps: true
+                color: Theme.signal
+            }
+            RowLayout {
+                spacing: 8
+                Repeater {
+                    model: [{ word: qsTr("Off"), seconds: 0 }, { word: qsTr("2 s"), seconds: 2 }, { word: qsTr("4 s"), seconds: 4 },
+                            { word: qsTr("6 s"), seconds: 6 }, { word: qsTr("10 s"), seconds: 10 }]
+                    TextButton {
+                        required property var modelData
+                        text: modelData.word
+                        name: modelData.seconds > 0 ? qsTr("Crossfade of %1 seconds").arg(modelData.seconds) : qsTr("No crossfade")
+                        lit: Math.abs(playback.crossfade - modelData.seconds) < 0.05
+                        onClicked: playback.setCrossfade(modelData.seconds, playback.crossfadeWithinAlbums)
+                    }
+                }
+            }
+            RowLayout {
+                spacing: 8
+                visible: playback.crossfade > 0
+                TextButton {
+                    text: qsTr("Not within an album")
+                    lit: !playback.crossfadeWithinAlbums
+                    onClicked: playback.setCrossfade(playback.crossfade, false)
+                }
+                TextButton {
+                    text: qsTr("Also within an album")
+                    lit: playback.crossfadeWithinAlbums
+                    onClicked: playback.setCrossfade(playback.crossfade, true)
+                }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: qsTr("The end of a track fades out as the next one fades in over it, where the next one comes by itself (not after a click or a jump) and is played in the same way. Not for a disc in the drive, radio or talk, nor for DSD that goes out as DSD or a stream for a receiver. Between the tracks of one album it is left out unless asked for: many albums run from one track into the next. While a fade is heard, the path says so and the music is not bit-perfect; everywhere else it is as it was.")
+            }
+            // What it does to what plays now, where that is not plain (Playback::soundNow).
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                text: playback.soundNow.crossfade || ""
+                color: Theme.paper
+            }
+
+            // Where bits are taken away (the volume turned down, a device of fewer bits), the
+            // dither's hiss is shaped (dither.h).
+            Label2 {
+                Layout.topMargin: 18
+                text: qsTr("Noise shaping")
+                caps: true
+                color: Theme.signal
+            }
+            RowLayout {
+                spacing: 8
+                TextButton {
+                    text: qsTr("Hiss where the ear hears least")
+                    lit: page.noiseShaping
+                    onClicked: page.setNoiseShaping(true)
+                }
+                TextButton {
+                    text: qsTr("Even hiss")
+                    lit: !page.noiseShaping
+                    onClicked: page.setNoiseShaping(false)
+                }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: qsTr("Where Arietta takes bits away (the volume turned down, a device that takes 16 bits), it adds a faint hiss so that nothing quieter than the last bit is lost. At 16 bits and fewer, at 44.1 and 48 kHz, that hiss can be moved from the middle of the range, where the ear hears best, to the very top, where it hears least: up to 24 dB less where it matters, more above 15 kHz. Music played as it is, at full volume, is never touched.")
+            }
+            // What it does to what plays now, where that is not plain (Playback::soundNow).
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                text: playback.soundNow.noiseShaping || ""
+                color: Theme.paper
+            }
+
+            // Another speed with the pitch kept (an audiobook faster), another pitch at the same
+            // speed (a piece in another key to play along with).
+            Label2 {
+                Layout.topMargin: 18
+                text: qsTr("Speed and pitch")
+                caps: true
+                color: Theme.signal
+            }
+            Flow {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                spacing: 8
+                visible: playback.speedPossible
+                Repeater {
+                    model: [0.75, 1, 1.25, 1.5, 1.75, 2]
+                    TextButton {
+                        required property var modelData
+                        text: modelData === 1 ? qsTr("As recorded") : qsTr("%1\u00d7").arg(Number(modelData).toLocaleString(Qt.locale(), "f", 2).replace(/0+$/, "").replace(/[.,]$/, ""))
+                        lit: Math.abs(playback.speed - modelData) < 0.001
+                        onClicked: playback.setSpeed(modelData)
+                    }
+                }
+                TextButton {
+                    text: qsTr("Slower")
+                    onClicked: playback.stepSpeedOf(false, -1)
+                }
+                TextButton {
+                    text: qsTr("Faster")
+                    onClicked: playback.stepSpeedOf(false, 1)
+                }
+            }
+            RowLayout {
+                spacing: 8
+                visible: playback.speedPossible
+                TextButton {
+                    text: qsTr("A semitone lower")
+                    enabledNow: playback.pitch > -12
+                    onClicked: playback.setPitch(playback.pitch - 1)
+                }
+                TextButton {
+                    text: qsTr("At its own pitch")
+                    lit: playback.pitch === 0
+                    onClicked: playback.setPitch(0)
+                }
+                TextButton {
+                    text: qsTr("A semitone higher")
+                    enabledNow: playback.pitch < 12
+                    onClicked: playback.setPitch(playback.pitch + 1)
+                }
+            }
+            Label2 {
+                visible: playback.speedPossible && playback.speedOn
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                color: Theme.paper
+                text: playback.speedWords
+            }
+            // Talk has a speed of its own, so that a book heard faster leaves the music as it is.
+            Label2 {
+                visible: playback.speedPossible
+                Layout.topMargin: 6
+                text: qsTr("Audiobooks and podcasts")
+                color: Theme.paper
+            }
+            Flow {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                spacing: 8
+                visible: playback.speedPossible
+                Repeater {
+                    model: [1, 1.25, 1.5, 1.75, 2, 2.5]
+                    TextButton {
+                        required property var modelData
+                        text: modelData === 1 ? qsTr("As recorded") : qsTr("%1\u00d7").arg(Number(modelData).toLocaleString(Qt.locale(), "f", 2).replace(/0+$/, "").replace(/[.,]$/, ""))
+                        name: qsTr("Audiobooks and podcasts: %1").arg(text)
+                        lit: Math.abs(playback.talkSpeed - modelData) < 0.001
+                        onClicked: playback.setTalkSpeed(modelData)
+                    }
+                }
+                TextButton {
+                    text: qsTr("Slower")
+                    name: qsTr("Audiobooks and podcasts slower")
+                    onClicked: playback.stepSpeedOf(true, -1)
+                }
+                TextButton {
+                    text: qsTr("Faster")
+                    name: qsTr("Audiobooks and podcasts faster")
+                    onClicked: playback.stepSpeedOf(true, 1)
+                }
+            }
+            Label2 {
+                visible: playback.speedPossible && playback.talkSpeedOn
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                color: Theme.paper
+                text: playback.talkWords
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: playback.speedPossible
+                      ? qsTr("Faster, a voice stays a voice and a chord a chord: what changes the speed keeps the pitch, and the other way round (Rubber Band does it). Meant for audiobooks, talks and practice; nothing so played is bit-perfect, DSD is made into PCM for it, and Dolby and DTS are decoded here instead of going to a receiver. Stations are heard as they come. Audiobooks and podcasts (an .m4b file, or a genre that says so) have a speed of their own. [ and ] change the speed of what plays, = goes back to as recorded and again to what was set.")
+                      : qsTr("This build of Arietta has no Rubber Band, the library that changes speed and pitch.")
+            }
+            // What it does to what plays now, where that is not plain (Playback::soundNow).
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                text: playback.soundNow.speed || ""
+                color: Theme.paper
             }
 
             Label2 {

@@ -67,6 +67,14 @@
 //     --crossfeed HOW    for headphones: light, medium or strong, or "HZ,DB" (below which
 //                        frequency sound crosses to the other ear, and how much softer). Only for
 //                        audio that is left and right. DSD is treated as with --eq.
+//     --speed X          another speed with the pitch as it is: 1.5 is half as fast again, 0.75
+//                        slower (0.25 to 4). Not for stations. DSD is treated as with --eq.
+//     --pitch N          another pitch at the same speed, in semitones (-12 to 12; 0.5 is a
+//                        quarter tone). Both together are one stage (Rubber Band's).
+//     --crossfade S      the end of each track laid over the beginning of the next, over S
+//                        seconds (up to 12), where the next comes by itself in the same stream;
+//                        not between tracks of one album unless --crossfade-albums is given, nor
+//                        for discs in a drive, stations, talk, DSD as DSD and coded streams.
 //     --to-dsd N         everything as DSD: PCM is made into DSD64, DSD128 or DSD256 (N is 64, 128 or
 //                        256) with Arietta's own modulator. DSD that nothing is done to still goes
 //                        out as it is; DSD that an equaliser or the like turned into PCM is made
@@ -90,6 +98,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -111,6 +120,7 @@
 #endif
 
 #include "cli/terminal.h"
+#include "engine/dither.h"
 #include "engine/radio.h"
 #include "engine/upnp.h"
 #include "engine/upnp_output.h"
@@ -122,8 +132,9 @@
 #include "engine/output_report.h"
 #include "engine/player.h"
 #include "engine/source.h"
+#include "engine/speed.h"
 #include "engine/system_audio.h"
-#include "library/helper_process.h"
+#include "engine/helper_process.h"
 #include "library/library.h"
 #include "library/paths.h"
 #include "library/text.h"
@@ -231,18 +242,27 @@ int decode_only(const std::vector<TrackRef>& tracks) {
 		auto t0 = std::chrono::steady_clock::now();
 		try {
 			auto src = open_source(t);
-			const auto& f = src->format();
-			const double bps = f.kind == SampleKind::DSD ? f.rate / 8.0 * f.channels : (double)f.rate * f.frame_bytes();
-			uint64_t total = 0;
-			size_t n;
-			while (!g_interrupted && (n = src->read(buf.data(), buf.size())) > 0) total += n;
-			const double secs = total / bps;
+			// Part by part, where the audio becomes another kind (a recording that changes its rate).
+			double secs = 0;
+			int kinds = 1;
+			for (;;) {
+				const auto& f = src->format();
+				const double bps = f.kind == SampleKind::DSD ? f.rate / 8.0 * f.channels : (double)f.rate * f.frame_bytes();
+				uint64_t total = 0;
+				size_t n;
+				while (!g_interrupted && (n = src->read(buf.data(), buf.size())) > 0) total += n;
+				secs += total / bps;
+				double from = 0;
+				if (g_interrupted || !src->again() || !src->go_on(from)) break;
+				++kinds;
+			}
 			const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 			const double diff = src->duration() > 0 ? secs - src->duration() : 0;
 			const bool ok = src->duration() <= 0 || std::abs(diff) < 1.0;
 			if (!ok) ++bad;
 			std::string note;
 			if (src->damaged_frames() > 0) note = "  " + std::to_string(src->damaged_frames()) + " piece(s) of audio damaged or missing";
+			if (kinds > 1) note += "  in " + std::to_string(kinds) + " kinds of audio, one after the other";
 			std::printf("%s %-58.58s %-16s decoded %8s of %8s  (%.0fx realtime)%s\n", ok ? "ok " : "BAD", t.label().c_str(),
 			            src->codec().c_str(), clock_str(secs).c_str(), clock_str(src->duration()).c_str(), wall > 0 ? secs / wall : 0.0,
 			            note.c_str());
@@ -576,10 +596,10 @@ int main(int argc, char** argv) {
 	                    "                    [--multichannel] [--album WORDS|NUMBER] [--artist WORDS] [--find WORDS] [--playlist NAME] [--where RULE] [--library FILE]\n"
 	                    "                    [--dsd auto|native|pcm|dop] [--dop] [--resample auto|off]\n"
 	                    "                    [--bits auto|off|16|24] [--volume DB] [--downmix auto|off] [--mix-levels CENTRE,SURROUNDS[,lfe]]\n"
-	                    "                    [--deemphasis auto|off]\n"
+	                    "                    [--deemphasis auto|off] [--noise-shaping on|off] [--crossfade S] [--crossfade-albums]\n"
 	                    "                    [--dsd-filter standard|steep|wide] [--dsd-gain 0|6]\n"
 	                    "                    [--loudness off|track|album|auto] [--loudness-target LUFS] [--loudness-dsd] [--eq FILE]\n"
-	                    "                    [--convolve FILE]... [--crossfeed light|medium|strong|HZ,DB]\n"
+	                    "                    [--convolve FILE]... [--crossfeed light|medium|strong|HZ,DB] [--speed X] [--pitch SEMITONES]\n"
 	                    "                    [--to-dsd 64|128|256] [--modulator 5|7]\n"
 	                    "                    [--upsample] [--filter sharp|sharp-minimum|gentle|gentle-minimum]\n"
 	                    "                    [--] FILE|DIR...";
@@ -595,6 +615,7 @@ int main(int argc, char** argv) {
 	double volume_db = 0.0;
 	Player::DownmixMode downmix_mode = Player::DownmixMode::Auto;
 	bool deemphasis = true;
+	CrossfadeSetting crossfade;
 	MixLevels mix_levels;
 	DsdConversion dsd_to_pcm;
 	LevelMode level_mode = LevelMode::Off;
@@ -604,6 +625,7 @@ int main(int argc, char** argv) {
 	std::vector<std::string> correction_files;
 	std::shared_ptr<Correction> correction;
 	CrossfeedSetting crossfeed;
+	SpeedSetting speed;
 	uint32_t to_dsd = 0;
 	unsigned to_dsd_order = 7;
 	bool upsampling = false;
@@ -626,7 +648,7 @@ int main(int argc, char** argv) {
 		else if (s == "--probe") want_probe = true;
 		else if (s == "--decode-only") want_decode = true;
 		else if (s == "--check") want_check = true;
-		else if ((s == "--files0-from" || s == "--target" || s == "--alsa" || s == "--direct" || s == "--lead-in" || s == "--player" || s == "--player-as" || s == "--player-rate" || s == "--player-dsd" || s == "--dsd" || s == "--streams" || s == "--resample" || s == "--bits" || s == "--volume" || s == "--downmix" || s == "--deemphasis" || s == "--mix-levels" || s == "--dsd-filter" || s == "--dsd-gain" || s == "--loudness-target" || s == "--loudness" || s == "--eq" || s == "--convolve" || s == "--crossfeed" || s == "--to-dsd" || s == "--modulator" || s == "--filter" ||
+		else if ((s == "--files0-from" || s == "--target" || s == "--alsa" || s == "--direct" || s == "--lead-in" || s == "--player" || s == "--player-as" || s == "--player-rate" || s == "--player-dsd" || s == "--dsd" || s == "--streams" || s == "--resample" || s == "--bits" || s == "--volume" || s == "--downmix" || s == "--deemphasis" || s == "--noise-shaping" || s == "--crossfade" || s == "--mix-levels" || s == "--dsd-filter" || s == "--dsd-gain" || s == "--loudness-target" || s == "--loudness" || s == "--eq" || s == "--convolve" || s == "--crossfeed" || s == "--speed" || s == "--pitch" || s == "--to-dsd" || s == "--modulator" || s == "--filter" ||
 		          s == "--album" || s == "--artist" || s == "--find" || s == "--playlist" || s == "--where" || s == "--library") && a + 1 >= argc) {
 			std::fprintf(stderr, "arietta-play: %s needs a value\n%s\n", s.c_str(), usage);
 			return 2;
@@ -710,6 +732,22 @@ int main(int argc, char** argv) {
 				return 2;
 			}
 		}
+		else if (s == "--speed" || s == "--pitch") {
+			const std::string text = argv[++a];
+			size_t used = 0;
+			const double x = parse_number(text, 0, &used);
+			const bool is_speed = s == "--speed";
+			if (text.empty() || used != text.size() || (is_speed ? x < SpeedSetting::kLowest || x > SpeedSetting::kHighest : std::fabs(x) > SpeedSetting::kMostSemitones)) {
+				std::fprintf(stderr, is_speed ? "arietta-play: --speed takes a number from 0.25 to 4, for example 1.5 (half as fast again) or 0.8\n%s\n"
+				                              : "arietta-play: --pitch takes semitones from -12 to 12, for example -1 or 0.5\n%s\n", usage);
+				return 2;
+			}
+			(is_speed ? speed.speed : speed.semitones) = x;
+			if (!speed_available()) {
+				std::fprintf(stderr, "arietta-play: %s needs Rubber Band, and this build has none\n", s.c_str());
+				return 2;
+			}
+		}
 		else if (s == "--loudness-dsd") level_dsd = true;
 		else if (s == "--loudness-target") {
 			const std::string text = argv[++a];
@@ -740,12 +778,30 @@ int main(int argc, char** argv) {
 				return 2;
 			}
 		}
+		else if (s == "--crossfade") {
+			const std::string text = argv[++a];
+			size_t used = 0;
+			crossfade.seconds = parse_number(text, -1, &used);
+			if (text.empty() || used != text.size() || crossfade.seconds < 0 || crossfade.seconds > kLongestCrossfade) {
+				std::fprintf(stderr, "arietta-play: --crossfade takes seconds from 0 (off) to 12, for example 4\n%s\n", usage);
+				return 2;
+			}
+		}
+		else if (s == "--crossfade-albums") crossfade.within_albums = true;
 		else if (s == "--deemphasis") {
 			const std::string mode = argv[++a];
 			if (mode == "auto") deemphasis = true;
 			else if (mode == "off") deemphasis = false;
 			else {
 				std::fprintf(stderr, "arietta-play: --deemphasis takes auto (undone where a disc or its cue sheet says it was mastered with pre-emphasis) or off\n%s\n", usage);
+				return 2;
+			}
+		}
+		else if (s == "--noise-shaping") {
+			const std::string mode = argv[++a];
+			if (mode == "on" || mode == "off") set_noise_shaping(mode == "on");
+			else {
+				std::fprintf(stderr, "arietta-play: --noise-shaping takes on (the dither's hiss moved to where the ear hears least, at 16 bits and fewer, 44.1 and 48 kHz) or off\n%s\n", usage);
 				return 2;
 			}
 		}
@@ -1019,11 +1075,16 @@ int main(int argc, char** argv) {
 	player.set_downmix_mode(downmix_mode);
 	if (!mix_levels.usual()) player.set_downmix_levels(mix_levels);
 	if (!deemphasis) player.set_deemphasis(false);
+	if (crossfade.on()) player.set_crossfade(crossfade);
 	if (!dsd_to_pcm.usual()) player.set_dsd_to_pcm(dsd_to_pcm);
 	if (level_mode != LevelMode::Off) player.set_level(level_mode, level_target, level_dsd);
 	if (equaliser) player.set_equaliser(equaliser);
 	if (correction) player.set_correction(correction);
 	if (crossfeed.on()) player.set_crossfeed(crossfeed);
+	if (speed.on()) {
+		player.set_speed(speed);                  // music and talk alike
+		player.set_speed(speed, true);
+	}
 	if (to_dsd != 0) player.set_dsd_output(to_dsd, to_dsd_order);
 	if (filter != ResampleFilter::Sharp) player.set_resample_filter(filter);
 	if (upsampling) player.set_upsampling(true);

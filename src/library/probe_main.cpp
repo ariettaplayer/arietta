@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// arietta-probe: the helper the library's scanner runs to read files (see probe.h).
+// arietta-probe: the helper the library's scanner runs to read files (see probe.h), and, started
+// with --game-music, the one that runs the emulator of a game's music (game_music.h).
 //
 // It takes questions on its input (a file's name, or what probe.h makes for other work) and gives
 // an answer for each on its output, both as a length (four bytes, lowest first) followed by that
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <string>
 
+#include "engine/game_music.h"
 #include "library/probe.h"
 
 namespace {
@@ -27,6 +29,12 @@ bool read_exactly(void* to, size_t bytes) { return std::fread(to, 1, bytes, stdi
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+	// Questions and answers are bytes: no line ends made into others on the way.
+	_setmode(_fileno(stdin), _O_BINARY);
+	_setmode(_fileno(stdout), _O_BINARY);
+#endif
+	if (argc == 2 && std::string(argv[1]) == "--game-music") return arietta::game_music_helper(stdin, stdout);
 	// With a file's name: what would be read from it, for people.
 	if (argc == 2) {
 		const arietta::FileRecord record = arietta::probe_file(argv[1]);
@@ -38,11 +46,6 @@ int main(int argc, char** argv) {
 		}
 		return record.problem.empty() ? 0 : 1;
 	}
-#ifdef _WIN32
-	// Questions and answers are bytes: no line ends made into others on the way.
-	_setmode(_fileno(stdin), _O_BINARY);
-	_setmode(_fileno(stdout), _O_BINARY);
-#endif
 	bool lowered = false;
 	for (;;) {
 		unsigned char head[4];

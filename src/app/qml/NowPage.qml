@@ -15,7 +15,9 @@ Item {
     // The words are shown if the listener chose them and the song has some.
     property bool wordsChosen: playback.setting("lyricsShown", false) === true
     readonly property bool hasWords: playback.lyrics.length > 0
-    readonly property bool showWords: wordsChosen && hasWords
+    // A song without words in its files may have them looked up online (not a station).
+    readonly property bool canLookUp: something && !playback.live
+    readonly property bool showWords: wordsChosen && (hasWords || canLookUp)
     function chooseWords(on) {
         wordsChosen = on
         playback.setSetting("lyricsShown", on)
@@ -142,7 +144,7 @@ Item {
                         }
                     }
                     Label2 {
-                        visible: page.hasWords
+                        visible: page.hasWords || page.canLookUp
                         text: qsTr("Lyrics")
                         caps: true
                         color: page.showWords ? Theme.signal : wordsArea.containsMouse ? Theme.paper : Theme.dim
@@ -283,12 +285,48 @@ Item {
             // The words. With times, the line being sung is lit and kept in the middle, and a
             // click on a line goes to where it is sung; the list is left alone for a while
             // after the listener moved it by hand.
+            // No words in the song's files: they may be looked up, when the listener asks.
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.topMargin: 8
+                Layout.rightMargin: 12
+                visible: page.showWords && !page.hasWords
+                spacing: 14
+                Label2 {
+                    Layout.fillWidth: true
+                    text: qsTr("This song's files have no words.")
+                    font.pixelSize: Theme.normal + 1
+                    color: Theme.paper
+                    wrapMode: Text.Wrap
+                }
+                TextButton {
+                    text: lyricsLookup.busy ? qsTr("Looking…") : qsTr("Look them up online")
+                    enabledNow: !lyricsLookup.busy
+                    onClicked: if (!lyricsLookup.busy) lyricsLookup.lookUp()
+                }
+                Label2 {
+                    Layout.fillWidth: true
+                    text: qsTr("This asks LRCLIB, a free collection of song words on the internet, with the song's title, artist, album and length, and nothing else. What is found is kept by Arietta, not written into the files.")
+                    color: Theme.faint
+                    wrapMode: Text.Wrap
+                }
+                Label2 {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: lyricsLookup.said
+                    color: lyricsLookup.failed ? Theme.signal : Theme.dim
+                    wrapMode: Text.Wrap
+                }
+                Item { Layout.fillHeight: true }
+            }
+
             ListView {
                 id: words
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.topMargin: 4
-                visible: page.showWords
+                visible: page.showWords && page.hasWords
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: page.showWords ? playback.lyrics : []
@@ -297,18 +335,54 @@ Item {
                 readonly property real sungAt: playback.lyricsTimed && playback.lyricLine >= 0 && playback.lyricLine < count ? playback.lyrics[playback.lyricLine].at : -1
                 property bool held: false
                 header: Item { width: 1; height: 4 }
-                footer: Item {
+                footer: Column {
                     width: words.width - 12
-                    height: from.implicitHeight + 28
+                    topPadding: 24
+                    bottomPadding: 4
+                    spacing: 10
                     Label2 {
-                        id: from
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 4
                         width: parent.width
                         wrapMode: Text.Wrap
                         color: Theme.faint
-                        text: (playback.lyricsFrom === "the file's tags" ? qsTr("From the file's tags") : qsTr("From %1, beside the file").arg(playback.lyricsFrom)) +
+                        text: (playback.lyricsFrom === "the file's tags" ? qsTr("From the file's tags")
+                               : playback.lyricsFrom === "LRCLIB" ? qsTr("Found in LRCLIB and kept by Arietta")
+                               : qsTr("From %1, beside the file").arg(playback.lyricsFrom)) +
                               (playback.lyricsTimed ? "" : " · " + qsTr("without times, so the lines are not followed"))
+                    }
+                    // Where a file's times are off: all lines a little sooner or later (kept for the song).
+                    Row {
+                        visible: playback.lyricsTimed
+                        spacing: 8
+                        Label2 {
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: Theme.faint
+                            text: playback.lyricsShift === 0 ? qsTr("The lines come as the file says")
+                                  : playback.lyricsShift > 0 ? qsTr("The lines come %1 s later than the file says").arg(playback.lyricsShift.toLocaleString(Qt.locale(), "f", 2))
+                                  : qsTr("The lines come %1 s sooner than the file says").arg((-playback.lyricsShift).toLocaleString(Qt.locale(), "f", 2))
+                        }
+                        TextButton {
+                            text: qsTr("sooner")
+                            name: qsTr("The lines a quarter of a second sooner")
+                            onClicked: playback.shiftLyrics(-0.25)
+                        }
+                        TextButton {
+                            text: qsTr("later")
+                            name: qsTr("The lines a quarter of a second later")
+                            onClicked: playback.shiftLyrics(0.25)
+                        }
+                        TextButton {
+                            visible: playback.lyricsShift !== 0
+                            text: qsTr("as the file says")
+                            onClicked: playback.shiftLyrics(0)
+                        }
+                    }
+                    Row {
+                        visible: playback.lyricsFrom === "LRCLIB"
+                        spacing: 8
+                        TextButton {
+                            text: qsTr("Forget these words")
+                            onClicked: lyricsLookup.forget()
+                        }
                     }
                 }
                 delegate: Item {

@@ -16,6 +16,7 @@
 #include <QString>
 #include <QVariantList>
 
+#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -23,6 +24,7 @@
 #include <thread>
 
 #include "engine/cd_drive.h"
+#include "library/rip_job.h"
 
 class Lookup;
 class Playback;
@@ -50,6 +52,8 @@ class Discs : public QObject {
 	Q_PROPERTY(bool lookingUp READ lookingUp NOTIFY changed)
 	Q_PROPERTY(bool lookupFailed READ lookupFailed NOTIFY changed)
 	Q_PROPERTY(QVariantList editions READ editions NOTIFY changed)
+	// The disc is being ripped (ripper.h): nothing else may read the drive meanwhile.
+	Q_PROPERTY(bool ripping READ ripping NOTIFY changed)
 
 public:
 	// `ask`: names may be looked up on the internet (not for a picture of the app).
@@ -72,6 +76,14 @@ public:
 	bool lookingUp() const;
 	bool lookupFailed() const;
 	QVariantList editions() const;
+	bool ripping() const { return ripping_; }
+
+	// For the ripper: the disc's names as they stand, the drive held for it (no look at it, no
+	// playing from it), and what plays from the disc stopped.
+	arietta::RipNames ripNames() const;
+	const arietta::CdDisc& disc() const { return disc_; }
+	void setRipping(bool ripping);
+	void stopWhatPlaysFromIt();
 
 	Q_INVOKABLE void play(int index = 0);
 	Q_INVOKABLE void queue(bool next = false);
@@ -103,6 +115,7 @@ private:
 		std::mutex mutex;
 		std::condition_variable wake;
 		bool stop = false, done = false;
+		std::atomic<bool> hold{false};    // the drive is being ripped: not looked at
 		std::string eject;            // a drive to open
 		std::mutex look_mutex;
 		std::string said_device, said_id, said_why;
@@ -126,6 +139,8 @@ private:
 	bool ask_;
 	arietta::CdDisc disc_;
 	QString state_, title_, artist_, year_, picture_, names_from_;
+	QString genre_, release_;                     // from MusicBrainz: a genre, and the edition's id
+	bool ripping_ = false;
 	std::vector<std::pair<QString, QString>> track_names_;   // title, artist, for each track
 	int heard_ = -1;
 	bool asked_ = false;                          // the lookup was asked about this disc

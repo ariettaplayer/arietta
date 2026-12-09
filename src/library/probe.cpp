@@ -11,6 +11,7 @@
 
 #include "engine/cue.h"
 #include "engine/ffmpeg_source.h"
+#include "engine/game_music.h"
 #include "engine/sacd_text.h"
 #include "engine/source.h"
 
@@ -50,7 +51,7 @@ FileRecord probe_disc(const std::string& path) {
 			if (!artist.empty()) t.tags.artists.push_back(artist);
 			t.tags.album = disc.title();
 			if (!disc.artist().empty()) t.tags.album_artists.push_back(disc.artist());
-			if (!text.composer.empty()) t.tags.composers.push_back(text.composer);
+			if (!text.composer.empty()) t.tags.composers = writers_apart({text.composer});
 			if (!text.songwriter.empty()) t.tags.lyricists.push_back(text.songwriter);
 			const std::string& genre = !text.genre.empty() ? text.genre : disc.genre;
 			if (!genre.empty()) t.tags.genres.push_back(genre);
@@ -77,7 +78,83 @@ FileRecord probe_disc(const std::string& path) {
 	return record;
 }
 
+// Game music: a track per song, named as the file names them (a song without a name is called
+// by its number in the library, as a track of a disc is).
+FileRecord probe_game_music(const std::string& path) {
+	FileRecord record;
+	try {
+		const std::vector<GameSong> songs = game_songs_here(path);   // (this runs in a helper already)
+		for (size_t i = 0; i < songs.size(); ++i) {
+			const GameSong& s = songs[i];
+			TrackRecord t;
+			t.subtrack = songs.size() > 1 ? (int)i : -1;
+			t.tags.title = s.title;
+			if (!s.author.empty()) t.tags.artists.push_back(s.author);
+			t.tags.album = s.game;
+			t.tags.comment = s.comment;
+			t.tags.date = s.date;
+			if (songs.size() > 1) {
+				t.tags.track = (int)i + 1;
+				t.tags.track_total = (int)songs.size();
+			}
+			t.audio.format = s.kind;
+			t.audio.seconds = s.seconds;
+			t.audio.rate = (int)s.rate;
+			t.audio.channels = 2;
+			t.audio.bits = 16;
+			t.audio.lossless = false;   // made by the emulator, not kept
+			record.tracks.push_back(std::move(t));
+		}
+	} catch (const std::exception& e) {
+		record.tracks.clear();
+		record.problem = e.what();
+	}
+	return record;
+}
+
 // A kind of file the tag reader does not know: what the decoder says about it.
+// The parts of a file that a sheet names (beside it, inside it, FLAC's own block or the file's
+// chapters: cue.h), one track each, with what the file says of all of it beneath what the sheet
+// says of the part. False, and nothing taken, if it names fewer than two parts of this file.
+bool take_parts(const std::string& path, const TrackRecord& t, const CueSheet& sheet, FileRecord& record) {
+	std::vector<const CueTrack*> mine;
+	const std::string name = path.substr(path.rfind('/') + 1);
+	for (const CueTrack& c : sheet.tracks)
+		if (c.file.substr(c.file.rfind('/') + 1) == name) mine.push_back(&c);
+	if (mine.size() > 1) {
+		for (size_t i = 0; i < mine.size(); ++i) {
+			const CueTrack& c = *mine[i];
+			TrackRecord part = t;                  // what the file says holds for all of it; the sheet says more
+			part.subtrack = (int)i;
+			part.from = c.from;
+			part.to = c.to;
+			part.audio.seconds = std::max(0.0, (c.to > c.from ? c.to : t.audio.seconds) - c.from);
+			part.tags.title = c.title;
+			part.tags.title_sort.clear();
+			part.tags.artist.clear();
+			if (!c.performer.empty()) part.tags.artists = {c.performer};
+			else if (!sheet.performer.empty()) part.tags.artists = {sheet.performer};
+			if (!sheet.title.empty()) part.tags.album = sheet.title;
+			if (!sheet.performer.empty()) {
+				part.tags.album_artists = {sheet.performer};
+				part.tags.album_artist.clear();
+			}
+			if (!sheet.date.empty()) part.tags.date = sheet.date;
+			if (!sheet.genre.empty()) part.tags.genres = {sheet.genre};
+			part.tags.track = c.number > 0 ? c.number : (int)i + 1;
+			part.tags.track_total = (int)mine.size();
+			part.tags.lyrics.clear();
+			// The recording's codes in the file's tags are about all of it, not this part.
+			part.isrc = c.isrc;
+			part.tags.mb_recording_id.clear();
+			part.tags.mb_track_id.clear();
+			record.tracks.push_back(std::move(part));
+		}
+		return true;
+	}
+	return false;
+}
+
 FileRecord probe_with_decoder(const std::string& path, const std::string& tag_error) {
 	FileRecord record;
 	try {
@@ -104,6 +181,13 @@ FileRecord probe_with_decoder(const std::string& path, const std::string& tag_er
 		t.audio.rate = (int)f.rate;
 		t.audio.channels = (int)f.channels;
 		t.audio.bits = f.kind == SampleKind::DSD ? 1 : (int)f.bits;
+		// An album in one file that the tag reader does not know (TAK, Matroska with an older
+		// TagLib) is its parts all the same, as where the file is handed over (expand_path).
+		if (!is_video_file(path) && !is_tracker_module(path)) {
+			CueSheet sheet;
+			const std::string cue = cue_beside(path);
+			if (((!cue.empty() && read_cue(cue, sheet)) || (cue.empty() && read_embedded_cue(path, sheet))) && take_parts(path, t, sheet, record)) return record;
+		}
 		record.tracks.push_back(std::move(t));
 	} catch (const std::exception& e) {
 		record.problem = tag_error.empty() ? e.what() : tag_error + "; " + e.what();
@@ -204,7 +288,7 @@ bool is_audio_file(std::string_view name) {
 	const std::string e = lower_ending(name);
 	if (std::any_of(std::begin(endings), std::end(endings), [&](const char* x) { return e == x; })) return true;
 	// A tracker's module only where FFmpeg can play it: elsewhere it would be listed and not play.
-	return is_tracker_module(name) && tracker_modules_play();
+	return (is_tracker_module(name) && tracker_modules_play()) || (is_game_music(name) && game_music_plays());
 }
 
 bool is_video_file(std::string_view name) {
@@ -223,6 +307,7 @@ bool is_image_file(std::string_view name) {
 FileRecord probe_file(const std::string& path) {
 	try {
 		if (lower_ending(path) == ".iso") return probe_disc(path);
+		if (is_game_music(path) && game_music_plays()) return probe_game_music(path);
 		// The sound of a film: described by the decoder, which plays the track it describes (the
 		// tag reader would describe the first sound track, which need not be that one).
 		// The decoder chooses a film's sound track; a tracker's module has its length and names
@@ -250,42 +335,11 @@ FileRecord probe_file(const std::string& path) {
 		CueSheet sheet;
 		const std::string cue = cue_beside(path);
 		const size_t slash = path.rfind('/');
-		if ((!cue.empty() && read_cue(cue, sheet)) || (!inside.empty() && parse_cue(inside, slash == std::string::npos ? "." : path.substr(0, slash), sheet, path))) {
-			std::vector<const CueTrack*> mine;
-			const std::string name = path.substr(path.rfind('/') + 1);
-			for (const CueTrack& c : sheet.tracks)
-				if (c.file.substr(c.file.rfind('/') + 1) == name) mine.push_back(&c);
-			if (mine.size() > 1) {
-				for (size_t i = 0; i < mine.size(); ++i) {
-					const CueTrack& c = *mine[i];
-					TrackRecord part = t;                  // what the file says holds for all of it; the sheet says more
-					part.subtrack = (int)i;
-					part.from = c.from;
-					part.to = c.to;
-					part.audio.seconds = std::max(0.0, (c.to > c.from ? c.to : t.audio.seconds) - c.from);
-					part.tags.title = c.title;
-					part.tags.title_sort.clear();
-					part.tags.artist.clear();
-					if (!c.performer.empty()) part.tags.artists = {c.performer};
-					else if (!sheet.performer.empty()) part.tags.artists = {sheet.performer};
-					if (!sheet.title.empty()) part.tags.album = sheet.title;
-					if (!sheet.performer.empty()) {
-						part.tags.album_artists = {sheet.performer};
-						part.tags.album_artist.clear();
-					}
-					if (!sheet.date.empty()) part.tags.date = sheet.date;
-					if (!sheet.genre.empty()) part.tags.genres = {sheet.genre};
-					part.tags.track = c.number > 0 ? c.number : (int)i + 1;
-					part.tags.track_total = (int)mine.size();
-					part.tags.lyrics.clear();
-					// The recording's codes in the file's tags are about all of it, not this part.
-					part.isrc = c.isrc;
-					part.tags.mb_recording_id.clear();
-					part.tags.mb_track_id.clear();
-					record.tracks.push_back(std::move(part));
-				}
-				return record;
-			}
+		// Else what the file says of its parts otherwise (cue.h): FLAC's own block, chapters (only
+		// a file that may be long enough for them is opened again for those).
+		if ((!cue.empty() && read_cue(cue, sheet)) || (!inside.empty() && parse_cue(inside, slash == std::string::npos ? "." : path.substr(0, slash), sheet, path)) ||
+		    (cue.empty() && inside.empty() && (read_flac_cue_block(path, sheet) || (t.audio.seconds >= kChaptersFrom * 0.9 && read_chapters(path, sheet))))) {
+			if (take_parts(path, t, sheet, record)) return record;
 		}
 		record.tracks.push_back(std::move(t));
 		return record;
@@ -539,7 +593,88 @@ bool unpack(std::string_view bytes, NamesWrite& p) {
 	return true;
 }
 
+constexpr char kConvertQuestion[2] = {'\x04', 'C'};
+constexpr char kConvertMagic[4] = {'A', 'R', 'c', '1'};
+
+std::string convert_question(const ConvertTrack& job, const ConvertOptions& options) {
+	Writer w;
+	w.out.append(kConvertQuestion, 2);
+	w.text(job.ref.path);
+	w.number(job.ref.subtrack);
+	w.number(job.ref.area == TrackRef::Area::Multichannel ? 1 : 0);
+	w.real(job.ref.from);
+	w.real(job.ref.to);
+	w.text(job.out);
+	w.number((int64_t)job.names.size());
+	for (const NameChange& n : job.names) {
+		w.text(n.field);
+		w.text(n.value);
+	}
+	w.text(job.picture);
+	w.number(job.picture_inside);
+	w.number((int64_t)options.as);
+	w.number(options.kbps);
+	w.number(options.highest_rate);
+	w.number(options.bits);
+	w.number(options.stereo);
+	return std::move(w.out);
+}
+
+std::string pack(const ConvertResult& r) {
+	Writer w;
+	w.out.append(kConvertMagic, 4);
+	w.number(r.ok);
+	w.text(r.problem);
+	w.text(r.made);
+	w.real(r.seconds);
+	w.list(r.notes);
+	return std::move(w.out);
+}
+
+bool unpack(std::string_view bytes, ConvertResult& r) {
+	r = ConvertResult{};
+	if (bytes.size() < 4 || std::memcmp(bytes.data(), kConvertMagic, 4) != 0) return false;
+	Reader in{bytes.substr(4)};
+	r.ok = in.number() != 0;
+	r.problem = in.text();
+	r.made = in.text();
+	r.seconds = in.real();
+	r.notes = in.list();
+	return in.ok && in.at == in.in.size();
+}
+
 std::string answer_question(const std::string& question) {
+	if (question.size() >= 2 && std::memcmp(question.data(), kConvertQuestion, 2) == 0) {
+		Reader in{std::string_view(question).substr(2)};
+		ConvertTrack job;
+		ConvertOptions options;
+		job.ref.path = in.text();
+		job.ref.subtrack = (int)in.number();
+		job.ref.area = in.number() == 1 ? TrackRef::Area::Multichannel : TrackRef::Area::Stereo;
+		job.ref.from = in.real();
+		job.ref.to = in.real();
+		job.out = in.text();
+		for (size_t n = in.count(); n > 0 && in.ok; --n) {
+			NameChange c;
+			c.field = in.text();
+			c.value = in.text();
+			job.names.push_back(std::move(c));
+		}
+		job.picture = in.text();
+		job.picture_inside = in.number() != 0;
+		const int64_t as = in.number();
+		options.kbps = (unsigned)std::clamp<int64_t>(in.number(), 0, 2000);
+		options.highest_rate = (uint32_t)std::clamp<int64_t>(in.number(), 0, 1 << 24);
+		options.bits = (unsigned)std::clamp<int64_t>(in.number(), 0, 32);
+		options.stereo = in.number() != 0;
+		ConvertResult none;
+		if (!in.ok || in.at != in.in.size() || as < 0 || as > (int64_t)EncodeAs::Mp3) {
+			none.problem = "the question makes no sense";
+			return pack(none);
+		}
+		options.as = (EncodeAs)as;
+		return pack(convert_track(job, options));
+	}
 	if (question.size() >= 2 && std::memcmp(question.data(), kNamesQuestion, 2) == 0) {
 		Reader in{std::string_view(question).substr(2)};
 		const std::string path = in.text();

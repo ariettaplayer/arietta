@@ -145,6 +145,16 @@ Rectangle {
                     color: playback.repeat > 0 ? Theme.signal : Theme.dim
                     Press { anchors.margins: -8; ring: 4; checkable: true; checked: playback.repeat > 0; onActivated: playback.cycleRepeat() }
                 }
+                // Another speed or pitch, lit while it is on; a click goes back to as recorded and
+                // again to what was set. Not there until a speed or pitch has been set.
+                Label2 {
+                    Accessible.ignored: true
+                    visible: playback.speedShort.length > 0
+                    text: playback.speedShort
+                    caps: true
+                    color: playback.speedOn ? Theme.signal : Theme.dim
+                    Press { anchors.margins: -8; ring: 4; checkable: true; checked: playback.speedOn; onActivated: playback.toggleSpeed() }
+                }
             }
             RowLayout {
                 Layout.fillWidth: true

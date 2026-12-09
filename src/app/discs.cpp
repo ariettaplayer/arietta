@@ -93,6 +93,11 @@ void Discs::Watcher::run() {
 // said last: the same again is "-" (nothing to say).
 Discs::Found Discs::Watcher::look(bool fresh) {
 	std::lock_guard lock(look_mutex);
+	if (hold) {
+		Found found;
+		found.device = "-";
+		return found;
+	}
 	if (fresh) said_once = false;
 	Found found;
 	DiscState best = DiscState::Gone;
@@ -209,6 +214,8 @@ void Discs::namesFromDisc() {
 	title_ = text(disc_.text.title);
 	artist_ = text(disc_.text.performer);
 	year_.clear();
+	genre_ = text(disc_.text.genre);
+	release_.clear();
 	track_names_.clear();
 	bool any = !title_.isEmpty();
 	for (size_t i = 0; i < disc_.tracks.size(); ++i) {
@@ -255,6 +262,8 @@ void Discs::namesFromLookup() {
 	title_ = title;
 	artist_ = artist;
 	year_ = year;
+	genre_ = chosen.value("genre").toString();
+	release_ = chosen.value("id").toString();
 	track_names_ = std::move(names);
 	names_from_ = QStringLiteral("MusicBrainz");
 	// The picture, copied to where this disc's names are kept (the lookup's own copy is passing).
@@ -301,8 +310,8 @@ bool Discs::keepNames() const {
 	if (kept_.isEmpty() || disc_.id.empty() || names_from_ != QStringLiteral("MusicBrainz")) return false;
 	QJsonArray tracks;
 	for (const auto& [title, artist] : track_names_) tracks.push_back(QJsonObject{{"title", title}, {"artist", artist}});
-	const QJsonObject kept{{"title", title_}, {"artist", artist_}, {"year", year_}, {"tracks", tracks}, {"picture", picture_.isEmpty() ? QString() : QFileInfo(picture_).fileName()},
-	                       {"edition", lookup_->chosen().value("id").toString()}};
+	const QJsonObject kept{{"title", title_}, {"artist", artist_}, {"year", year_}, {"genre", genre_}, {"tracks", tracks},
+	                       {"picture", picture_.isEmpty() ? QString() : QFileInfo(picture_).fileName()}, {"edition", release_}};
 	QDir().mkpath(kept_);
 	QFile file(kept_ + QLatin1Char('/') + text(disc_.id) + QStringLiteral(".json"));
 	return file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(kept).toJson()) > 0;
@@ -318,6 +327,8 @@ bool Discs::takeKeptNames() {
 	title_ = kept.value("title").toString();
 	artist_ = kept.value("artist").toString();
 	year_ = kept.value("year").toString();
+	genre_ = kept.value("genre").toString();
+	release_ = kept.value("edition").toString();
 	track_names_.clear();
 	for (const QJsonValue& t : tracks) track_names_.emplace_back(t.toObject().value("title").toString(), t.toObject().value("artist").toString());
 	names_from_ = QStringLiteral("MusicBrainz");
@@ -356,6 +367,10 @@ QVariantList Discs::editions() const { return asked_ ? lookup_->editions() : QVa
 
 void Discs::play(int index) {
 	if (!present()) return;
+	if (ripping_) {
+		playback_->noteForListener(Discs::tr("The disc is being ripped; it plays when that is done."));
+		return;
+	}
 	std::vector<QueueItem> items;
 	const std::string path = cd_path(disc_.device, disc_.id);
 	for (size_t i = 0; i < disc_.tracks.size(); ++i) {
@@ -380,6 +395,10 @@ void Discs::queue(bool next) { play(next ? -2 : -1); }
 
 void Discs::queueTrack(int index, bool next) {
 	if (!present() || index < 0 || index >= (int)disc_.tracks.size()) return;
+	if (ripping_) {
+		playback_->noteForListener(Discs::tr("The disc is being ripped; it plays when that is done."));
+		return;
+	}
 	QueueItem q;
 	q.ref = {cd_path(disc_.device, disc_.id), index};
 	const auto& names = (size_t)index < track_names_.size() ? track_names_[(size_t)index] : std::pair<QString, QString>{};
@@ -392,7 +411,7 @@ void Discs::queueTrack(int index, bool next) {
 }
 
 void Discs::eject() {
-	if (disc_.device.empty()) return;
+	if (disc_.device.empty() || ripping_) return;
 	// A drive that is being read from does not open: what plays from it stops first.
 	TrackRef ref;
 	qint64 entry = 0;
@@ -413,4 +432,35 @@ void Discs::followHeard() {
 	if (heard == heard_) return;
 	heard_ = heard;
 	emit heardChanged();
+}
+
+arietta::RipNames Discs::ripNames() const {
+	RipNames n;
+	n.album = title_.toStdString();
+	n.album_artist = artist_.toStdString();
+	n.date = year_.toStdString();
+	n.genre = genre_.toStdString();
+	n.musicbrainz_release = release_.toStdString();
+	if (names_from_ == QStringLiteral("MusicBrainz")) n.musicbrainz_disc = disc_.id;
+	for (size_t i = 0; i < disc_.tracks.size(); ++i) {
+		const auto& names = i < track_names_.size() ? track_names_[i] : std::pair<QString, QString>{};
+		const CdText& t = i < disc_.track_text.size() ? disc_.track_text[i] : CdText{};
+		n.tracks.push_back({names.first.toStdString(), names.second.toStdString(), t.composer});
+	}
+	n.picture = picture_.toStdString();
+	return n;
+}
+
+void Discs::setRipping(bool ripping) {
+	if (ripping == ripping_) return;
+	ripping_ = ripping;
+	watcher_->hold = ripping;
+	emit changed();
+}
+
+void Discs::stopWhatPlaysFromIt() {
+	TrackRef ref;
+	qint64 entry = 0;
+	double at = 0;
+	if (playback_->heardTrack(&ref, &entry, &at) && is_cd_path(ref.path)) playback_->stop();
 }

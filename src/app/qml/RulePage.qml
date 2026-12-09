@@ -26,7 +26,7 @@ Item {
     property var result: ({ ok: true, tracks: 0, duration: "" })
     signal kept(var playlistId)
 
-    function look() { result = library.tryRule(rule.text, true) }
+    function look() { result = library.tryRule(rule.text, true, page.playlistId) }
     function keep() {
         if (!result.ok) return
         if (page.playlistId) {

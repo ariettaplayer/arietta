@@ -1,10 +1,11 @@
 version = 1
 SPDX-PackageName = "Arietta"
 
-# Files of ours that carry no comment header (the translations: lupdate writes them anew). Every
-# other file of ours says its licence in its first lines.
+# Files of ours that carry no comment header (the translations: lupdate writes them anew; the
+# phone page's manifest is JSON, which has no comments). Every other file of ours says its licence
+# in its first lines.
 [[annotations]]
-path = ["README.md", "REUSE.toml", "third_party/sacd/UPSTREAM-COMMIT.txt", "translations/*.ts"]
+path = ["README.md", "REUSE.toml", "third_party/sacd/UPSTREAM-COMMIT.txt", "translations/*.ts", "src/app/web/manifest.webmanifest"]
 SPDX-FileCopyrightText = "2026 Arietta contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 

@@ -8,7 +8,7 @@
 A music player for Linux that plays your music untouched, from MP3 to hi-res and DSD, and shows
 you what happens to the sound on its way to your speakers.
 
-**Status:** 0.1.0, the first release (December 2026): an early one, for those who want to try it.
+**Status:** 0.2.0 (December 2026): early, for those who want to try it.
 
 ![Now playing: an album of a made-up collection, bit-perfect to a USB DAC](docs/screenshots/now.png)
 
@@ -23,23 +23,36 @@ More pictures: [the albums](docs/screenshots/albums.png), [every track as a tabl
   resampler, another program on the same device.
 - **Plays what you have:** FLAC, ALAC, WAV, AIFF, WavPack, APE, MP3, AAC, Ogg, Opus and more;
   DSD (DSF, DSDIFF, DST, SACD images) as native DSD, as DSD over PCM, or converted by its own
-  filter where the device takes no DSD; audio CDs; internet radio; cue sheets and playlists.
+  filter where the device takes no DSD; audio CDs; internet radio; your own Jellyfin or
+  Subsonic server (Navidrome and the like); cue sheets and playlists;
+  tracker modules and the music of game consoles (NSF, SPC, VGM and more).
+- **Rips CDs exactly:** checked against AccurateRip and the CUETools database, read again with
+  the drive's cache emptied wherever they cannot vouch for a track, the drive's offset found on
+  the disc itself, damage the database's parity can mend put right (the whole disc, or track by
+  track where a scratch is too much for the whole), with a cue sheet and a log.
 - **Surround for your receiver:** Dolby Digital, Dolby Atmos, TrueHD, DTS and DTS-HD go over HDMI
   as the file has them, for the receiver to decode.
 - **A library that looks after itself:** it watches your folders and finds moved and renamed
-  files, with smart playlists, ratings, lyrics and listening statistics. Ratings, play counts and
-  playlists can be taken over from another player.
+  files, with smart playlists, ratings, lyrics, listening statistics, and classical music by
+  composer and work, each work with its recordings. Ratings, play counts and
+  playlists can be taken over from another player. Albums and playlists can be written as FLAC,
+  ALAC, WAV, Opus, AAC or MP3 for a phone or a car, with their names and pictures, and a card
+  or folder kept in step with a playlist.
 - **More when you want it:** equal loudness, an equaliser that reads AutoEq profiles, crossfeed for
-  headphones, room correction, upsampling, PCM converted to DSD. All are experimental, off by
-  default, and named on the line under the seek bar when on.
+  headphones, room correction, upsampling, PCM converted to DSD, another speed or pitch,
+  crossfades between tracks. All are experimental, off by default, and named on the line under
+  the seek bar when at work.
 - **At home on your desktop:** media keys, notifications, a remote page for your phone's browser,
   the keyboard alone and screen readers; in English and German.
 
 ## Privacy
 
 No account, no telemetry. Arietta goes online only for something you do: looking an album up
-(MusicBrainz), putting in a CD (to find its names), playing or searching for a radio station, and
-sending what you listen to your own ListenBrainz account once you connect it.
+(MusicBrainz), putting in a CD (to find its names), ripping a CD (AccurateRip and the CUETools
+database are asked by its table of contents), playing or searching for a radio station, looking
+up the words of a song (LRCLIB, by its title, artist, album and length), playing from a server of
+your own once you add it, and sending what you listen to your own ListenBrainz account once you
+connect it.
 
 ## Install
 
@@ -47,24 +60,25 @@ On Arch Linux and its derivatives, from the AUR: `arietta` is the latest release
 the main branch as it is (`yay -S arietta`, or with any other AUR helper).
 
 Elsewhere, build it (a few minutes). It needs CMake, Ninja, GCC with C++23, PipeWire, ALSA,
-FFmpeg 5.1+, TagLib 2+, SQLite 3.35+ and, for the window, Qt 6.8+; uchardet (old text encodings)
-and libcdio (audio CDs) are optional. Debian 13, Ubuntu 26.04, Fedora 44 and Arch have all of it;
+FFmpeg 5.1+, TagLib 2+, SQLite 3.35+ and, for the window, Qt 6.8+; uchardet (old text encodings),
+libcdio (audio CDs), Game Music Emu (game music) and Rubber Band (speed and pitch) are optional. Debian 13, Ubuntu 26.04, Fedora 44 and Arch have all of it;
 older releases lack TagLib 2 or a recent enough Qt.
 ```bash
 # Debian 13, Ubuntu 26.04
 sudo apt install build-essential cmake ninja-build pkg-config libpipewire-0.3-dev libasound2-dev \
   libsystemd-dev libavformat-dev libavcodec-dev libavutil-dev libtag-dev libsqlite3-dev \
-  libuchardet-dev libcdio-dev qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
+  libuchardet-dev libcdio-dev libgme-dev librubberband-dev qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
   qt6-svg-dev qt6-svg-plugins qt6-tools-dev qt6-l10n-tools qml6-module-qtquick \
   qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
   qml6-module-qtquick-dialogs qml6-module-qtquick-templates qml6-module-qtqml-workerscript
 # Fedora 44 (its ffmpeg-free has no Dolby Digital Plus: RPM Fusion's FFmpeg has)
 sudo dnf install gcc-c++ cmake ninja-build pipewire-devel alsa-lib-devel systemd-devel \
-  ffmpeg-free-devel taglib-devel sqlite-devel uchardet-devel libcdio-devel qt6-qtbase-devel \
+  ffmpeg-free-devel taglib-devel sqlite-devel uchardet-devel libcdio-devel game-music-emu-devel rubberband-devel \
+  qt6-qtbase-devel \
   qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qttools-devel qt6-linguist
 # Arch and its derivatives
 sudo pacman -S --needed base-devel cmake ninja pipewire alsa-lib ffmpeg taglib sqlite uchardet \
-  libcdio qt6-base qt6-declarative qt6-svg qt6-tools
+  libcdio libgme rubberband qt6-base qt6-declarative qt6-svg qt6-tools
 
 git clone https://github.com/ariettaplayer/arietta && cd arietta
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
@@ -78,14 +92,23 @@ xargs rm < build/install_manifest.txt         # to remove it again
 arietta                                  # the window; the first start asks where your music is
 arietta FILE... | FOLDER | LIST.m3u      # play that now (--queue: add it to the end)
 arietta --play-pause | --next | --previous | --stop | --quit    # control the one running
+arietta --seek +10 | --volume down | --rate 4 | --speed faster | --what | --list-queue   # and more: arietta --help
+arietta --move 3,1 | --remove 2 | --what --json             # the queue changed; answers as JSON for scripts
 arietta-play FILE...                     # play in the terminal (arietta-play --help for more)
 arietta-library --help                   # the library from the command line
 ```
-Keys in the window: Space plays and pauses, Ctrl+Left/Right previous and next, Ctrl+Up/Down
-louder and quieter, Ctrl+F search, Escape back. Everything can be reached with Tab.
+For scripts and other programs, [docs/control.md](docs/control.md) has every command and its
+answers.
+
+Keys in the window: Space plays and pauses, Ctrl+Left/Right previous and next, Shift+Left/Right
+ten seconds back and on, Ctrl+Up/Down louder and quieter, Ctrl+Shift+Down silent and back,
+[ and ] slower and faster (the pitch kept), = as recorded and back,
+Ctrl+S shuffle, Ctrl+R repeat, Ctrl+1 to Ctrl+5 rate what plays (Ctrl+0 takes the rating away),
+Ctrl+F search, Escape back. Everything can be reached with Tab; Settings lists the keys too.
 
 Good to know:
-- Your files are only read, unless you ask Arietta to write corrected names or ratings into them.
+- Your files are only read, unless you ask Arietta to write corrected names, ratings or the
+  loudness it measured into them.
 - Native DSD needs the DAC to itself: quit programs that keep a stream open on it. If DSD cannot
   go out natively, Arietta says why and converts it.
 - Network players and the phone remote use port 19870: let it in from your local network in your
@@ -103,8 +126,13 @@ the fonts under the SIL Open Font License 1.1, the logo and icons under CC BY-SA
 that folds letters for searching (`src/library/fold_table.inc`) is drawn from the Unicode
 Character Database and carries Unicode's licence as well.
 
-Audio CDs are read with libcdio (GPL-3.0-or-later), linked where it is found at build time. Album lookups use MusicBrainz data: names are CC0, genres are CC BY-NC-SA 3.0. Cover pictures
+Audio CDs are read with libcdio (GPL-3.0-or-later), the music of game consoles is played with
+Game Music Emu (LGPL-2.1-or-later), speed and pitch are changed with Rubber Band
+(GPL-2.0-or-later), each linked where it is found at build time. Album lookups use MusicBrainz data: names are CC0, genres are CC BY-NC-SA 3.0. Cover pictures
 belong to their owners and are fetched for your own library.
+Rips are checked against AccurateRip (accuraterip.com) and the CUETools database
+(db.cuetools.net), and mended with the latter's parity; their checksums and the repair are
+Arietta's own code, written from what those projects compute.
 
 SACD, Super Audio CD, DSD and Direct Stream Digital are trademarks of Sony Corporation and/or
 Koninklijke Philips N.V. Dolby, Dolby Atmos and DTS are trademarks of their owners, as are other

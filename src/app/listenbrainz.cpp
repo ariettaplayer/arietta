@@ -76,7 +76,7 @@ ListenBrainz::ListenBrainz(Playback* playback, LibraryStore* library, QObject* p
 	connect(&playing_now_, &QTimer::timeout, this, &ListenBrainz::sayPlayingNow);
 	connect(playback_, &Playback::trackChanged, this, &ListenBrainz::trackChanged);
 	connect(playback_, &Playback::progressChanged, this, &ListenBrainz::trackChanged);
-	playback_->alsoWhenListened([this](const Listened& what) { listened(what); });
+	playback_->alsoWhenListened(this, [this](const Listened& what) { listened(what); });
 	token_ = playback_->setting(QStringLiteral("listenbrainzToken")).toString();
 	user_ = playback_->setting(QStringLiteral("listenbrainzUser")).toString();
 	countWaiting();
@@ -84,7 +84,7 @@ ListenBrainz::ListenBrainz(Playback* playback, LibraryStore* library, QObject* p
 	if (on()) later(3000);
 }
 
-ListenBrainz::~ListenBrainz() { playback_->alsoWhenListened({}); }
+ListenBrainz::~ListenBrainz() { playback_->alsoWhenListened(this, {}); }
 
 void ListenBrainz::setAddress(const QString& api) {
 	api_ = api;

@@ -142,24 +142,14 @@ struct Collector {
 		wanted.back().title = title;
 	}
 
-	void stations(const std::string& path) {
-		std::vector<StationEntry> list;
-		std::string error;
-		if (!read_pls(path, list, &error)) {
-			out.problems.emplace_back(path, error.empty() ? "the station file could not be read" : error);
-			return;
-		}
-		if (list.empty()) out.problems.emplace_back(path, "names no station");
-		for (const StationEntry& e : list) station(e.url, e.title);
-	}
-
 	void playlist(const std::string& path) {
 		PlaylistFile list;
 		std::string error;
-		if (!read_m3u(path, list, &error)) {
+		if (!read_playlist(path, list, &error)) {
 			out.problems.emplace_back(path, error.empty() ? "the playlist could not be read" : error);
 			return;
 		}
+		if (list.entries.empty()) out.problems.emplace_back(path, "names nothing Arietta plays");
 		out.passed_over += (size_t)list.passed_over;
 		for (const PlaylistFileEntry& e : list.entries) {
 			if (is_stream_url(e.ref.path)) {
@@ -178,6 +168,8 @@ struct Collector {
 			w.part = e.ref;
 			w.part.path = w.file;
 			w.title = e.title;
+			w.artist = e.artist;
+			w.album = e.album;
 			w.seconds = e.seconds;
 			wanted.push_back(std::move(w));
 		}
@@ -234,9 +226,7 @@ struct Collector {
 		} else if (fs::is_directory(status)) {
 			folder(path);
 		} else if (is_playlist_file(path)) {
-			playlist(path);
-		} else if (is_pls_file(path)) {
-			stations(path);
+			playlist(path);                    // M3U, PLS, XSPF: files and stations
 		} else if (is_cue_file(path)) {
 			sheet(path);
 		} else if (is_audio_file(path) || is_video_file(path)) {

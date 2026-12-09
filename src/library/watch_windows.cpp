@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "engine/windows_text.h"
+#include "engine/m3u.h"
 #include "library/probe.h"
 #include "library/walk.h"
 
@@ -80,7 +81,7 @@ bool matters(const std::wstring& inside, bool& folder_maybe, const std::string& 
 	}
 	const std::string name = path.substr(from);
 	std::error_code ec;
-	if (is_audio_file(name) || is_image_file(name) || is_cue_file(name)) {
+	if (is_audio_file(name) || is_image_file(name) || is_cue_file(name) || is_playlist_file(name)) {
 		// What came or changed is there to be read (a watch may report a folder by the name it had
 		// before it was moved out of the library).
 		return action == FILE_ACTION_REMOVED || action == FILE_ACTION_RENAMED_OLD_NAME || fs::exists(fs::path(root) / fs::path(path), ec);

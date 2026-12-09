@@ -14,7 +14,11 @@
 // desktop's media widget, or by starting Arietta again (instance.h).
 #include <QObject>
 #include <QPointer>
+#include <QRect>
 #include <QString>
+#include <QTimer>
+#include <QVariantMap>
+#include <QWindow>
 
 #include <memory>
 
@@ -48,8 +52,13 @@ public:
 	bool keepRunning() const;
 	void setKeepRunning(bool on);
 
-	void setWindow(QQuickWindow* window);
-	// Brings the window to the front. `token`: what the desktop gave whoever asks as proof
+	// Before it is shown: its size then is its normal one, and so is its place if `placed`.
+	void setWindow(QQuickWindow* window, bool placed = false);
+	// The window's place, size and whether it is maximized, to be kept between starts
+	// (window_place.h): as it was last seen neither minimized nor hidden.
+	QVariantMap windowKept() const;
+	// Brings the window to the front, as it was before it was minimized or hidden (maximized if
+	// it was: Qt's showNormal() would bring it back at its normal size). `token`: what the desktop gave whoever asks as proof
 	// that the listener just did something (see instance.h); empty: none.
 	Q_INVOKABLE void showWindow(const QString& token = {});
 	// Ends the program and begins it afresh (main.cpp), for what only a start can change: the
@@ -67,6 +76,10 @@ private:
 	Playback* playback_;
 	bool live_;
 	QPointer<QQuickWindow> window_;
+	QWindow::Visibility shown_as_ = QWindow::Windowed;   // the last way it was shown
+	QRect normal_;                     // its place and size when last neither maximized nor minimized
+	bool placed_ = false;              // whether normal_'s place is known (Wayland never says it)
+	QTimer note_place_;                // notes that a moment after a change: Windows says the size of a maximized window before it says that it is maximized
 	TrackNotes* notes_ = nullptr;
 	std::unique_ptr<QSystemTrayIcon> icon_;
 	std::unique_ptr<QMenu> menu_;

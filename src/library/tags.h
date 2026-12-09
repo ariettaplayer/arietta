@@ -78,6 +78,11 @@ struct Picture {
 
 // "A; B": the names one by one, as several are typed into one field (and kept by Library::correct).
 std::vector<std::string> names_in(const std::string& value);
+// Writers (composers, lyricists) named in one value with commas between them taken apart: only
+// where every part is a whole name of two words or more ("Laurence Tolhurst, Robert Smith"), since
+// a name is also written surname first ("Llorente, Manuel F.", "Bach, Johann Sebastian"), and a
+// band's name may hold a comma ("Crosby, Stills, Nash & Young"). Not for artists.
+std::vector<std::string> writers_apart(const std::vector<std::string>& names);
 
 // The scales ratings are written in, as 0 to 10. POPM: 0 to 255 (1, 64, 128, 196, 255 for one to
 // five stars, in the ranges Windows Explorer reads them in; 13, 54, 118, 186, 242 as halves,

@@ -1,0 +1,1071 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "library/rip_job.h"
+
+#include <taglib/fileref.h>
+#include <taglib/tpropertymap.h>
+#include <taglib/tvariant.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <optional>
+#include <set>
+#include <stdexcept>
+
+#include "engine/ctdb_repair.h"
+#include "engine/output_report.h"
+#include "engine/version.h"
+#include "library/convert.h"
+#include "library/cover.h"
+#include "library/file_swap.h"
+
+namespace arietta {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+// Ways of making guesses (one for each column beyond reach) that are tried at most.
+constexpr size_t kMostTries = 256;
+
+
+constexpr int64_t kArSkip = 5 * kCdSectorFrames;
+
+std::string msf(int64_t sectors) {
+	char s[32];
+	std::snprintf(s, sizeof s, "%02lld:%02lld:%02lld", (long long)(sectors / 75 / 60), (long long)(sectors / 75 % 60), (long long)(sectors % 75));
+	return s;
+}
+
+// "4:12.33" for people: minutes, seconds and hundredths.
+std::string clock_text(int64_t frames) {
+	const int64_t hundredths = frames * 100 / kCdRate;
+	char s[32];
+	std::snprintf(s, sizeof s, "%lld:%02lld.%02lld", (long long)(hundredths / 6000), (long long)(hundredths / 100 % 60), (long long)(hundredths % 100));
+	return s;
+}
+
+// "1:05:12" or "4:07": a length of time, to the second.
+std::string duration_text(double seconds) {
+	const long s = (long)(seconds + 0.5);
+	char text[32];
+	if (s >= 3600) std::snprintf(text, sizeof text, "%ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60);
+	else std::snprintf(text, sizeof text, "%ld:%02ld", s / 60, s % 60);
+	return text;
+}
+
+std::string hex(uint32_t v) {
+	char s[16];
+	std::snprintf(s, sizeof s, "%08X", v);
+	return s;
+}
+
+std::string quoted(std::string s) {
+	std::replace(s.begin(), s.end(), '"', '\'');
+	return "\"" + s + "\"";
+}
+
+double peak_of(const std::vector<uint8_t>& audio) {
+	int most = 0;
+	for (size_t i = 0; i + 1 < audio.size(); i += 2) {
+		const int v = (int16_t)(audio[i] | audio[i + 1] << 8);
+		most = std::max(most, v < 0 ? -v : v);
+	}
+	return most / 32768.0;
+}
+
+bool silent(const std::vector<uint8_t>& audio) {
+	return std::all_of(audio.begin(), audio.end(), [](uint8_t b) { return b == 0; });
+}
+
+std::string verdict_words(RipVerdict v) {
+	switch (v) {
+		case RipVerdict::Accurate: return "accurate";
+		case RipVerdict::Agreed: return "read twice alike (not proved by a database)";
+		case RipVerdict::Doubtful: return "doubtful";
+		case RipVerdict::Stopped: return "not finished";
+		case RipVerdict::Repaired: return "repaired with the CUETools database, and then accurate";
+		case RipVerdict::Mended: return "mended with the CUETools database's parity as far as it reaches, not proven";
+	}
+	return "";
+}
+
+std::vector<uint8_t> from_base64(const std::string& text) {
+	std::vector<uint8_t> out;
+	uint32_t bits = 0;
+	int have = 0;
+	for (const char c : text) {
+		int v;
+		if (c >= 'A' && c <= 'Z') v = c - 'A';
+		else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+		else if (c >= '0' && c <= '9') v = c - '0' + 52;
+		else if (c == '+') v = 62;
+		else if (c == '/') v = 63;
+		else if (c == '=') break;
+		else continue;
+		bits = bits << 6 | (uint32_t)v;
+		have += 6;
+		if (have >= 8) {
+			have -= 8;
+			out.push_back((uint8_t)(bits >> have));
+		}
+	}
+	return out;
+}
+
+// The samples of tracks a repair may yet change, kept on the disk beside the rip until the end (a
+// disc of tracks no database proves would be 800 MB in memory), and removed with it.
+class Spool {
+public:
+	~Spool() {
+		file_.close();
+		if (!path_.empty()) {
+			std::error_code ec;
+			fs::remove(path_, ec);
+		}
+	}
+	void put(size_t key, const std::vector<uint8_t>& samples) {
+		if (!file_.is_open()) {
+			if (path_.empty()) throw std::runtime_error("no place for the samples a repair may change");
+			file_.open(path_, std::ios::in | std::ios::out | std::ios::trunc | std::ios::binary);
+			if (!file_) throw std::runtime_error("could not keep the samples a repair may change in " + path_.generic_string());
+		}
+		file_.seekp((std::streamoff)size_);
+		file_.write((const char*)samples.data(), (std::streamsize)samples.size());
+		if (!file_) throw std::runtime_error("could not keep the samples a repair may change (is the disk full?)");
+		kept_[key] = {size_, samples.size()};
+		size_ += samples.size();
+	}
+	std::vector<uint8_t> get(size_t key) {
+		const auto [at, size] = kept_.at(key);
+		std::vector<uint8_t> s(size);
+		file_.flush();
+		file_.seekg((std::streamoff)at);
+		file_.read((char*)s.data(), (std::streamsize)size);
+		if (!file_) throw std::runtime_error("could not read back the samples kept for a repair");
+		return s;
+	}
+	void place(const fs::path& path) { path_ = path; }
+	const std::map<size_t, std::pair<uint64_t, size_t>>& kept() const { return kept_; }
+
+private:
+	fs::path path_;
+	std::fstream file_;
+	uint64_t size_ = 0;
+	std::map<size_t, std::pair<uint64_t, size_t>> kept_;
+};
+
+AudioFormat cd_format() {
+	AudioFormat f;
+	f.kind = SampleKind::PCM;
+	f.rate = kCdRate;
+	f.channels = 2;
+	f.bits = 16;
+	f.pcm = PcmFormat::S16;
+	return f;
+}
+
+// A fetch that says, in words, what came of it.
+bool ask(const RipFetch& fetch, const std::string& url, std::string& body, std::string& said) {
+	if (!fetch) {
+		said = "not asked";
+		return false;
+	}
+	std::string why;
+	if (!fetch(url, body, why)) {
+		said = why.empty() ? "could not be asked" : why;
+		return false;
+	}
+	return true;
+}
+
+struct Writer {
+	EncodeAs as;
+	unsigned kbps;
+	std::string path, work;
+	std::unique_ptr<Encoder> encoder;
+
+	void open(const std::string& out) {
+		path = out;
+		work = working_copy_name(out);
+		encoder = std::make_unique<Encoder>(work, cd_format(), EncodeOptions{as, kbps});
+	}
+	void write(const std::vector<uint8_t>& audio) {
+		if (!audio.empty()) encoder->write(audio.data(), audio.size());
+	}
+	// The file whole, with its names, in its place.
+	void close(const TagLib::PropertyMap& tags, const Picture* picture) {
+		encoder->finish();
+		encoder.reset();
+		{
+			TagLib::FileRef ref(work.c_str(), false);
+			if (ref.isNull()) throw std::runtime_error("the new file cannot be read for its tags");
+			ref.file()->setProperties(tags);
+			if (picture) {
+				TagLib::VariantMap p;
+				p["data"] = TagLib::ByteVector((const char*)picture->data.data(), (unsigned)picture->data.size());
+				p["mimeType"] = TagLib::String(picture->mime, TagLib::String::UTF8);
+				p["pictureType"] = TagLib::String("Front Cover");
+				p["description"] = TagLib::String();
+				ref.file()->setComplexProperties("PICTURE", {p});
+			}
+			if (!ref.save()) throw std::runtime_error("the names could not be written into " + path);
+		}
+		std::error_code e;
+		fs::rename(work, path, e);
+		if (e) throw std::runtime_error("the file could not be put in its place: " + e.message());
+	}
+	~Writer() {
+		if (encoder) {
+			encoder.reset();
+			std::error_code e;
+			fs::remove(work, e);
+		}
+	}
+};
+
+void put(TagLib::PropertyMap& map, const char* key, const std::string& value) {
+	if (!value.empty()) map.replace(key, TagLib::StringList(TagLib::String(value, TagLib::String::UTF8)));
+}
+
+std::string text_file(const std::string& path, const std::string& text) {
+	const std::string work = working_copy_name(path);
+	{
+		std::ofstream out(work, std::ios::binary | std::ios::trunc);
+		out << text;
+		if (!out) throw std::runtime_error("could not write " + path);
+	}
+	std::error_code e;
+	fs::rename(work, path, e);
+	if (e) throw std::runtime_error("could not write " + path + ": " + e.message());
+	return path;
+}
+
+std::string now_text() {
+	const std::time_t t = std::time(nullptr);
+	std::tm tm{};
+#ifdef _WIN32
+	localtime_s(&tm, &t);
+#else
+	localtime_r(&t, &tm);
+#endif
+	char s[64];
+	std::strftime(s, sizeof s, "%Y-%m-%d %H:%M", &tm);
+	return s;
+}
+
+}  // namespace
+
+std::string rip_folder_name(const RipNames& names) {
+	const std::string artist = names.album_artist.empty() ? "Unknown artist" : names.album_artist;
+	const std::string album = names.album.empty() ? "Unknown album" : names.album;
+	return safe_file_name(artist) + "/" + safe_file_name(album);
+}
+
+std::string rip_file_name(const RipNames& names, const RipTrack& track, bool various) {
+	char number[16];
+	if (names.discs > 1) std::snprintf(number, sizeof number, "%d-%02d ", std::max(names.disc, 1), track.number);
+	else std::snprintf(number, sizeof number, "%02d ", track.number);
+	std::string title = track.title.empty() ? (track.number == 0 ? "Hidden track" : "Track " + std::to_string(track.number)) : track.title;
+	if (various && !track.artist.empty()) title = track.artist + " - " + title;
+	return safe_file_name(number + title, 120);
+}
+
+RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& names, const RipOptions& options,
+                   const std::function<bool(const RipProgress&)>& progress) {
+	RipReport report;
+	report.traits = given;
+	DriveTraits& traits = report.traits;
+	const CdToc& toc = drive.toc();
+	const std::vector<CdAudioTrack> audio = cd_audio_tracks(toc);
+	if (audio.empty()) {
+		report.problem = "the disc holds no music";
+		return report;
+	}
+	bool going = true;
+	RipProgress at;
+	at.tracks = (int)audio.size();
+	// A drive keeps the speed the last program set, so a rip would read as slowly as whatever came
+	// before it: every rip begins at the drive's highest, and the log says what it was.
+	report.speed_was = drive.speeds();
+	drive.set_speed(0);
+	report.speed = drive.speeds();
+	// How long each stage takes, for the log (by the drive's clock, which the tests' drive keeps).
+	const double began = drive.clock();
+	double stage_began = began;
+	auto clock_stage = [&](RipStage next) {
+		const double now = drive.clock();
+		report.seconds[(size_t)at.stage] += now - stage_began;
+		stage_began = now;
+		at.stage = next;
+	};
+	auto say = [&](RipStage stage, const std::string& doing, double part) {
+		at.doing = doing;
+		if (stage != at.stage) clock_stage(stage);
+		at.part = std::clamp(part, 0.0, 1.0);
+		if (progress && !progress(at)) going = false;
+		return going;
+	};
+
+	// What the disc says of itself.
+	say(RipStage::Table, "Reading the disc's table", 0);
+	bool subchannel = false;
+	const std::vector<int32_t> pauses = find_pauses(drive, &subchannel, &report.pauses_unknown);
+	const std::string mcn = drive.mcn();
+	// A compilation: most tracks by somebody other than the album's artist (one guest is not one).
+	const bool various = [&] {
+		size_t others = 0;
+		for (const RipTrackNames& t : names.tracks) others += !t.artist.empty() && t.artist != names.album_artist;
+		return others * 2 > names.tracks.size();
+	}();
+
+	// What other people's drives read.
+	report.ar_id = accuraterip_id(toc);
+	std::vector<AccurateRipPressing> pressings;
+	if (going && say(RipStage::AccurateRip, "Asking AccurateRip", 0)) {
+		std::string body, said;
+		if (ask(options.fetch, report.ar_id.url(), body, said)) {
+			pressings = parse_accuraterip(body, report.ar_id);
+			report.ar_said = pressings.empty() ? "not in the database" : std::to_string(pressings.size()) + (pressings.size() == 1 ? " pressing" : " pressings") + " in the database";
+		} else report.ar_said = said == "404" || said.find("404") != std::string::npos ? "not in the database" : said;
+	}
+	if (going && say(RipStage::Ctdb, "Asking the CUETools database", 0)) {
+		std::string body, said;
+		if (ask(options.fetch, ctdb_lookup_url(toc), body, said)) {
+			report.ctdb.asked = true;
+			report.ctdb.entries = parse_ctdb(body);
+			for (const CtdbEntry& e : report.ctdb.entries) report.ctdb.total += e.confidence;
+			report.ctdb.said = report.ctdb.entries.empty() ? "not in the database"
+			                                               : std::to_string(report.ctdb.entries.size()) + (report.ctdb.entries.size() == 1 ? " entry" : " entries") + " in the database";
+		} else report.ctdb.said = said.find("404") != std::string::npos ? "not in the database" : said;
+	}
+
+	// The drive's offset, from the disc where AccurateRip knows it.
+	if (going && !traits.offset_known && !pressings.empty()) {
+		say(RipStage::Offset, "Finding the drive's read offset", 0);
+		const int reach = 2940;
+		std::vector<std::vector<uint8_t>> around;
+		DriveTraits raw = traits;
+		raw.offset = 0;
+		for (const CdAudioTrack& t : audio) {
+			if (t.end - t.start < 460 || around.size() >= 6) {
+				around.emplace_back();
+				continue;
+			}
+			const int64_t s450 = ((int64_t)t.start + 450) * kCdSectorFrames;
+			SecureReader r(drive, raw, s450 - reach, s450 + kCdSectorFrames + reach);
+			around.push_back(r.copy() ? r.audio() : std::vector<uint8_t>());
+		}
+		int found = 0, agreeing = 0;
+		if (accuraterip_offset(pressings, around, reach, found, &agreeing)) {
+			const bool listed = !traits.offset_from.empty();
+			const int before = traits.offset;
+			traits.offset = found;
+			traits.offset_known = true;
+			traits.offset_from = "found on this disc by AccurateRip (" + std::to_string(agreeing) + (agreeing == 1 ? " track" : " tracks") + ")";
+			if (listed) traits.offset_from += before == found ? "; the drive list says the same" : "; the drive list says " + std::to_string(before);
+		}
+	}
+
+	// The folder.
+	const fs::path folder = fs::path(options.folder) / fs::path(rip_folder_name(names));
+	report.folder = folder.generic_string();
+	std::error_code made;
+	fs::create_directories(folder, made);
+	if (made) {
+		report.problem = "the folder " + report.folder + " could not be made: " + made.message();
+		return report;
+	}
+	const std::string ending = encode_kind(options.as).ending;
+	const std::string stem = safe_file_name(names.album.empty() ? "Audio CD" : names.album) + (names.discs > 1 ? " (disc " + std::to_string(std::max(names.disc, 1)) + ")" : "");
+	Picture picture;
+	bool have_picture = false;
+	if (!names.picture.empty()) {
+		AlbumRow row;
+		row.cover = names.picture;
+		have_picture = load_cover(row, picture);
+	}
+
+	auto tags_for = [&](const RipTrack& t) {
+		TagLib::PropertyMap map;
+		put(map, "ALBUM", names.album);
+		put(map, "ALBUMARTIST", names.album_artist);
+		put(map, "DATE", names.date);
+		put(map, "GENRE", names.genre);
+		put(map, "LABEL", names.label);
+		put(map, "CATALOGNUMBER", names.catalogue);
+		put(map, "BARCODE", mcn);
+		put(map, "MUSICBRAINZ_ALBUMID", names.musicbrainz_release);
+		put(map, "MUSICBRAINZ_DISCID", names.musicbrainz_disc);
+		if (names.discs > 1) {
+			put(map, "DISCNUMBER", std::to_string(std::max(names.disc, 1)));
+			put(map, "DISCTOTAL", std::to_string(names.discs));
+		}
+		if (!options.one_file) {
+			put(map, "TITLE", t.title.empty() ? (t.number == 0 ? "Hidden track" : "Track " + std::to_string(t.number)) : t.title);
+			put(map, "ARTIST", t.artist.empty() ? names.album_artist : t.artist);
+			put(map, "TRACKNUMBER", std::to_string(t.number));
+			put(map, "TRACKTOTAL", std::to_string(audio.size()));
+			put(map, "ISRC", t.isrc);
+			if ((size_t)t.number >= 1 && (size_t)t.number <= names.tracks.size()) put(map, "COMPOSER", names.tracks[(size_t)t.number - 1].composer);
+		} else {
+			put(map, "TITLE", names.album);
+			put(map, "ARTIST", names.album_artist);
+		}
+		put(map, signature_key(options.as).c_str(), signature());
+		return map;
+	};
+
+	// The tracks to read: music hidden before track 1 first, where there is room for it.
+	struct Plan {
+		RipTrack t;
+		int64_t from = 0, to = 0;       // frames
+		int audio_index = -1;           // in `audio`; -1 for the hidden track
+	};
+	std::vector<Plan> plan;
+	if (options.hidden_track && audio.front().start > 0) {
+		Plan p;
+		p.t.number = 0;
+		p.t.start = 0;
+		p.t.end = audio.front().start;
+		p.from = 0;
+		p.to = (int64_t)audio.front().start * kCdSectorFrames;
+		plan.push_back(p);
+	}
+	for (size_t i = 0; i < audio.size(); ++i) {
+		Plan p;
+		p.audio_index = (int)i;
+		p.t.number = audio[i].number;
+		p.t.start = audio[i].start;
+		p.t.end = audio[i].end;
+		p.t.pause = i < pauses.size() && pauses[i] >= 0 && pauses[i] < audio[i].start ? audio[i].start - pauses[i] : 0;
+		if (i == 0 && pauses.size() && pauses[0] == -150) p.t.pause = 150;
+		p.t.preemphasis = audio[i].preemphasis;
+		p.t.isrc = drive.isrc(audio[i].number);
+		if (i < names.tracks.size()) {
+			p.t.title = names.tracks[i].title;
+			p.t.artist = names.tracks[i].artist;
+		}
+		p.from = (int64_t)audio[i].start * kCdSectorFrames;
+		p.to = (int64_t)audio[i].end * kCdSectorFrames;
+		plan.push_back(p);
+	}
+
+	CtdbSum disc_sum(toc);
+	// The entry of the CUETools database a rip could be mended with: of this very table, with
+	// parity, the most rips. Its syndromes are worked out as the tracks come (a file of one disc
+	// is not mended: it would have to be written again whole).
+	int mend_with = -1;
+	for (size_t i = 0; i < report.ctdb.entries.size(); ++i) {
+		const CtdbEntry& e = report.ctdb.entries[i];
+		if (e.parity_url.empty() || e.npar < 2 || e.npar > 64 || e.toc != ctdb_toc(toc)) continue;
+		if (mend_with < 0 || e.confidence > report.ctdb.entries[(size_t)mend_with].confidence) mend_with = (int)i;
+	}
+	std::unique_ptr<CtdbSyndromes> syndromes;
+	if (mend_with >= 0 && !options.one_file) syndromes = std::make_unique<CtdbSyndromes>(toc, report.ctdb.entries[(size_t)mend_with].npar);
+	std::vector<CtdbDoubt> doubtful;   // samples of unproved tracks the reading doubted, for the repair
+	Spool unproved;   // the samples of tracks the databases did not prove, by place in report.tracks
+	unproved.place(folder / ".arietta-rip-repair.samples");
+	Writer one{options.as, options.kbps, {}, {}, {}};
+	bool one_open = false;
+	const double share = 1.0 / (double)plan.size();
+	try {
+		for (size_t k = 0; k < plan.size() && going; ++k) {
+			Plan& p = plan[k];
+			RipTrack& t = p.t;
+			const bool first = p.audio_index == 0, last = p.audio_index == (int)audio.size() - 1;
+			at.track = t.number;
+			const std::string name = t.number == 0 ? "the music before track 1" : "track " + std::to_string(t.number);
+			double stage_from = 0, stage_part = 0.6;
+			ReadOptions reading = options.reading;
+			std::string doing;
+			RipStage stage = RipStage::Reading;
+			reading.progress = [&](int64_t done, int64_t total) {
+				return say(stage, doing, (double)k * share + share * (stage_from + stage_part * (total > 0 ? (double)done / (double)total : 1.0)));
+			};
+			SecureReader r(drive, traits, p.from, p.to, reading);
+			const double track_began = drive.clock();
+			doing = "Reading " + name;
+			if (!r.copy()) break;
+			std::vector<uint8_t> samples = r.audio();
+			t.copy_crc = crc32_of(samples.data(), samples.size());
+			if (t.number == 0 && silent(samples)) continue;   // nothing hidden there: no track
+
+			// What the databases say of the first reading.
+			auto check = [&](const std::vector<uint8_t>& s, int64_t& proven_from, int64_t& proven_to) {
+				proven_from = proven_to = 0;
+				if (p.audio_index < 0) return false;
+				t.ar = accuraterip_crc(s.data(), (int64_t)s.size() / 4, first, last);
+				t.ar_match = accuraterip_match(pressings, (size_t)p.audio_index, t.ar);
+				CtdbSum own(toc);
+				own.add(p.from, s.data(), s.size() / 4);
+				const int ctdb = ctdb_track_confidence(report.ctdb.entries, (size_t)p.audio_index, own.track((size_t)p.audio_index));
+				bool proved = false;
+				if (t.ar_match.accurate()) {
+					proven_from = p.from + (first ? kArSkip - 1 : 0);
+					proven_to = p.to - (last ? kArSkip : 0);
+					proved = true;
+				}
+				if (ctdb > 0) {
+					const CtdbSpan span = ctdb_span(toc);
+					const int64_t a = first ? span.from : p.from, b = last ? span.to : p.to;
+					if (!proved || b - a > proven_to - proven_from) {
+						proven_from = a;
+						proven_to = b;
+					}
+					proved = true;
+				}
+				t.ctdb_confidence = ctdb;
+				return proved;
+			};
+			int64_t keep_from = 0, keep_to = 0;
+			const bool proved = check(samples, keep_from, keep_to);
+			stage_from = 0.6;
+			stage_part = 0.3;
+			doing = proved && !options.always_test ? "Checking the ends of " + name : "Reading " + name + " again";
+			stage = proved && !options.always_test ? RipStage::Checking : RipStage::ReadingAgain;
+			if (!r.test(proved && !options.always_test ? keep_from : 0, proved && !options.always_test ? keep_to : 0)) break;
+			stage_from = 0.9;
+			stage_part = 0.1;
+			doing = "Reading what differed in " + name;
+			stage = RipStage::Settling;
+			if (!r.settle()) break;
+			samples = r.audio();
+			t.seconds = drive.clock() - track_began;
+			t.test_crc = crc32_of(samples.data(), samples.size());
+			t.tested = r.tested();
+			t.sectors = r.sectors();
+			t.sectors_tested = r.tested_sectors();
+			const bool proved_now = check(samples, keep_from, keep_to);
+			t.suspects = r.suspects();
+			t.silent_frames = r.silent_frames();
+			t.peak = peak_of(samples);
+			// A track the databases prove is right however its sectors came, as far as the proof
+			// reaches: a sector that never settled (kept from its most frequent values) counts
+			// against it only outside that stretch (the first sectors of the first track and the
+			// last of the last, which no sum covers). Until 2026-12-09 any such sector made a track
+			// doubtful though both databases agreed with it to the sample.
+			bool settled = true, unproved_doubt = false;
+			for (const Suspect& s : t.suspects) {
+				if (s.settled) continue;
+				settled = false;
+				const int64_t a = (int64_t)s.lsn * kCdSectorFrames - traits.offset, b = a + kCdSectorFrames;
+				unproved_doubt = unproved_doubt || !proved_now || a < keep_from || b > keep_to;
+			}
+			t.verdict = proved_now && !unproved_doubt ? RipVerdict::Accurate : settled ? RipVerdict::Agreed : RipVerdict::Doubtful;
+			if (p.audio_index >= 0) {
+				disc_sum.add(p.from, samples.data(), samples.size() / 4);
+				if (syndromes) syndromes->add(p.from, samples.data(), samples.size() / 4);
+				if (syndromes && t.verdict != RipVerdict::Accurate) {
+					unproved.put(report.tracks.size(), samples);
+					const std::vector<CtdbDoubt> d = r.doubtful_words();
+					doubtful.insert(doubtful.end(), d.begin(), d.end());
+				}
+			}
+
+			// Into its file.
+			if (options.one_file) {
+				if (!one_open) {
+					one.open((folder / (stem + ending)).generic_string());
+					one_open = true;
+				}
+				one.write(samples);
+				t.file = one.path;
+			} else {
+				Writer w{options.as, options.kbps, {}, {}, {}};
+				w.open((folder / (rip_file_name(names, t, various) + ending)).generic_string());
+				w.write(samples);
+				w.close(tags_for(t), have_picture ? &picture : nullptr);
+				t.file = w.path;
+				report.files.push_back(t.file);
+			}
+			report.tracks.push_back(t);
+		}
+		if (one_open && going) {
+			RipTrack whole;
+			one.close(tags_for(whole), have_picture ? &picture : nullptr);
+			report.files.push_back(one.path);
+		}
+	} catch (const std::exception& e) {
+		report.problem = e.what();
+	}
+
+	// The disc as a whole in the CUETools database.
+	auto disc_known = [&](uint32_t crc) {
+		for (size_t i = 0; i < report.ctdb.entries.size(); ++i)
+			if (report.ctdb.entries[i].crc == crc) {
+				report.ctdb.matched = (int)i;
+				report.ctdb.confidence = report.ctdb.entries[i].confidence;
+			}
+		return report.ctdb.matched >= 0;
+	};
+	if (going && report.problem.empty() && !disc_known(disc_sum.disc()) && syndromes) {
+		// Mended where the database's parity says what is wrong and the disc's CRC then agrees.
+		RipRepair& rr = report.repair;
+		const CtdbEntry& e = report.ctdb.entries[(size_t)mend_with];
+		rr.tried = true;
+		say(RipStage::Repairing, "Mending the rip with the CUETools database", 1);
+		std::string parity, why;
+		const std::vector<uint8_t> part0 = from_base64(e.syndrome);
+		bool fits = !part0.empty();
+		if (!syndromes->complete()) rr.said = "not every track was read in full";
+		else if (!ask(options.fetch, e.parity_url, parity, why)) rr.said = "its parity could not be fetched: " + why;
+		else if (parity.size() < (size_t)e.npar * kCtdbStrideWords * 2) rr.said = "its parity is too short";
+		else {
+			// The first column of the parity, which the entry also names, must be what came.
+			for (size_t k = 0; fits && k < part0.size() / 2 && (int)k < e.npar; ++k)
+				fits = (uint8_t)parity[2 * k * kCtdbStrideWords] == part0[2 * k] && (uint8_t)parity[2 * k * kCtdbStrideWords + 1] == part0[2 * k + 1];
+			if (!fits) rr.said = "its parity does not fit its entry";
+		}
+		if (rr.said.empty()) {
+			const CtdbRepair plan = ctdb_plan_repair(*syndromes, parity, doubtful);
+			// Each fix to the unproved track it falls in. A column that would change a track the
+			// databases prove has been decoded wrongly: none of its fixes is made.
+			const int64_t music_from = syndromes->span().music_from;
+			auto column_of = [&](const CtdbFix& f) { return (int)(((f.frame - music_from) * 2 + f.channel) % kCtdbStrideWords); };
+			auto unproved_track = [&](int64_t frame) -> std::optional<size_t> {
+				for (const auto& [i, kept] : unproved.kept())
+					if (frame >= (int64_t)report.tracks[i].start * kCdSectorFrames && frame < (int64_t)report.tracks[i].end * kCdSectorFrames) return i;
+				return std::nullopt;
+			};
+			std::set<int> wrong_columns;
+			std::map<size_t, std::vector<CtdbFix>> by_track;
+			for (const CtdbFix& f : plan.fixes) {
+				if (const auto i = unproved_track(f.frame)) by_track[*i].push_back(f);
+				else wrong_columns.insert(column_of(f));
+			}
+			if (!wrong_columns.empty())
+				for (auto& [i, fixes] : by_track) std::erase_if(fixes, [&](const CtdbFix& f) { return wrong_columns.count(column_of(f)) > 0; });
+			std::erase_if(by_track, [](const auto& kv) { return kv.second.empty(); });
+			// The guesses for the columns beyond reach, but those that would change a proven track.
+			std::map<int, std::vector<const CtdbGuess*>> guesses;
+			for (const CtdbGuess& g : plan.guesses)
+				if (std::all_of(g.fixes.begin(), g.fixes.end(), [&](const CtdbFix& f) { return unproved_track(f.frame).has_value(); }))
+					guesses[g.column].push_back(&g);
+			// Of each unproved track, how many of its doubted samples lie in columns beyond reach:
+			// the parity cannot put those right, whatever else it does.
+			if (!plan.beyond_columns.empty()) {
+				std::vector<bool> hopeless((size_t)kCtdbStrideWords, false);
+				for (const int c : plan.beyond_columns) hopeless[(size_t)c] = true;
+				for (const auto& [i, kept] : unproved.kept()) {
+					RipTrack& t = report.tracks[i];
+					const int64_t from = (int64_t)t.start * kCdSectorFrames * 2, to = (int64_t)t.end * kCdSectorFrames * 2;
+					int64_t in_track = 0, out_of_reach = 0;
+					for (const CtdbDoubt& v : doubtful) {
+						if (v.word < from || v.word >= to) continue;
+						++in_track;
+						if (v.word >= music_from * 2 && hopeless[(size_t)((v.word - music_from * 2) % kCtdbStrideWords)]) ++out_of_reach;
+					}
+					if (out_of_reach > 0)
+						t.mending = std::to_string(out_of_reach) + " of its " + std::to_string(in_track) + " doubted samples lie where the parity cannot put anything right (other tracks' damage takes all of it there)";
+				}
+			}
+			// The whole disc where every column could be put right and its CRC then is the entry's;
+			// where some could not, with a guess for each of them that gives the entry's CRC.
+			bool whole = false;
+			if (wrong_columns.empty() && (!by_track.empty() || !guesses.empty())) {
+				if (plan.ok) whole = ctdb_mended_crc(toc, disc_sum.disc(), plan.fixes) == e.crc;
+				else if (guesses.size() == plan.beyond_columns.size()) {
+					std::vector<const std::vector<const CtdbGuess*>*> each;
+					size_t tries = 1;
+					for (const auto& [c, gs] : guesses) {
+						each.push_back(&gs);
+						tries *= gs.size();
+					}
+					std::vector<size_t> pick(each.size(), 0);
+					for (size_t n = 0; n < tries && tries <= kMostTries && !whole; ++n) {
+						std::vector<CtdbFix> all = plan.fixes;
+						for (size_t k = 0; k < each.size(); ++k) {
+							const std::vector<CtdbFix>& g = (*each[k])[pick[k]]->fixes;
+							all.insert(all.end(), g.begin(), g.end());
+						}
+						if (ctdb_mended_crc(toc, disc_sum.disc(), all) == e.crc) {
+							whole = true;
+							for (size_t k = 0; k < each.size(); ++k)
+								for (const CtdbFix& f : (*each[k])[pick[k]]->fixes) by_track[*unproved_track(f.frame)].push_back(f);
+							rr.guessed = true;
+						}
+						for (size_t k = 0; k < pick.size() && ++pick[k] == each[k]->size(); ++k) pick[k] = 0;
+					}
+				}
+			}
+			// Mended but not proven is written only where what could not be reached explains it.
+			const bool unreached = !plan.beyond_columns.empty() || !wrong_columns.empty();
+			size_t mended = 0, unproven = 0;
+			try {
+				for (const auto& [i, kept] : unproved.kept()) {
+					RipTrack& t = report.tracks[i];
+					std::vector<CtdbFix>& fixes = by_track[i];
+					std::sort(fixes.begin(), fixes.end(), [](const CtdbFix& a, const CtdbFix& b) { return a.frame != b.frame ? a.frame < b.frame : a.channel < b.channel; });
+					const int64_t from = (int64_t)t.start * kCdSectorFrames;
+					auto in_track = [&](const std::vector<CtdbFix>& all) {
+						std::vector<CtdbFix> out;
+						for (const CtdbFix& f : all)
+							if (f.frame >= from && f.frame < (int64_t)t.end * kCdSectorFrames) out.push_back(f);
+						return out;
+					};
+					// What each guess would change in this track, each way once.
+					std::vector<std::vector<std::vector<CtdbFix>>> ways;
+					if (!whole)
+						for (const auto& [c, gs] : guesses) {
+							std::vector<std::vector<CtdbFix>> w{{}};
+							for (const CtdbGuess* g : gs) {
+								std::vector<CtdbFix> here = in_track(g->fixes);
+								const bool again = std::any_of(w.begin(), w.end(), [&](const std::vector<CtdbFix>& x) {
+									return std::equal(x.begin(), x.end(), here.begin(), here.end(), [](const CtdbFix& a, const CtdbFix& b) { return a.frame == b.frame && a.channel == b.channel && a.error == b.error; });
+								});
+								if (!again) w.push_back(std::move(here));
+							}
+							if (w.size() > 1) ways.push_back(std::move(w));
+						}
+					if (fixes.empty() && ways.empty()) continue;
+					std::vector<uint8_t> s = unproved.get(i);
+					auto flip = [&](const std::vector<CtdbFix>& fs) {
+						for (const CtdbFix& f : fs) {
+							const size_t at = (size_t)(f.frame - from) * 4 + (size_t)f.channel * 2;
+							s[at] ^= (uint8_t)(f.error & 0xff);
+							s[at + 1] ^= (uint8_t)(f.error >> 8);
+						}
+					};
+					flip(fixes);
+					const size_t audio_index = (size_t)(std::find_if(audio.begin(), audio.end(), [&](const CdAudioTrack& a) { return a.number == t.number; }) - audio.begin());
+					AccurateRipCrc ar;
+					AccurateRipMatch ar_match;
+					int ctdb_confidence = 0;
+					auto sums = [&] {
+						ar = accuraterip_crc(s.data(), (int64_t)s.size() / 4, audio_index == 0, audio_index + 1 == audio.size());
+						ar_match = accuraterip_match(pressings, audio_index, ar);
+						CtdbSum own(toc);
+						own.add(from, s.data(), s.size() / 4);
+						ctdb_confidence = ctdb_track_confidence(report.ctdb.entries, audio_index, own.track(audio_index));
+						return ar_match.accurate() || ctdb_confidence > 0;
+					};
+					bool proven = sums();
+					// Where the parity's checked fixes do not do it: with each guess (or two) as well.
+					int64_t guessed = 0;
+					size_t tries = 1;
+					for (const auto& w : ways) tries *= w.size();
+					std::vector<size_t> pick(ways.size(), 0);
+					for (size_t n = 1; n < tries && tries <= kMostTries && !proven && !whole; ++n) {
+						for (size_t k = 0; k < pick.size() && ++pick[k] == ways[k].size(); ++k) pick[k] = 0;
+						guessed = 0;
+						for (size_t k = 0; k < ways.size(); ++k) {
+							flip(ways[k][pick[k]]);
+							guessed += (int64_t)ways[k][pick[k]].size();
+						}
+						proven = sums();
+						if (!proven)
+							for (size_t k = 0; k < ways.size(); ++k) flip(ways[k][pick[k]]);
+					}
+					if (!proven) guessed = 0;
+					if (!whole && !proven) {
+						if (fixes.empty() || !unreached) {
+							if (t.mending.empty()) t.mending = "the parity's fixes in it did not make its sums the databases'";
+							continue;
+						}
+						sums();  // of what the file then holds
+					}
+					t.ar = ar;
+					t.ar_match = ar_match;
+					t.ctdb_confidence = ctdb_confidence;
+					t.test_crc = crc32_of(s.data(), s.size());
+					t.peak = peak_of(s);
+					t.repaired = (int64_t)fixes.size() + guessed;
+					if (whole || proven) {
+						t.mending.clear();
+						t.verdict = RipVerdict::Repaired;
+						rr.samples += t.repaired;
+						if (guessed > 0) rr.guessed = true;
+						++mended;
+					} else {
+						if (t.mending.empty()) t.mending = "the parity's fixes in it did not make its sums the databases'";
+						t.verdict = RipVerdict::Mended;
+						rr.unproven += t.repaired;
+						++unproven;
+					}
+					Writer w{options.as, options.kbps, {}, {}, {}};
+					w.open(t.file);
+					w.write(s);
+					w.close(tags_for(t), have_picture ? &picture : nullptr);
+				}
+			} catch (const std::exception& x) {
+				report.problem = x.what();
+			}
+			auto samples_in = [](int64_t n, size_t tracks) {
+				return std::to_string(n) + (n == 1 ? " sample" : " samples") + " put right in " + std::to_string(tracks) + (tracks == 1 ? " track" : " tracks");
+			};
+			const std::string told = plan.erased > 0 ? ", told where to look by " + std::to_string(plan.erased) + (plan.erased == 1 ? " sample" : " samples") + " the reading had doubted" : std::string();
+			const std::string put_right = samples_in(rr.samples, mended) + told;
+			const std::string not_proven = unproven > 0 ? "; " + samples_in(rr.unproven, unproven) + " that could not be proven, written so and marked in the log" : std::string();
+			const std::string guess_words = rr.guessed ? " (where the parity could not check what it said, the databases did)" : "";
+			if (whole && mended > 0) {
+				rr.done = true;
+				disc_known(e.crc);
+				rr.said = put_right + guess_words + "; the disc's CRC agrees with the entry's (confidence " + std::to_string(e.confidence) + ")";
+			} else {
+				// Why the disc as a whole could not be.
+				std::string why = !plan.ok ? plan.why
+				                  : plan.fixes.empty() ? "its parity finds nothing wrong, though the disc's CRC is another (another pressing?)"
+				                  : !wrong_columns.empty() ? "its parity would change a track the databases prove right, in " + std::to_string(wrong_columns.size()) + " of its columns"
+				                                           : "what its parity would put right does not give the disc's CRC";
+				if (mended > 0 || unproven > 0) {
+					rr.done = true;
+					rr.said = (mended > 0 ? put_right + guess_words + ", each then proven by AccurateRip or the CUETools database by itself" : "nothing proven" + told) + not_proven + "; the whole disc could not be: " + why;
+				} else rr.said = why;
+			}
+		}
+	}
+
+	report.cue = rip_cue_sheet(names, report, options, mcn);
+	clock_stage(at.stage);
+	report.seconds_in_all = drive.clock() - began;
+	report.log = rip_log(drive, names, report, options, mcn, subchannel, going);
+	try {
+		if (report.problem.empty() && going) report.files.push_back(text_file((folder / (stem + ".cue")).generic_string(), report.cue));
+		report.files.push_back(text_file((folder / (stem + ".log")).generic_string(), report.log));
+	} catch (const std::exception& e) {
+		if (report.problem.empty()) report.problem = e.what();
+	}
+	if (!going && report.problem.empty()) report.problem = "stopped";
+	report.ok = report.problem.empty();
+	return report;
+}
+
+std::string rip_cue_sheet(const RipNames& names, const RipReport& report, const RipOptions& options, const std::string& mcn) {
+	std::string cue;
+	if (!names.genre.empty()) cue += "REM GENRE " + quoted(names.genre) + "\n";
+	if (!names.date.empty()) cue += "REM DATE " + names.date + "\n";
+	char id[16];
+	std::snprintf(id, sizeof id, "%08X", report.ar_id.cddb);
+	cue += std::string("REM DISCID ") + id + "\n";
+	cue += "REM COMMENT " + quoted("Arietta " + arietta_release()) + "\n";
+	if (names.discs > 1) cue += "REM DISCNUMBER " + std::to_string(std::max(names.disc, 1)) + "\nREM TOTALDISCS " + std::to_string(names.discs) + "\n";
+	if (!mcn.empty()) cue += "CATALOG " + mcn + "\n";
+	cue += "PERFORMER " + quoted(names.album_artist) + "\n";
+	cue += "TITLE " + quoted(names.album) + "\n";
+	auto file_line = [](const std::string& path) { return "FILE " + quoted(fs::path(path).filename().string()) + " WAVE\n"; };
+	auto track_lines = [&](const RipTrack& t) {
+		char head[32];
+		std::snprintf(head, sizeof head, "  TRACK %02d AUDIO\n", t.number);
+		std::string out = head;
+		if (!t.title.empty()) out += "    TITLE " + quoted(t.title) + "\n";
+		if (!t.artist.empty()) out += "    PERFORMER " + quoted(t.artist) + "\n";
+		if (!t.isrc.empty()) out += "    ISRC " + t.isrc + "\n";
+		if (t.preemphasis) out += "    FLAGS PRE\n";
+		return out;
+	};
+	const RipTrack* hidden = nullptr;
+	for (const RipTrack& t : report.tracks)
+		if (t.number == 0) hidden = &t;
+	if (options.one_file) {
+		// One file from the first sector read: LSN 0 with music hidden before track 1, else track 1's start.
+		int32_t file_start = 0;
+		for (const RipTrack& t : report.tracks)
+			if (t.number >= 1) {
+				file_start = hidden ? 0 : t.start;
+				break;
+			}
+		if (!report.tracks.empty()) cue += file_line(report.tracks.front().file);
+		for (const RipTrack& t : report.tracks) {
+			if (t.number == 0) continue;
+			cue += track_lines(t);
+			const int32_t index0 = t.start - t.pause;
+			if (t.pause > 0 && index0 >= file_start) cue += "    INDEX 00 " + msf(index0 - file_start) + "\n";
+			cue += "    INDEX 01 " + msf(t.start - file_start) + "\n";
+		}
+		return cue;
+	}
+	// A file per track, the pause before a track at the end of the file before it.
+	const RipTrack* before = hidden;
+	for (const RipTrack& t : report.tracks) {
+		if (t.number == 0) continue;
+		const int32_t index0 = t.start - t.pause;
+		if (before && t.pause > 0 && index0 >= before->start) {
+			if (before == hidden) cue += file_line(hidden->file);
+			cue += track_lines(t);
+			cue += "    INDEX 00 " + msf(index0 - before->start) + "\n";
+			cue += file_line(t.file);
+		} else {
+			cue += file_line(t.file);
+			cue += track_lines(t);
+		}
+		cue += "    INDEX 01 00:00:00\n";
+		before = &t;
+	}
+	return cue;
+}
+
+std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& report, const RipOptions& options, const std::string& mcn, bool subchannel,
+                    bool finished) {
+	const DriveTraits& tr = report.traits;
+	std::string log;
+	log += "Arietta " + arietta_version() + ": a secure rip, " + now_text() + "\n";
+	for (const std::string& line : system_lines()) log += line + "\n";
+	log += "\n";
+	log += (names.album_artist.empty() ? std::string("Unknown artist") : names.album_artist) + " / " + (names.album.empty() ? std::string("Unknown album") : names.album) + "\n\n";
+	log += "Drive: " + (drive.identity().name().empty() ? drive.device() : drive.identity().name()) + "\n";
+	if (const std::string way = drive.reached(); !way.empty()) log += "Reached through: " + way + "\n";
+	char offset[32];
+	std::snprintf(offset, sizeof offset, "%+d", tr.offset);
+	log += std::string("Read offset correction: ") + offset + " samples, " +
+	       (!tr.offset_from.empty() ? tr.offset_from : tr.offset_known ? std::string("as set") : std::string("not known: the rip cannot be compared with others'")) + "\n";
+	log += std::string("Reads before the program: ") + (tr.before_zero ? "yes" : "no") + "; into the lead-out: " + (tr.past_end ? "yes" : "no") + "\n";
+	if (tr.caches)
+		log += "Cache: emptied before every fresh read by reading " +
+		       (tr.cache_sectors > 0 ? std::to_string(tr.cache_sectors * 2 + 27) + " sectors elsewhere (it keeps about " + std::to_string(tr.cache_sectors) + ")"
+		                             : std::to_string(kDefaultFlush) + " sectors elsewhere (its size was not measured)") +
+		       "\n";
+	else log += "Cache: none (measured)\n";
+	{
+		auto times = [](int kbs) {
+			char text[48];
+			std::snprintf(text, sizeof text, "%.1fx (%d kB/s)", kbs / 176.4, kbs);
+			return std::string(text);
+		};
+		const RipDrive::Speeds& was = report.speed_was;
+		const RipDrive::Speeds& now = report.speed;
+		if (now.now > 0 || was.now > 0)
+			log += "Speed: set to the drive's highest for the rip: " + (now.now > 0 ? times(now.now) : std::string("not said")) +
+			       (now.top > 0 ? ", of at most " + times(now.top) : std::string()) +
+			       (was.now > 0 && was.now != now.now ? "; it was at " + times(was.now) : std::string()) + "\n";
+		else log += "Speed: set to the drive's highest for the rip (the drive does not say its speed)\n";
+	}
+	log += std::string("Error pointers (C2): ") + (tr.c2 ? "given, used to find doubtful sectors, never as proof" : "not given") + "\n";
+	int skew = 0;
+	log += std::string("Sub-channel with the audio: ") +
+	       (drive.q_with_audio(skew) ? "given, so a sector the drive gives from another place is not counted" : "not given") + "\n";
+	log += "Reading: each track once; read again with the cache emptied wherever AccurateRip or the CUETools database do not prove it" +
+	       std::string(options.always_test ? " (here: every track, whatever they say)" : "") + "; a sector that came two ways read up to " +
+	       std::to_string(options.reading.most_rereads) + " times more until each of its samples came one way " + std::to_string(options.reading.agree) + " times\n";
+	log += "Output: " + std::string(encode_kind(options.as).name) + (options.one_file ? ", the disc as one file with a cue sheet" : ", a file per track, the pause before a track at the end of the one before") + "\n\n";
+
+	const CdToc& toc = drive.toc();
+	log += "Table of contents\n";
+	log += "  Track |  Start     |  Length    | Start sector | End sector\n";
+	for (const CdTocTrack& t : toc.tracks) {
+		int32_t end = toc.leadout;
+		for (const CdTocTrack& u : toc.tracks)
+			if (u.start > t.start) {
+				end = u.start;
+				break;
+			}
+		char line[128];
+		std::snprintf(line, sizeof line, "  %5d | %10s | %10s | %12d | %10d%s\n", t.number, clock_text((int64_t)t.start * kCdSectorFrames).c_str(),
+		              clock_text((int64_t)(end - t.start) * kCdSectorFrames).c_str(), t.start, end - 1, t.audio ? "" : "  (data)");
+		log += line;
+	}
+	log += "\nAccurateRip: disc " + report.ar_id.text() + ", " + (report.ar_said.empty() ? std::string("not asked") : report.ar_said) + "\n";
+	log += "CUETools database: " + (report.ctdb.said.empty() ? std::string("not asked") : report.ctdb.said) + "\n";
+	if (!mcn.empty()) log += "Catalogue number (MCN): " + mcn + "\n";
+	if (!subchannel) log += "The drive gives no sub-channel: the pauses before the tracks are not known, each track is taken from its start\n";
+	else if (!report.pauses_unknown.empty()) {
+		std::string which;
+		for (size_t i = 0; i < report.pauses_unknown.size(); ++i)
+			which += (i == 0 ? "" : i + 1 == report.pauses_unknown.size() ? " and " : ", ") + std::to_string(report.pauses_unknown[i]);
+		log += std::string("The sub-channel could not be read around the start of track") + (report.pauses_unknown.size() == 1 ? " " : "s ") + which +
+		       " (damage there): " + (report.pauses_unknown.size() == 1 ? "its pause is" : "their pauses are") + " taken as far as it was found, or as none\n";
+	}
+	log += "\n";
+
+	int accurate = 0, agreed = 0, doubtful = 0, repaired = 0, mended = 0;
+	for (const RipTrack& t : report.tracks) {
+		log += t.number == 0 ? std::string("Music before track 1 (hidden in its pause)") : "Track " + std::to_string(t.number);
+		if (!t.title.empty()) log += ": " + t.title;
+		log += "\n";
+		log += "  File: " + fs::path(t.file).filename().string() + "\n";
+		log += "  From " + msf(t.start) + " (sector " + std::to_string(t.start) + "), " + clock_text((int64_t)(t.end - t.start) * kCdSectorFrames) + " long\n";
+		if (t.number >= 2 && t.pause > 0) log += "  Pause before it: " + clock_text((int64_t)t.pause * kCdSectorFrames) + "\n";
+		if (!t.isrc.empty()) log += "  ISRC: " + t.isrc + "\n";
+		if (t.preemphasis) log += "  Mastered with pre-emphasis (said in the cue sheet)\n";
+		char peak[32];
+		std::snprintf(peak, sizeof peak, "%.1f %%", t.peak * 100);
+		log += std::string("  Peak: ") + peak + "\n";
+		log += "  CRC32 of the first reading: " + hex(t.copy_crc) + "\n";
+		if (t.tested) log += "  CRC32 as kept, after reading again: " + hex(t.test_crc) + (t.test_crc == t.copy_crc ? " (the same)" : " (the first reading was mended)") + "\n";
+		if (t.number >= 1) {
+			log += "  AccurateRip v1 " + hex(t.ar.v1) + ", v2 " + hex(t.ar.v2) + ": ";
+			if (!t.ar_match.asked) log += "no entry for this track";
+			else if (t.ar_match.accurate())
+				log += "accurate (" + std::string(t.ar_match.v2 ? "v2" : "v1") + ", confidence " + std::to_string(t.ar_match.confidence) + " of " + std::to_string(t.ar_match.total) + ")";
+			else log += "not among the " + std::to_string(t.ar_match.total) + " rips in the database";
+			log += "\n";
+			log += "  CUETools database: " + (t.ctdb_confidence > 0 ? "accurate (confidence " + std::to_string(t.ctdb_confidence) + ")" : report.ctdb.entries.empty() ? std::string("no entry") : std::string("not among its entries")) + "\n";
+		}
+		if (t.silent_frames > 0) log += "  " + std::to_string(t.silent_frames) + " frames the drive does not read (around the program) given as silence\n";
+		int read_again = 0;
+		for (const Suspect& s : t.suspects) {
+			++read_again;
+			const std::string what = s.ways == 0 ? (s.misplaced > 0 && !s.failed ? "the drive gave another place's audio for it" : "the drive could not give it")
+			                         : s.failed  ? "the drive could not give it at times"
+			                         : s.flagged ? "the drive flagged it"
+			                         : s.ways == 1 && s.misplaced > 0 ? "the drive gave another place's audio for it at times"
+			                                                          : "it came two ways";
+			const int64_t place = std::max<int64_t>(0, (int64_t)s.lsn * kCdSectorFrames - tr.offset - (int64_t)t.start * kCdSectorFrames);
+			std::string end;
+			const std::string unsure = std::to_string(s.unsure) + (s.unsure == 1 ? " sample" : " samples");
+			if (s.settled && s.pieced) end = std::to_string(s.ways) + " ways, every sample one way at least " + std::to_string(options.reading.agree) + " times: put together from those";
+			else if (s.settled && s.ways == 1 && s.agreed > 0 && !s.clean) end = "the same way each time, every sample unflagged at some read";
+			else if (s.settled) end = std::to_string(s.agreed) + " alike";
+			else if (s.ways == 0) end = "never given: silence";
+			else if (s.ways == 1) end = "the same way each time, " + unsure + " flagged at every read: kept as the drive gave it";
+			else end = std::to_string(s.ways) + " ways, " + unsure + " never settled: put together from the most frequent values";
+			if (s.muted > 0)
+				end += "; at " + std::to_string(s.muted) + (s.muted == 1 ? " read" : " reads") + " the drive gave silence for part of it, not counted";
+			if (s.misplaced > 0)
+				end += "; at " + std::to_string(s.misplaced) + (s.misplaced == 1 ? " read" : " reads") + " the drive gave another place's audio, not counted";
+			log += "  Sector " + std::to_string(s.lsn) + " (at " + clock_text(place) + "): " + what + "; read " + std::to_string(s.reads) + " times, " + end + "\n";
+		}
+		if (!t.tested || t.sectors_tested == 0) log += "  Read once\n";
+		else if (t.sectors_tested < t.sectors)
+			log += "  Read once; the " + std::to_string(t.sectors_tested) + " sectors no database covers read twice" + (read_again == 0 ? ", alike" : "") + "\n";
+		else if (read_again == 0) log += "  Read twice, alike\n";
+		if (t.repaired > 0) log += "  " + std::to_string(t.repaired) + (t.repaired == 1 ? " sample" : " samples") + " put right with the CUETools database's parity" +
+		                           (t.verdict == RipVerdict::Mended ? ", not proven: " + t.mending : std::string()) + "\n";
+		else if (!t.mending.empty()) log += "  Not mended with the CUETools database's parity: " + t.mending + "\n";
+		if (t.seconds > 0) {
+			char pace[64];
+			std::snprintf(pace, sizeof pace, " (%.1f times the music's pace)", (double)(t.end - t.start) * kCdSectorFrames / kCdRate / t.seconds);
+			log += "  Read in " + duration_text(t.seconds) + pace + "\n";
+		}
+		log += "  Result: " + verdict_words(t.verdict) + "\n\n";
+		accurate += t.verdict == RipVerdict::Accurate;
+		repaired += t.verdict == RipVerdict::Repaired;
+		agreed += t.verdict == RipVerdict::Agreed;
+		doubtful += t.verdict == RipVerdict::Doubtful;
+		mended += t.verdict == RipVerdict::Mended;
+	}
+	log += "Summary\n";
+	if (!finished) log += "  The rip was stopped before its end.\n";
+	if (!report.problem.empty()) log += "  It failed: " + report.problem + "\n";
+	const int n = (int)report.tracks.size();
+	log += "  " + std::to_string(accurate) + " of " + std::to_string(n) + " tracks accurate";
+	if (repaired) log += ", " + std::to_string(repaired) + " repaired";
+	if (agreed) log += ", " + std::to_string(agreed) + " read twice alike";
+	if (mended) log += ", " + std::to_string(mended) + " mended but not proven";
+	if (doubtful) log += ", " + std::to_string(doubtful) + " doubtful";
+	log += "\n";
+	if (report.repair.tried) log += std::string("  Mending with the CUETools database's parity: ") + (report.repair.done ? "" : "not done, ") + report.repair.said + "\n";
+	if (report.ctdb.matched >= 0) log += "  The whole disc is in the CUETools database (confidence " + std::to_string(report.ctdb.confidence) + " of " + std::to_string(report.ctdb.total) + ")\n";
+	else if (!report.ctdb.entries.empty()) log += "  The whole disc is not among the CUETools database's entries\n";
+	if (report.seconds_in_all > 0) {
+		static const char* const stage_words[] = {"the disc's table and pauses", "asking AccurateRip", "asking the CUETools database", "finding the offset", "the first reading",
+		                                          "checking the ends", "reading again", "sectors read again until they agreed", "mending"};
+		static_assert(std::size(stage_words) == std::tuple_size_v<decltype(report.seconds)>);
+		log += "  Time: " + duration_text(report.seconds_in_all) + " in all";
+		bool any = false;
+		for (size_t i = 0; i < report.seconds.size(); ++i)
+			if (report.seconds[i] >= 0.5) {
+				log += std::string(any ? ", " : ": ") + stage_words[i] + " " + duration_text(report.seconds[i]);
+				any = true;
+			}
+		log += "\n";
+	}
+	log += doubtful == 0 && mended == 0 && finished && report.problem.empty() ? "  No errors\n" : "  There were errors\n";
+	return log;
+}
+
+}  // namespace arietta

@@ -14,9 +14,15 @@
 //   Of a key only its hash is kept here.
 // - **Only from the listener's own network**: who comes from an address that is not a local
 //   one is turned away.
-// - What may be asked is what the page needs and no more: what plays, the queue, the lists of
-//   the library by their numbers, the pictures; play, pause, jump, volume, which output. No
-//   file can be named, nothing can be changed in the library, no setting but the output.
+// - What may be asked is what the page needs and no more: what plays and its words, the queue,
+//   the lists of the library and its playlists by their numbers, the pictures; play, pause,
+//   jump, volume, which output, the rating of what plays. No file can be named, nothing else
+//   can be changed in the library, no setting but the output.
+// - **Or the phone's camera**: the page's address with the figures behind it (`#pair=`, which a
+//   browser never sends anywhere) as a QR code (engine/qr_code.h) under Settings; the page lets
+//   the phone in with them as it opens. The same as typing them: they are on the same screen.
+// - The page can be put on the phone's home screen as an app of its own (a web app's manifest
+//   and Arietta's icon drawn for it).
 // - Plain HTTP: it is the listener's own network, and a phone's browser takes no certificate
 //   a program makes for itself without questions that teach nobody anything.
 //
@@ -43,6 +49,8 @@ class Remote : public QObject {
 	Q_PROPERTY(QString code READ code NOTIFY changed)                   // "483 920"
 	Q_PROPERTY(int phones READ phones NOTIFY changed)                   // how many have a key
 	Q_PROPERTY(QString problem READ problem NOTIFY changed)
+	Q_PROPERTY(QString pairAddress READ pairAddress NOTIFY changed)     // the first address with the figures behind it, for the camera
+	Q_PROPERTY(QStringList qr READ qr NOTIFY changed)                   // that as a QR code: a row of "1" (dark) and "0" each
 public:
 	// `covers`: a folder for the small copies of the albums' pictures. `allowed`: false for a
 	// program that must not open anything on the network (a picture of the app).
@@ -55,6 +63,10 @@ public:
 	QString code() const;
 	int phones() const;
 	QString problem() const { return problem_; }
+	QString pairAddress() const;
+	QStringList qr() const;
+	// Arietta's icon on its night as a PNG of that size, for a phone's home screen.
+	static QByteArray icon(int size);
 	uint16_t port() const { return door_ ? door_->port() : 0; }
 	// Other figures (and whoever was shut out for wrong ones may try again).
 	Q_INVOKABLE void newCode();
@@ -106,4 +118,5 @@ private:
 	mutable std::mutex mutex_;         // for the keys, which the door's threads look at
 	QList<QByteArray> keys_;           // hashes
 	int queue_changes_ = 0;
+	int lyrics_changes_ = 0;
 };

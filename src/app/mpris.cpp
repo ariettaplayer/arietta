@@ -7,6 +7,7 @@
 #include <QDBusMessage>
 #include <QUrl>
 
+#include <algorithm>
 #include <cmath>
 
 #include "app/playback.h"
@@ -25,7 +26,8 @@ QStringList MprisRoot::kinds() const {
 	        QStringLiteral("audio/x-aiff"),   QStringLiteral("audio/x-ape"),    QStringLiteral("audio/x-wavpack"),   QStringLiteral("audio/x-ms-wma"),
 	        QStringLiteral("audio/x-dsf"),    QStringLiteral("audio/x-dff"),    QStringLiteral("audio/matroska"),    QStringLiteral("audio/x-musepack"),
 	        QStringLiteral("audio/x-tta"),    QStringLiteral("audio/x-mpegurl"), QStringLiteral("application/x-cue"), QStringLiteral("application/vnd.efi.iso"),
-	        QStringLiteral("audio/x-mod"),    QStringLiteral("audio/x-xm"),     QStringLiteral("audio/x-it"),        QStringLiteral("audio/x-s3m")};
+	        QStringLiteral("audio/x-mod"),    QStringLiteral("audio/x-xm"),     QStringLiteral("audio/x-it"),        QStringLiteral("audio/x-s3m"),
+	        QStringLiteral("audio/x-scpls"),  QStringLiteral("application/xspf+xml")};
 }
 
 void MprisRoot::Raise() { emit raiseAsked(); }
@@ -40,8 +42,12 @@ MprisPlayer::MprisPlayer(QObject* parent, Playback* playback) : QDBusAbstractAda
 	// The place in the track is asked for by whoever wants it; a jump is announced.
 	connect(playback, &Playback::progressChanged, this, [this] {
 		const double now = playback_->position();
-		if (std::fabs(now - last_position_) > 1.5) emit Seeked((qlonglong)(now * 1e6));
+		if (std::fabs(now - last_position_) > 1.5 * std::max(1.0, playback_->pace())) emit Seeked((qlonglong)(now * 1e6));
 		last_position_ = now;
+		if (rate() != last_rate_) {
+			last_rate_ = rate();
+			tell({"Rate"});
+		}
 	});
 }
 
@@ -62,6 +68,16 @@ QString MprisPlayer::loopStatus() const {
 }
 
 void MprisPlayer::setLoopStatus(const QString& status) { playback_->setRepeat(status == "Track" ? 2 : status == "Playlist" ? 1 : 0); }
+double MprisPlayer::rate() const { return playback_->pace(); }
+double MprisPlayer::minimumRate() const { return playback_->speedPossible() ? arietta::SpeedSetting::kLowest : 1.0; }
+double MprisPlayer::maximumRate() const { return playback_->speedPossible() ? arietta::SpeedSetting::kHighest : 1.0; }
+void MprisPlayer::setRate(double rate) {
+	// "A value of 0.0 should not be set by the client. If it is, the media player should act as
+	// though Pause was called."
+	if (rate <= 0.0) Pause();
+	else if (playback_->speedPossible()) playback_->setSpeedNow(rate);   // music's or talk's, as what plays is
+}
+
 bool MprisPlayer::shuffle() const { return playback_->shuffle(); }
 void MprisPlayer::setShuffle(bool shuffle) {
 	if (shuffle != playback_->shuffle()) playback_->toggleShuffle();

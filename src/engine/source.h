@@ -65,8 +65,13 @@ public:
 	// sends): true once, with the names in `info`.
 	virtual bool retitled(TrackInfo&) { return false; }
 	// After its end: it ended because what it reads became another kind of audio (a station that
-	// came back at another rate), and the entry is to be opened again, as it is now.
+	// came back at another rate, a recording that changes its rate), and the entry goes on in a
+	// stream of that kind.
 	virtual bool again() const { return false; }
+	// Then: the source itself goes on with the other kind (format() is the new one), and `from` is
+	// where in the track that begins, in seconds. False where it cannot (a station: the entry is
+	// opened anew, as it is now).
+	virtual bool go_on(double& /*from*/) { return false; }
 
 	// Mastered with pre-emphasis, a treble boost to be undone (deemphasis.h): the disc says so,
 	// or the sheet of its rip ("FLAGS PRE"). Set by whoever opens it (open_source).
