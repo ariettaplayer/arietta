@@ -162,6 +162,7 @@ public:
 	Q_INVOKABLE void addTracksToPlaylist(qint64 id, const QVariantList& tracks);
 	Q_INVOKABLE void addAlbumToPlaylist(qint64 id, qint64 album);
 	Q_INVOKABLE void removeFromPlaylist(qint64 id, int row);
+	Q_INVOKABLE void removeFromPlaylistAt(qint64 id, const QVariantList& rows);   // several chosen at once
 	Q_INVOKABLE void moveInPlaylist(qint64 id, int from, int to);
 	// Playlists that keep themselves by a rule (library/query.h). A rule tried out: "ok", how
 	// many "tracks" it finds and their "duration"; or "error" and the place "at" in the text
@@ -336,17 +337,20 @@ public:
 	Q_INVOKABLE static QString lengthText(double seconds);
 	// A track's rating, 0 (none) to 10 in half stars; kept in the library with the track.
 	Q_INVOKABLE void rate(qint64 track, int rating);
+	int rateTracks(const QVariantList& tracks, int rating);   // as one change; how many (Playback::rateTracks says it)
 	Q_INVOKABLE int ratingOf(qint64 track);
 	// A track's file shown in the system's file manager, and an album's folder opened there
 	// (file_manager.h); a file that is not there is said, and nothing is opened. `fileOf` and
 	// `folderOf` are what they show ("" if none).
 	Q_INVOKABLE void showFile(qint64 track);
+	Q_INVOKABLE void showFiles(const QVariantList& tracks);   // chosen in their folders, a few folders at most
 	Q_INVOKABLE void showFolder(qint64 album);
 	QString fileOf(qint64 track);
 	QString folderOf(qint64 album);
 	// A program of the listener's own (tools.h) for a track's file (`track`) or an album's files:
 	// `tool` is {"name", "command"}. What went wrong is said.
 	Q_INVOKABLE void runTool(const QVariantMap& tool, qint64 track, qint64 album = 0);
+	Q_INVOKABLE void runToolOn(const QVariantMap& tool, const QVariantList& tracks);   // the files of tracks chosen
 	std::string file() const { return file_; }
 
 signals:

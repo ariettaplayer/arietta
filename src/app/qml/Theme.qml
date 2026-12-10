@@ -13,6 +13,7 @@ QtObject {
     // the faint words faint (2.7 : 1): hints and what matters least.
     property bool more: false
     readonly property color line: more ? "#72727F" : "#2E2E36"
+    readonly property color chosen: more ? "#5A3328" : "#33221E"   // the rows chosen in a list
     readonly property color paper: "#F3EFE7"       // text
     readonly property color dim: more ? "#CFCBC3" : "#9B978F"         // text that matters less
     readonly property color faint: more ? "#96928B" : "#5E5B56"

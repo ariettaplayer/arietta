@@ -61,6 +61,7 @@ struct SessionState {
 	LevelMode level = LevelMode::Off;  // everything played equally loud, and how (see level.h)
 	double level_target = -18.0;       // and how loud that is, in LUFS
 	bool deemphasis = true;            // pre-emphasis is undone where a disc or its sheet says so
+	bool voice_quieter = false;        // what is the same in both channels taken out where the voice is (voice.h)
 	CrossfadeSetting crossfade;        // the end of a track laid over the beginning of the next; off: none
 	std::string equaliser;             // the name of the equaliser's profile; empty: none
 	std::string correction;            // the name of the correction filter; empty: none
@@ -122,7 +123,9 @@ public:
 	void append(std::vector<QueueItem> items);                // at the end
 	void play_next(std::vector<QueueItem> items);             // behind what is being heard
 	void remove(uint64_t id);
+	size_t remove(const std::vector<uint64_t>& ids);          // several at once (one change of the queue); how many went
 	void move(uint64_t id, size_t to);                        // to that place in the queue
+	size_t move_next(const std::vector<uint64_t>& ids);       // behind what is being heard, in the order they stand; how many
 	void clear();                                             // empties the queue; the music stops
 	void play_entry(uint64_t id, double seconds = 0);
 	// New names for entries already in the queue (a disc's, looked up after it was queued):
@@ -166,6 +169,8 @@ public:
 	void set_dsd_to_pcm(const DsdConversion& choice);
 	// Whether pre-emphasis is undone (Player::set_deemphasis; on unless switched off).
 	void set_deemphasis(bool on);
+	// The voice made quieter (Player::set_voice_quieter; off unless asked for).
+	void set_voice_quieter(bool on);
 	// The end of a track laid over the beginning of the next (Player::set_crossfade).
 	void set_crossfade(const CrossfadeSetting& setting);
 	// Another speed or pitch for music, or for talk (Player::set_speed).
@@ -178,6 +183,10 @@ public:
 	// Dolby and DTS streams handed to a receiver that decodes them (Player::StreamMode::Auto), or
 	// always decoded here.
 	void set_streams(bool on);
+	// What is set here, for another player (the self-test's) to play as music plays: the stages,
+	// their settings and the volume, as they are now (a copy: it may be used from any thread, and
+	// after this session is gone).
+	std::function<void(Player&)> configuration() const;
 	// For tests: the same shuffle every time.
 	void seed_shuffle(uint32_t seed) { random_.seed(seed); }
 
@@ -209,6 +218,7 @@ private:
 	MixLevels downmix_levels_;
 	DsdConversion dsd_to_pcm_;
 	bool deemphasis_ = true;
+	bool voice_quieter_ = false;
 	CrossfadeSetting crossfade_;
 	uint32_t to_dsd_ = 0;
 	bool upsampling_ = false;

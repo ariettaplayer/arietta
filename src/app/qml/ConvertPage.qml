@@ -14,7 +14,7 @@ import QtQuick.Layouts
 // for a player that follows a playlist). The choices are kept between times (the setting "convert").
 Item {
     id: page
-    property var what: ({})            // {albumId, otherForm} or {playlistId}
+    property var what: ({})            // {albumId, otherForm}, {playlistId} or {tracks: [ids]}
     readonly property string heading: qsTr("Written as other files")
     readonly property var about: library.convertWhat(what)
     readonly property var kinds: library.convertKinds()
@@ -202,7 +202,9 @@ Item {
                 TextButton { text: qsTr("Are left as they are"); lit: !page.again; enabledNow: !page.working; onClicked: page.again = false }
                 TextButton { text: qsTr("Are made again"); lit: page.again; enabledNow: !page.working; onClicked: page.again = true }
             }
+            // Tracks chosen in a list are no album or playlist the folder could be kept in step with.
             RowLayout {
+                visible: page.what.tracks === undefined
                 spacing: 8
                 Label2 { text: qsTr("Made here before for this, and no longer part of it"); Layout.preferredWidth: 200; wrapMode: Text.WordWrap }
                 TextButton { text: qsTr("Is left as it is"); lit: page.chosen.inStep !== true; enabledNow: !page.working; onClicked: page.choose("inStep", false) }

@@ -5,7 +5,8 @@ import QtQuick.Controls.Basic
 
 // Tracks, one line each. `withAlbum`: the album stands beside the title (search results).
 // From the keyboard (KeyedList.qml): Enter plays from the track, the menu key offers the rest,
-// 1 to 5 rate it and 0 takes the rating away.
+// 1 to 5 rate it and 0 takes the rating away (all those chosen, where it is one of them).
+// Several are chosen as KeyedList.qml says, and what can be done with them is offered.
 KeyedList {
     id: list
     property bool withAlbum: false
@@ -19,6 +20,8 @@ KeyedList {
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
     name: qsTr("Tracks")
+    keyRole: "trackId"
+    manyDeeds: () => list.trackDeeds(() => list.chosenValues("trackId"))
 
     onChosen: index => list.played(index)
     onMenuAsked: (index, over) => {
@@ -37,7 +40,8 @@ KeyedList {
             return
         }
         if (event.key >= Qt.Key_0 && event.key <= Qt.Key_5) {
-            library.rate(currentItem.trackId, (event.key - Qt.Key_0) * 2)
+            if (many && isChosenAt(currentIndex)) playback.rateTracks(chosenValues("trackId"), (event.key - Qt.Key_0) * 2)
+            else library.rate(currentItem.trackId, (event.key - Qt.Key_0) * 2)
             event.accepted = true
         }
     }
@@ -56,6 +60,7 @@ KeyedList {
         required property bool guessed
         required property int rating
         readonly property bool heard: playback.playing && row.trackId === playback.trackId
+        readonly property bool picked: list.isChosen(row.trackId)
         readonly property alias line: line
         width: list.width
         Accessible.role: Accessible.ListItem
@@ -69,7 +74,8 @@ KeyedList {
             return (row.number > 0 && !list.withAlbum ? row.number + ". " : "") + words.join(", ")
         }
         Accessible.focusable: true
-        Accessible.selected: ListView.isCurrentItem
+        Accessible.selectable: true
+        Accessible.selected: row.picked
         Accessible.onPressAction: list.played(row.index)
 
         Label2 {
@@ -85,7 +91,7 @@ KeyedList {
             id: line
             width: parent.width
             height: 38
-            color: over.hovered ? Theme.raised : "transparent"
+            color: row.picked ? Theme.chosen : over.hovered ? Theme.raised : "transparent"
             Ring { shown: row.ListView.isCurrentItem && list.keysHere }
             Rectangle { visible: row.heard; width: 3; height: parent.height; color: Theme.signal }
             Label2 {
@@ -190,14 +196,14 @@ KeyedList {
             // To play from here. It ends where the words on the right begin: laid over them (as
             // it was in lists that show the album too, where the row of words is longer) it
             // took the clicks meant for the first of them.
-            // keys: Enter, the list's (KeyedList.qml)
+            // keys: Enter, the list's (KeyedList.qml); Shift and Ctrl with the arrows and Space choose
             MouseArea {
                 id: area
                 anchors.left: parent.left
                 anchors.right: tail.left
                 height: parent.height
                 hoverEnabled: true
-                onClicked: list.clickedAt(row.index)
+                onClicked: mouse => list.clickedAt(row.index, mouse.modifiers)
                 onDoubleClicked: list.played(row.index)
             }
             // The whole line, the words on its right included.

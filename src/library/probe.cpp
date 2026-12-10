@@ -493,7 +493,7 @@ bool unpack(std::string_view bytes, LoudnessResult& r) {
 namespace {
 
 constexpr char kLyricsQuestion[2] = {'\x02', 'Y'};
-constexpr char kLyricsMagic[4] = {'A', 'R', 'y', '1'};
+constexpr char kLyricsMagic[4] = {'A', 'R', 'y', '2'};
 
 }  // namespace
 
@@ -503,11 +503,19 @@ std::string pack(const Lyrics& lyrics) {
 	Writer w;
 	w.out.append(kLyricsMagic, 4);
 	w.number(lyrics.timed);
+	w.number(lyrics.word_times);
 	w.text(lyrics.from);
 	w.number((int64_t)lyrics.lines.size());
 	for (const LyricLine& line : lyrics.lines) {
 		w.real(line.at);
 		w.text(line.text);
+		w.number(line.own_times);
+		w.number((int64_t)line.pieces.size());
+		for (const LyricPiece& p : line.pieces) {
+			w.text(p.text);
+			w.real(p.from);
+			w.real(p.to);
+		}
 	}
 	return std::move(w.out);
 }
@@ -517,11 +525,20 @@ bool unpack(std::string_view bytes, Lyrics& lyrics) {
 	if (bytes.size() < 4 || std::memcmp(bytes.data(), kLyricsMagic, 4) != 0) return false;
 	Reader in{bytes.substr(4)};
 	lyrics.timed = in.number() != 0;
+	lyrics.word_times = in.number() != 0;
 	lyrics.from = in.text();
 	for (size_t n = in.count(); n > 0 && in.ok; --n) {
 		LyricLine line;
 		line.at = in.real();
 		line.text = in.text();
+		line.own_times = in.number() != 0;
+		for (size_t k = in.count(); k > 0 && in.ok; --k) {
+			LyricPiece p;
+			p.text = in.text();
+			p.from = in.real();
+			p.to = in.real();
+			line.pieces.push_back(std::move(p));
+		}
 		lyrics.lines.push_back(std::move(line));
 	}
 	if (!in.ok || in.at != in.in.size()) {

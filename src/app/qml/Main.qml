@@ -57,8 +57,11 @@ ApplicationWindow {
     // The heading of the page shown (for the tests of the window, and for a screen reader's title).
     readonly property string heading: !stack.currentItem ? "" : stack.currentItem.pageName !== undefined ? stack.currentItem.pageName : stack.currentItem.heading
 
-    // Only the page, on the whole screen: no rail, no bar (for the pictures drawn to the music).
+    // Only the page, on the whole screen: no rail, no bar (the karaoke page's "whole screen").
     property bool bare: false
+    // The page alone in the window, no rail and no bar: on the whole screen, or a page that
+    // wants it (`alone`: the karaoke page).
+    readonly property bool alone: bare || (stack.currentItem !== null && stack.currentItem.alone === true)
     property int visibilityBefore: Window.Windowed
     function fullScreen(on) {
         if (on === bare) return
@@ -121,6 +124,11 @@ ApplicationWindow {
         show("settings")
     }
     function openEq() { stack.push(eqPage, {}, StackView.Immediate) }
+    // The song's words over the whole window, for singing along (Ctrl+K, and again to go back).
+    function openKaraoke() {
+        if (stack.currentItem && stack.currentItem.alone === true) return
+        leaving(() => stack.push(karaokePage, {}, StackView.Immediate))
+    }
     function openReport() { stack.push(reportPage, {}, StackView.Immediate) }
     // What an album and its tracks are called, to be put right.
     // An album's or a playlist's tracks written as files of another kind: what = {albumId, otherForm} or {playlistId}.
@@ -144,6 +152,11 @@ ApplicationWindow {
         // A page named when the app was started (for looking at it without a screen).
         const page = startPage
         if (page === "now" || page === "disc" || page === "tracks" || page === "artists" || page === "playlists" || page === "server" || page === "radio" || page === "folders" || page === "queue" || page === "listening" || page === "settings") show(page)
+        else if (page === "tracks:chosen") {
+            // The tracks with several of them chosen (for a picture of the bar that offers what to do with them).
+            show("tracks")
+            stack.currentItem.chooseOnceThere = 4
+        }
         else if (page === "radio:find" || page.startsWith("radio:find:")) {
             // The directory of stations, with these words looked for ("radio:find:jazz").
             show("radio")
@@ -159,6 +172,10 @@ ApplicationWindow {
         else if (page.startsWith("folder:")) {
             library.openFolder(page.slice(7))
             show("folders")
+        }
+        else if (page === "karaoke") {
+            show("now")
+            openKaraoke()
         }
         else if (page === "lyrics") {
             // "Now playing" with the song's words chosen, whatever was chosen last.
@@ -221,7 +238,6 @@ ApplicationWindow {
             Qt.quit()
         }
     }
-    Shortcut { sequences: [StandardKey.Quit, "Ctrl+Q"]; onActivated: Qt.quit() }   // (Windows has no standard key for it)
 
     // Music dropped on the window (from a file manager): files, folders, playlists. It goes to
     // the end of the queue, so that a drop never interrupts what plays; into an empty queue it
@@ -258,38 +274,13 @@ ApplicationWindow {
         }
     }
 
-    // Not while something is being typed, where a space is a space.
-    Shortcut {
-        sequence: "Space"
-        enabled: !(window.activeFocusItem instanceof TextInput || window.activeFocusItem instanceof TextEdit)
-        onActivated: playback.togglePause()
+    // The player's keys (PlayerKeys.qml, the same in the mini player); not Space while something
+    // is being typed, where a space is a space.
+    PlayerKeys {
+        typing: window.activeFocusItem instanceof TextInput || window.activeFocusItem instanceof TextEdit
+        onMiniAsked: desktop.mini = !desktop.mini
     }
-    Shortcut { sequence: "Ctrl+Right"; onActivated: playback.next() }
-    Shortcut { sequence: "Ctrl+Left"; onActivated: playback.previous() }
     Shortcut { sequences: ["Ctrl+F", "/"]; onActivated: searchField.forceActiveFocus() }
-    // The volume in steps of 3 dB over the slider's range (down to -60 dB, below that silent),
-    // and jumps of ten seconds (not in a station). A field being typed in keeps Shift+arrows
-    // for itself (it claims them before shortcuts are looked at).
-    // As other players have them (Ctrl+S, Ctrl+R and Ctrl+Shift+Down as in Spotify's). Ratings
-    // with Ctrl and a figure, not Ctrl+Alt: AltGr comes as Ctrl+Alt on Windows, and with a
-    // figure it types brackets on German keyboards.
-    Shortcut { sequence: "Ctrl+S"; onActivated: playback.cycleShuffle(true) }
-    Shortcut { sequence: "Ctrl+R"; onActivated: playback.cycleRepeat(true) }
-    Shortcut { sequence: "Ctrl+Shift+Down"; onActivated: playback.toggleMute() }
-    // Slower, faster, and as recorded and back (VLC's and mpv's keys; a text field takes them as letters first).
-    Shortcut { sequence: "["; enabled: playback.speedPossible; onActivated: playback.stepSpeed(-1, true) }
-    Shortcut { sequence: "]"; enabled: playback.speedPossible; onActivated: playback.stepSpeed(1, true) }
-    Shortcut { sequence: "="; enabled: playback.speedPossible; onActivated: playback.toggleSpeed(true) }
-    Shortcut { sequence: "Ctrl+0"; onActivated: playback.rateWhatPlays(0) }
-    Shortcut { sequence: "Ctrl+1"; onActivated: playback.rateWhatPlays(1) }
-    Shortcut { sequence: "Ctrl+2"; onActivated: playback.rateWhatPlays(2) }
-    Shortcut { sequence: "Ctrl+3"; onActivated: playback.rateWhatPlays(3) }
-    Shortcut { sequence: "Ctrl+4"; onActivated: playback.rateWhatPlays(4) }
-    Shortcut { sequence: "Ctrl+5"; onActivated: playback.rateWhatPlays(5) }
-    Shortcut { sequence: "Ctrl+Up"; onActivated: playback.stepVolume(1) }
-    Shortcut { sequence: "Ctrl+Down"; onActivated: playback.stepVolume(-1) }
-    Shortcut { sequence: "Shift+Right"; enabled: playback.playing && !playback.live; onActivated: playback.seek(Math.min(playback.duration, playback.position + 10)) }
-    Shortcut { sequence: "Shift+Left"; enabled: playback.playing && !playback.live; onActivated: playback.seek(Math.max(0, playback.position - 10)) }
     // Escape: out of the whole screen; the search emptied; the keys taken off the control they are
     // on (so that the space bar plays and pauses again); back from a page.
     Shortcut {
@@ -303,15 +294,22 @@ ApplicationWindow {
         }
     }
     Shortcut { sequence: "Alt+Left"; enabled: stack.depth > 1; onActivated: window.leaving(() => stack.pop(StackView.Immediate)) }
+    Shortcut {
+        sequence: "Ctrl+K"
+        onActivated: {
+            if (stack.currentItem && stack.currentItem.alone === true) stack.pop(StackView.Immediate)
+            else window.openKaraoke()
+        }
+    }
 
     RowLayout {
         anchors.fill: parent
-        anchors.bottomMargin: window.bare ? 0 : nowBar.height
+        anchors.bottomMargin: window.alone ? 0 : nowBar.height
         spacing: 0
 
         // The rail.
         Rectangle {
-            visible: !window.bare
+            visible: !window.alone
             Layout.preferredWidth: 200
             Layout.fillHeight: true
             color: Theme.panel
@@ -387,7 +385,7 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
             RowLayout {
-                visible: !window.bare
+                visible: !window.alone
                 Layout.fillWidth: true
                 Layout.preferredHeight: 60
                 Layout.leftMargin: 20
@@ -454,12 +452,14 @@ ApplicationWindow {
                     }
                 }
             }
-            Rectangle { visible: !window.bare; Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
+            Rectangle { visible: !window.alone; Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
             StackView {
                 id: stack
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
+                // The whole screen belongs to the page that asked for it.
+                onCurrentItemChanged: if (window.bare && !(currentItem && currentItem.alone === true)) window.fullScreen(false)
             }
             // Something the player had to say (a file that could not be played, a conversion), or the library.
             Rectangle {
@@ -503,13 +503,27 @@ ApplicationWindow {
 
     NowBar {
         id: nowBar
-        visible: !window.bare
+        visible: !window.alone
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         onAlbumAsked: albumId => window.openAlbum(albumId)
         onQueueAsked: window.show("queue")
         onNowAsked: window.show("now")
+        onMiniAsked: desktop.mini = true
+    }
+
+    // The mini player (MiniPlayer.qml): shown in this window's place, never beside it (desktop.h
+    // does the change). main.cpp finds it by this name to place it and keep its place.
+    readonly property var miniPlayer: mini
+    MiniPlayer {
+        id: mini
+        // Back to the full window, on a page of it ("now", an album) or as it was left.
+        onFullAsked: (page, albumId) => {
+            desktop.mini = false
+            if (page === "album") window.openAlbum(albumId)
+            else if (page.length > 0) window.show(page)
+        }
     }
 
     Component { id: albumsPage; AlbumsPage { onAlbumOpened: albumId => window.openAlbum(albumId); onSettingsAsked: window.showSettings("library") } }
@@ -560,7 +574,8 @@ ApplicationWindow {
     }
     Component { id: convertPage; ConvertPage {} }
     Component { id: ripPage; RipPage {} }
-    Component { id: nowPage; NowPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
+    Component { id: nowPage; NowPage { onAlbumOpened: albumId => window.openAlbum(albumId); onKaraokeAsked: window.openKaraoke() } }
+    Component { id: karaokePage; KaraokePage { onBackAsked: stack.pop(StackView.Immediate) } }
     Component { id: discPage; DiscPage {} }
     PlaylistChooser { id: playlistChooser }
     // What is to become of changes that are not kept, asked when their page is about to be left.

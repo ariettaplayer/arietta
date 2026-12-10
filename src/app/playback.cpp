@@ -31,9 +31,14 @@
 #include "engine/http_lite.h"
 #include "engine/loudness.h"
 #include "engine/null_output.h"
+#include "engine/capture.h"
 #include "engine/device_check.h"
+#include "engine/self_test.h"
 #include "engine/output_report.h"
 #include "engine/system_audio.h"
+#include "engine/airplay.h"
+#include "engine/cast.h"
+#include "engine/mdns.h"
 #include "engine/upnp.h"
 #include "engine/upnp_output.h"
 #include <QEvent>
@@ -68,6 +73,26 @@ std::unique_ptr<Output> make_output(const OutputChoice& choice) {
 		}
 		return std::make_unique<UpnpOutput>(to);
 	}
+	if (choice.kind == "cast") {
+		// A Google Cast device, known by where it is ("192.168.1.30:8009").
+		CastDevice device;
+		if (!parse_cast_where(choice.id.toStdString(), device)) return std::make_unique<NullOutput>();
+		device.name = choice.name.toStdString();
+		UpnpOutput::Options to = cast_output_options(device);
+		if (device.address == "127.0.0.1") {
+			to.only_here = true;
+			to.port = 0;
+		}
+		return std::make_unique<UpnpOutput>(to);
+	}
+	if (choice.kind == "airplay") {
+		// An AirPlay receiver, known by where it is ("192.168.1.30:7000").
+		AirPlayOutput::Options to;
+		if (!parse_airplay_where(choice.id.toStdString(), to.device)) return std::make_unique<NullOutput>();
+		to.device.name = choice.name.toStdString();
+		to.latency = (uint32_t)std::lround(std::clamp(choice.delay, 0.25, 4.0) * 44100);
+		return std::make_unique<AirPlayOutput>(to);
+	}
 	// A device of this system's own (a way that is not this system's, from a state file made
 	// elsewhere, is its default output).
 	Route route = Route::Shared;
@@ -84,6 +109,27 @@ std::unique_ptr<Output> make_output(const OutputChoice& choice) {
 // What a player on the network is, in the list of outputs.
 QString network_words() {
 	return Playback::tr("a player on the network: Arietta plays, and it fetches the sound from this computer");
+}
+
+QString cast_words() {
+	return Playback::tr("Google Cast on the network: Arietta plays, and it fetches the sound from this computer");
+}
+
+QString airplay_words() {
+	return Playback::tr("AirPlay on the network: Arietta plays, and sends it the sound at 44.1 kHz and 16 bits");
+}
+
+// The words for a player kept or found, by its kind.
+QString player_words(const QString& kind) {
+	return kind == QLatin1String("cast") ? cast_words() : kind == QLatin1String("airplay") ? airplay_words() : network_words();
+}
+
+bool is_player(const QString& kind) { return kind == QLatin1String("network") || kind == QLatin1String("cast") || kind == QLatin1String("airplay"); }
+
+// The kind a kept player is of ("network" for those kept before there were others).
+QString kept_kind(const QJsonValue& p) {
+	const QString kind = p.toObject().value("kind").toString();
+	return kind.isEmpty() ? QStringLiteral("network") : kind;
 }
 
 // What an output can do, in a line: "DSD64 to DSD256 as DSD · PCM to 384 kHz, 32 bits · stereo".
@@ -130,6 +176,7 @@ Playback::Playback(LibraryStore* library, const QString& state_file, const Outpu
 				output_.id = kept.value("id").toString();
 				output_.name = kept.value("name").toString();
 				output_.dop = kept.value("dop").toBool();
+				output_.delay = kept.value("delay").toDouble(0.5);
 				// An output that was kept under a number the system deals out anew at every start
 				// (an HDMI output: a receiver yesterday, a monitor today) is what was connected to it.
 				Route route = Route::Shared;
@@ -212,7 +259,7 @@ void Playback::makeSession(bool silent) {
 // place in it and the settings are carried over, and what was playing goes on.
 QJsonObject Playback::settingsOfOutput() const {
 	return {{"equaliser", eq_name_}, {"correction", correction_name_}, {"crossfeed", crossfeed()}, {"toDsd", to_dsd_}, {"upsampling", upsampling_}, {"filter", filter()},
-	        {"streams", streams_}, {"dop", output_.dop},
+	        {"streams", streams_}, {"dop", output_.dop}, {"delay", output_.delay},
 	        {"mix", QJsonObject{{"centre", mix_levels_.centre_db}, {"surrounds", mix_levels_.surround_db}, {"lfe", mix_levels_.lfe}}},
 	        {"dsdFilter", QString::fromLatin1(dsd_filter_name(dsd_to_pcm_.filter))}, {"dsdUp", dsdUp()}};
 }
@@ -267,6 +314,7 @@ void Playback::carryOver(const SessionState& before) {
 	session_->set_repeat(before.repeat);
 	session_->set_level_target(before.level_target);
 	session_->set_deemphasis(before.deemphasis);
+	session_->set_voice_quieter(before.voice_quieter);
 	session_->set_crossfade(before.crossfade);
 	session_->set_speed(before.speed);
 	session_->set_speed(before.talk_speed, true);
@@ -308,6 +356,7 @@ void Playback::chooseOutput(const QString& kind, const QString& id) {
 	to.name.clear();
 	// Whether its DAC understands DSD over PCM is said of each output by itself.
 	to.dop = per_output_.value(outputKey(to)).toObject().value("dop").toBool();
+	to.delay = per_output_.value(outputKey(to)).toObject().value("delay").toDouble(0.5);
 	for (int i = 0; i < outputs_.count(); ++i)
 		if (outputs_.value(i, "kind").toString() == kind && outputs_.value(i, "outputId").toString() == id) to.name = outputs_.value(i, "name").toString();
 	changeOutput(to);
@@ -318,10 +367,33 @@ void Playback::addPlayer(const QString& where) {
 	if (adder_.joinable()) adder_.join();
 	note(tr("Looking for a player at %1").arg(where.trimmed()));
 	adder_ = std::thread([this, where = where.trimmed().toStdString()] {
+		// A UPnP player first (it says the most of itself), then a Google Cast device, then an
+		// AirPlay receiver.
 		UpnpPlayer player;
 		std::string why;
-		const bool found = upnp_at(where, player, &why);
-		QMetaObject::invokeMethod(this, [this, found, player, why, where] {
+		QString kind = QStringLiteral("network");
+		bool found = upnp_at(where, player, &why);
+		if (!found) {
+			CastDevice device;
+			std::string not_cast;
+			if (cast_at(where, device, &not_cast)) {
+				found = true;
+				kind = QStringLiteral("cast");
+				player = cast_player(device);
+				player.description = device.where();
+			}
+		}
+		if (!found) {
+			AirPlayDevice device;
+			std::string not_airplay;
+			if (airplay_at(where, device, &not_airplay)) {
+				found = true;
+				kind = QStringLiteral("airplay");
+				player.name = device.name;
+				player.description = device.where();
+			}
+		}
+		QMetaObject::invokeMethod(this, [this, found, player, why, where, kind] {
 			if (!found) {
 				say(tr("No player was found at %1: %2").arg(text(where), text(why)));
 				return;
@@ -335,8 +407,10 @@ void Playback::addPlayer(const QString& where) {
 			}
 			bool answered = false;   // in the list since it answered when players were looked for
 			for (int i = 0; i < outputs_.count(); ++i)
-				answered |= outputs_.value(i, "kind").toString() == "network" && outputs_.value(i, "outputId").toString() == description;
-			kept.push_back(QJsonObject{{"name", text(player.name)}, {"description", description}});
+				answered |= outputs_.value(i, "kind").toString() == kind && outputs_.value(i, "outputId").toString() == description;
+			QJsonObject one{{"name", text(player.name)}, {"description", description}};
+			if (kind != QLatin1String("network")) one.insert("kind", kind);
+			kept.push_back(one);
 			players_ = kept;
 			state_dirty_ = true;
 			saveState();
@@ -362,6 +436,14 @@ void Playback::setDop(bool dop) {
 	if (dop == output_.dop) return;
 	OutputChoice to = output_;
 	to.dop = dop;
+	changeOutput(to);
+}
+
+void Playback::setAirplayDelay(double seconds) {
+	seconds = std::clamp(seconds, 0.25, 4.0);
+	if (seconds == output_.delay) return;
+	OutputChoice to = output_;
+	to.delay = seconds;
 	changeOutput(to);
 }
 
@@ -392,18 +474,18 @@ void Playback::listOutputs() {
 			QMetaObject::invokeMethod(this, [this, rows, done] {
 				QVector<QVariantList> marked = rows;
 				// The players the listener added by address, and the one in use, are there whether they answered or not.
-				const auto listed = [&](const QString& description) {
-					return std::any_of(marked.begin(), marked.end(), [&](const QVariantList& row) { return row[0].toString() == "network" && row[1].toString() == description; });
+				const auto listed = [&](const QString& kind, const QString& description) {
+					return std::any_of(marked.begin(), marked.end(), [&](const QVariantList& row) { return row[0].toString() == kind && row[1].toString() == description; });
 				};
 				for (const QJsonValue& p : players_)
-					if (!listed(p.toObject().value("description").toString()))
-						marked.push_back({"network", p.toObject().value("description").toString(), p.toObject().value("name").toString(), network_words() + QStringLiteral(" · ") + tr("added by its address"), false, true});
-				if (output_.kind == "network" && !listed(output_.id)) marked.push_back({"network", output_.id, output_.name, network_words(), false, false});
+					if (!listed(kept_kind(p), p.toObject().value("description").toString()))
+						marked.push_back({kept_kind(p), p.toObject().value("description").toString(), p.toObject().value("name").toString(), player_words(kept_kind(p)) + QStringLiteral(" · ") + tr("added by its address"), false, true});
+				if (is_player(output_.kind) && !listed(output_.kind, output_.id)) marked.push_back({output_.kind, output_.id, output_.name, player_words(output_.kind), false, false});
 				for (QVariantList& row : marked) {
 					row[4] = row[0].toString() == output_.kind && row[1].toString() == output_.id;
 					// One that answered and was also named by the listener can be taken out of what is kept all the same.
-					if (row[0].toString() == "network")
-						for (const QJsonValue& p : players_) row[5] = row[5].toBool() || p.toObject().value("description").toString() == row[1].toString();
+					if (is_player(row[0].toString()))
+						for (const QJsonValue& p : players_) row[5] = row[5].toBool() || (kept_kind(p) == row[0].toString() && p.toObject().value("description").toString() == row[1].toString());
 				}
 				outputs_.reset(std::move(marked));
 				listing_ = !done;
@@ -412,8 +494,25 @@ void Playback::listOutputs() {
 		};
 		show(rows, !look_for_players_);
 		if (!look_for_players_) return;
-		for (const UpnpPlayer& player : upnp_find(2500, UpnpOutput::kPort))
+		// UPnP's question and multicast DNS's at once (the answers to the second come to its own
+		// port, which firewalls commonly let in): one question for Google Cast and AirPlay.
+		std::vector<MdnsService> named;
+		std::thread mdns_look([&named] { named = mdns_find({"_googlecast._tcp", "_raop._tcp"}, 2500); });
+		const std::vector<UpnpPlayer> players = upnp_find(2500, UpnpOutput::kPort);
+		mdns_look.join();
+		for (const UpnpPlayer& player : players)
 			rows.push_back({"network", text(player.description), text(player.name), network_words() + (player.model.empty() ? QString() : QStringLiteral(" · ") + text(player.model)), false, false});
+		for (const MdnsService& s : named) {
+			if (s.kind == "_googlecast._tcp") {
+				const CastDevice device = cast_device_of(s);
+				rows.push_back({"cast", text(device.where()), text(device.name), cast_words() + (device.model.empty() ? QString() : QStringLiteral(" · ") + text(device.model)), false, false});
+			} else {
+				// Only one that takes what Arietta sends (not AirPlay 2's encrypted streams alone).
+				const AirPlayDevice device = airplay_device_of(s);
+				if (!device.takes_plain()) continue;
+				rows.push_back({"airplay", text(device.where()), text(device.name), airplay_words() + (device.model.empty() ? QString() : QStringLiteral(" · ") + text(device.model)), false, false});
+			}
+		}
 		show(rows, true);
 	});
 }
@@ -442,6 +541,8 @@ void Playback::makeReport() {
 		std::string text = system ? output_report(route, id)
 		                 : report_head() + "\n" +
 		                       (kind == "network" ? "A player on the network (" + id + "): what it does with the sound cannot be seen from here.\n"
+		                        : kind == "cast"  ? "A Google Cast device on the network (" + id + "): what it does with the sound cannot be seen from here.\n"
+		                        : kind == "airplay" ? "An AirPlay receiver on the network (" + id + "): what it does with the sound cannot be seen from here.\n"
 		                                          : std::string("Arietta plays into nothing here (it was started silent): there is no device to report on.\n"));
 		const QString all = QString::fromStdString(text) + QStringLiteral("\n") + app;
 		QMetaObject::invokeMethod(this, [this, all] {
@@ -524,6 +625,75 @@ void Playback::checkOutput(bool dsd) {
 	});
 }
 
+void Playback::selfTest(const QString& capture) {
+	if (checking_) return;
+	if (!checkable()) {
+		check_ = QStringLiteral("Only a sound device of this computer can be tested: not a player on the network, and not \"no sound\".\n");
+		emit checkChanged();
+		return;
+	}
+	if (state_.playing && !state_.paused) {
+		check_ = QStringLiteral("Pause or stop the music first: the self-test needs the output to itself.\n");
+		emit checkChanged();
+		return;
+	}
+	if (checker_.joinable()) checker_.join();
+	Route route = Route::Shared;
+	route_of(output_.kind.toStdString(), route);
+	const std::string id = output_.kind == "default" ? std::string() : output_.id.toStdString();
+	SelfTestOptions options;
+	options.capture = capture.toStdString();
+	// As music plays now: the stages, their settings and the volume (taken before the session
+	// is made anew on no output, which has the same).
+	const std::function<void(Player&)> configure = session_->configuration();
+	remakeSession(true);
+	checking_ = true;
+	self_testing_ = true;
+	check_stop_ = false;
+	check_ = text(self_test_warning(options.level_db)) + QLatin1Char('\n');
+	emit checkChanged();
+	checker_ = std::thread([this, route, id, options, configure] {
+		const auto said = [this](const std::string& line) {
+			QMetaObject::invokeMethod(this, [this, line = text(line)] {
+				check_ += line + QLatin1Char('\n');
+				emit checkChanged();
+			}, Qt::QueuedConnection);
+		};
+		const std::vector<SelfTestResult> results = self_test(route, id, options, configure, said, check_stop_);
+		const bool clean = !results.empty() && std::all_of(results.begin(), results.end(), [](const SelfTestResult& r) { return r.clean(); });
+		const bool any = !results.empty();
+		QMetaObject::invokeMethod(this, [this, clean, any] {
+			checking_ = false;
+			self_testing_ = false;
+			if (closing_) return;
+			remakeSession(false);   // the device again
+			check_ += any ? (clean ? QStringLiteral("Every sample came back as it was sent: the way to the output is bit-perfect, with the settings in use.\n")
+			                       : QStringLiteral("Not everything came back as it was sent (the lines with \"!\" say what became of it). Where the player's own words for the way say otherwise, that is worth a report, with this text and the report above.\n"))
+			              : QString();
+			emit checkChanged();
+		}, Qt::QueuedConnection);
+	});
+}
+
+void Playback::lookForCaptures() {
+	if (capture_lister_.joinable()) capture_lister_.join();
+	Route route = Route::Shared;
+	const bool device = checkable();
+	route_of(output_.kind.toStdString(), route);
+	capture_lister_ = std::thread([this, route, device] {
+		QVariantList list;
+		if (device) {
+			if (has_monitor(route)) list.append(QVariantMap{{"value", QString()}, {"text", tr("The sound system's own recording of this output")}});
+			for (const DeviceCaps& c : list_inputs()) list.append(QVariantMap{{"value", text(c.id)}, {"text", text(c.name)}, {"note", text(c.id)}});
+		}
+		QMetaObject::invokeMethod(this, [this, list] {
+			captures_ = list;
+			captures_known_ = true;
+			emit capturesChanged();
+		}, Qt::QueuedConnection);
+	});
+}
+
 void Playback::copyCheck() const {
 	if (qGuiApp && QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(check_);
 }
@@ -535,6 +705,7 @@ Playback::~Playback() {
 	closing_ = true;
 	check_stop_ = true;
 	if (checker_.joinable()) checker_.join();
+	if (capture_lister_.joinable()) capture_lister_.join();
 	if (lister_.joinable()) lister_.join();
 	if (reporter_.joinable()) reporter_.join();
 	if (adder_.joinable()) adder_.join();
@@ -748,8 +919,17 @@ void Playback::lookForLyrics(const TrackRef* ref) {
 
 void Playback::showLyrics() {
 	lyrics_list_.clear();
-	for (const LyricLine& line : lyrics_.lines)
-		lyrics_list_.push_back(QVariantMap{{QStringLiteral("at"), line.at >= 0 ? std::max(0.0, line.at + lyrics_shift_) : line.at}, {QStringLiteral("text"), text(line.text)}});
+	for (const LyricLine& line : lyrics_.lines) {
+		QVariantMap shown{{QStringLiteral("at"), line.at >= 0 ? std::max(0.0, line.at + lyrics_shift_) : line.at}, {QStringLiteral("text"), text(line.text)}};
+		if (!line.pieces.empty()) {
+			QVariantList words;
+			for (const LyricPiece& piece : line.pieces)
+				words.push_back(QVariantMap{{QStringLiteral("text"), text(piece.text)}, {QStringLiteral("from"), std::max(0.0, piece.from + lyrics_shift_)}, {QStringLiteral("to"), std::max(0.0, piece.to + lyrics_shift_)}});
+			shown.insert(QStringLiteral("words"), words);
+			shown.insert(QStringLiteral("own"), line.own_times);
+		}
+		lyrics_list_.push_back(shown);
+	}
 	emit lyricsChanged();
 	followLyrics();
 }
@@ -781,6 +961,12 @@ void Playback::shiftLyrics(double by) {
 	if (shift != 0) shifts.insert(key, shift);
 	setSetting(QStringLiteral("lyricsShifts"), shifts.toVariantMap());
 	showLyrics();
+}
+
+double Playback::placeNow() const {
+	double at = position();
+	if (state_.playing && !state_.paused && seek_target_ < 0) at += since_position_.elapsed() / 1000.0 * pace();
+	return at;
 }
 
 void Playback::followLyrics() {
@@ -1105,6 +1291,38 @@ void Playback::playEntry(qint64 entry) {
 }
 void Playback::removeEntry(qint64 entry) { session_->remove((uint64_t)entry); }
 void Playback::moveEntry(qint64 entry, int to) { session_->move((uint64_t)entry, (size_t)std::max(to, 0)); }
+
+namespace {
+
+std::vector<uint64_t> entry_ids(const QVariantList& entries) {
+	std::vector<uint64_t> ids;
+	ids.reserve((size_t)entries.size());
+	for (const QVariant& e : entries)
+		if (const qint64 id = e.toLongLong(); id > 0) ids.push_back((uint64_t)id);
+	return ids;
+}
+
+}  // namespace
+
+void Playback::removeEntries(const QVariantList& entries) {
+	const std::vector<uint64_t> ids = entry_ids(entries);
+	if (ids.empty() || !session_) return;
+	if (const size_t went = session_->remove(ids)) note(tr("%n track(s) taken out of the queue.", "", (int)went));
+}
+
+void Playback::moveEntriesNext(const QVariantList& entries) {
+	const std::vector<uint64_t> ids = entry_ids(entries);
+	if (ids.empty() || !session_) return;
+	if (const size_t moved = session_->move_next(ids)) note(tr("%n track(s) will play next.", "", (int)moved));
+}
+
+void Playback::rateTracks(const QVariantList& tracks, int rating) {
+	const int count = library_->rateTracks(tracks, rating);
+	if (count == 0) return;
+	rating = std::clamp(rating, 0, 10);
+	if (rating == 0) note(tr("The ratings of %n track(s) taken away.", "", count));
+	else note(tr("%n track(s) rated %1 of 5.", "", count).arg(QLocale().toString(rating / 2.0, 'g', 2)));
+}
 void Playback::clearQueue() { session_->clear(); }
 
 void Playback::togglePause() {
@@ -1118,6 +1336,11 @@ void Playback::setLevelMode(int mode) {
 	const LevelMode level = mode == 1 ? LevelMode::Track : mode == 2 ? LevelMode::Album : mode == 3 ? LevelMode::Auto : LevelMode::Off;
 	session_->set_level(level);
 	library_->keepMeasured(level != LevelMode::Off);
+	state_dirty_ = true;
+}
+
+void Playback::setVoiceQuieter(bool on) {
+	session_->set_voice_quieter(on);
 	state_dirty_ = true;
 }
 
@@ -1162,12 +1385,15 @@ QString Playback::speedWordsOf(const SpeedSetting& s) const {
 
 QString Playback::speedShort() const {
 	const bool talk = talkNow();
-	const SpeedSetting& s = speedOf(talk).on() ? speedOf(talk) : talk ? talk_back_ : speed_back_;
+	const bool on = speedOf(talk).on();
+	const SpeedSetting& s = on ? speedOf(talk) : talk ? talk_back_ : speed_back_;
 	if (!s.on()) return {};
 	const QString pitch = s.semitones > 0 ? QStringLiteral("+") + few_figures(s.semitones) : QStringLiteral("−") + few_figures(-s.semitones);
-	if (s.semitones == 0) return tr("speed %1×").arg(few_figures(s.speed));
-	if (s.speed == 1.0) return tr("pitch %1").arg(pitch);
-	return tr("speed %1×, pitch %2").arg(few_figures(s.speed), pitch);
+	// Switched off, the word says so: "pitch −1" by itself, unlit, was read as the pitch now
+	// (2026-12-10). A click brings it back.
+	if (s.semitones == 0) return on ? tr("speed %1×").arg(few_figures(s.speed)) : tr("speed %1× off").arg(few_figures(s.speed));
+	if (s.speed == 1.0) return on ? tr("pitch %1").arg(pitch) : tr("pitch %1 off").arg(pitch);
+	return on ? tr("speed %1×, pitch %2").arg(few_figures(s.speed), pitch) : tr("speed %1×, pitch %2 off").arg(few_figures(s.speed), pitch);
 }
 
 void Playback::changeSpeed(const SpeedSetting& to, bool said, bool talk) {
@@ -1633,6 +1859,8 @@ QVariantMap Playback::soundNow() const {
 	if (live_ && speedOf(false).on()) said[QStringLiteral("speed")] = tr("What plays now is a station, heard as it comes: at its own speed and pitch.");
 	if (live_ && state_.crossfade.seconds > 0)
 		said[QStringLiteral("crossfade")] = tr("What plays now is a station: it has no end to fade into the next.");
+	if (state_.voice_quieter && !now.voice_quieter)
+		said[QStringLiteral("voice")] = tr("What plays now has no stereo picture of left and right to take the middle out of: it plays as it is.");
 	if (setting(QStringLiteral("noiseShaping"), true).toBool())
 		said[QStringLiteral("noiseShaping")] =
 		    now.shaped ? tr("At work on what plays now.")
@@ -1753,13 +1981,14 @@ void Playback::saveState() {
 	                      {"loudness", (int)state_.level},
 	                      {"loudnessTarget", state_.level_target},
 	                      {"deemphasis", state_.deemphasis},
+	                      {"voiceQuieter", state_.voice_quieter},
 	                      {"crossfade", QJsonObject{{"seconds", state_.crossfade.seconds}, {"withinAlbums", state_.crossfade.within_albums}}},
 	                      {"speed", QJsonObject{{"speed", state_.speed.speed}, {"pitch", state_.speed.semitones}, {"back", QJsonArray{speed_back_.speed, speed_back_.semitones}},
 	                                            {"talk", QJsonArray{state_.talk_speed.speed, state_.talk_speed.semitones}}, {"talkBack", QJsonArray{talk_back_.speed, talk_back_.semitones}}}},
 	                      {"outputs", per_output_},
 	                      {"settings", settings_},
 	                      {"players", players_},
-	                      {"output", QJsonObject{{"kind", output_.kind}, {"id", output_.id}, {"name", output_.name}, {"dop", output_.dop}}}};
+	                      {"output", QJsonObject{{"kind", output_.kind}, {"id", output_.id}, {"name", output_.name}, {"dop", output_.dop}, {"delay", output_.delay}}}};
 	QSaveFile file(state_file_);
 	if (!file.open(QIODevice::WriteOnly)) return;
 	// For the listener's eyes only: it may hold a token of theirs (listenbrainz.h).
@@ -1841,6 +2070,7 @@ void Playback::restoreState() {
 	setRepeat(all.value("repeat").toInt());
 	setLevelTarget(all.value("loudnessTarget").toDouble(kReferenceLufs));
 	setDeemphasis(all.value("deemphasis").toBool(true));
+	setVoiceQuieter(all.value("voiceQuieter").toBool(false));
 	if (const QJsonObject fade = all.value("crossfade").toObject(); !fade.isEmpty()) setCrossfade(fade.value("seconds").toDouble(), fade.value("withinAlbums").toBool());
 	if (const QJsonObject speed = all.value("speed").toObject(); !speed.isEmpty()) {
 		const QJsonArray back = speed.value("back").toArray();

@@ -34,10 +34,11 @@
 // Where the sound goes: the sound system's default output, one of its outputs by name, a device
 // directly and exclusively, or nowhere.
 struct OutputChoice {
-	QString kind = QStringLiteral("default");      // "default", "pipewire", "alsa", "network", "none"
+	QString kind = QStringLiteral("default");      // "default", "pipewire", "alsa", "network", "cast", "airplay", "none"
 	QString id;                                    // the PipeWire node's name, the ALSA device, or the address of a network player's description
 	QString name;                                  // a network player's name, for words before it has been asked
 	bool dop = false;                              // the DAC understands DSD over PCM
+	double delay = 0.5;                            // an AirPlay receiver: seconds between sending and hearing
 	bool given = false;                            // said on the command line: not to be replaced by what was kept
 };
 
@@ -47,12 +48,16 @@ class Playback : public QObject {
 	Q_PROPERTY(QString outputKind READ outputKind NOTIFY outputChanged)
 	Q_PROPERTY(QString outputId READ outputId NOTIFY outputChanged)
 	Q_PROPERTY(bool dop READ dop NOTIFY outputChanged)
+	Q_PROPERTY(double airplayDelay READ airplayDelay NOTIFY outputChanged)
 	Q_PROPERTY(bool listingOutputs READ listingOutputs NOTIFY outputsListed)
 	Q_PROPERTY(QString report READ report NOTIFY reportChanged)
 	Q_PROPERTY(bool reporting READ reporting NOTIFY reportChanged)
 	Q_PROPERTY(QString check READ check NOTIFY checkChanged)
 	Q_PROPERTY(bool checking READ checking NOTIFY checkChanged)
 	Q_PROPERTY(bool checkable READ checkable NOTIFY outputChanged)
+	Q_PROPERTY(bool selfTesting READ selfTesting NOTIFY checkChanged)
+	Q_PROPERTY(QVariantList captures READ captures NOTIFY capturesChanged)
+	Q_PROPERTY(bool capturesKnown READ capturesKnown NOTIFY capturesChanged)
 	Q_PROPERTY(bool playing READ playing NOTIFY trackChanged)
 	Q_PROPERTY(bool waiting READ waiting NOTIFY trackChanged)
 	Q_PROPERTY(bool paused READ paused NOTIFY progressChanged)
@@ -85,6 +90,9 @@ class Playback : public QObject {
 	Q_PROPERTY(double levelTarget READ levelTarget NOTIFY progressChanged)   // how loud, in LUFS: -23, -18 or -14
 	// Pre-emphasis undone where a disc or its sheet says the music was mastered with it (on by default).
 	Q_PROPERTY(bool deemphasis READ deemphasis NOTIFY progressChanged)
+	// The middle of the stereo picture taken out where the voice is, for singing along (voice.h;
+	// off unless asked for, kept in the state file; about the music, not the output).
+	Q_PROPERTY(bool voiceQuieter READ voiceQuieter NOTIFY progressChanged)
 	// The end of a track laid over the beginning of the next (0: off), and whether also between
 	// tracks of one album; kept in the state file, not per output (it is about the music).
 	Q_PROPERTY(double crossfade READ crossfade NOTIFY progressChanged)
@@ -126,7 +134,7 @@ class Playback : public QObject {
 	Q_PROPERTY(QString toDsdNow READ toDsdNow NOTIFY progressChanged)
 	// What the settings of the Sound part do to what plays now, where they do nothing to it or it
 	// would not be plain (a station plays at its own level and speed and fades into nothing):
-	// a sentence under "level", "speed", "crossfade" and "noiseShaping", for each that is set.
+	// a sentence under "level", "speed", "crossfade", "voice" and "noiseShaping", for each that is set.
 	Q_PROPERTY(QVariantMap soundNow READ soundNow NOTIFY progressChanged)
 	Q_PROPERTY(bool upsampling READ upsampling NOTIFY progressChanged)
 	// Dolby and DTS streams to a receiver as the file has them (where the output says its receiver
@@ -142,9 +150,13 @@ class Playback : public QObject {
 	Q_PROPERTY(bool opening READ opening NOTIFY openingChanged)
 	// The words of the song that is shown (library/lyrics.h), a moment after the track: each
 	// line with `text` and `at`, the second it is sung at (below 0: nobody says). `lyricLine`
-	// is the line being sung, -1 for none.
+	// is the line being sung, -1 for none. A line with a time also has `words`, the pieces of
+	// its first line (what is sung, not a translation below it) each with `text`, `from` and
+	// `to` in seconds, and `own`: whether those are the file's own times of single words or
+	// spread over the line by their letters. `lyricsWordTimes`: some line has the file's own.
 	Q_PROPERTY(QVariantList lyrics READ lyrics NOTIFY lyricsChanged)
 	Q_PROPERTY(bool lyricsTimed READ lyricsTimed NOTIFY lyricsChanged)
+	Q_PROPERTY(bool lyricsWordTimes READ lyricsWordTimes NOTIFY lyricsChanged)
 	Q_PROPERTY(QString lyricsFrom READ lyricsFrom NOTIFY lyricsChanged)
 	Q_PROPERTY(int lyricLine READ lyricLine NOTIFY lyricLineChanged)
 	// How much later (or, below 0, sooner) than its file says the lines of this song are taken to
@@ -202,6 +214,8 @@ public:
 	double levelTarget() const { return state_.level_target; }
 	bool deemphasis() const { return state_.deemphasis; }
 	Q_INVOKABLE void setDeemphasis(bool on);
+	bool voiceQuieter() const { return state_.voice_quieter; }
+	Q_INVOKABLE void setVoiceQuieter(bool on);
 	double crossfade() const { return state_.crossfade.seconds; }
 	bool crossfadeWithinAlbums() const { return state_.crossfade.within_albums; }
 	Q_INVOKABLE void setCrossfade(double seconds, bool withinAlbums);
@@ -315,6 +329,7 @@ public:
 	QString outputKind() const { return output_.kind; }
 	QString outputId() const { return output_.id; }
 	bool dop() const { return output_.dop; }
+	double airplayDelay() const { return output_.delay; }
 	bool listingOutputs() const { return listing_; }
 	// Finds out which outputs there are (in a thread of its own; `outputs` is filled when it is done).
 	Q_INVOKABLE void listOutputs();
@@ -339,6 +354,18 @@ public:
 	QString check() const { return check_; }
 	bool checking() const { return checking_; }
 	bool checkable() const;            // a device of this computer's own (not a player on the network, not "no sound")
+	// The bit-perfect self-test of the output in use (engine/self_test.h): a pattern played through
+	// it with the settings music plays with, recorded back from `capture` (one of `captures`: ""
+	// is the sound system's monitor of the output), and what became of it. It is heard: the page
+	// says so before it is started. Otherwise as checkOutput: only while nothing sounds, the
+	// session letting go of the device meanwhile; lines come into `check`.
+	Q_INVOKABLE void selfTest(const QString& capture);
+	bool selfTesting() const { return checking_ && self_testing_; }
+	// What the output's sound can be recorded back from: [{ value, text, note }], looked for in a
+	// thread of its own (lookForCaptures) for the output in use.
+	Q_INVOKABLE void lookForCaptures();
+	QVariantList captures() const { return captures_; }
+	bool capturesKnown() const { return captures_known_; }
 	// A player on the network that was not found by asking around (a firewall on this computer
 	// commonly lets no answers in): by its address ("192.168.1.20") or that of its description.
 	// Looked for in a thread of its own; then it is in the list of outputs, and kept there.
@@ -348,6 +375,7 @@ public:
 	// on: a test or a picture of the app sends nothing out.
 	void setLookForPlayers(bool on) { look_for_players_ = on; }
 	Q_INVOKABLE void setDop(bool dop);
+	Q_INVOKABLE void setAirplayDelay(double seconds);
 	int currentIndex() const { return state_.playing ? state_.current : state_.resume; }
 	// What "play" begins with while nothing plays (the place kept in the queue), or nothing.
 	const arietta::QueueItem* waitingEntry() const {
@@ -401,11 +429,16 @@ public:
 	bool opening() const { return opening_; }
 	QVariantList lyrics() const { return lyrics_list_; }
 	bool lyricsTimed() const { return lyrics_.timed; }
+	bool lyricsWordTimes() const { return lyrics_.word_times; }
 	QString lyricsFrom() const { return QString::fromStdString(lyrics_.from); }
 	int lyricLine() const { return lyric_line_; }
 	double lyricsShift() const { return lyrics_shift_; }
 	// The lines a little later (`by` above 0) or sooner; 0: as the file has them.
 	Q_INVOKABLE void shiftLyrics(double by);
+	// Where the music is now, in seconds of the track (as the lines' times count): the session's
+	// last word on it and the clock since, at the speed set. For what follows the music more
+	// finely than the session's four reports a second (the words being sung).
+	Q_INVOKABLE double placeNow() const;
 	// The song whose words are shown (false: none, or a station); and where words looked up
 	// online are kept (lyrics_lookup.h). `lookForLyricsAgain` reads its words anew.
 	bool lyricsRef(arietta::TrackRef& out) const;
@@ -427,7 +460,10 @@ public:
 	}
 	Q_INVOKABLE void playEntry(qint64 entry);
 	Q_INVOKABLE void removeEntry(qint64 entry);
+	Q_INVOKABLE void removeEntries(const QVariantList& entries);    // several chosen at once
 	Q_INVOKABLE void moveEntry(qint64 entry, int to);
+	Q_INVOKABLE void moveEntriesNext(const QVariantList& entries);  // behind what is heard, in their order
+	Q_INVOKABLE void rateTracks(const QVariantList& tracks, int rating);   // 0 to 10; said in the bar
 	Q_INVOKABLE void clearQueue();
 	Q_INVOKABLE void togglePause();
 	Q_INVOKABLE void next();
@@ -484,6 +520,7 @@ signals:
 	void outputsListed();
 	void reportChanged();
 	void checkChanged();
+	void capturesChanged();
 	void eqChanged();
 	void eqEdited();
 	void correctionChanged();
@@ -561,7 +598,11 @@ private:
 	std::thread checker_;
 	QString check_;
 	bool checking_ = false;
+	bool self_testing_ = false;
 	std::atomic<bool> check_stop_{false};
+	std::thread capture_lister_;
+	QVariantList captures_;
+	bool captures_known_ = false;      // looked for at least once (until then "nothing" is not said)
 	bool closing_ = false;             // the destructor runs: nothing posted from a thread may make a session
 	// The session made anew on the same output (`silent`: on none), with what plays, the queue
 	// and the settings carried over; what was playing goes on unless it is silent.

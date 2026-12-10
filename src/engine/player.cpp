@@ -90,6 +90,10 @@ void Player::set_crossfeed(const CrossfeedSetting& setting) {
 	change_processing([&](Processing& p) { p.crossfeed = setting.on() ? setting : CrossfeedSetting{}; });
 }
 
+void Player::set_voice_quieter(bool on) {
+	change_processing([&](Processing& p) { p.voice_quieter = on; });
+}
+
 void Player::set_deemphasis(bool on) {
 	change_processing([&](Processing& p) { p.deemphasis = on; });
 }
@@ -142,6 +146,11 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	bool idle = false;                // a player that stays: nothing plays, and nothing will until it is told what
 	bool halted = false;              // told to stop (a jump to nowhere): the queue's end is its end, though it be repeated
 	size_t failed_in_a_row = 0;       // tracks that could not be opened, one after the other
+	// The output would not take the entry at `di` (a device busy or gone, a receiver that says no):
+	// playing stops there, and "play" tries it again. Every track would meet the same answer, and
+	// running through the queue said so once a track, in a moment (an AirPlay receiver that
+	// refused, 2026-12-10). A track the output takes and its own file does not is passed over.
+	bool output_refused = false;
 	std::unique_ptr<Source> src;
 	// The same source going on with another kind of audio (Source::go_on), to be taken up in a
 	// stream of its own as entry `continued_id` from `continued_from` seconds; and where the part
@@ -177,6 +186,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		bool emphasised = false;      // a track mastered with pre-emphasis went into it
 		bool coded = false;           // a track of Dolby or DTS went into it (handed over, or decoded here)
 		bool station = false;         // it is a station's, heard as it comes (never at another speed)
+		bool voice = false;           // the voice is made quieter in it
 		AudioFormat audio;            // the audio as the listener's stages get it (after any mixing down)
 	} stream_uses;
 	bool opening_next = false;        // a track waits for the stream before it to play out, opened with the settings of that moment
@@ -262,8 +272,9 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		text += device;
 		const bool exact = stages.empty() && path.exact;
 		const bool shaped = path.shaped || (proc && proc->shapes());
-		if (text == np.output_path && stages == np.stages && exact == np.exact && shaped == np.shaped) return false;
+		if (text == np.output_path && stages == np.stages && exact == np.exact && shaped == np.shaped && stream_uses.voice == np.voice_quieter) return false;
 		np.shaped = shaped;
+		np.voice_quieter = stream_uses.voice;
 		np.output_path = std::move(text);
 		np.stages = std::move(stages);
 		np.device_path = std::move(device);
@@ -395,6 +406,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		const Processing& was = *stream_processing;
 		if (was.equaliser != now.equaliser || was.correction != now.correction) return true;
 		if (!(was.crossfeed == now.crossfeed) && crossfeed_suits(stream_uses.audio)) return true;
+		if (was.voice_quieter != now.voice_quieter && crossfeed_suits(stream_uses.audio)) return true;
 		if (!(was.dsd_to_pcm == now.dsd_to_pcm) && stream_uses.dsd_to_pcm) return true;
 		if (!(was.downmix == now.downmix) && stream_uses.downmix) return true;
 		if (was.deemphasis != now.deemphasis && stream_uses.emphasised) return true;
@@ -414,7 +426,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			return processing_;
 		}();
 		if (stream_mode_.load() != stream_streams && stream_uses.coded) return true;
-		if (stream_coded) return now->equaliser || now->correction || now->crossfeed.on() || wanted_speed(*now, stream_talk, false).on();   // it would be decoded here for them
+		if (stream_coded) return now->equaliser || now->correction || now->crossfeed.on() || now->voice_quieter || wanted_speed(*now, stream_talk, false).on();   // it would be decoded here for them
 		if (stream_dsd_native) return dsd_mode_ == DsdMode::Auto && !now->at_work_on(stream_in, stream_talk).empty();
 		return pcm_made_otherwise(*now);
 	};
@@ -688,6 +700,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	// before any audio was written, and opened with the stages that fit.
 	const auto open_stream = [&](const AudioFormat& f, const TrackRef& ref, bool want_level, bool want_deemphasis, bool talk) -> bool {
 		std::string why;
+		output_refused = false;
 		stream_in = f;
 		proc.reset();
 		stream_uses = {};
@@ -868,6 +881,13 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 					proc = make_chain(std::move(proc), std::move(stage));
 					stream_levelled = true;
 				}
+			// The voice made quieter first of the listener's filters, on the stereo picture as it
+			// was recorded (a correction filter may treat the two channels differently).
+			if (auto stage = make_voice_quieter(fmt, wanted->voice_quieter)) {
+				stream_uses.voice = true;
+				fmt = stage->output_format();
+				proc = make_chain(std::move(proc), std::move(stage));
+			}
 			if (auto stage = make_equaliser(fmt, wanted->equaliser)) {
 				fmt = stage->output_format();
 				proc = make_chain(std::move(proc), std::move(stage));
@@ -969,6 +989,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		}
 		if (!opened) {
 			proc.reset();
+			output_refused = true;
 			error(ref.label() + ": " + why);
 			return false;
 		}
@@ -985,6 +1006,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			out_->close();
 			if (!open_with()) {
 				proc.reset();
+				output_refused = true;
 				error(ref.label() + ": " + why);
 				return false;
 			}
@@ -1061,7 +1083,8 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		if (!src) {
 			// Asked to stop after the track that is being heard, and that track is decoded to its
 			// end: nothing more is opened.
-			const bool hold = stop_after && stream_has_audio && (have_current || !pending.empty()) && !continued;   // (one going on is not at its end)
+			// Or the output would not take the entry at `di`: what plays plays out, and it stops there.
+			const bool hold = (stop_after && stream_has_audio && (have_current || !pending.empty()) && !continued) || output_refused;   // (one going on is not at its end)
 			if (di >= queue.size() || hold) {
 				// Round again, if that is wanted and at least something in the queue can be played.
 				if (!hold && !halted && repeat_.load() == Repeat::All && !queue.empty() && di == queue.size() && failed_in_a_row < queue.size()) {
@@ -1075,8 +1098,10 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 					if (w == Wait::Moved || w == Wait::More) continue;
 				}
 				if (hold && !stop_) {
-					// Stopped as asked. What would have come next is where "play" goes on.
-					stop_after = false;
+					// Stopped as asked, or at what the output would not take. What would have come
+					// next is where "play" goes on.
+					if (!output_refused) stop_after = false;
+					output_refused = false;
 					const size_t next = di < queue.size() ? di : repeat_.load() == Repeat::All ? 0 : queue.size();
 					if (events_.on_stopped_after) events_.on_stopped_after(next < queue.size() ? queue[next].id : 0);
 				}
@@ -1229,6 +1254,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 					}
 				}
 				if (!open) {
+					if (output_refused) continue;      // stops at this entry (hold, above)
 					++di;
 					++failed_in_a_row;
 					continue;

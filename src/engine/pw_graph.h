@@ -34,6 +34,19 @@ struct spa_pod;
 
 namespace arietta {
 
+// What one Props object of a node says of its volume (`volume` times each channel's): the volumes
+// set and the "soft" volumes, lowest and highest of the channels, and per channel what was set
+// over what software does (a sound device's own control). A node may answer with more than one
+// Props object (a sound card's sink: its volumes, then the card's details: name, device, latency
+// offset), and one that names no volume says nothing about it: false, `out` untouched. Until
+// 2026-12-11 such an object was read as "volume 1.0", and as it came last, a card whose volume
+// PipeWire applied in software (a USB DAC at 46 %) was called bit-perfect.
+struct VolumeProps {
+	double channel_min = 1.0, channel_max = 1.0, soft_min = 1.0, soft_max = 1.0, hard_min = 1.0, hard_max = 1.0;
+	bool muted = false, hard_muted = false, have_soft = false;
+};
+bool read_volume_props(const spa_pod* param, VolumeProps& out);
+
 class PwGraphWatch {
 public:
 	// on_change is called on the loop thread whenever a fact may have changed.

@@ -148,6 +148,16 @@
     </message>
 </context>
 <context>
+    <name>KeyedList</name>
+    <message numerus="yes">
+        <source>%n track(s) chosen</source>
+        <translation>
+            <numerusform>%n track chosen</numerusform>
+            <numerusform>%n tracks chosen</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>LibraryStore</name>
     <message numerus="yes">
         <source>The loudness of all %n track(s) is measured.</source>
@@ -276,6 +286,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n chosen track(s)</source>
+        <translation>
+            <numerusform>%n chosen track</numerusform>
+            <numerusform>%n chosen tracks</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%1 in %n channel(s)</source>
         <translation>
             <numerusform>%1 in %n channel</numerusform>
@@ -392,6 +409,13 @@
         <translation>
             <numerusform>Playlist entries not found in the library: %n.</numerusform>
             <numerusform>Playlist entries not found in the library: %n.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>They lie in more folders: %n more not opened.</source>
+        <translation>
+            <numerusform>They lie in more folders: one more not opened.</numerusform>
+            <numerusform>They lie in more folders: %n more not opened.</numerusform>
         </translation>
     </message>
 </context>
@@ -578,6 +602,34 @@
         <translation>
             <numerusform>One track was added to the playlist.</numerusform>
             <numerusform>%n tracks were added to the playlist.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) taken out of the queue.</source>
+        <translation>
+            <numerusform>%n track taken out of the queue.</numerusform>
+            <numerusform>%n tracks taken out of the queue.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) will play next.</source>
+        <translation>
+            <numerusform>%n track will play next.</numerusform>
+            <numerusform>%n tracks will play next.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The ratings of %n track(s) taken away.</source>
+        <translation>
+            <numerusform>The rating of %n track taken away.</numerusform>
+            <numerusform>The ratings of %n tracks taken away.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) rated %1 of 5.</source>
+        <translation>
+            <numerusform>%n track rated %1 of 5.</numerusform>
+            <numerusform>%n tracks rated %1 of 5.</numerusform>
         </translation>
     </message>
     <message numerus="yes">

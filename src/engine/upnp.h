@@ -72,6 +72,15 @@ struct UpnpAnswer {
 UpnpAnswer upnp_tell(const std::string& address, const std::string& kind, const std::string& action, const std::vector<std::pair<std::string, std::string>>& with = {},
                      int timeout_ms = 5000);
 
+// Someone who carries out the orders of AVTransport for a player that is spoken to otherwise
+// (Google Cast: cast.h) and answers in UPnP's words, so that `UpnpOutput` plays to it as to
+// any player on the network. Thread-safe.
+class PlayerTalk {
+public:
+	virtual ~PlayerTalk() = default;
+	virtual UpnpAnswer tell(const std::string& action, const std::vector<std::pair<std::string, std::string>>& with, int timeout_ms) = 0;
+};
+
 // "0:03:25" or "1:02:03.500" as seconds; -1 for what is no time ("NOT_IMPLEMENTED").
 double upnp_seconds(const std::string& text);
 // The description of one piece of audio that goes along with its address when a player is told

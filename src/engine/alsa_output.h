@@ -180,6 +180,11 @@ private:
 // The ALSA hardware playback devices of this machine, with what each can do. A device that is in use
 // (by the sound system or another program) is listed with nothing known about it.
 std::vector<DeviceCaps> list_alsa_outputs();
+// The card a device name speaks of ("hw:CARD=Audio,DEV=0", "hw:1,0"), or -1 for a device that is
+// not simply a card's.
+int alsa_card_of(const std::string& device);
+// ALSA's library keeps its complaints to itself from now on (we say what matters).
+void alsa_quiet();
 
 // A control of a card as alsa-lib lists it, for own_volume_control().
 struct CardControl {

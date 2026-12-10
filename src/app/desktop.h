@@ -12,6 +12,13 @@
 //
 // A window that was closed while the program stays is brought back by the icon, by the
 // desktop's media widget, or by starting Arietta again (instance.h).
+//
+// Arietta has two windows, of which one is shown at a time: the full window (Main.qml) and the
+// mini player (MiniPlayer.qml), a small one with what plays and its keys. Whichever stands for
+// Arietta (`mini`) is what the icon, the media widget and a second start bring to the front, and
+// what a start opens (the setting "mini"). Each keeps its own size and place ("window",
+// "miniWindow"). The mini player can be kept above other windows where the system lets a
+// program say so (`abovePossible`: X11, Windows, macOS; on Wayland only the desktop decides it).
 #include <QObject>
 #include <QPointer>
 #include <QRect>
@@ -21,6 +28,7 @@
 #include <QWindow>
 
 #include <memory>
+#include <optional>
 
 class Playback;
 class QAction;
@@ -36,6 +44,9 @@ class Desktop : public QObject {
 	Q_PROPERTY(bool tray READ tray WRITE setTray NOTIFY changed)
 	Q_PROPERTY(bool trayPossible READ trayPossible NOTIFY changed)
 	Q_PROPERTY(bool keepRunning READ keepRunning WRITE setKeepRunning NOTIFY changed)
+	Q_PROPERTY(bool mini READ mini WRITE setMini NOTIFY changed)
+	Q_PROPERTY(bool miniAbove READ miniAbove WRITE setMiniAbove NOTIFY changed)
+	Q_PROPERTY(bool abovePossible READ abovePossible CONSTANT)
 
 public:
 	// `live`: the app runs for a listener (not for a picture taken in passing, which must
@@ -52,14 +63,31 @@ public:
 	bool keepRunning() const;
 	void setKeepRunning(bool on);
 
-	// Before it is shown: its size then is its normal one, and so is its place if `placed`.
-	void setWindow(QQuickWindow* window, bool placed = false);
+	// Whether the mini player stands for Arietta. Set: the one window is shown in the other's
+	// place, and that is kept for the next start.
+	bool mini() const { return mini_on_; }
+	void setMini(bool on);
+	bool miniAbove() const;
+	void setMiniAbove(bool on);
+	bool abovePossible() const;
+
+	// Before it is shown: its size then is its normal one, and so is its place if `placed`;
+	// `maximized`: it is to be shown so (as it was left).
+	void setWindow(QQuickWindow* window, bool placed = false, bool maximized = false);
+	void setMiniWindow(QQuickWindow* window, bool placed = false);
 	// The window's place, size and whether it is maximized, to be kept between starts
-	// (window_place.h): as it was last seen neither minimized nor hidden.
+	// (window_place.h): as it was last seen neither minimized nor hidden. The same of the mini player.
 	QVariantMap windowKept() const;
-	// Brings the window to the front, as it was before it was minimized or hidden (maximized if
-	// it was: Qt's showNormal() would bring it back at its normal size). `token`: what the desktop gave whoever asks as proof
-	// that the listener just did something (see instance.h); empty: none.
+	QVariantMap miniKept() const;
+	// Shows the window that stands for Arietta for the first time: the one shown when Arietta was
+	// left (the setting "mini"), or as `mini` says (a picture of one or the other).
+	void start(std::optional<bool> mini = std::nullopt);
+	// The window that stands for Arietta now (shown or not).
+	QQuickWindow* shownWindow() const;
+	// Brings the window that stands for Arietta to the front, as it was before it was minimized or
+	// hidden (maximized if it was: Qt's showNormal() would bring it back at its normal size). `token`:
+	// what the desktop gave whoever asks as proof that the listener just did something (see
+	// instance.h); empty: none.
 	Q_INVOKABLE void showWindow(const QString& token = {});
 	// Ends the program and begins it afresh (main.cpp), for what only a start can change: the
 	// text size. The queue and the place are kept as at any end.
@@ -73,16 +101,26 @@ private:
 	void applyTray();
 	void describe();                   // what plays, for the icon
 
+	// A window, and how it was last seen.
+	struct Watched {
+		QPointer<QQuickWindow> window;
+		QWindow::Visibility shown_as = QWindow::Windowed;   // the last way it was shown
+		QRect normal;                      // its place and size when last neither maximized nor minimized
+		bool placed = false;               // whether normal's place is known (Wayland never says it)
+		QTimer note;                       // notes that a moment after a change: Windows says the size of a maximized window before it says that it is maximized
+	};
+	void watch(Watched& w, QQuickWindow* window, bool placed);
+	static void bring(const Watched& w);
+	void applyAbove();
+
 	Playback* playback_;
 	bool live_;
-	QPointer<QQuickWindow> window_;
-	QWindow::Visibility shown_as_ = QWindow::Windowed;   // the last way it was shown
-	QRect normal_;                     // its place and size when last neither maximized nor minimized
-	bool placed_ = false;              // whether normal_'s place is known (Wayland never says it)
-	QTimer note_place_;                // notes that a moment after a change: Windows says the size of a maximized window before it says that it is maximized
+	Watched full_, mini_;
+	bool mini_on_ = false;
 	TrackNotes* notes_ = nullptr;
 	std::unique_ptr<QSystemTrayIcon> icon_;
 	std::unique_ptr<QMenu> menu_;
 	QAction* play_ = nullptr;
+	QAction* mini_action_ = nullptr;
 	bool again_ = false;
 };

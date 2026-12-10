@@ -81,6 +81,11 @@ public:
 		bool only_here = false;            // wait for players on this computer alone (tests)
 		int patience_ms = 12000;           // how long a player has to come for a stream before it is given up
 		int gone_ms = 10000;               // a player that has answered nothing for so long while it should be playing is gone
+		// A player spoken to otherwise than by UPnP (Google Cast: cast.h), which carries out the
+		// orders and answers in UPnP's words; none: the player's own UPnP.
+		std::shared_ptr<PlayerTalk> talk;
+		bool bare_too = true;              // bare samples are the plainest step (a Cast device takes none)
+		std::string by;                    // how it is reached, for the path line ("Google Cast"); "": UPnP, not said
 	};
 	explicit UpnpOutput(Options options);
 	~UpnpOutput() override;
@@ -137,6 +142,8 @@ private:
 	// `why` what to say if there is none. The mutex is held.
 	std::vector<std::string> dsd_forms(uint32_t rate, std::string* why = nullptr) const;
 	void learn_what_it_takes();                    // asks the player once which kinds of audio it takes
+	std::string by() const;                        // " by Google Cast", for the path line
+	int most_plain() const;                        // how plain it may be made: 2 (bare samples), or 1 (48 kHz, 16 bits)
 	bool bare() const;                             // the samples go out without a header
 	uint32_t top_rate() const;
 	unsigned top_bits() const;

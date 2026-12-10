@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(arietta VERSION 0.2.0 LANGUAGES C CXX)
+project(arietta VERSION 0.3.0 LANGUAGES C CXX)
 # The project's public address, once there is one (docs/releasing.md): the services Arietta asks
 # want a way to reach whoever makes a program, and it goes into what Arietta calls itself there.
 set(ARIETTA_ADDRESS "" CACHE STRING "The project's public address, told to the services Arietta asks (empty: Arietta's own)")
@@ -45,6 +45,9 @@ pkg_check_modules(CDIO IMPORTED_TARGET libcdio)
 pkg_check_modules(GME IMPORTED_TARGET libgme)
 # Optional: Rubber Band (3.0 or later), which changes speed and pitch (see src/engine/speed.h).
 pkg_check_modules(RUBBERBAND IMPORTED_TARGET rubberband>=3.0)
+# Optional: OpenSSL (3.0 or later), for the encrypted connections Google Cast devices take
+# (see src/engine/tls_stream.h). Without it no Cast device is played to.
+find_package(OpenSSL 3.0)
 
 # --- Vendored SACD ISO / DSDIFF readers (from the mpd-sacd fork, see README.md -> Third-party code) ---
 add_library(sacd STATIC
@@ -89,11 +92,17 @@ add_library(arietta_engine STATIC
   src/engine/correction.cpp
   src/engine/crossfade.cpp
   src/engine/crossfeed.cpp
+  src/engine/voice.cpp
   src/engine/null_output.cpp
   src/engine/http_lite.cpp
   src/engine/xml_lite.cpp
   src/engine/upnp.cpp
   src/engine/upnp_output.cpp
+  src/engine/json_lite.cpp
+  src/engine/mdns.cpp
+  src/engine/tls_stream.cpp
+  src/engine/cast.cpp
+  src/engine/airplay.cpp
   src/engine/player_place.cpp
   src/engine/dsd_stream.cpp
   src/engine/bitstream.cpp
@@ -126,6 +135,7 @@ add_library(arietta_engine STATIC
   src/engine/radio.cpp
   src/engine/output_report.cpp
   src/engine/device_check.cpp
+  src/engine/self_test.cpp
   src/engine/version.cpp
   src/engine/player.cpp)
 target_include_directories(arietta_engine PUBLIC src)
@@ -147,11 +157,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(arietta_engine PRIVATE
     src/engine/system_audio_linux.cpp
     src/engine/alsa_output.cpp
+    src/engine/alsa_capture.cpp
     src/engine/alsa_report.cpp
     src/engine/alsa_reserve.cpp
     src/engine/realtime.cpp
     src/engine/pw_devices.cpp
     src/engine/pw_graph.cpp
+    src/engine/pw_capture.cpp
     src/engine/pw_output.cpp)
   target_link_libraries(arietta_engine PUBLIC PkgConfig::PIPEWIRE PkgConfig::ALSA)
   if(SDBUS_FOUND)
@@ -204,6 +216,13 @@ if(GME_FOUND)
 else()
   target_compile_definitions(arietta_engine PUBLIC ARIETTA_HAVE_GME=0)
   message(STATUS "libgme not found: the music of game consoles is not played")
+endif()
+if(OPENSSL_FOUND)
+  target_link_libraries(arietta_engine PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+  target_compile_definitions(arietta_engine PUBLIC ARIETTA_HAVE_OPENSSL=1)
+else()
+  target_compile_definitions(arietta_engine PUBLIC ARIETTA_HAVE_OPENSSL=0)
+  message(STATUS "OpenSSL 3 not found: Google Cast devices are not played to")
 endif()
 if(RUBBERBAND_FOUND)
   target_link_libraries(arietta_engine PUBLIC PkgConfig::RUBBERBAND)
@@ -337,9 +356,10 @@ if(ARIETTA_APP)
         src/app/qml/SearchPage.qml src/app/qml/QueuePage.qml src/app/qml/SettingsPage.qml
         src/app/qml/EditMenu.qml src/app/qml/Field.qml src/app/qml/PlaylistChooser.qml src/app/qml/PlaylistsPage.qml src/app/qml/PlaylistPage.qml src/app/qml/RadioPage.qml src/app/qml/ServerPage.qml
         src/app/qml/FoldersPage.qml src/app/qml/NowPage.qml src/app/qml/Rating.qml src/app/qml/EqPage.qml src/app/qml/ReportPage.qml src/app/qml/RulePage.qml src/app/qml/NamesPage.qml src/app/qml/ConvertPage.qml src/app/qml/RipPage.qml
-        src/app/qml/ListeningPage.qml
+        src/app/qml/ListeningPage.qml src/app/qml/KaraokePage.qml
         src/app/qml/Chevron.qml src/app/qml/Choice.qml src/app/qml/BrowseBar.qml src/app/qml/SortHeading.qml src/app/qml/AlbumList.qml src/app/qml/TracksPage.qml src/app/qml/DiscPage.qml
-        src/app/qml/Press.qml src/app/qml/RowMenu.qml src/app/qml/Ring.qml src/app/qml/KeyedList.qml src/app/qml/ViewKeys.js)
+        src/app/qml/Press.qml src/app/qml/RowMenu.qml src/app/qml/Ring.qml src/app/qml/KeyedList.qml src/app/qml/ViewKeys.js
+        src/app/qml/MiniPlayer.qml src/app/qml/PlayerKeys.qml)
     # The typeface and the logo, from branding/ (made by the scripts there; see its README).
     qt_add_resources(arietta_ui "branding" PREFIX "/arietta/branding" BASE "branding"
       FILES branding/font/AriettaSans-Light.ttf branding/font/AriettaSans-Regular.ttf branding/font/AriettaSans-Bold.ttf

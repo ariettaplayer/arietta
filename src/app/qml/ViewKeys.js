@@ -20,7 +20,10 @@ function press(view, event) {
         return true
     }
     if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && mods === Qt.ShiftModifier)) {
-        if (at >= 0) view.menuAsked(at, view.currentItem)
+        if (at >= 0) {
+            if (view.askMenu) view.askMenu(at, view.currentItem)
+            else view.menuAsked(at, view.currentItem)
+        }
         return true
     }
     if (mods !== Qt.NoModifier) return false
@@ -50,3 +53,56 @@ function leave(view, forward) {
     return true
 }
 
+// Choosing many in a list of tracks (KeyedList.qml with a `keyRole`): Ctrl+A all, Escape none
+// (while several are chosen), Ctrl+Space the row the keys are on, Shift with a key that moves
+// the rows from where the choosing began to where the keys land. A plain move is left to the
+// view, and the row it lands on is chosen while no more than one is (`followKeys`).
+function choose(view, event) {
+    if (!view.keyRole || view.count === 0) return false
+    const mods = event.modifiers & ~Qt.KeypadModifier
+    if (event.key === Qt.Key_A && mods === Qt.ControlModifier) {
+        view.chooseAll()
+        return true
+    }
+    if (event.key === Qt.Key_Escape && mods === Qt.NoModifier && view.many) {
+        view.chooseNone()
+        return true
+    }
+    if (event.key === Qt.Key_Space && mods === Qt.ControlModifier) {
+        if (view.currentIndex >= 0) view.toggleAt(view.currentIndex)
+        return true
+    }
+    const to = moved(view, event.key)
+    if (to < 0) return false
+    if (mods === Qt.ShiftModifier) {
+        const from = view.anchor >= 0 && view.anchor < view.count ? view.anchor : Math.max(view.currentIndex, 0)
+        view.anchor = from
+        view.currentIndex = to
+        view.chooseRange(from, to, false)
+        return true
+    }
+    if (mods === Qt.NoModifier) {
+        view.followKeys = true
+        Qt.callLater(() => { view.followKeys = false })
+    }
+    return false
+}
+
+// Where a key that moves through the rows goes; -1 for another key.
+function moved(view, key) {
+    const at = view.currentIndex, last = view.count - 1, page = Math.max(1, pageOf(view))
+    if (key === Qt.Key_Up) return Math.max(0, at - 1)
+    if (key === Qt.Key_Down) return Math.min(last, Math.max(at, 0) + (at < 0 ? 0 : 1))
+    if (key === Qt.Key_Home) return 0
+    if (key === Qt.Key_End) return last
+    if (key === Qt.Key_PageUp) return Math.max(0, at - page)
+    if (key === Qt.Key_PageDown) return Math.min(last, Math.max(at, 0) + page)
+    return -1
+}
+
+// The keys the window has shortcuts of its own for, which a list that has the keys takes first:
+// Escape, while several rows are chosen (none are then; the next Escape is the window's).
+function overrides(view, event) {
+    const mods = event.modifiers & ~Qt.KeypadModifier
+    return !!view.keyRole && view.many && event.key === Qt.Key_Escape && mods === Qt.NoModifier
+}

@@ -41,6 +41,7 @@ struct NowPlaying {
 	// on the way from there. What a window lights its mark for.
 	bool exact = false;
 	bool shaped = false;           // a dither on the way is noise-shaped (the listener's setting at work: dither.h)
+	bool voice_quieter = false;    // the voice is made quieter in what plays (the listener's setting at work: voice.h)
 	double duration = 0;
 	bool converted_from_dsd = false;   // the file holds DSD, but PCM made from it is what plays
 	uint64_t id = 0;                   // the queue entry's own number (see QueueEntry); it stays when the queue is edited
@@ -153,6 +154,10 @@ public:
 	// Whether pre-emphasis is undone where a disc or its sheet says it was mastered with it (on
 	// unless switched off; see deemphasis.h). Such a track has the stage, and only such a track.
 	void set_deemphasis(bool on);
+	// The middle of the stereo picture taken out where the voice is, for singing along (voice.h;
+	// off unless asked for), on audio that is left and right. Changed while such audio plays, it
+	// is heard at once (the stream is made anew at its place).
+	void set_voice_quieter(bool on);
 	// Another speed or pitch (see speed.h), for music or for talk (`talk`: an audiobook, a
 	// podcast; is_talk), never for a station; as recorded: off. Like the equaliser it works on
 	// PCM: DSD is converted for it (and that is said), and Dolby and DTS are decoded here instead
@@ -166,6 +171,7 @@ public:
 	// DSD at that rate, and while the volume is turned down, PCM is played and that is said.
 	// Thread-safe; what plays is rebuilt at the place it is at.
 	void set_dsd_output(uint32_t dsd_rate, unsigned order = 7);
+	uint32_t dsd_output() const { return to_dsd_rate_.load(); }
 	// Which of Arietta's filters does the work wherever the sample rate is changed here (see
 	// resampler.h); the sharp, symmetric one unless another is asked for.
 	void set_resample_filter(ResampleFilter filter);

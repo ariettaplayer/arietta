@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace arietta {
 
@@ -195,6 +196,7 @@ SessionState Session::state(uint64_t have_queue) const {
 	s.level = level_;
 	s.level_target = level_target_;
 	s.deemphasis = deemphasis_;
+	s.voice_quieter = voice_quieter_;
 	s.crossfade = crossfade_;
 	if (equaliser_) s.equaliser = equaliser_->name.empty() ? "unnamed" : equaliser_->name;
 	if (correction_) s.correction = correction_->name.empty() ? "unnamed" : correction_->name;
@@ -328,6 +330,38 @@ void Session::remove(uint64_t id) {
 	if (events_.on_queue) events_.on_queue();
 }
 
+size_t Session::remove(const std::vector<uint64_t>& ids) {
+	size_t went = 0;
+	{
+		std::lock_guard lock(mutex_);
+		const std::unordered_set<uint64_t> gone(ids.begin(), ids.end());
+		const size_t heard = place_of(current_id_);
+		bool heard_goes = false;
+		size_t before_heard = 0;
+		std::vector<Entry> kept;
+		for (size_t i = 0; i < entries_.size(); ++i) {
+			if (!gone.count(entries_[i].item.id)) continue;
+			++went;
+			if (i == heard) heard_goes = true;
+			else if (i < heard) ++before_heard;
+		}
+		if (went == 0) return 0;
+		kept.reserve(entries_.size() - went);
+		for (Entry& e : entries_)
+			if (!gone.count(e.item.id)) kept.push_back(std::move(e));
+		// If the one being heard goes, the first that followed it and stays is next.
+		size_t if_gone = SIZE_MAX;
+		if (heard_goes) {
+			if_gone = heard - before_heard;
+			if (if_gone >= kept.size()) if_gone = SIZE_MAX;
+		}
+		entries_ = std::move(kept);
+		push_queue(if_gone);
+	}
+	if (events_.on_queue) events_.on_queue();
+	return went;
+}
+
 void Session::rename(const std::function<bool(QueueItem&)>& change) {
 	{
 		std::lock_guard lock(mutex_);
@@ -364,6 +398,30 @@ void Session::move(uint64_t id, size_t to) {
 		push_queue(SIZE_MAX);
 	}
 	if (events_.on_queue) events_.on_queue();
+}
+
+size_t Session::move_next(const std::vector<uint64_t>& ids) {
+	size_t moved_count = 0;
+	{
+		std::lock_guard lock(mutex_);
+		const std::unordered_set<uint64_t> moving(ids.begin(), ids.end());
+		std::vector<Entry> moved, rest;
+		for (Entry& e : entries_) {
+			// The one being heard (or to go on from) stays where it is: "next" is behind it.
+			if (moving.count(e.item.id) && e.item.id != current_id_) moved.push_back(std::move(e));
+			else rest.push_back(std::move(e));
+		}
+		moved_count = moved.size();
+		size_t at = 0;
+		for (size_t i = 0; i < rest.size(); ++i)
+			if (rest[i].item.id == current_id_) at = i + 1;
+		rest.insert(rest.begin() + (long)at, std::make_move_iterator(moved.begin()), std::make_move_iterator(moved.end()));
+		entries_ = std::move(rest);
+		if (moved_count == 0) return 0;
+		push_queue(SIZE_MAX);
+	}
+	if (events_.on_queue) events_.on_queue();
+	return moved_count;
 }
 
 void Session::halt() {
@@ -537,6 +595,40 @@ void Session::set_deemphasis(bool on) {
 	}
 	player_.set_deemphasis(on);
 	if (events_.on_progress) events_.on_progress();
+}
+
+void Session::set_voice_quieter(bool on) {
+	{
+		std::lock_guard lock(mutex_);
+		if (on == voice_quieter_) return;
+		voice_quieter_ = on;
+	}
+	player_.set_voice_quieter(on);
+	if (events_.on_progress) events_.on_progress();
+}
+
+std::function<void(Player&)> Session::configuration() const {
+	std::lock_guard lock(mutex_);
+	return [equaliser = equaliser_, correction = correction_, crossfeed = crossfeed_, levels = downmix_levels_, dsd_to_pcm = dsd_to_pcm_,
+	        deemphasis = deemphasis_, voice = voice_quieter_, crossfade = crossfade_, speed = speed_, talk_speed = talk_speed_, to_dsd = to_dsd_, upsampling = upsampling_,
+	        filter = filter_, streams = streams_, level = level_, target = level_target_, volume = volume_db_](Player& player) {
+		if (equaliser) player.set_equaliser(equaliser);
+		if (correction) player.set_correction(correction);
+		if (crossfeed.on()) player.set_crossfeed(crossfeed);
+		if (!levels.usual()) player.set_downmix_levels(levels);
+		if (!dsd_to_pcm.usual()) player.set_dsd_to_pcm(dsd_to_pcm);
+		if (!deemphasis) player.set_deemphasis(false);
+		if (voice) player.set_voice_quieter(true);
+		if (crossfade.on()) player.set_crossfade(crossfade);
+		if (speed.on()) player.set_speed(speed);
+		if (talk_speed.on()) player.set_speed(talk_speed, true);
+		if (to_dsd != 0) player.set_dsd_output(to_dsd);
+		if (upsampling) player.set_upsampling(true);
+		if (filter != ResampleFilter::Sharp) player.set_resample_filter(filter);
+		if (!streams) player.set_stream_mode(Player::StreamMode::Off);
+		if (level != LevelMode::Off) player.set_level(level, target);
+		if (volume < 0.0) player.set_volume_db(volume);
+	};
 }
 
 void Session::set_crossfade(const CrossfadeSetting& setting) {

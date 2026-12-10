@@ -8,12 +8,27 @@ import QtQuick.Layouts
 // the sound system and the driver say of the device, and what the app plays now and how. The
 // listener sees all of it before it goes anywhere; nothing is sent from here. Below it, a silent
 // check of the same output: digital silence in every format it says it takes, and what really
-// happened (the listener starts it; Arietta plays nothing meanwhile).
+// happened (the listener starts it; Arietta plays nothing meanwhile); and the bit-perfect
+// self-test, which is heard: a pattern played through it and recorded back, said as such before
+// it is started.
 Item {
     id: page
     readonly property string heading: qsTr("Report about the output in use")
     readonly property bool outputFree: !playback.playing || playback.paused
-    Component.onCompleted: playback.makeReport()
+    // What the self-test records from ("": the sound system's monitor of the output).
+    property string capture: ""
+    Component.onCompleted: {
+        playback.makeReport()
+        playback.lookForCaptures()
+    }
+    Connections {
+        target: playback
+        function onCapturesChanged() {
+            const list = playback.captures
+            if (!list.some(c => c.value === page.capture)) page.capture = list.length > 0 ? list[0].value : ""
+        }
+        function onOutputChanged() { playback.lookForCaptures() }
+    }
 
     // A panel of text that can be read, selected and scrolled.
     component TextPanel: Rectangle {
@@ -118,6 +133,52 @@ Item {
                 enabledNow: !playback.checking && page.outputFree
                 onClicked: if (enabledNow) playback.checkOutput(true)
             }
+        }
+
+        Label2 {
+            Layout.fillWidth: true
+            Layout.maximumWidth: 860
+            Layout.topMargin: 8
+            wrapMode: Text.Wrap
+            visible: playback.checkable
+            text: qsTr("The bit-perfect self-test, which is heard: a pattern of noise, 40 dB below full scale at its loudest, about four seconds at each rate the output takes, "
+                       + "played through the output with everything Arietta does to music now (the volume, the equaliser and the other settings of the sound), and recorded back "
+                       + "from where the output's sound can be had again: the sound system's own recording of the output, or an input cabled to the output's digital output "
+                       + "(or the card's own loopback). Then whether every sample came back as it was sent, and if not, what became of it: a volume, dither, bits cut, "
+                       + "resampling, samples lost or repeated, channels moved. Turn the volume down first and take off headphones.")
+        }
+        RowLayout {
+            spacing: 8
+            visible: playback.checkable
+            Label2 {
+                visible: playback.captures.length > 0
+                text: qsTr("Record from")
+            }
+            Choice {
+                name: qsTr("Record from")
+                visible: playback.captures.length > 0
+                lights: false
+                options: playback.captures
+                value: page.capture
+                onChosen: value => page.capture = value
+            }
+            TextButton {
+                text: qsTr("Play the pattern")
+                visible: playback.captures.length > 0
+                enabledNow: !playback.checking && page.outputFree
+                onClicked: if (enabledNow) playback.selfTest(page.capture)
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                visible: playback.capturesKnown && playback.captures.length === 0
+                text: qsTr("Nothing here can record what this output plays: through PipeWire its own recording of the output does, and played directly an input of this computer does.")
+            }
+        }
+        RowLayout {
+            spacing: 8
+            visible: playback.checkable && (playback.checking || !page.outputFree || playback.check.length > 0)
             Label2 {
                 visible: !playback.checking && !page.outputFree
                 text: qsTr("Pause or stop the music first: the check needs the output to itself.")
@@ -136,7 +197,7 @@ Item {
                     copyCheckButton.said(qsTr("copied"))
                 }
             }
-            Label2 { visible: playback.checking; text: qsTr("checking") }
+            Label2 { visible: playback.checking; text: playback.selfTesting ? qsTr("playing the pattern") : qsTr("checking") }
         }
         TextPanel {
             Layout.fillWidth: true

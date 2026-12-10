@@ -4,6 +4,8 @@
 
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
+#include <QSet>
 #include <QJsonArray>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -35,7 +37,8 @@ using namespace arietta;
 namespace {
 
 const QStringList kAlbumRoles = {"albumId", "title", "artist", "year", "format", "channels", "tracks", "cover", "seconds"};
-const QStringList kTrackRoles = {"trackId", "albumId", "disc", "number", "title", "artist", "album", "seconds", "format", "discHeader", "alternate", "guessed", "rating", "year", "plays", "played", "added"};
+const QStringList kTrackRoles = {"trackId", "albumId", "disc", "number", "title", "artist", "album", "seconds", "format", "discHeader", "alternate", "guessed", "rating", "year", "plays", "played", "added",
+                                 "rate", "bits"};
 const QStringList kPersonRoles = {"personId", "name", "albums", "tracks"};
 const QStringList kWorkRoles = {"key", "work", "albumId", "albumTitle", "performers", "year", "tracks", "count", "seconds"};
 const QStringList kFolderRoles = {"key", "name"};
@@ -215,7 +218,7 @@ QVariantList LibraryStore::trackRow(const TrackRow& t, bool disc_header) {
 	if (disc_header) header = t.disc_subtitle.empty() ? tr("Disc %1").arg(t.disc) : tr("Disc %1 · %2").arg(t.disc).arg(text(t.disc_subtitle));
 	const int year = t.date.size() >= 4 && std::isdigit((unsigned char)t.date[0]) ? std::atoi(t.date.substr(0, 4).c_str()) : 0;
 	return {(qint64)t.id, (qint64)t.album_id, t.disc, t.track, text(t.title), text(t.artist), text(t.album), t.seconds, text(t.format_label()), header, t.alternate, t.guessed != 0, t.rating,
-	        year, t.play_count, (qint64)t.last_played, (qint64)t.added};
+	        year, t.play_count, (qint64)t.last_played, (qint64)t.added, t.rate, t.bits};
 }
 
 QueueItem LibraryStore::item(const TrackRow& t) { return arietta::queue_item(t); }
@@ -274,9 +277,13 @@ void LibraryStore::reloadAlbums() {
 
 void LibraryStore::setTracksView(const QVariantMap& view) {
 	if (view == tracks_view_) return;
+	// The columns shown are no part of what is found: another choice of them reads nothing anew.
+	QVariantMap was = tracks_view_, now = view;
+	was.remove(QStringLiteral("columns"));
+	now.remove(QStringLiteral("columns"));
 	tracks_view_ = view;
 	emit tracksViewChanged();
-	reloadTracks();
+	if (was != now) reloadTracks();
 }
 
 void LibraryStore::lookAtTracks() {
@@ -686,6 +693,27 @@ void LibraryStore::addItemsToPlaylist(qint64 id, const std::vector<QueueItem>& i
 void LibraryStore::removeFromPlaylist(qint64 id, int row) {
 	guarded([&] {
 		library_.remove_from_playlist(id, row);
+		reloadPlaylists();
+	});
+}
+
+void LibraryStore::removeFromPlaylistAt(qint64 id, const QVariantList& rows) {
+	std::vector<int> at;
+	for (const QVariant& r : rows)
+		if (const int row = r.toInt(); row >= 0) at.push_back(row);
+	if (at.empty()) return;
+	std::sort(at.begin(), at.end());
+	at.erase(std::unique(at.begin(), at.end()), at.end());
+	guarded([&] {
+		// From the end, a stretch of rows side by side at a time, so that the places before still hold.
+		library_.begin();
+		for (size_t end = at.size(); end > 0;) {
+			size_t first = end - 1;
+			while (first > 0 && at[first - 1] == at[first] - 1) --first;
+			library_.remove_from_playlist(id, at[first], (int)(end - first));
+			end = first;
+		}
+		library_.commit();
 		reloadPlaylists();
 	});
 }
@@ -1389,6 +1417,13 @@ std::vector<int64_t> LibraryStore::convertTracks(const QVariantMap& what, QStrin
 				if (e.in_library && e.track.id != 0) ids.push_back(e.track.id);
 			PlaylistRow row;
 			if (name && library_.playlist(list, row)) *name = QString::fromStdString(row.name);
+		} else if (what.contains(QStringLiteral("tracks"))) {
+			// Tracks chosen in a list: each once, in the list's order; made for nothing that a
+			// folder could be kept in step with.
+			std::unordered_set<int64_t> seen;
+			for (const QVariant& t : what.value(QStringLiteral("tracks")).toList())
+				if (const qint64 id = t.toLongLong(); id > 0 && seen.insert(id).second) ids.push_back(id);
+			if (name) *name = tr("%n chosen track(s)", "", (int)ids.size());
 		}
 	});
 	return ids;
@@ -1475,7 +1510,7 @@ ConvertJob LibraryStore::convertJob(const QVariantMap& what, const QVariantMap& 
 	job.folder = (folder.startsWith(QStringLiteral("file:")) ? QUrl(folder).toLocalFile() : folder).toStdString();
 	job.options = convert_options(o);
 	job.replace = o.value(QStringLiteral("again")).toBool();
-	job.in_step = o.value(QStringLiteral("inStep")).toBool();
+	job.in_step = o.value(QStringLiteral("inStep")).toBool() && !what.contains(QStringLiteral("tracks"));
 	if (what.contains(QStringLiteral("playlistId"))) job.playlist = name.toStdString();
 	return job;
 }
@@ -1694,12 +1729,33 @@ void LibraryStore::rate(qint64 track, int rating) {
 	rating = std::clamp(rating, 0, 10);
 	guarded([&] {
 		library_.set_rating(track, rating);
-		for (RowModel* list : {&album_tracks_, &found_tracks_, &folder_tracks_, &rule_tracks_})
+		for (RowModel* list : {&tracks_, &album_tracks_, &found_tracks_, &folder_tracks_, &rule_tracks_})
 			for (int row = 0; row < list->count(); ++row)
 				if (list->value(row, QStringLiteral("trackId")).toLongLong() == track) list->set(row, QStringLiteral("rating"), rating);
 		emit ratingChanged(track);
 		smartListsLater();
 	});
+}
+
+int LibraryStore::rateTracks(const QVariantList& tracks, int rating) {
+	rating = std::clamp(rating, 0, 10);
+	QSet<qint64> ids;
+	for (const QVariant& t : tracks)
+		if (const qint64 id = t.toLongLong(); id > 0) ids.insert(id);
+	if (ids.isEmpty()) return 0;
+	guarded([&] {
+		library_.begin();
+		for (const qint64 id : ids) library_.set_rating(id, rating);
+		library_.commit();
+		for (RowModel* list : {&tracks_, &album_tracks_, &found_tracks_, &folder_tracks_, &rule_tracks_}) {
+			const QVariantList shown = list->values(QStringLiteral("trackId"));
+			for (int row = 0; row < shown.size(); ++row)
+				if (ids.contains(shown[row].toLongLong())) list->set(row, QStringLiteral("rating"), rating);
+		}
+		for (const qint64 id : ids) emit ratingChanged(id);
+		smartListsLater();
+	});
+	return (int)ids.size();
 }
 
 void LibraryStore::smartListsLater() {
@@ -1741,6 +1797,49 @@ QString LibraryStore::folderOf(qint64 album) {
 	return folder;
 }
 
+namespace {
+
+// The files of tracks, each once, in the order given; and the folder they all lie in.
+QStringList files_of(Library& library, const QVariantList& tracks) {
+	std::vector<int64_t> ids;
+	for (const QVariant& t : tracks)
+		if (const qint64 id = t.toLongLong(); id > 0) ids.push_back(id);
+	QStringList files;
+	QSet<QString> seen;
+	std::unordered_map<int64_t, std::string> path_of;
+	for (const TrackRow& row : library.tracks(ids)) path_of[row.id] = row.path;
+	for (const int64_t id : ids)
+		if (const auto p = path_of.find(id); p != path_of.end()) {
+			const QString f = QString::fromStdString(p->second);
+			if (!f.isEmpty() && !seen.contains(f)) {
+				seen.insert(f);
+				files << f;
+			}
+		}
+	return files;
+}
+
+QString common_folder(const QStringList& files) {
+	QStringList common;
+	bool first = true;
+	for (const QString& f : files) {
+		const QStringList parts = QFileInfo(f).absolutePath().split(u'/');
+		if (first) {
+			common = parts;
+			first = false;
+			continue;
+		}
+		qsizetype same = 0;
+		while (same < common.size() && same < parts.size() && common[same] == parts[same]) ++same;
+		common = common.mid(0, same);
+	}
+	QString out = common.join(u'/');
+	if (out.isEmpty() || out.endsWith(u':')) out += u'/';   // the root, or a drive of Windows
+	return out;
+}
+
+}  // namespace
+
 void LibraryStore::runTool(const QVariantMap& tool, qint64 track, qint64 album) {
 	const QString name = tool.value(QStringLiteral("name")).toString();
 	QStringList files;
@@ -1763,6 +1862,47 @@ void LibraryStore::runTool(const QVariantMap& tool, qint64 track, qint64 album) 
 	}
 	QString why;
 	if (!start_tool(tool_call(tool.value(QStringLiteral("command")).toString(), files, folder), folder, &why)) say(tr("%1 could not be started: %2").arg(name, why));
+}
+
+void LibraryStore::runToolOn(const QVariantMap& tool, const QVariantList& tracks) {
+	const QString name = tool.value(QStringLiteral("name")).toString();
+	QStringList files;
+	guarded([&] { files = files_of(library_, tracks); });
+	files.removeIf([](const QString& f) { return !QFileInfo::exists(f); });
+	if (files.isEmpty()) {
+		say(tr("The files are not there (any more), so %1 was not started.").arg(name));
+		return;
+	}
+	const QString folder = common_folder(files);
+	QString why;
+	if (!start_tool(tool_call(tool.value(QStringLiteral("command")).toString(), files, folder), folder, &why)) say(tr("%1 could not be started: %2").arg(name, why));
+}
+
+
+void LibraryStore::showFiles(const QVariantList& tracks) {
+	QStringList files;
+	guarded([&] { files = files_of(library_, tracks); });
+	files.removeIf([](const QString& f) { return !QFileInfo::exists(f); });
+	if (files.isEmpty()) {
+		say(tr("The files are not there (any more)."));
+		return;
+	}
+	// A window of the file manager for each folder they lie in, the first file of it chosen there:
+	// a few at most, which is what anybody would want opened at once.
+	constexpr int kMostFolders = 5;
+	QStringList shown_folders;
+	int left_out = 0;
+	for (const QString& f : files) {
+		const QString folder = QFileInfo(f).absolutePath();
+		if (shown_folders.contains(folder)) continue;
+		if (shown_folders.size() == kMostFolders) {
+			++left_out;
+			continue;
+		}
+		shown_folders << folder;
+		show_in_file_manager(f, false);
+	}
+	if (left_out > 0) say(tr("They lie in more folders: %n more not opened.", "", left_out));
 }
 
 void LibraryStore::showFile(qint64 track) {

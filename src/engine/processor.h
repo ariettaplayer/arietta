@@ -105,6 +105,11 @@ struct CrossfeedSetting;
 std::unique_ptr<Processor> make_crossfeed(const AudioFormat& pcm, const CrossfeedSetting& setting);
 bool crossfeed_suits(const AudioFormat& audio);
 
+// Two-channel PCM with what is the same in both channels taken out where the voice is (see
+// voice.h); the output is float, and it holds back about a tenth of a second (held_frames). Null where it is not `on` and for audio that is not left and
+// right (crossfeed_suits).
+std::unique_ptr<Processor> make_voice_quieter(const AudioFormat& pcm, bool on);
+
 // PCM made into DSD at `dsd_rate` (2822400 for DSD64, twice and four times that for DSD128 and
 // DSD256) with a modulator of the given order (see pcm_to_dsd.h). Null if the rates do not go
 // together.

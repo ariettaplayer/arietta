@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Arietta contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# What the public repository (https://github.com/ariettaplayer/arietta) holds: only what building
+# and installing Arietta needs, its licences, and the README with its pictures (decided on
+# 2026-12-07; the roadmap and the other documents may follow later). tools/publish.sh copies
+# exactly these paths from a commit, and nothing else. A path ending in "/" is a whole folder.
+
+# The licences: the texts, and the licence of each file that cannot say it itself.
+LICENSE
+LICENSES/
+REUSE.toml
+
+# What it is, how to build and use it, and the pictures the README and the software centres show.
+README.md
+docs/screenshots/
+# How other programs and scripts tell the running Arietta what to do (its interface, version 1).
+docs/control.md
+
+# The sources and how they are built.
+CMakeLists.txt
+cmake/version.cmake
+src/
+third_party/
+translations/
+# The source of src/library/fold_table.inc, which it writes.
+tools/make_fold_table.py
+
+# What the build puts into the program or installs beside it: the typeface and logo of the
+# window, the icons, the desktop entry, the software centres' text, and on Windows the manifest
+# and the program's icon.
+branding/font/AriettaSans-Light.ttf
+branding/font/AriettaSans-Regular.ttf
+branding/font/AriettaSans-Bold.ttf
+branding/logo/arietta-logotype.svg
+branding/logo/arietta-logotype-on-dark.svg
+branding/logo/arietta-mark-on-dark.svg
+branding/icons/
+packaging/io.github.ariettaplayer.Arietta.desktop.in
+packaging/io.github.ariettaplayer.Arietta.metainfo.xml
+packaging/windows/arietta.manifest
+packaging/windows/manifest.rc
+
+# What makes the Windows package and its installer (released since 0.3.0): the cross build, the
+# FFmpeg it carries, the installer's script and the tools around them. The package's source/
+# holds the public files, so these go along with every copy (the GPL code of others in it asks
+# for the scripts that build and install it).
+cmake/windows-cross.cmake
+packaging/ffmpeg/configure.sh
+packaging/windows/arietta.nsi
+tools/msys2_fetch.py
+tools/source_archive.py
+tools/windows_package.py
+tools/windows_installer.py
+tools/public-files.txt

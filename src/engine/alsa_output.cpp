@@ -1861,6 +1861,10 @@ OutputPath AlsaOutput::path() const {
 	return describe_path(f, is_hardware_ ? "direct and exclusive, no sound system in between" : "");
 }
 
+int alsa_card_of(const std::string& device) { return card_of(device); }
+
+void alsa_quiet() { quiet_alsa(); }
+
 std::vector<DeviceCaps> list_alsa_outputs() {
 	quiet_alsa();
 	std::vector<DeviceCaps> out;

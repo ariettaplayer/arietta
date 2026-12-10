@@ -215,19 +215,29 @@ std::string timed_lyrics_of(TagLib::File* file) {
 				lines.push_back({at, trimmed(words)});
 				continue;
 			}
-			for (const char c : words) {
-				if (c == '\n' || c == '\r') {
-					open = false;
-					continue;
+			// Syllables or words, each with its time: the pieces of their line (a line break ends it).
+			for (size_t from = 0;;) {
+				const size_t br = words.find_first_of("\r\n", from);
+				const std::string part = words.substr(from, br == std::string::npos ? std::string::npos : br - from);
+				if (!part.empty()) {
+					if (!open) {
+						lines.push_back({at, {}});
+						open = true;
+					}
+					lines.back().text += part;
+					lines.back().pieces.push_back({part, at, -1});
 				}
-				if (!open) {
-					lines.push_back({at, {}});
-					open = true;
-				}
-				lines.back().text.push_back(c);
+				if (br == std::string::npos) break;
+				open = false;
+				from = br + 1;
 			}
 		}
-		for (LyricLine& line : lines) line.text = trimmed(line.text);
+		for (LyricLine& line : lines) {
+			line.text = trimmed(line.text);
+			// A line that came in one piece has no times of its own words.
+			line.own_times = line.pieces.size() > 1;
+			if (!line.own_times) line.pieces.clear();
+		}
 		if (!lines.empty()) return timed_text(lines);
 	}
 	return {};

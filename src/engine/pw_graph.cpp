@@ -141,6 +141,56 @@ struct PwGraphCallbacks {
 	}
 };
 
+bool read_volume_props(const spa_pod* param, VolumeProps& out) {
+	if (!param || !spa_pod_is_object(param)) return false;
+	float volume = 1.0f, channel[64], soft[64];
+	uint32_t n_channel = 0, n_soft = 0;
+	bool mute = false, soft_mute = false, says = false;
+	const spa_pod_prop* prop;
+	SPA_POD_OBJECT_FOREACH(reinterpret_cast<const spa_pod_object*>(param), prop) {
+		switch (prop->key) {
+		case SPA_PROP_volume: says = spa_pod_get_float(&prop->value, &volume) == 0 || says; break;
+		case SPA_PROP_mute: says = spa_pod_get_bool(&prop->value, &mute) == 0 || says; break;
+		case SPA_PROP_softMute: says = spa_pod_get_bool(&prop->value, &soft_mute) == 0 || says; break;
+		case SPA_PROP_channelVolumes:
+			n_channel = spa_pod_copy_array(&prop->value, SPA_TYPE_Float, channel, 64);
+			says = says || n_channel > 0;
+			break;
+		case SPA_PROP_softVolumes:
+			n_soft = spa_pod_copy_array(&prop->value, SPA_TYPE_Float, soft, 64);
+			says = says || n_soft > 0;
+			break;
+		default: break;
+		}
+	}
+	if (!says) return false;
+	// Both kinds of volume as the node says them, each times its one volume for all channels;
+	// which of them is applied to the samples is decided where they are read (Bound::gain),
+	// since it depends on what the node is.
+	const auto range = [volume](const float* gains, uint32_t n, double& lowest, double& highest) {
+		lowest = highest = volume;
+		for (uint32_t i = 0; i < n; ++i) {
+			const double g = (double)gains[i] * volume;
+			lowest = i == 0 ? g : std::min(lowest, g);
+			highest = i == 0 ? g : std::max(highest, g);
+		}
+	};
+	VolumeProps v;
+	range(channel, n_channel, v.channel_min, v.channel_max);
+	range(soft, n_soft, v.soft_min, v.soft_max);
+	// What the device's control does: per channel, what was set over what software does.
+	for (uint32_t i = 0; i < n_channel && i < n_soft; ++i) {
+		const double g = soft[i] > 0 ? (double)channel[i] / soft[i] : 1.0;
+		v.hard_min = i == 0 ? g : std::min(v.hard_min, g);
+		v.hard_max = i == 0 ? g : std::max(v.hard_max, g);
+	}
+	v.hard_muted = mute && !soft_mute;
+	v.have_soft = n_soft > 0;
+	v.muted = mute || soft_mute;
+	out = v;
+	return true;
+}
+
 PwGraphWatch::PwGraphWatch(pw_core* core, std::function<void()> on_change)
 	: on_change_(std::move(on_change)), own_id_(SPA_ID_INVALID), target_id_(SPA_ID_INVALID), relay_id_(SPA_ID_INVALID), device_id_(SPA_ID_INVALID) {
 	if (!core) return;
@@ -389,7 +439,6 @@ void PwGraphWatch::node_param(Bound& b, int seq, uint32_t id, const spa_pod* par
 	{
 		std::lock_guard lock(mutex_);
 		if (id == SPA_PARAM_Format && b.format_query.seq == seq) b.format_query.answered = true;
-		if (id == SPA_PARAM_Props && b.props_query.seq == seq) b.props_query.answered = true;
 		if (id == SPA_PARAM_Format) {
 			uint32_t mtype = 0, msub = 0;
 			if (spa_format_parse(param, &mtype, &msub) < 0 || mtype != SPA_MEDIA_TYPE_audio) return;
@@ -415,45 +464,21 @@ void PwGraphWatch::node_param(Bound& b, int seq, uint32_t id, const spa_pod* par
 				b.format_is_dsd = true;
 				b.have_format = true;
 			}
-		} else if (id == SPA_PARAM_Props && spa_pod_is_object(param)) {
-			float volume = 1.0f, channel[64], soft[64];
-			uint32_t n_channel = 0, n_soft = 0;
-			bool mute = false, soft_mute = false;
-			const spa_pod_prop* prop;
-			SPA_POD_OBJECT_FOREACH(reinterpret_cast<const spa_pod_object*>(param), prop) {
-				switch (prop->key) {
-				case SPA_PROP_volume: spa_pod_get_float(&prop->value, &volume); break;
-				case SPA_PROP_mute: spa_pod_get_bool(&prop->value, &mute); break;
-				case SPA_PROP_softMute: spa_pod_get_bool(&prop->value, &soft_mute); break;
-				case SPA_PROP_channelVolumes: n_channel = spa_pod_copy_array(&prop->value, SPA_TYPE_Float, channel, 64); break;
-				case SPA_PROP_softVolumes: n_soft = spa_pod_copy_array(&prop->value, SPA_TYPE_Float, soft, 64); break;
-				default: break;
-				}
+		} else if (id == SPA_PARAM_Props) {
+			VolumeProps v;
+			if (read_volume_props(param, v)) {
+				if (b.props_query.seq == seq) b.props_query.answered = true;
+				b.channel_min = v.channel_min;
+				b.channel_max = v.channel_max;
+				b.soft_min = v.soft_min;
+				b.soft_max = v.soft_max;
+				b.hard_min = v.hard_min;
+				b.hard_max = v.hard_max;
+				b.hard_muted = v.hard_muted;
+				b.have_soft = v.have_soft;
+				b.muted = v.muted;
+				b.have_volume = true;
 			}
-			// Both kinds of volume as the node says them, each times its one volume for all
-			// channels; which of them is applied to the samples is decided where they are read
-			// (Bound::gain), since it depends on what the node is.
-			const auto range = [volume](const float* gains, uint32_t n, double& lowest, double& highest) {
-				lowest = highest = volume;
-				for (uint32_t i = 0; i < n; ++i) {
-					const double g = (double)gains[i] * volume;
-					lowest = i == 0 ? g : std::min(lowest, g);
-					highest = i == 0 ? g : std::max(highest, g);
-				}
-			};
-			range(channel, n_channel, b.channel_min, b.channel_max);
-			range(soft, n_soft, b.soft_min, b.soft_max);
-			// What the device's control does: per channel, what was set over what software does.
-			b.hard_min = b.hard_max = 1.0;
-			for (uint32_t i = 0; i < n_channel && i < n_soft; ++i) {
-				const double g = soft[i] > 0 ? (double)channel[i] / soft[i] : 1.0;
-				b.hard_min = i == 0 ? g : std::min(b.hard_min, g);
-				b.hard_max = i == 0 ? g : std::max(b.hard_max, g);
-			}
-			b.hard_muted = mute && !soft_mute;
-			b.have_soft = n_soft > 0;
-			b.muted = mute || soft_mute;
-			b.have_volume = true;
 		}
 	}
 	if (on_change_) on_change_();

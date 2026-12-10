@@ -133,6 +133,8 @@ UpnpOutput::~UpnpOutput() {
 	if (watcher_.joinable()) watcher_.join();
 }
 
+std::string UpnpOutput::by() const { return options_.by.empty() ? std::string() : " by " + options_.by; }
+int UpnpOutput::most_plain() const { return options_.bare_too ? 2 : 1; }
 bool UpnpOutput::bare() const { return options_.send_as == "l16" || plainer_ >= 2; }
 uint32_t UpnpOutput::top_rate() const { return bare() || plainer_ >= 1 ? std::min<uint32_t>(48000, options_.highest_rate) : options_.highest_rate; }
 unsigned UpnpOutput::top_bits() const { return bare() || plainer_ >= 1 ? 16 : options_.most_bits; }
@@ -222,7 +224,7 @@ void UpnpOutput::learn_what_it_takes() {
 UpnpAnswer UpnpOutput::tell(const std::string& action, std::vector<std::pair<std::string, std::string>> with, int timeout_ms) {
 	std::lock_guard one(talk_);
 	const Clock::time_point from = Clock::now();
-	UpnpAnswer answer = upnp_tell(player_.transport, player_.transport_kind, action, with, timeout_ms);
+	UpnpAnswer answer = options_.talk ? options_.talk->tell(action, with, timeout_ms) : upnp_tell(player_.transport, player_.transport_kind, action, with, timeout_ms);
 	Talk& log = Talk::log();
 	if (log.on()) {
 		std::string said = "ok", about;
@@ -388,7 +390,7 @@ bool UpnpOutput::open(const AudioFormat& fmt, std::string* error) {
 			// It says it takes DSD and said no to this: the other form, if there is one.
 			not_played_.emplace_back(form_, fmt.rate);
 			again = !dsd_forms(fmt.rate).empty();
-		} else if (!dsd && refused_ && plainer_ < 2 && options_.send_as != "l16") {
+		} else if (!dsd && refused_ && plainer_ < most_plain() && options_.send_as != "l16") {
 			++plainer_;
 			again = fmt.rate <= top_rate();
 			if (!again) why += "; at the next try it is sent nothing above 48 kHz and 16 bits";
@@ -780,7 +782,7 @@ OutputPath UpnpOutput::path() const {
 	OutputPath p;
 	p.device = player_.name;
 	if (fmt_.kind == SampleKind::DSD) {
-		p.text = "DSD as it is to " + player_.name + " over the network (" + what_goes_out() + "); what the player does with it cannot be seen from here";
+		p.text = "DSD as it is to " + player_.name + " over the network" + by() + " (" + what_goes_out() + "); what the player does with it cannot be seen from here";
 		p.unchanged = true;
 		return p;
 	}
@@ -793,7 +795,7 @@ OutputPath UpnpOutput::path() const {
 		else std::snprintf(words, sizeof words, "volume %.1f dB by Arietta; ", 20 * std::log10(gain));
 		text = words;
 	}
-	text += (gain == 1.0 && !dither_ ? "as it is to " : "to ") + player_.name + " over the network (" + what_goes_out() + (dither_ || gain != 1.0 ? " with dither" : "") +
+	text += (gain == 1.0 && !dither_ ? "as it is to " : "to ") + player_.name + " over the network" + by() + " (" + what_goes_out() + (dither_ || gain != 1.0 ? " with dither" : "") +
 	        "); what the player does with it cannot be seen from here";
 	p.text = text;
 	p.unchanged = gain == 1.0 && !dither_;
@@ -994,7 +996,7 @@ void UpnpOutput::watch() {
 			const std::string what = player.name + " stopped playing what it was sent (" + what_goes_out() + ")";
 			if (dsd) {
 				not_this_dsd(what);
-			} else if (plainer_ < 2 && options_.send_as != "l16") {
+			} else if (plainer_ < most_plain() && options_.send_as != "l16") {
 				++plainer_;
 				retry_ = true;                         // opened again, it is sent something plainer
 				fail(what);

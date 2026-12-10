@@ -11,6 +11,7 @@ Item {
     id: page
     readonly property string heading: qsTr("Now playing")
     signal albumOpened(var albumId)
+    signal karaokeAsked()
     readonly property bool something: playback.playing || playback.waiting
     // The words are shown if the listener chose them and the song has some.
     property bool wordsChosen: playback.setting("lyricsShown", false) === true
@@ -125,6 +126,7 @@ Item {
 
                 // What is shown below: the way to the device, or the song's words where it has some.
                 RowLayout {
+                    Layout.fillWidth: true
                     Layout.topMargin: 22
                     Layout.bottomMargin: 6
                     spacing: 22
@@ -158,6 +160,14 @@ Item {
                             checked: page.showWords
                             onActivated: page.chooseWords(true)
                         }
+                    }
+                    Item { Layout.fillWidth: true }
+                    // The words over the whole window, for singing along (Ctrl+K).
+                    TextButton {
+                        visible: page.showWords && playback.lyricsTimed
+                        text: qsTr("Karaoke")
+                        name: qsTr("Karaoke: the words over the whole window, for singing along")
+                        onClicked: page.karaokeAsked()
                     }
                 }
             }

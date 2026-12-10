@@ -38,6 +38,8 @@ public:
 	// Up to `n` bytes. 0: the other side has closed. -1: nothing came within the time, or the
 	// connection broke.
 	long read(void* to, size_t n, int timeout_ms);
+	// Whether something has come to be read (or the other side has closed) within the time.
+	bool readable(int timeout_ms) const;
 	// All of it, or false (the other side stopped taking it for longer than the time, or left).
 	bool write_all(const void* from, size_t n, int timeout_ms);
 	// As much of it as the other side takes now: how many bytes; 0 if it took none within the
@@ -84,12 +86,21 @@ public:
 	Packets& operator=(const Packets&) = delete;
 
 	// `port` 0: any free one. A fixed one lets a firewall be told which answers to let in.
-	bool open(uint16_t port, std::string* error = nullptr);
+	// `shared`: a port other programs listen at as well (multicast DNS's 5353), each getting
+	// what comes to the group.
+	// `alone`: no other socket may have the port meanwhile (where SO_REUSEADDR would let one).
+	bool open(uint16_t port, std::string* error = nullptr, bool shared = false, bool alone = false);
+	// Takes what is sent to a group address ("224.0.0.251") on the network of this computer's
+	// address `through`.
+	bool join(const std::string& group, const std::string& through);
 	// `through`: the address of this computer whose network the packet is to go out on (for a
 	// group address; empty: the system's choice).
 	bool send(const std::string& to, uint16_t port, const std::string& data, const std::string& through = {});
 	// The next packet and who sent it; false if none came within the time.
-	bool receive(std::string& data, std::string& from, int timeout_ms);
+	// `from_port`, where given: the port it came from (an answer goes back there).
+	bool receive(std::string& data, std::string& from, int timeout_ms, uint16_t* from_port = nullptr);
+	// The port it was given (0 while it is not open).
+	uint16_t port() const;
 	void close();
 
 private:

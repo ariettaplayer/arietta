@@ -6,9 +6,12 @@
 // the system's configuration makes of it.
 #include "engine/system_audio.h"
 
+#include "engine/alsa_capture.h"
 #include "engine/alsa_output.h"
+#include "engine/capture.h"
 #include "engine/device_check.h"
 #include "engine/output_report.h"
+#include "engine/pw_capture.h"
 #include "engine/pw_devices.h"
 #include "engine/pw_output.h"
 
@@ -104,6 +107,40 @@ std::unique_ptr<Output> open_output(Route route, const std::string& id, const Ou
 	stream->set_dop_trust_virtual(options.trust_virtual);
 	return stream;
 }
+
+std::unique_ptr<Capture> open_capture(Route route, const std::string& output_id, const std::string& device, std::string* why) {
+	if (!device.empty()) {
+		std::string name = device;
+		for (const DeviceCaps& c : list_alsa_inputs())
+			if (c.id == device) name = c.name;
+		return std::make_unique<AlsaCapture>(device, name + " (recording)", route == Route::Direct);
+	}
+	if (route == Route::Direct) {
+		if (why) *why = "a device played to directly has no monitor: name a capture device cabled to it (a digital input, or the card's own loopback)";
+		return nullptr;
+	}
+	const Layer layer = shared_layer();
+	if (!layer.pipewire) {
+		if (why) *why = layer.why + ", which has no monitor to record from: name a capture device cabled to the output";
+		return nullptr;
+	}
+	// The monitor of the very sink played to, by its own name, also where it is the default.
+	std::string sink = means_default(output_id) ? std::string() : output_id, name;
+	for (const DeviceCaps& c : layer.outputs)
+		if (sink.empty() ? c.is_default : c.id == sink) {
+			sink = c.id;
+			name = c.name;
+		}
+	if (sink.empty()) {
+		if (why) *why = "PipeWire names no default output";
+		return nullptr;
+	}
+	return std::make_unique<PwCapture>(sink, "PipeWire's monitor of " + (name.empty() ? sink : name));
+}
+
+bool has_monitor(Route route) { return route == Route::Shared && shared_layer().pipewire; }
+
+std::vector<DeviceCaps> list_inputs() { return list_alsa_inputs(); }
 
 std::vector<std::string> system_lines() {
 	// The distribution by its own name (os-release), the kernel and the processor: no host name.

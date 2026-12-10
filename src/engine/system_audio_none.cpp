@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A system Arietta has no sound output for yet (system_audio.h): it offers nothing, and says so.
 #include "engine/system_audio.h"
+#include "engine/capture.h"
 
 #include "engine/device_check.h"
 #include "engine/output_report.h"
@@ -46,5 +47,14 @@ std::string output_details(Route, const std::string&) { return std::string(kNone
 // The kernel's view of a card is a Linux matter: the check goes by what the output says.
 std::string kernel_device_of(Route, const std::string&) { return {}; }
 std::string kernel_params_now(const std::string&) { return {}; }
+
+std::unique_ptr<Capture> open_capture(Route, const std::string&, const std::string&, std::string* why) {
+	if (why) *why = "recording what comes back is not done on this system";
+	return nullptr;
+}
+
+bool has_monitor(Route) { return false; }
+
+std::vector<DeviceCaps> list_inputs() { return {}; }
 
 }  // namespace arietta

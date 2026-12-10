@@ -684,6 +684,10 @@
         <translation>Arietta zeigen</translation>
     </message>
     <message>
+        <source>Mini player</source>
+        <translation>Miniplayer</translation>
+    </message>
+    <message>
         <source>Quit</source>
         <translation>Beenden</translation>
     </message>
@@ -986,6 +990,103 @@
     </message>
 </context>
 <context>
+    <name>KaraokePage</name>
+    <message>
+        <source>Karaoke</source>
+        <translation>Karaoke</translation>
+    </message>
+    <message>
+        <source>Voice quieter</source>
+        <translation>Stimme leiser</translation>
+    </message>
+    <message>
+        <source>Voice quieter, for singing along</source>
+        <translation>Stimme leiser, zum Mitsingen</translation>
+    </message>
+    <message>
+        <source>Leave the whole screen</source>
+        <translation>Vollbild verlassen</translation>
+    </message>
+    <message>
+        <source>Whole screen</source>
+        <translation>Vollbild</translation>
+    </message>
+    <message>
+        <source>Back</source>
+        <translation>Zurück</translation>
+    </message>
+    <message>
+        <source>Nothing is playing</source>
+        <translation>Es läuft nichts</translation>
+    </message>
+    <message>
+        <source>The words of this song have no times, so they cannot be followed here.</source>
+        <translation>Der Text dieses Lieds hat keine Zeiten, darum kann ihm hier nicht gefolgt werden.</translation>
+    </message>
+    <message>
+        <source>This song has no words here. “Now playing” can look them up online.</source>
+        <translation>Zu diesem Lied gibt es hier keinen Text. „Jetzt läuft“ kann ihn online nachschlagen.</translation>
+    </message>
+</context>
+<context>
+    <name>KeyedList</name>
+    <message>
+        <source>Choose none</source>
+        <translation>Keine auswählen</translation>
+    </message>
+    <message>
+        <source>Play</source>
+        <translation>Abspielen</translation>
+    </message>
+    <message>
+        <source>Play next</source>
+        <translation>Als Nächstes spielen</translation>
+    </message>
+    <message>
+        <source>Add to the queue</source>
+        <translation>An die Warteschlange anhängen</translation>
+    </message>
+    <message>
+        <source>Add to a playlist…</source>
+        <translation>Zu einer Wiedergabeliste hinzufügen…</translation>
+    </message>
+    <message>
+        <source>Rate…</source>
+        <translation>Bewerten…</translation>
+    </message>
+    <message>
+        <source>Show in the file manager</source>
+        <translation>Im Dateimanager zeigen</translation>
+    </message>
+    <message>
+        <source>Open in %1</source>
+        <translation>In %1 öffnen</translation>
+    </message>
+    <message>
+        <source>Write as other files…</source>
+        <translation>Als andere Dateien schreiben…</translation>
+    </message>
+    <message>
+        <source>Rated %1 of 5</source>
+        <translation>Mit %1 von 5 bewertet</translation>
+    </message>
+    <message>
+        <source>Not rated</source>
+        <translation>Nicht bewertet</translation>
+    </message>
+    <message>
+        <source>Ctrl+click, or Shift with the arrows, chooses several</source>
+        <translation>Strg+Klick oder Umschalt mit den Pfeiltasten wählt mehrere aus</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) chosen</source>
+        <translation>
+            <numerusform>%n Titel ausgewählt</numerusform>
+            <numerusform>%n Titel ausgewählt</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>LibraryStore</name>
     <message numerus="yes">
         <source>The loudness of all %n track(s) is measured.</source>
@@ -1170,6 +1271,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n chosen track(s)</source>
+        <translation>
+            <numerusform>%n ausgewählter Titel</numerusform>
+            <numerusform>%n ausgewählte Titel</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%1 in %n channel(s)</source>
         <translation>
             <numerusform>%1 in %n Kanal</numerusform>
@@ -1319,6 +1427,17 @@
     <message>
         <source>The file is not there (any more): %1</source>
         <translation>Die Datei ist nicht (mehr) da: %1</translation>
+    </message>
+    <message>
+        <source>The files are not there (any more).</source>
+        <translation>Die Dateien sind nicht (mehr) da.</translation>
+    </message>
+    <message numerus="yes">
+        <source>They lie in more folders: %n more not opened.</source>
+        <translation>
+            <numerusform>Sie liegen in weiteren Ordnern: einer mehr nicht geöffnet.</numerusform>
+            <numerusform>Sie liegen in weiteren Ordnern: %n mehr nicht geöffnet.</numerusform>
+        </translation>
     </message>
     <message>
         <source>The folder is not there (any more): %1</source>
@@ -1976,6 +2095,73 @@
     </message>
 </context>
 <context>
+    <name>MiniPlayer</name>
+    <message>
+        <source> · Arietta</source>
+        <translation> · Arietta</translation>
+    </message>
+    <message>
+        <source>Open the album</source>
+        <translation>Album öffnen</translation>
+    </message>
+    <message>
+        <source>Nothing is playing</source>
+        <translation>Es läuft nichts</translation>
+    </message>
+    <message>
+        <source>Now playing: %1</source>
+        <translation>Jetzt läuft: %1</translation>
+    </message>
+    <message>
+        <source>full window</source>
+        <translation>Hauptfenster</translation>
+    </message>
+    <message>
+        <source>The full window</source>
+        <translation>Das Hauptfenster</translation>
+    </message>
+    <message>
+        <source>Arietta&apos;s full window in place of this one (Ctrl+M)</source>
+        <translation>Ariettas Hauptfenster an Stelle dieses Fensters (Strg+M)</translation>
+    </message>
+    <message>
+        <source>Place in the track</source>
+        <translation>Stelle im Titel</translation>
+    </message>
+    <message>
+        <source>%1 of %2</source>
+        <translation>%1 von %2</translation>
+    </message>
+    <message>
+        <source>live</source>
+        <translation>live</translation>
+    </message>
+    <message>
+        <source>Pause</source>
+        <translation>Pause</translation>
+    </message>
+    <message>
+        <source>Play</source>
+        <translation>Abspielen</translation>
+    </message>
+    <message>
+        <source>Next track</source>
+        <translation>Nächster Titel</translation>
+    </message>
+    <message>
+        <source>Previous track</source>
+        <translation>Vorheriger Titel</translation>
+    </message>
+    <message>
+        <source>Signal path, bit-perfect</source>
+        <translation>Signalweg, bitgenau</translation>
+    </message>
+    <message>
+        <source>Signal path</source>
+        <translation>Signalweg</translation>
+    </message>
+</context>
+<context>
     <name>NamesPage</name>
     <message>
         <source>What it is called</source>
@@ -2267,6 +2453,18 @@
         <source>queue · %1</source>
         <translation>Warteschlange · %1</translation>
     </message>
+    <message>
+        <source>mini</source>
+        <translation>mini</translation>
+    </message>
+    <message>
+        <source>Mini player</source>
+        <translation>Miniplayer</translation>
+    </message>
+    <message>
+        <source>A small window with what plays, in place of this one (Ctrl+M)</source>
+        <translation>Ein kleines Fenster mit dem, was läuft, an Stelle dieses Fensters (Strg+M)</translation>
+    </message>
 </context>
 <context>
     <name>NowPage</name>
@@ -2293,6 +2491,14 @@
     <message>
         <source>Lyrics</source>
         <translation>Liedtext</translation>
+    </message>
+    <message>
+        <source>Karaoke</source>
+        <translation>Karaoke</translation>
+    </message>
+    <message>
+        <source>Karaoke: the words over the whole window, for singing along</source>
+        <translation>Karaoke: der Text über das ganze Fenster, zum Mitsingen</translation>
     </message>
     <message>
         <source>Shown while it plays: the output is only opened then.</source>
@@ -2410,6 +2616,14 @@
         <translation>ein Player im Netzwerk: Arietta spielt, und er holt den Ton von diesem Computer ab</translation>
     </message>
     <message>
+        <source>Google Cast on the network: Arietta plays, and it fetches the sound from this computer</source>
+        <translation>Google Cast im Netzwerk: Arietta spielt, und das Gerät holt den Ton von diesem Computer ab</translation>
+    </message>
+    <message>
+        <source>AirPlay on the network: Arietta plays, and sends it the sound at 44.1 kHz and 16 bits</source>
+        <translation>AirPlay im Netzwerk: Arietta spielt und schickt dem Gerät den Ton mit 44,1 kHz und 16 Bit</translation>
+    </message>
+    <message>
         <source>in use at the moment: what it can do is not known</source>
         <translation>gerade in Gebrauch: Was sie kann, ist nicht bekannt</translation>
     </message>
@@ -2489,6 +2703,10 @@
         <source>added by its address</source>
         <translation>über seine Adresse hinzugefügt</translation>
     </message>
+    <message>
+        <source>The sound system&apos;s own recording of this output</source>
+        <translation>Die eigene Aufnahme dieser Ausgabe durch das Audiosystem</translation>
+    </message>
     <message numerus="yes">
         <source>%n album(s)</source>
         <translation>
@@ -2561,6 +2779,34 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n track(s) taken out of the queue.</source>
+        <translation>
+            <numerusform>%n Titel aus der Warteschlange genommen.</numerusform>
+            <numerusform>%n Titel aus der Warteschlange genommen.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) will play next.</source>
+        <translation>
+            <numerusform>%n Titel wird als Nächstes gespielt.</numerusform>
+            <numerusform>%n Titel werden als Nächstes gespielt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The ratings of %n track(s) taken away.</source>
+        <translation>
+            <numerusform>Die Bewertung von %n Titel entfernt.</numerusform>
+            <numerusform>Die Bewertungen von %n Titeln entfernt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) rated %1 of 5.</source>
+        <translation>
+            <numerusform>%n Titel mit %1 von 5 bewertet.</numerusform>
+            <numerusform>%n Titel mit %1 von 5 bewertet.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%1 semitone(s) higher</source>
         <translation>
             <numerusform>%1 Halbton höher</numerusform>
@@ -2591,12 +2837,24 @@
         <translation>Tempo %1×</translation>
     </message>
     <message>
+        <source>speed %1× off</source>
+        <translation>Tempo %1× aus</translation>
+    </message>
+    <message>
         <source>pitch %1</source>
         <translation>Tonhöhe %1</translation>
     </message>
     <message>
+        <source>pitch %1 off</source>
+        <translation>Tonhöhe %1 aus</translation>
+    </message>
+    <message>
         <source>speed %1×, pitch %2</source>
         <translation>Tempo %1×, Tonhöhe %2</translation>
+    </message>
+    <message>
+        <source>speed %1×, pitch %2 off</source>
+        <translation>Tempo %1×, Tonhöhe %2 aus</translation>
     </message>
     <message>
         <source>Audiobooks and podcasts now: %1</source>
@@ -2724,6 +2982,10 @@
     <message>
         <source>What plays now is a station: it has no end to fade into the next.</source>
         <translation>Was jetzt spielt, ist ein Sender: Er hat kein Ende, das in das Nächste übergeblendet werden könnte.</translation>
+    </message>
+    <message>
+        <source>What plays now has no stereo picture of left and right to take the middle out of: it plays as it is.</source>
+        <translation>Was jetzt läuft, hat kein Stereobild aus links und rechts, aus dem die Mitte genommen werden könnte: Es läuft, wie es ist.</translation>
     </message>
     <message>
         <source>At work on what plays now.</source>
@@ -3100,6 +3362,10 @@ Wiedergabelisten-Dateien in den Musikordnern erscheinen hier von selbst.</transl
         <translation>Leeren</translation>
     </message>
     <message>
+        <source>Move to play next</source>
+        <translation>Als Nächstes spielen</translation>
+    </message>
+    <message>
         <source>Play</source>
         <translation>Abspielen</translation>
     </message>
@@ -3347,6 +3613,22 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Auch mit DSD</translation>
     </message>
     <message>
+        <source>The bit-perfect self-test, which is heard: a pattern of noise, 40 dB below full scale at its loudest, about four seconds at each rate the output takes, played through the output with everything Arietta does to music now (the volume, the equaliser and the other settings of the sound), and recorded back from where the output&apos;s sound can be had again: the sound system&apos;s own recording of the output, or an input cabled to the output&apos;s digital output (or the card&apos;s own loopback). Then whether every sample came back as it was sent, and if not, what became of it: a volume, dither, bits cut, resampling, samples lost or repeated, channels moved. Turn the volume down first and take off headphones.</source>
+        <translation>Der Selbsttest auf Bitgenauigkeit, der zu hören ist: ein Rauschmuster, an seiner lautesten Stelle 40 dB unter Vollaussteuerung, etwa vier Sekunden bei jeder Abtastrate, die die Ausgabe nimmt, über die Ausgabe gespielt mit allem, was Arietta jetzt mit Musik tut (die Lautstärke, der Equalizer und die anderen Einstellungen des Klangs), und von dort zurück aufgenommen, wo der Klang der Ausgabe wieder zu haben ist: aus der eigenen Aufnahme der Ausgabe durch das Audiosystem oder von einem Eingang, der mit dem Digitalausgang der Ausgabe verkabelt ist (oder vom eigenen Loopback der Karte). Dann, ob jedes Sample so zurückkam, wie es gesendet wurde, und wenn nicht, was aus ihm wurde: eine Lautstärke, Dither, abgeschnittene Bits, eine Umrechnung der Abtastrate, verlorene oder wiederholte Samples, vertauschte Kanäle. Drehen Sie vorher die Lautstärke herunter und nehmen Sie Kopfhörer ab.</translation>
+    </message>
+    <message>
+        <source>Record from</source>
+        <translation>Aufnehmen von</translation>
+    </message>
+    <message>
+        <source>Play the pattern</source>
+        <translation>Muster abspielen</translation>
+    </message>
+    <message>
+        <source>Nothing here can record what this output plays: through PipeWire its own recording of the output does, and played directly an input of this computer does.</source>
+        <translation>Hier kann nichts aufnehmen, was diese Ausgabe spielt: Über PipeWire wäre das die eigene Aufnahme der Ausgabe durch das Audiosystem, bei direkter Wiedergabe ein Eingang dieses Computers.</translation>
+    </message>
+    <message>
         <source>Pause or stop the music first: the check needs the output to itself.</source>
         <translation>Pausieren oder beenden Sie zuerst die Musik: Die Prüfung braucht die Ausgabe für sich allein.</translation>
     </message>
@@ -3357,6 +3639,10 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>checking</source>
         <translation>wird geprüft</translation>
+    </message>
+    <message>
+        <source>playing the pattern</source>
+        <translation>Muster wird gespielt</translation>
     </message>
 </context>
 <context>
@@ -4487,14 +4773,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>%1 entfernen</translation>
     </message>
     <message>
-        <source>A player on the network (a receiver, a streamer) is in the list when it answers. Chosen, it plays what Arietta plays: Arietta sends the sound, the player fetches it from this computer, so this computer stays on. </source>
-        <translation>Ein Player im Netzwerk (ein Receiver, ein Streamer) steht in der Liste, wenn er antwortet. Ausgewählt, spielt er, was Arietta spielt: Arietta sendet den Ton, der Player holt ihn von diesem Computer ab, dieser Computer muss also eingeschaltet bleiben. </translation>
-    </message>
-    <message>
-        <source>The player keeps its own volume: turn it down before the first try. A jump or another track is heard a few seconds late there. DSD goes out as DSD if the player says it takes DSD files (and then has no volume of Arietta&apos;s), else as PCM. What the player does with the sound cannot be checked, so the mark&apos;s bars stay unlit.</source>
-        <translation>Der Player behält seine eigene Lautstärke: Drehen Sie sie vor dem ersten Versuch herunter. Ein Sprung oder ein anderer Titel ist dort einige Sekunden später zu hören. DSD geht als DSD hinaus, wenn der Player sagt, dass er DSD-Dateien nimmt (dann gibt es dafür keine Lautstärke von Arietta), sonst als PCM. Was der Player mit dem Ton macht, lässt sich nicht prüfen, deshalb bleiben die Balken des Arietta-Zeichens dunkel.</translation>
-    </message>
-    <message>
         <source>a player that is not in the list: its address on the network, like 192.168.1.20</source>
         <translation>ein Player, der nicht in der Liste steht: seine Adresse im Netzwerk, etwa 192.168.1.20</translation>
     </message>
@@ -4685,6 +4963,18 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Den Server hinzufügen</translation>
     </message>
     <message>
+        <source>Delay on the receiver</source>
+        <translation>Verzögerung am Empfänger</translation>
+    </message>
+    <message>
+        <source>%1 s</source>
+        <translation>%1 s</translation>
+    </message>
+    <message>
+        <source>The receiver plays the music this long after it is sent, so a jump, a resume or the first track take this long to be heard. Shorter needs a network that delays and loses less: if the sound drops out, choose more. Where the receiver says it needs more, it gets more.</source>
+        <translation>Der Empfänger spielt die Musik so lange, nachdem sie gesendet wurde; so lange dauert es auch, bis ein Sprung, das Fortsetzen oder der erste Titel zu hören ist. Kürzer braucht ein Netzwerk, das weniger verzögert und verliert: Setzt der Ton aus, wählen Sie mehr. Wo der Empfänger sagt, dass er mehr braucht, bekommt er mehr.</translation>
+    </message>
+    <message>
         <source>By tracks: every track is brought to the loudness chosen under “How loud”, each measured by itself.</source>
         <translation>Nach Titeln: Jeder Titel wird auf die unter „Wie laut“ gewählte Lautheit gebracht, jeder für sich gemessen.</translation>
     </message>
@@ -4699,6 +4989,26 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Never turned up so far that it clips. DSD that goes out as DSD keeps its level. New music is measured by itself.</source>
         <translation>Nie so weit angehoben, dass etwas übersteuert. DSD, das als DSD hinausgeht, behält seinen Pegel. Neue Musik wird von selbst gemessen.</translation>
+    </message>
+    <message>
+        <source>Voice quieter</source>
+        <translation>Stimme leiser</translation>
+    </message>
+    <message>
+        <source>For singing along</source>
+        <translation>Zum Mitsingen</translation>
+    </message>
+    <message>
+        <source>Voice quieter, for singing along</source>
+        <translation>Stimme leiser, zum Mitsingen</translation>
+    </message>
+    <message>
+        <source>Voice as recorded</source>
+        <translation>Stimme wie aufgenommen</translation>
+    </message>
+    <message>
+        <source>Frequency by frequency, what is the same in both channels is taken out between 150 Hz and 8 kHz, where a singer mostly is. The bass, the cymbals and whatever is placed to one side stay as they were. A voice recorded in stereo or with much echo stays in part, and anything else in the middle goes with the voice. Only for music in two channels, left and right.</source>
+        <translation>Frequenz für Frequenz wird, was in beiden Kanälen gleich ist, zwischen 150 Hz und 8 kHz herausgenommen, wo eine Stimme meist liegt. Der Bass, die Becken und alles, was zu einer Seite steht, bleiben, wie sie waren. Eine in Stereo oder mit viel Hall aufgenommene Stimme bleibt zum Teil, und alles andere in der Mitte geht mit der Stimme. Nur für Musik in zwei Kanälen, links und rechts.</translation>
     </message>
     <message>
         <source>Crossfade</source>
@@ -4917,12 +5227,72 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Jetzt neu starten</translation>
     </message>
     <message>
+        <source>The mini player</source>
+        <translation>Der Miniplayer</translation>
+    </message>
+    <message>
+        <source>Show it</source>
+        <translation>Zeigen</translation>
+    </message>
+    <message>
+        <source>Above other windows</source>
+        <translation>Über anderen Fenstern</translation>
+    </message>
+    <message>
+        <source>A small window with what plays, its keys and the place in it, in place of this one: Ctrl+M or &quot;mini&quot; in the bar. Ctrl+M again, or closing it, brings this window back; Arietta starts in whichever of the two was shown last.</source>
+        <translation>Ein kleines Fenster mit dem, was läuft, seinen Tasten und der Stelle im Titel, an Stelle dieses Fensters: Strg+M oder „mini“ in der Leiste unten. Strg+M noch einmal oder das Schließen des kleinen Fensters bringt dieses zurück; Arietta startet in dem der beiden, das zuletzt gezeigt wurde.</translation>
+    </message>
+    <message>
+        <source>Kept above other windows, it stays in view while you work in another program.</source>
+        <translation>Über anderen Fenstern gehalten, bleibt er sichtbar, während Sie in einem anderen Programm arbeiten.</translation>
+    </message>
+    <message>
+        <source>On this desktop a program cannot ask for its window to stay above the others (Wayland leaves that to the desktop itself): the desktop&apos;s own menu of the window has it (KDE Plasma: Alt+F3, More Actions, Keep Above Others; GNOME: Alt+Space, Always on Top).</source>
+        <translation>Auf diesem Desktop kann ein Programm nicht verlangen, dass sein Fenster über den anderen bleibt (Wayland überlässt das dem Desktop selbst): Das Menü des Desktops für das Fenster hat es (KDE Plasma: Alt+F3, Weitere Aktionen, Im Vordergrund halten; GNOME: Alt+Leertaste, Immer im Vordergrund).</translation>
+    </message>
+    <message>
         <source>A program named here is in the menu of every track and album (&quot;Open in …&quot;): a tag editor, a program that shows the sound&apos;s spectrum, one of your own. In its command, %f is the file (of an album, its first), %F every file, %d the folder; a command that names none gets the files at its end. Quotes keep spaces in a word. It is run directly, never through a shell.</source>
         <translation>Ein hier genanntes Programm steht im Menü jedes Titels und Albums („In … öffnen“): ein Tag-Editor, ein Programm, das das Spektrum des Klangs zeigt, ein eigenes. In seinem Befehl steht %f für die Datei (bei einem Album die erste), %F für alle Dateien, %d für den Ordner; ein Befehl, der nichts davon nennt, bekommt die Dateien an seinem Ende. Anführungszeichen halten Leerzeichen in einem Wort. Er wird direkt ausgeführt, nie über eine Shell.</translation>
     </message>
     <message>
+        <source>Ctrl+M</source>
+        <translation>Strg+M</translation>
+    </message>
+    <message>
+        <source>the mini player in place of this window, and back</source>
+        <translation>der Miniplayer an Stelle dieses Fensters, und zurück</translation>
+    </message>
+    <message>
+        <source>Ctrl+click, Shift+click, Shift+arrows, Ctrl+A</source>
+        <translation>Strg+Klick, Umschalt+Klick, Umschalt+Pfeiltasten, Strg+A</translation>
+    </message>
+    <message>
+        <source>several tracks of a list chosen; Escape, none; Ctrl+Space, one more or less</source>
+        <translation>mehrere Titel einer Liste auswählen; Escape: keinen; Strg+Leertaste: einen mehr oder weniger</translation>
+    </message>
+    <message>
+        <source>Ctrl+K</source>
+        <translation>Strg+K</translation>
+    </message>
+    <message>
+        <source>karaoke: the song&apos;s words over the whole window, and back; F11 there for the whole screen</source>
+        <translation>Karaoke: der Liedtext über das ganze Fenster, und zurück; dort F11 für das Vollbild</translation>
+    </message>
+    <message>
         <source>Music on a server of your own, Jellyfin or one that speaks the Subsonic API (Navidrome, Gonic, Airsonic, Ampache and others), shown under “Server” beside the library and played as the files it holds, untranscoded. Arietta asks the server for what you look at and play, and tells it what was heard so that it counts the plays. Your password is not kept, only the token the server gives or one made from the password (unless a Subsonic server takes no tokens; then the password has to be kept).</source>
         <translation>Musik auf einem eigenen Server, Jellyfin oder einem, der die Subsonic-Schnittstelle spricht (Navidrome, Gonic, Airsonic, Ampache und andere), gezeigt unter „Server“ neben der Bibliothek und gespielt als die Dateien, die er hat, ohne Umwandlung. Arietta fragt den Server nach dem, was Sie ansehen und abspielen, und sagt ihm, was gehört wurde, damit er die Wiedergaben zählt. Ihr Passwort wird nicht aufbewahrt, nur das Token, das der Server gibt, oder eines, das aus dem Passwort gemacht wird (außer ein Subsonic-Server nimmt keine Token; dann muss das Passwort aufbewahrt werden).</translation>
+    </message>
+    <message>
+        <source>A player on the network (a receiver, a streamer, a loudspeaker or television with Google Cast or AirPlay) is in the list when it answers. Chosen, it plays what Arietta plays: Arietta sends the sound from this computer, so this computer stays on. </source>
+        <translation>Ein Player im Netzwerk (ein Receiver, ein Streamer, ein Lautsprecher oder Fernseher mit Google Cast oder AirPlay) steht in der Liste, wenn er antwortet. Ausgewählt, spielt er, was Arietta spielt: Arietta sendet den Ton von diesem Computer, dieser Computer muss also eingeschaltet bleiben. </translation>
+    </message>
+    <message>
+        <source>The player keeps its own volume: turn it down before the first try. A jump or another track is heard a few seconds late there. DSD goes out as DSD if the player says it takes DSD files (and then has no volume of Arietta&apos;s), else as PCM. What the player does with the sound cannot be checked, so the mark&apos;s bars stay unlit. </source>
+        <translation>Der Player behält seine eigene Lautstärke: Drehen Sie sie vor dem ersten Versuch herunter. Ein Sprung oder ein anderer Titel ist dort einige Sekunden später zu hören. DSD geht als DSD hinaus, wenn der Player sagt, dass er DSD-Dateien nimmt (dann gibt es dafür keine Lautstärke von Arietta), sonst als PCM. Was der Player mit dem Ton macht, lässt sich nicht prüfen, deshalb bleiben die Balken des Arietta-Zeichens dunkel. </translation>
+    </message>
+    <message>
+        <source>Google Cast devices are sent up to 96 kHz and 24 bits, AirPlay receivers 44.1 kHz and 16 bits (more is resampled and dithered), and those by the first AirPlay&apos;s way, which most of them take: one that takes AirPlay 2 alone is not listed.</source>
+        <translation>Google-Cast-Geräte bekommen bis zu 96 kHz und 24 Bit, AirPlay-Empfänger 44,1 kHz und 16 Bit (mehr wird umgerechnet und mit Dither verringert), und zwar auf dem Weg des ersten AirPlay, den die meisten nehmen: Ein Gerät, das nur AirPlay 2 nimmt, steht nicht in der Liste.</translation>
     </message>
     <message>
         <source>To the output&apos;s highest rate</source>
@@ -5277,8 +5647,36 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Nach Hinzufügedatum</translation>
     </message>
     <message>
+        <source>By sample rate</source>
+        <translation>Nach Abtastrate</translation>
+    </message>
+    <message>
         <source>At random</source>
         <translation>Zufällig</translation>
+    </message>
+    <message>
+        <source>By bit depth</source>
+        <translation>Nach Bittiefe</translation>
+    </message>
+    <message>
+        <source>Sample rate</source>
+        <translation>Abtastrate</translation>
+    </message>
+    <message>
+        <source>Rate</source>
+        <translation>Rate</translation>
+    </message>
+    <message>
+        <source>Bits</source>
+        <translation>Bits</translation>
+    </message>
+    <message>
+        <source>Last played</source>
+        <translation>Zuletzt gespielt</translation>
+    </message>
+    <message>
+        <source>Played</source>
+        <translation>Zuletzt</translation>
     </message>
     <message numerus="yes">
         <source>%n track(s)</source>
@@ -5350,6 +5748,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Added</source>
         <translation>Hinzugefügt</translation>
+    </message>
+    <message>
+        <source>%1 kHz</source>
+        <translation>%1 kHz</translation>
     </message>
     <message>
         <source>rated %1 of 5</source>

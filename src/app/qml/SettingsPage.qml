@@ -168,6 +168,27 @@ Item {
                 TextButton { text: qsTr("Usual"); lit: !Theme.more; onClicked: page.contrast(false) }
                 TextButton { text: qsTr("More"); lit: Theme.more; onClicked: page.contrast(true) }
             }
+            // The mini player (MiniPlayer.qml): shown in this window's place, and kept above the
+            // other windows where a program may ask for that (desktop.h).
+            RowLayout {
+                spacing: 8
+                Label2 { text: qsTr("The mini player"); Layout.preferredWidth: 260 }
+                TextButton { text: qsTr("Show it"); onClicked: desktop.mini = true }
+            }
+            RowLayout {
+                spacing: 8
+                Label2 { text: qsTr("Above other windows"); Layout.preferredWidth: 260 }
+                TextButton { text: qsTr("Off"); lit: !desktop.miniAbove; onClicked: desktop.miniAbove = false }
+                TextButton { text: qsTr("On"); lit: desktop.miniAbove; enabledNow: desktop.abovePossible; onClicked: desktop.miniAbove = true }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: qsTr("A small window with what plays, its keys and the place in it, in place of this one: Ctrl+M or \"mini\" in the bar. Ctrl+M again, or closing it, brings this window back; Arietta starts in whichever of the two was shown last.")
+                      + " " + (desktop.abovePossible ? qsTr("Kept above other windows, it stays in view while you work in another program.")
+                               : qsTr("On this desktop a program cannot ask for its window to stay above the others (Wayland leaves that to the desktop itself): the desktop's own menu of the window has it (KDE Plasma: Alt+F3, More Actions, Keep Above Others; GNOME: Alt+Space, Always on Top)."))
+            }
 
             // Arietta's manners on the desktop: all off until switched on.
             Label2 {
@@ -410,7 +431,10 @@ Item {
                     [qsTr("Ctrl+R"), qsTr("repeat: queue, track, off")],
                     [qsTr("Ctrl+1 to Ctrl+5, Ctrl+0"), qsTr("rate what plays; Ctrl+0 takes the rating away")],
                     [qsTr("Ctrl+F, /"), qsTr("search")],
+                    [qsTr("Ctrl+M"), qsTr("the mini player in place of this window, and back")],
+                    [qsTr("Ctrl+K"), qsTr("karaoke: the song's words over the whole window, and back; F11 there for the whole screen")],
                     [qsTr("Escape, Alt+Left"), qsTr("back")],
+                    [qsTr("Ctrl+click, Shift+click, Shift+arrows, Ctrl+A"), qsTr("several tracks of a list chosen; Escape, none; Ctrl+Space, one more or less")],
                     [qsTr("Tab, arrows, Enter"), qsTr("everything else; the Menu key or Shift+F10 opens a row's menu")],
                     [qsTr("Ctrl+Q"), qsTr("quit")]
                 ]
@@ -793,8 +817,9 @@ Item {
                 Layout.maximumWidth: 860
                 Layout.topMargin: 6
                 wrapMode: Text.Wrap
-                text: qsTr("A player on the network (a receiver, a streamer) is in the list when it answers. Chosen, it plays what Arietta plays: Arietta sends the sound, the player fetches it from this computer, so this computer stays on. ")
-                      + qsTr("The player keeps its own volume: turn it down before the first try. A jump or another track is heard a few seconds late there. DSD goes out as DSD if the player says it takes DSD files (and then has no volume of Arietta's), else as PCM. What the player does with the sound cannot be checked, so the mark's bars stay unlit.")
+                text: qsTr("A player on the network (a receiver, a streamer, a loudspeaker or television with Google Cast or AirPlay) is in the list when it answers. Chosen, it plays what Arietta plays: Arietta sends the sound from this computer, so this computer stays on. ")
+                      + qsTr("The player keeps its own volume: turn it down before the first try. A jump or another track is heard a few seconds late there. DSD goes out as DSD if the player says it takes DSD files (and then has no volume of Arietta's), else as PCM. What the player does with the sound cannot be checked, so the mark's bars stay unlit. ")
+                      + qsTr("Google Cast devices are sent up to 96 kHz and 24 bits, AirPlay receivers 44.1 kHz and 16 bits (more is resampled and dithered), and those by the first AirPlay's way, which most of them take: one that takes AirPlay 2 alone is not listed.")
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -923,6 +948,36 @@ Item {
                 wrapMode: Text.Wrap
                 text: playback.toDsdNow
                 color: Theme.paper
+            }
+
+            // An AirPlay receiver plays what it is sent so long after: how long a jump or a resume
+            // takes to be heard. Kept with the output.
+            Label2 {
+                Layout.topMargin: 18
+                visible: playback.outputKind === "airplay"
+                text: qsTr("Delay on the receiver")
+                caps: true
+                color: Theme.signal
+            }
+            RowLayout {
+                visible: playback.outputKind === "airplay"
+                spacing: 8
+                Repeater {
+                    model: [0.25, 0.5, 1, 2]
+                    TextButton {
+                        required property var modelData
+                        text: qsTr("%1 s").arg(modelData.toLocaleString(Qt.locale(), "f", modelData === 0.25 ? 2 : modelData < 1 ? 1 : 0))
+                        lit: Math.abs(playback.airplayDelay - modelData) < 0.001
+                        onClicked: playback.setAirplayDelay(modelData)
+                    }
+                }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                visible: playback.outputKind === "airplay"
+                wrapMode: Text.Wrap
+                text: qsTr("The receiver plays the music this long after it is sent, so a jump, a resume or the first track take this long to be heard. Shorter needs a network that delays and loses less: if the sound drops out, choose more. Where the receiver says it needs more, it gets more.")
             }
 
             // DSD over PCM: a word about the output's DAC, so kept with the output.
@@ -1188,6 +1243,43 @@ Item {
                 Layout.maximumWidth: 860
                 wrapMode: Text.Wrap
                 text: qsTr("Some CDs, mostly from the 1980s, were mastered with their treble raised, for the player to lower again as the CD standard says. A disc says so of such a track, and so does the cue sheet of its rip (\u201cFLAGS PRE\u201d). Undone, they sound as they were meant to; left as they are, they have up to 10 dB too much treble. Other music is never touched.")
+            }
+
+            // The voice made quieter, for singing along (voice.h); also on the karaoke page.
+            Label2 {
+                Layout.topMargin: 18
+                text: qsTr("Voice quieter")
+                caps: true
+                color: Theme.signal
+            }
+            RowLayout {
+                spacing: 8
+                TextButton {
+                    text: qsTr("For singing along")
+                    name: qsTr("Voice quieter, for singing along")
+                    lit: playback.voiceQuieter
+                    onClicked: playback.setVoiceQuieter(true)
+                }
+                TextButton {
+                    text: qsTr("Off")
+                    name: qsTr("Voice as recorded")
+                    lit: !playback.voiceQuieter
+                    onClicked: playback.setVoiceQuieter(false)
+                }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: qsTr("Frequency by frequency, what is the same in both channels is taken out between 150 Hz and 8 kHz, where a singer mostly is. The bass, the cymbals and whatever is placed to one side stay as they were. A voice recorded in stereo or with much echo stays in part, and anything else in the middle goes with the voice. Only for music in two channels, left and right.")
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                text: playback.soundNow.voice || ""
+                color: Theme.paper
             }
 
             // The end of a track laid over the beginning of the next (crossfade.h); off unless asked for.

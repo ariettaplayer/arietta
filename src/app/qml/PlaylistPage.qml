@@ -153,6 +153,16 @@ Item {
         anchors.topMargin: page.smart ? ruleLine.y + ruleLine.height + 12 : page.found ? foundLine.y + foundLine.height + 12 : tools.y + tools.height + 16
         model: library.playlistEntries
         name: page.list.name ?? ""
+        // Several chosen: what can be done with the tracks of the library among them, and out of
+        // the playlist (one the listener changes by hand; a rule or a file decides what the others hold).
+        keyRole: "entryId"
+        manyDeeds: () => entries.trackDeeds(() => entries.chosenValues("trackId").filter(id => id > 0))
+                         .concat([{ text: qsTr("Take out of the playlist"), enabled: page.byHand, act: () => entries.removeChosen() }])
+        function removeChosen() {
+            if (!page.byHand) return
+            library.removeFromPlaylistAt(page.list.playlistId, chosenRows())
+            chooseNone()
+        }
         function move(index, by) {
             if (!page.byHand || index + by < 0 || index + by >= count) return
             library.moveInPlaylist(page.list.playlistId, index, index + by)
@@ -172,7 +182,10 @@ Item {
         }
         onOtherKey: event => {
             if (!currentItem) return
-            if (event.key === Qt.Key_Delete && event.modifiers === Qt.NoModifier) entries.remove(currentIndex)
+            if (event.key === Qt.Key_Delete && event.modifiers === Qt.NoModifier) {
+                if (many && isChosenAt(currentIndex)) entries.removeChosen()
+                else entries.remove(currentIndex)
+            }
             else if (event.key === Qt.Key_Up && event.modifiers === Qt.AltModifier) entries.move(currentIndex, -1)
             else if (event.key === Qt.Key_Down && event.modifiers === Qt.AltModifier) entries.move(currentIndex, 1)
             else return
@@ -192,14 +205,16 @@ Item {
             required property string format
             required property bool missing
             readonly property bool heard: playback.playing && row.trackId !== 0 && row.trackId === playback.trackId
+            readonly property bool picked: entries.isChosen(row.entryId)
             width: entries.width
             height: 40
-            color: over.hovered ? Theme.raised : "transparent"
+            color: row.picked ? Theme.chosen : over.hovered ? Theme.raised : "transparent"
             Accessible.role: Accessible.ListItem
             Accessible.name: [row.title].concat([row.artist, row.album].filter(s => s.length > 0)).concat([row.missing ? qsTr("the file is not there") : library.timeText(row.seconds)])
                              .concat(row.heard ? [qsTr("playing")] : []).join(", ")
             Accessible.focusable: true
-            Accessible.selected: ListView.isCurrentItem
+            Accessible.selectable: true
+            Accessible.selected: row.picked
             Accessible.onPressAction: if (!row.missing) playback.playPlaylist(page.list.playlistId, row.index)
             Ring { shown: row.ListView.isCurrentItem && entries.keysHere }
             Rectangle { visible: row.heard; width: 3; height: parent.height; color: Theme.signal }
@@ -267,8 +282,8 @@ Item {
                 }
             }
             // To play from here; it ends where the words on the right begin, so that they can be clicked.
-            // keys: Enter, the list's
-            MouseArea { anchors.left: parent.left; anchors.right: tail.left; height: parent.height; onClicked: entries.clickedAt(row.index); onDoubleClicked: if (!row.missing) playback.playPlaylist(page.list.playlistId, row.index) }
+            // keys: Enter, the list's; Shift and Ctrl with the arrows and Space choose
+            MouseArea { anchors.left: parent.left; anchors.right: tail.left; height: parent.height; onClicked: mouse => entries.clickedAt(row.index, mouse.modifiers); onDoubleClicked: if (!row.missing) playback.playPlaylist(page.list.playlistId, row.index) }
             HoverHandler { id: over }
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: entries.rightClickedAt(row.index, row) }
         }

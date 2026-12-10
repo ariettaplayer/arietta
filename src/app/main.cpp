@@ -42,6 +42,7 @@
 //                        CD in the drive; ARIETTA_CD_DRIVES names an image for it), album:N,
 //                        artist:N, playlist:N, folder:KEY, search:WORDS, choose (the question "into
 //                        which playlist?"), now, lyrics ("Now playing" with the song's words),
+//                        mini (the mini player, in the full window's place),
 //                        names:N (what album N is called; names:N:write with the question
 //                        about writing it into the files asked, names:N:lookup with the
 //                        album looked up: only with a catalogue of a test's own, see below)
@@ -585,14 +586,26 @@ static int run(int argc, char** argv, QStringList& again) {
 	if (engine.rootObjects().isEmpty()) return 1;
 
 	auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
-	// Shown here, once it is where it belongs (Main.qml leaves it unshown).
+	// The mini player (MiniPlayer.qml), the other window: its own size and place, kept apart.
+	auto* mini = window ? qobject_cast<QQuickWindow*>(window->property("miniPlayer").value<QObject*>()) : nullptr;
+	// Shown here, once it is where it belongs (Main.qml leaves it unshown), or the mini player in
+	// its place where Arietta was left in it (a picture of it: --page mini).
 	if (window && start.at) window->setPosition(*start.at);
-	desktop.setWindow(window, start.at.has_value());
-	if (window) {
-		if (start.maximized) window->showMaximized();
-		else window->show();
+	desktop.setWindow(window, start.at.has_value(), start.maximized);
+	if (mini) {
+		const QSize least(mini->minimumWidth(), mini->minimumHeight());
+		WindowStart small = window_start(shot ? QVariantMap() : playback.setting(QStringLiteral("miniWindow")).toMap(), shot ? QList<QRect>() : screens, can_place,
+		                                 QSize(mini->width(), mini->height()), least);
+		mini->resize(small.size);
+		if (small.at) mini->setPosition(*small.at);
+		desktop.setMiniWindow(mini, small.at.has_value());
 	}
-	if (!shot) QObject::connect(&app, &QCoreApplication::aboutToQuit, &playback, [&playback, &desktop] { playback.setSetting(QStringLiteral("window"), desktop.windowKept()); });
+	desktop.start(shot ? std::optional<bool>(args.value("page") == QLatin1String("mini")) : std::nullopt);
+	if (!shot)
+		QObject::connect(&app, &QCoreApplication::aboutToQuit, &playback, [&playback, &desktop] {
+			playback.setSetting(QStringLiteral("window"), desktop.windowKept());
+			playback.setSetting(QStringLiteral("miniWindow"), desktop.miniKept());
+		});
 #if ARIETTA_HAVE_QTDBUS
 	// Media keys and the desktop's media widget. Not for a picture taken in passing: that must
 	// not show up on anybody's desktop as a player.
@@ -646,7 +659,8 @@ static int run(int argc, char** argv, QStringList& again) {
 		const int after = args.isSet("shot-after") ? std::max(1, (int)(args.value("shot-after").toDouble() * 1000))
 		                  : args.isSet("play-album") || !asked.paths.isEmpty() || args.value("page").endsWith(QStringLiteral(":lookup")) ? 3500 : 1500;
 		QTimer::singleShot(after, &app, [&] {
-			const bool saved = window && window->grabWindow().save(args.value("shot"));
+			QQuickWindow* shown = desktop.shownWindow();
+			const bool saved = shown && shown->grabWindow().save(args.value("shot"));
 			if (!saved) std::fprintf(stderr, "arietta: the picture could not be written to %s\n", qPrintable(args.value("shot")));
 			QCoreApplication::exit(saved ? 0 : 1);
 		});

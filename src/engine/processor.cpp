@@ -5,6 +5,7 @@
 
 #include "engine/correction.h"
 #include "engine/crossfeed.h"
+#include "engine/voice.h"
 #include "engine/eq.h"
 #include "engine/processing.h"
 
@@ -692,6 +693,53 @@ private:
 	OverWatch over_;
 };
 
+class VoiceStage final : public Processor {
+public:
+	explicit VoiceStage(const AudioFormat& pcm) : in_(pcm), out_(pcm), voice_(pcm.rate) {
+		out_.pcm = PcmFormat::F32;
+		out_.bits = 32;
+	}
+	const AudioFormat& input_format() const override { return in_; }
+	const AudioFormat& output_format() const override { return out_; }
+	std::string description() const override {
+		char said[300];
+		std::snprintf(said, sizeof said,
+		              "the voice made quieter by Arietta (what is the same in both channels taken out between %.0f Hz and %.0f kHz, frequency by frequency; "
+		              "what is placed to one side stays, whatever else is in the middle there goes too)",
+		              VoiceQuieter::kLowHz, VoiceQuieter::kHighHz / 1000);
+		return said;
+	}
+	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
+		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
+		made_.clear();
+		voice_.process(work_.data(), count / 2, made_);
+		put(out);
+	}
+	void finish(std::vector<uint8_t>& out) override {
+		made_.clear();
+		voice_.finish(made_);
+		put(out);
+	}
+	void reset() override { voice_.reset(); }
+	size_t held_frames() const override { return voice_.held(); }
+	std::string report() override { return over_.report("making the voice quieter"); }
+
+private:
+	void put(std::vector<uint8_t>& out) {
+		const size_t base = out.size();
+		out.resize(base + made_.size() * 4);
+		for (size_t i = 0; i < made_.size(); ++i) {
+			const auto v = (float)made_[i];
+			over_.look(v);
+			std::memcpy(out.data() + base + i * 4, &v, 4);
+		}
+	}
+	AudioFormat in_, out_;
+	VoiceQuieter voice_;
+	std::vector<double> work_, made_;
+	OverWatch over_;
+};
+
 }  // namespace
 
 namespace {
@@ -777,8 +825,14 @@ std::unique_ptr<Processor> make_crossfeed(const AudioFormat& pcm, const Crossfee
 	return std::make_unique<CrossfeedStage>(pcm, setting);
 }
 
+std::unique_ptr<Processor> make_voice_quieter(const AudioFormat& pcm, bool on) {
+	if (!on || pcm.kind != SampleKind::PCM || pcm.rate == 0 || !crossfeed_suits(pcm)) return nullptr;
+	return std::make_unique<VoiceStage>(pcm);
+}
+
 std::vector<std::string> Processing::at_work_on(const AudioFormat& audio, bool talk) const {
 	std::vector<std::string> names;
+	if (voice_quieter && crossfeed_suits(audio)) names.push_back("making the voice quieter");
 	if (equaliser && !equaliser->idle()) names.push_back("the equaliser");
 	if (correction && correction->fits(audio.channels)) names.push_back("the correction filter");
 	if (crossfeed.on() && crossfeed_suits(audio)) names.push_back("the crossfeed");

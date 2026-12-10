@@ -10,6 +10,7 @@ Rectangle {
     signal albumAsked(var albumId)
     signal queueAsked()
     signal nowAsked()
+    signal miniAsked()
     height: 96
     color: Theme.panel
     // The pointer rests on the mark or on the line beside it.
@@ -282,15 +283,34 @@ Rectangle {
                 stepSize: 3
                 onMoved: value => playback.setVolumeDb(Math.round(value))
             }
-            Label2 {
-                Accessible.ignored: true
-                text: playback.queue.count === 0 ? qsTr("queue")
-                      : playback.currentIndex >= 0 ? qsTr("queue · %1 of %2").arg(playback.currentIndex + 1).arg(playback.queue.count)
-                      : qsTr("queue · %1").arg(playback.queue.count)
-                caps: true
-                // Lit for a moment when something was added to it: the queue is not in view, this is.
-                color: queueArea.containsMouse || bar.queueGrew ? Theme.signal : Theme.dim
-                Press { id: queueArea; anchors.margins: -6; ring: 3; onActivated: bar.queueAsked() }
+            RowLayout {
+                spacing: 8
+                Label2 {
+                    Accessible.ignored: true
+                    text: playback.queue.count === 0 ? qsTr("queue")
+                          : playback.currentIndex >= 0 ? qsTr("queue · %1 of %2").arg(playback.currentIndex + 1).arg(playback.queue.count)
+                          : qsTr("queue · %1").arg(playback.queue.count)
+                    caps: true
+                    // Lit for a moment when something was added to it: the queue is not in view, this is.
+                    color: queueArea.containsMouse || bar.queueGrew ? Theme.signal : Theme.dim
+                    Press { id: queueArea; anchors.margins: -6; ring: 3; onActivated: bar.queueAsked() }
+                }
+                Item { Layout.fillWidth: true }
+                // The mini player in this window's place (MiniPlayer.qml; also Ctrl+M).
+                Label2 {
+                    Accessible.ignored: true
+                    text: qsTr("mini")
+                    caps: true
+                    color: miniArea.containsMouse ? Theme.signal : Theme.dim
+                    Press {
+                        id: miniArea
+                        anchors.margins: -6
+                        ring: 3
+                        name: qsTr("Mini player")
+                        description: qsTr("A small window with what plays, in place of this one (Ctrl+M)")
+                        onActivated: bar.miniAsked()
+                    }
+                }
             }
         }
     }

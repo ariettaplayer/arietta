@@ -111,6 +111,17 @@ public:
 		return row >= 0 && row < rows_.size() && column >= 0 ? rows_[row][column] : QVariant();
 	}
 
+	// Every row's value of one role, in order: what a list chooses many of (all of it, a stretch)
+	// in one call, which a list of a hundred thousand rows asks for at once.
+	Q_INVOKABLE QVariantList values(const QString& role) const {
+		QVariantList out;
+		const int column = (int)roles_.indexOf(role);
+		if (column < 0) return out;
+		out.reserve(rows_.size());
+		for (const QVariantList& row : rows_) out.push_back(column < row.size() ? row[column] : QVariant());
+		return out;
+	}
+
 signals:
 	void countChanged();
 

@@ -4,7 +4,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // The queue in the order it plays. From the keyboard: Enter plays an entry, Alt+Up and Alt+Down
-// move it, Delete takes it out, the menu key offers the same.
+// move it, Delete takes it out (all those chosen, where it is one of them), the menu key offers
+// the same. Several are chosen as KeyedList.qml says: to play next, or out of the queue.
 Item {
     readonly property string heading: qsTr("Queue")
 
@@ -31,6 +32,13 @@ Item {
         anchors.topMargin: 54
         model: playback.queue
         name: qsTr("Queue")
+        keyRole: "entryId"
+        manyDeeds: () => [{ text: qsTr("Move to play next"), act: () => playback.moveEntriesNext(list.chosenValues("entryId")) },
+                          { text: qsTr("Take out of the queue"), act: () => list.removeChosen() }]
+        function removeChosen() {
+            playback.removeEntries(chosenValues("entryId"))
+            chooseNone()
+        }
         // An entry moved by the keys stays the current one.
         function move(index, by) {
             if (index + by < 0 || index + by >= count) return
@@ -48,7 +56,10 @@ Item {
                                              { text: qsTr("Take out of the queue"), act: () => list.remove(index) }], over)
         onOtherKey: event => {
             if (!currentItem) return
-            if (event.key === Qt.Key_Delete && event.modifiers === Qt.NoModifier) list.remove(currentIndex)
+            if (event.key === Qt.Key_Delete && event.modifiers === Qt.NoModifier) {
+                if (many && isChosenAt(currentIndex)) list.removeChosen()
+                else list.remove(currentIndex)
+            }
             else if (event.key === Qt.Key_Up && event.modifiers === Qt.AltModifier) list.move(currentIndex, -1)
             else if (event.key === Qt.Key_Down && event.modifiers === Qt.AltModifier) list.move(currentIndex, 1)
             else return
@@ -66,14 +77,16 @@ Item {
             required property string album
             required property double seconds
             required property bool current
+            readonly property bool picked: list.isChosen(row.entryId)
             width: list.width
             height: 40
-            color: over.hovered ? Theme.raised : "transparent"
+            color: row.picked ? Theme.chosen : over.hovered ? Theme.raised : "transparent"
             Accessible.role: Accessible.ListItem
             Accessible.name: [row.title].concat([row.artist, row.album].filter(s => s.length > 0)).concat([library.timeText(row.seconds)])
                              .concat(row.current ? [qsTr("playing")] : []).join(", ")
             Accessible.focusable: true
-            Accessible.selected: ListView.isCurrentItem
+            Accessible.selectable: true
+            Accessible.selected: row.picked
             Accessible.onPressAction: playback.playEntry(row.entryId)
             Ring { shown: row.ListView.isCurrentItem && list.keysHere }
             Rectangle { visible: row.current; width: 3; height: parent.height; color: Theme.signal }
@@ -134,8 +147,8 @@ Item {
                     font.pixelSize: Theme.normal
                 }
             }
-            // keys: Enter, the list's
-            MouseArea { anchors.fill: parent; anchors.rightMargin: 260; onClicked: list.clickedAt(row.index); onDoubleClicked: playback.playEntry(row.entryId) }
+            // keys: Enter, the list's; Shift and Ctrl with the arrows and Space choose
+            MouseArea { anchors.fill: parent; anchors.rightMargin: 260; onClicked: mouse => list.clickedAt(row.index, mouse.modifiers); onDoubleClicked: playback.playEntry(row.entryId) }
             HoverHandler { id: over }
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: list.rightClickedAt(row.index, row) }
         }

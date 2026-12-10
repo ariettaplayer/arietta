@@ -31,13 +31,16 @@ struct Processing {
 	DsdConversion dsd_to_pcm;
 	// Pre-emphasis undone where the disc or its sheet says it was mastered with it (deemphasis.h).
 	bool deemphasis = true;
+	// The middle of the stereo picture taken out where the voice is, for singing along (voice.h);
+	// about the music, not the output. For a station too: it is PCM like any other.
+	bool voice_quieter = false;
 	// Another speed or pitch (speed.h), for whatever is not a station: one for music, one for
 	// talk (is_talk).
 	SpeedSetting speed, talk_speed;
 	const SpeedSetting& speed_for(bool talk) const { return talk ? talk_speed : speed; }
 
 	// Which of them would work on audio like this (its channels as they are after any mixing
-	// down), by name: "the equaliser", "the correction filter", "the crossfeed".
+	// down), by name: "making the voice quieter", "the equaliser", "the correction filter", "the crossfeed".
 	std::vector<std::string> at_work_on(const AudioFormat& audio, bool talk = false) const;
 };
 

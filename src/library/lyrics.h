@@ -15,7 +15,9 @@
 // Text with times is what .lrc files hold:
 //   [00:12.30]A line that is sung twelve seconds in
 //   [00:17.00][01:42.50]A line that comes twice
-//   [00:21.00]<00:21.00>Word <00:21.40>by <00:21.90>word      (the times of words are left out)
+//   [00:21.00]<00:21.00>Word <00:21.40>by <00:21.90>word      (the times of single words: "enhanced")
+//   [00:25.00] <00:25.00> Word <00:25.40> by <00:25.90> <00:26.30>   (the same, the last time its end)
+//   <00:30.00>A line <00:30.80>with times of words alone
 //   [offset:+250]                                             (everything a quarter second sooner)
 // A line without a time behind one with a time belongs to it (a translation under the line).
 // Lines that name artist, title and the like ([ar:...], [ti:...]) are left out.
@@ -24,20 +26,40 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "engine/source.h"
 
 namespace arietta {
 
+// A piece of a line that is sung (a word, or a syllable where the file times those), and when.
+struct LyricPiece {
+	std::string text;                  // as written, with the space behind it where there is one
+	double from = 0, to = 0;           // seconds into the track: from when it is sung, and until when
+	bool operator==(const LyricPiece&) const = default;
+};
+
 struct LyricLine {
 	double at = -1;                    // seconds into the track at which it is sung; below 0: nobody says
 	std::string text;                  // may be empty where a time marks that nothing is sung, and may have a line break in it
+	// The line as it is sung, in pieces with their times: for a line with a time and words, and
+	// put together they are its text up to its first line break (a translation under it is
+	// not sung). The times are the file's own where it gives times of single words
+	// (`own_times`); otherwise each word has a share of the line's time by its length, up to the
+	// next line or as long as such a line takes to sing (spread_word_times()).
+	std::vector<LyricPiece> pieces;
+	bool own_times = false;
+
+	LyricLine() = default;
+	LyricLine(double at_, std::string text_, std::vector<LyricPiece> pieces_ = {}, bool own_times_ = false)
+	    : at(at_), text(std::move(text_)), pieces(std::move(pieces_)), own_times(own_times_) {}
 };
 
 struct Lyrics {
 	std::vector<LyricLine> lines;      // in the order they are sung
 	bool timed = false;                // some line has a time
+	bool word_times = false;           // some line has the file's own times of single words
 	std::string from;                  // where they are from, for the listener: "the file's tags", or the name of the file beside it
 	bool empty() const { return lines.empty(); }
 	// The words alone, a line each.
@@ -49,8 +71,17 @@ struct Lyrics {
 // Reads words from text (UTF-8), with or without times. `from` stays empty.
 Lyrics parse_lyrics(std::string_view text);
 
-// Words with times as text again, as .lrc files have them (times to the millisecond).
+// Words with times as text again, as .lrc files have them (times to the millisecond; a line's
+// own times of words in the "enhanced" form, its end behind its last piece).
 std::string timed_text(const std::vector<LyricLine>& lines);
+
+// Gives every line with a time and words its pieces where it has none of its own: its words,
+// each with a share of the time by its length (letters of the scripts written without spaces
+// count three, and stand as pieces by themselves), from its time to the next line's, or for as
+// long as singing so many letters takes (half a second and 0.15 s a letter), whichever is
+// sooner. A line's own pieces get their ends where the file gives none (the next piece; the
+// last, the next line or as long as singing it takes). parse_lyrics() does this.
+void spread_word_times(std::vector<LyricLine>& lines);
 
 // The words of a track, read in this process. Nothing that goes wrong is an error: there are
 // no words then.

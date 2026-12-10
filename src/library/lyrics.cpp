@@ -91,19 +91,134 @@ bool known_tag(const std::string& key) {
 	return false;
 }
 
-// The text of a line without the times of its words.
-std::string without_word_times(std::string_view s) {
-	std::string out;
+// A space at `at` (also the wide space of East Asian text): how many bytes it takes, 0 if none.
+size_t space_at(std::string_view s, size_t at) {
+	if (at < s.size() && (s[at] == ' ' || s[at] == '\t')) return 1;
+	if (s.substr(at, 3) == "\xE3\x80\x80") return 3;
+	return 0;
+}
+
+bool ends_with_space(const std::string& s) { return !s.empty() && (s.back() == ' ' || s.back() == '\t' || (s.size() >= 3 && s.compare(s.size() - 3, 3, "\xE3\x80\x80") == 0)); }
+
+std::string_view without_leading_space(std::string_view s) {
+	while (size_t n = space_at(s, 0)) s.remove_prefix(n);
+	return s;
+}
+
+std::string without_trailing_space(std::string s) {
+	while (ends_with_space(s)) s.resize(s.back() == ' ' || s.back() == '\t' ? s.size() - 1 : s.size() - 3);
+	return s;
+}
+
+// A line of text with times of single words in it ("<mm:ss.xx>" before a word or a syllable):
+// the pieces, each with the time written before it (-1 for what comes before the first time),
+// and where a time stands with nothing behind it, the end of the piece before. `timed`: there
+// was such a time at all. The pieces put together are the line's text, its ends trimmed.
+struct SplitLine {
+	std::string text;
+	std::vector<LyricPiece> pieces;    // `from` as written (-1: none), `to` as written (-1: none)
+	bool timed = false;
+};
+
+SplitLine split_word_times(std::string_view s) {
+	SplitLine out;
+	std::vector<std::pair<double, std::string>> raw;
+	std::string current;
+	double current_at = -1;
 	for (size_t i = 0; i < s.size();) {
-		double unused = 0;
-		const size_t took = time_at(s, i, '<', '>', unused);
-		if (took > 0) {
+		double at = 0;
+		if (const size_t took = time_at(s, i, '<', '>', at); took > 0) {
+			raw.emplace_back(current_at, std::move(current));
+			current.clear();
+			current_at = at;
+			out.timed = true;
 			i += took;
 			continue;
 		}
-		out.push_back(s[i++]);
+		current.push_back(s[i++]);
 	}
-	return std::string(trimmed(out));
+	raw.emplace_back(current_at, std::move(current));
+	for (const auto& [at, text] : raw) {
+		std::string_view piece = text;
+		const bool had_space = !piece.empty() && without_leading_space(piece).size() < piece.size();
+		if (out.pieces.empty() || ends_with_space(out.pieces.back().text)) piece = without_leading_space(piece);
+		if (trimmed(piece).empty()) {
+			// Nothing sung behind this time: where the piece before ends (a breath, or the line's end).
+			if (!out.pieces.empty()) {
+				if (at >= 0 && out.pieces.back().to < 0) out.pieces.back().to = at;
+				if ((had_space || !piece.empty()) && !ends_with_space(out.pieces.back().text)) out.pieces.back().text += ' ';
+			}
+			continue;
+		}
+		out.pieces.push_back({std::string(piece), at, -1});
+	}
+	if (!out.pieces.empty()) out.pieces.back().text = without_trailing_space(out.pieces.back().text);
+	for (const LyricPiece& p : out.pieces) out.text += p.text;
+	if (!out.timed) {
+		out.pieces.clear();
+		out.text = std::string(trimmed(s));
+	}
+	return out;
+}
+
+// One letter of UTF-8 text at `at`: its code point and length (a byte that begins none counts as one letter).
+size_t letter_at(std::string_view s, size_t at, char32_t& c) {
+	const auto b = (unsigned char)s[at];
+	size_t n = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : (b >> 3) == 30 ? 4 : 1;
+	if (at + n > s.size()) n = 1;
+	c = n == 1 ? b : n == 2 ? b & 0x1F : n == 3 ? b & 0x0F : b & 0x07;
+	for (size_t i = 1; i < n; ++i) c = (c << 6) | ((unsigned char)s[at + i] & 0x3F);
+	return n;
+}
+
+// Letters of the scripts written without spaces (Chinese, Japanese, Korean syllables and the
+// like), each of which is sung as a syllable of its own.
+bool wide_letter(char32_t c) { return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0x20000 && c <= 0x3FFFF); }
+
+// How much singing a piece of text is: its letters, those written without spaces three times.
+double weight_of(std::string_view s) {
+	double w = 0;
+	for (size_t i = 0; i < s.size();) {
+		if (const size_t n = space_at(s, i)) {
+			i += n;
+			continue;
+		}
+		char32_t c = 0;
+		i += letter_at(s, i, c);
+		w += wide_letter(c) ? 3 : 1;
+	}
+	return w;
+}
+
+// As long as singing it takes at most.
+double singing_seconds(std::string_view s) { return 0.5 + 0.15 * weight_of(s); }
+
+// A line in words: each with the spaces behind it; a letter of a script written without spaces
+// is a word by itself.
+std::vector<std::string> words_of(std::string_view s) {
+	std::vector<std::string> out;
+	std::string word;
+	bool spaced = false;               // the word has had its spaces: what comes now is another
+	for (size_t i = 0; i < s.size();) {
+		if (const size_t n = space_at(s, i)) {
+			word.append(s.substr(i, n));
+			spaced = !word.empty();
+			i += n;
+			continue;
+		}
+		char32_t c = 0;
+		const size_t n = letter_at(s, i, c);
+		if (spaced || (wide_letter(c) && !word.empty())) {
+			out.push_back(std::move(word));
+			word.clear();
+			spaced = false;
+		}
+		word.append(s.substr(i, n));
+		if (wide_letter(c)) spaced = true;
+		i += n;
+	}
+	if (!word.empty()) out.push_back(std::move(word));
+	return out;
 }
 
 bool read_small_file(const fs::path& path, std::string& bytes) {
@@ -153,11 +268,54 @@ int Lyrics::line_at(double seconds) const {
 	return after == first ? -1 : (int)(after - lines.begin()) - 1;
 }
 
+void spread_word_times(std::vector<LyricLine>& lines) {
+	for (size_t i = 0; i < lines.size(); ++i) {
+		LyricLine& line = lines[i];
+		if (line.at < 0 || line.text.empty()) {
+			line.pieces.clear();
+			line.own_times = false;
+			continue;
+		}
+		// Until the next line that comes later (one at the same time is this one's translation).
+		double limit = 1e300;
+		for (size_t j = i + 1; j < lines.size(); ++j)
+			if (lines[j].at > line.at) {
+				limit = lines[j].at;
+				break;
+			}
+		if (line.own_times && !line.pieces.empty()) {
+			for (size_t k = 0; k < line.pieces.size(); ++k) {
+				LyricPiece& p = line.pieces[k];
+				if (k > 0) p.from = std::max(p.from, line.pieces[k - 1].from);
+				// (The last one may begin after the next line's time, where a file says so: then it ends there too.)
+				const double next = k + 1 < line.pieces.size() ? std::max(line.pieces[k + 1].from, p.from) : std::max(p.from, std::min(limit, p.from + singing_seconds(p.text)));
+				if (p.to < p.from || p.to > next) p.to = next;
+			}
+			continue;
+		}
+		const std::string_view sung = std::string_view(line.text).substr(0, line.text.find('\n'));
+		const std::vector<std::string> words = words_of(sung);
+		double total = 0;
+		for (const std::string& w : words) total += std::max(1.0, weight_of(w));
+		const double span = std::max(0.0, std::min(limit - line.at, singing_seconds(sung)));
+		line.pieces.clear();
+		line.own_times = false;
+		double at = line.at, done = 0;
+		for (const std::string& w : words) {
+			done += std::max(1.0, weight_of(w));
+			const double to = line.at + span * done / total;
+			line.pieces.push_back({w, at, to});
+			at = to;
+		}
+	}
+}
+
 Lyrics parse_lyrics(std::string_view text) {
 	// What the text says line by line: the times in front of a line, and its words.
 	struct Read {
 		std::vector<double> times;
 		std::string words;
+		std::vector<LyricPiece> pieces;    // with the times of single words as written
 		bool tag = false;                  // "[key:value]" of a key that is not known
 	};
 	std::vector<Read> read;
@@ -177,6 +335,8 @@ Lyrics parse_lyrics(std::string_view text) {
 			r.times.push_back(seconds);
 			line = trimmed(line.substr(took));
 		}
+		// A line with times of words alone is sung at the time of its first.
+		if (double first = 0; r.times.empty() && time_at(line, 0, '<', '>', first) > 0) r.times.push_back(first);
 		if (r.times.empty()) {
 			std::string key, value;
 			if (tag_line(line, key, value)) {
@@ -187,7 +347,15 @@ Lyrics parse_lyrics(std::string_view text) {
 			r.words = std::string(line);
 		} else {
 			timed = true;
-			r.words = without_word_times(line);
+			SplitLine split = split_word_times(line);
+			r.words = std::move(split.text);
+			// Times of words as seconds after the line's (first) time, so that a line sung more
+			// than once has them each time and an offset moves them with it.
+			for (LyricPiece& p : split.pieces) {
+				p.from = std::max(0.0, p.from < 0 ? 0.0 : p.from - r.times.front());
+				if (p.to >= 0) p.to = std::max(0.0, p.to - r.times.front());
+			}
+			r.pieces = std::move(split.pieces);
 		}
 		read.push_back(std::move(r));
 	}
@@ -208,23 +376,31 @@ Lyrics parse_lyrics(std::string_view text) {
 	struct Timed {
 		std::vector<double> times;
 		std::string words;
+		std::vector<LyricPiece> pieces;
 	};
 	std::vector<Timed> groups;
 	for (Read& r : read) {
 		if (!r.times.empty()) {
-			groups.push_back({std::move(r.times), std::move(r.words)});
+			groups.push_back({std::move(r.times), std::move(r.words), std::move(r.pieces)});
 		} else if (r.tag || r.words.empty()) {
 			continue;
 		} else if (groups.empty() || groups.back().times.empty()) {
-			groups.push_back({{}, std::move(r.words)});
+			groups.push_back({{}, std::move(r.words), {}});
 		} else {
 			groups.back().words += (groups.back().words.empty() ? "" : "\n") + r.words;
 		}
 	}
 	for (const Timed& g : groups) {
-		if (g.times.empty()) out.lines.push_back({-1, g.words});
+		if (g.times.empty()) out.lines.push_back({-1, g.words, {}, false});
 		// A positive offset means: sooner.
-		for (const double t : g.times) out.lines.push_back({std::max(0.0, t - offset), g.words});
+		for (const double t : g.times) {
+			LyricLine line{std::max(0.0, t - offset), g.words, g.pieces, !g.pieces.empty()};
+			for (LyricPiece& p : line.pieces) {
+				p.from += line.at;
+				if (p.to >= 0) p.to += line.at;
+			}
+			out.lines.push_back(std::move(line));
+		}
 	}
 	std::stable_sort(out.lines.begin(), out.lines.end(), [](const LyricLine& a, const LyricLine& b) { return a.at < b.at; });
 	// Times with nothing to sing at the very end say only that the song is over.
@@ -233,19 +409,41 @@ Lyrics parse_lyrics(std::string_view text) {
 		// Times, and not a word with any of them: there is nothing to follow.
 		out.timed = false;
 		out.lines.erase(std::remove_if(out.lines.begin(), out.lines.end(), [](const LyricLine& l) { return l.text.empty(); }), out.lines.end());
-		for (LyricLine& l : out.lines) l.at = -1;
+		for (LyricLine& l : out.lines) {
+			l.at = -1;
+			l.pieces.clear();
+			l.own_times = false;
+		}
+		return out;
 	}
+	spread_word_times(out.lines);
+	out.word_times = std::any_of(out.lines.begin(), out.lines.end(), [](const LyricLine& l) { return l.own_times; });
 	return out;
 }
+
+namespace {
+
+std::string stamp(double seconds, char open, char close) {
+	const long long ms = std::llround(std::max(0.0, seconds) * 1000.0);
+	char text[40];
+	std::snprintf(text, sizeof text, "%c%02lld:%02lld.%03lld%c", open, ms / 60000, ms / 1000 % 60, ms % 1000, close);
+	return text;
+}
+
+}  // namespace
 
 std::string timed_text(const std::vector<LyricLine>& lines) {
 	std::string out;
 	for (const LyricLine& line : lines) {
-		if (line.at >= 0) {
-			const long long ms = std::llround(line.at * 1000.0);
-			char stamp[40];
-			std::snprintf(stamp, sizeof stamp, "[%02lld:%02lld.%03lld]", ms / 60000, ms / 1000 % 60, ms % 1000);
-			out += stamp;
+		if (line.at >= 0) out += stamp(line.at, '[', ']');
+		if (line.at >= 0 && line.own_times && !line.pieces.empty()) {
+			// The enhanced form: each piece behind its time, the end behind the last; a
+			// translation under the line as lines of their own, which belong to it.
+			for (const LyricPiece& p : line.pieces) out += stamp(p.from, '<', '>') + p.text;
+			if (line.pieces.back().to >= line.pieces.back().from) out += stamp(line.pieces.back().to, '<', '>');
+			out += "\n";
+			if (const size_t br = line.text.find('\n'); br != std::string::npos) out += line.text.substr(br + 1) + "\n";
+			continue;
 		}
 		// One line of such text is one line of the song.
 		std::string words = line.text;

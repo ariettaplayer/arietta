@@ -5,8 +5,8 @@ import QtQuick.Controls.Basic
 
 // What can be done with a row of a list, as a menu: opened by the menu key or Shift+F10 on the
 // row the keys are on, or by a right click on a row. `offer(actions, over)` with actions as
-// [{ text, act, enabled }] (act: a function; enabled: false greys an entry out, the keys pass it
-// by), over: the row it opens beside.
+// [{ text, act, enabled, checked }] (act: a function; enabled: false greys an entry out, the keys
+// pass it by; checked, where given: an entry that is on or off), over: the row it opens beside.
 // The first entry that can act is ready for the keys at once (Up and Down, Enter, Escape), and
 // the menu carries the row's own name for a screen reader.
 Menu {
@@ -36,12 +36,23 @@ Menu {
             required property var modelData
             text: modelData.text
             enabled: modelData.enabled !== false
+            checkable: modelData.checked !== undefined
+            checked: modelData.checked === true
             Accessible.name: modelData.text
             implicitHeight: 34
             onTriggered: modelData.act()
+            indicator: Rectangle {
+                visible: item.checkable
+                x: 12
+                anchors.verticalCenter: parent.verticalCenter
+                width: 10
+                height: 10
+                color: item.checked ? (item.enabled ? Theme.signal : Theme.faint) : "transparent"
+                border.color: item.enabled ? Theme.dim : Theme.faint
+            }
             contentItem: Text {
                 textFormat: Text.PlainText
-                leftPadding: 10
+                leftPadding: item.checkable ? 30 : 10
                 text: item.text
                 color: !item.enabled ? Theme.faint : item.highlighted ? Theme.signal : Theme.paper
                 font.pixelSize: Theme.normal

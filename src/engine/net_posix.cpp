@@ -82,6 +82,8 @@ long Stream::read(void* to, size_t n, int timeout_ms) {
 	}
 }
 
+bool Stream::readable(int timeout_ms) const { return fd_ >= 0 && wait_for(fd_, POLLIN, timeout_ms); }
+
 bool Stream::write_all(const void* from, size_t n, int timeout_ms) {
 	const char* at = (const char*)from;
 	while (n > 0) {
@@ -196,7 +198,7 @@ void Listener::close() {
 	port_ = 0;
 }
 
-bool Packets::open(uint16_t port, std::string* error) {
+bool Packets::open(uint16_t port, std::string* error, bool shared, bool alone) {
 	close();
 	const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	if (fd < 0) {
@@ -204,7 +206,10 @@ bool Packets::open(uint16_t port, std::string* error) {
 		return false;
 	}
 	const int on = 1;
-	::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+	if (!alone) ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+#ifdef SO_REUSEPORT
+	if (shared) ::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof on);
+#endif
 	sockaddr_in a{};
 	a.sin_family = AF_INET;
 	a.sin_port = htons(port);
@@ -220,6 +225,21 @@ bool Packets::open(uint16_t port, std::string* error) {
 	return true;
 }
 
+uint16_t Packets::port() const {
+	sockaddr_in a{};
+	socklen_t length = sizeof a;
+	return fd_ >= 0 && ::getsockname(fd_, (sockaddr*)&a, &length) == 0 ? ntohs(a.sin_port) : 0;
+}
+
+bool Packets::join(const std::string& group, const std::string& through) {
+	if (fd_ < 0) return false;
+	ip_mreq m{};
+	if (::inet_pton(AF_INET, group.c_str(), &m.imr_multiaddr) != 1) return false;
+	if (through.empty()) m.imr_interface.s_addr = htonl(INADDR_ANY);
+	else if (::inet_pton(AF_INET, through.c_str(), &m.imr_interface) != 1) return false;
+	return ::setsockopt(fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m) == 0;
+}
+
 bool Packets::send(const std::string& to, uint16_t port, const std::string& data, const std::string& through) {
 	if (fd_ < 0) return false;
 	sockaddr_in a{};
@@ -233,7 +253,7 @@ bool Packets::send(const std::string& to, uint16_t port, const std::string& data
 	return ::sendto(fd_, data.data(), data.size(), 0, (sockaddr*)&a, sizeof a) == (ssize_t)data.size();
 }
 
-bool Packets::receive(std::string& data, std::string& from, int timeout_ms) {
+bool Packets::receive(std::string& data, std::string& from, int timeout_ms, uint16_t* from_port) {
 	if (fd_ < 0 || !wait_for(fd_, POLLIN, timeout_ms)) return false;
 	char buffer[8192];
 	sockaddr_in a{};
@@ -242,6 +262,7 @@ bool Packets::receive(std::string& data, std::string& from, int timeout_ms) {
 	if (got < 0) return false;
 	data.assign(buffer, (size_t)got);
 	from = text_of(a);
+	if (from_port) *from_port = ntohs(a.sin_port);
 	return true;
 }
 

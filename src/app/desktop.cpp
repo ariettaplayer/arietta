@@ -22,7 +22,10 @@ Desktop::Desktop(Playback* playback, bool live, QObject* parent) : QObject(paren
 #if ARIETTA_HAVE_QTDBUS
 	if (live_ && QDBusConnection::sessionBus().isConnected()) {
 		notes_ = new TrackNotes(playback, QDBusConnection::sessionBus(), this);
-		notes_->setInFront([this] { return window_ && window_->isVisible() && window_->isActive(); });
+		notes_->setInFront([this] {
+			const QQuickWindow* w = shownWindow();
+			return w && w->isVisible() && w->isActive();
+		});
 		notes_->setOwnPicture(QGuiApplication::windowIcon().pixmap(128, 128).toImage());
 		notes_->setEnabled(notes());
 	}
@@ -64,30 +67,107 @@ void Desktop::setKeepRunning(bool on) {
 	emit changed();
 }
 
-void Desktop::setWindow(QQuickWindow* window, bool placed) {
-	window_ = window;
+bool Desktop::miniAbove() const { return playback_->setting(QStringLiteral("miniAbove"), false).toBool(); }
+
+// Where Qt can ask the system to keep a window above the others. Wayland has no such request: the
+// desktop alone decides (its window menu has it), and the offscreen platform has no others.
+bool Desktop::abovePossible() const {
+	const QString platform = QGuiApplication::platformName();
+	return platform == QLatin1String("xcb") || platform == QLatin1String("windows") || platform == QLatin1String("cocoa");
+}
+
+void Desktop::setMiniAbove(bool on) {
+	if (on == miniAbove()) return;
+	playback_->setSetting(QStringLiteral("miniAbove"), on);
+	applyAbove();
+	emit changed();
+}
+
+void Desktop::applyAbove() {
+	if (!mini_.window || !abovePossible()) return;
+	const bool on = miniAbove();
+	// (Taken by a window that is shown too: X11's window manager is told, Windows sets it at once.)
+	if (mini_.window->flags().testFlag(Qt::WindowStaysOnTopHint) != on) mini_.window->setFlag(Qt::WindowStaysOnTopHint, on);
+}
+
+void Desktop::watch(Watched& w, QQuickWindow* window, bool placed) {
+	w.window = window;
 	if (!window) return;
-	normal_ = window->geometry();
-	placed_ = placed;
-	note_place_.setSingleShot(true);
-	note_place_.setInterval(250);
-	connect(&note_place_, &QTimer::timeout, this, [this] {
-		if (!window_ || window_->visibility() != QWindow::Windowed) return;
-		normal_ = window_->geometry();
-		placed_ = !QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+	w.normal = window->geometry();
+	w.placed = placed;
+	w.note.setSingleShot(true);
+	w.note.setInterval(250);
+	connect(&w.note, &QTimer::timeout, this, [&w] {
+		if (!w.window || w.window->visibility() != QWindow::Windowed) return;
+		w.normal = w.window->geometry();
+		w.placed = !QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
 	});
-	const auto moved = [this] { note_place_.start(); };
+	const auto moved = [&w] { w.note.start(); };
 	connect(window, &QWindow::xChanged, this, moved);
 	connect(window, &QWindow::yChanged, this, moved);
 	connect(window, &QWindow::widthChanged, this, moved);
 	connect(window, &QWindow::heightChanged, this, moved);
-	connect(window, &QWindow::visibilityChanged, this, [this](QWindow::Visibility v) {
-		if (v == QWindow::Windowed || v == QWindow::Maximized || v == QWindow::FullScreen) shown_as_ = v;
-		note_place_.start();
+	connect(window, &QWindow::visibilityChanged, this, [&w](QWindow::Visibility v) {
+		if (v == QWindow::Windowed || v == QWindow::Maximized || v == QWindow::FullScreen) w.shown_as = v;
+		w.note.start();
 	});
 }
 
-QVariantMap Desktop::windowKept() const { return window_kept(normal_, placed_, shown_as_ == QWindow::Maximized); }
+void Desktop::setWindow(QQuickWindow* window, bool placed, bool maximized) {
+	watch(full_, window, placed);
+	if (maximized) full_.shown_as = QWindow::Maximized;
+}
+
+void Desktop::setMiniWindow(QQuickWindow* window, bool placed) {
+	watch(mini_, window, placed);
+	applyAbove();
+}
+
+QVariantMap Desktop::windowKept() const { return window_kept(full_.normal, full_.placed, full_.shown_as == QWindow::Maximized); }
+QVariantMap Desktop::miniKept() const { return window_kept(mini_.normal, mini_.placed, false); }
+
+QQuickWindow* Desktop::shownWindow() const { return mini_on_ && mini_.window ? mini_.window.data() : full_.window.data(); }
+
+void Desktop::bring(const Watched& w) {
+	if (!w.window) return;
+	const QWindow::Visibility now = w.window->visibility();
+	if (now == QWindow::Minimized || now == QWindow::Hidden) {
+		if (w.shown_as == QWindow::Maximized) w.window->showMaximized();
+		else if (w.shown_as == QWindow::FullScreen) w.window->showFullScreen();
+		else w.window->showNormal();
+	}
+	w.window->raise();
+	w.window->requestActivate();
+}
+
+void Desktop::start(std::optional<bool> mini) {
+	mini_on_ = mini.value_or(playback_->setting(QStringLiteral("mini"), false).toBool()) && mini_.window;
+	const Watched& w = mini_on_ ? mini_ : full_;
+	if (w.window) {
+		if (w.shown_as == QWindow::Maximized) w.window->showMaximized();
+		else w.window->show();
+	}
+	if (mini_action_) mini_action_->setChecked(mini_on_);
+	emit changed();
+}
+
+void Desktop::setMini(bool on) {
+	if (on && !mini_.window) return;
+	if (on == mini_on_) {
+		showWindow();
+		return;
+	}
+	QQuickWindow* before = shownWindow();
+	mini_on_ = on;
+	playback_->setSetting(QStringLiteral("mini"), on);
+	// The new one first, while the program still has the keys (a desktop gives them to a new
+	// window only then), and the other away in the same step: the two are never both on the
+	// screen, and the program never without a window.
+	bring(on ? mini_ : full_);
+	if (before && before != shownWindow()) before->hide();
+	if (mini_action_) mini_action_->setChecked(on);
+	emit changed();
+}
 
 void Desktop::startAgain() {
 	again_ = true;
@@ -95,18 +175,10 @@ void Desktop::startAgain() {
 }
 
 void Desktop::showWindow(const QString& token) {
-	if (!window_) return;
 	// On Wayland a window comes to the front by itself only with proof that the listener
 	// asked for it; Qt takes that proof from this variable when the window asks.
 	if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
-	const QWindow::Visibility now = window_->visibility();
-	if (now == QWindow::Minimized || now == QWindow::Hidden) {
-		if (shown_as_ == QWindow::Maximized) window_->showMaximized();
-		else if (shown_as_ == QWindow::FullScreen) window_->showFullScreen();
-		else window_->showNormal();
-	}
-	window_->raise();
-	window_->requestActivate();
+	bring(mini_on_ && mini_.window ? mini_ : full_);
 }
 
 void Desktop::applyTray() {
@@ -115,6 +187,7 @@ void Desktop::applyTray() {
 		icon_.reset();
 		menu_.reset();
 		play_ = nullptr;
+		mini_action_ = nullptr;
 		return;
 	}
 	if (icon_) return;
@@ -124,6 +197,13 @@ void Desktop::applyTray() {
 	menu_->addAction(tr("Previous"), playback_, [this] { playback_->previous(); });
 	menu_->addSeparator();
 	menu_->addAction(tr("Show Arietta"), this, [this] { showWindow(); });
+	mini_action_ = menu_->addAction(tr("Mini player"));
+	mini_action_->setCheckable(true);
+	mini_action_->setChecked(mini_on_);
+	connect(mini_action_, &QAction::triggered, this, [this](bool on) {
+		setMini(on);
+		mini_action_->setChecked(mini_on_);
+	});
 	menu_->addAction(tr("Quit"), qApp, [] { QCoreApplication::quit(); });
 	// The mark in one colour where the desktop's icons have it (it then follows light and
 	// dark panels), the app's own icon otherwise.
@@ -136,7 +216,8 @@ void Desktop::applyTray() {
 		if (reason == QSystemTrayIcon::MiddleClick) {
 			playback_->togglePause();
 		} else if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
-			if (window_ && window_->isVisible() && window_->isActive()) window_->hide();
+			QQuickWindow* w = shownWindow();
+			if (w && w->isVisible() && w->isActive()) w->hide();
 			else showWindow();
 		}
 	});
