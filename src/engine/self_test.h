@@ -60,6 +60,7 @@ struct Verdict {
 	bool resampled = false;          // it came back at another rate
 	double gain_db = 0;              // the gain on the way (where it is the same for every channel)
 	unsigned bits_back = 0;          // the significant bits of what came back
+	bool capture_narrower = false;   // the capture records fewer bits than the pattern has: below them nothing can be told
 	uint64_t samples = 0;            // samples compared
 	uint64_t differing = 0;          // ... of which not as sent
 	std::vector<std::string> findings;   // what happened, a sentence each; empty when exact

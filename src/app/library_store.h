@@ -3,6 +3,7 @@
 #pragma once
 // The library as the window sees it: lists to show, and the scan in a thread of its own.
 #include <QObject>
+#include <QThreadPool>
 #include <QTimer>
 #include <QStringList>
 #include <QUrl>
@@ -11,6 +12,7 @@
 
 #include <atomic>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -137,13 +139,15 @@ public:
 	Q_INVOKABLE void openAlbum(qint64 id);
 	Q_INVOKABLE void showArtist(qint64 person);
 	Q_INVOKABLE void search(const QString& words);
+	int searches() const { return searches_; }      // how often the library was searched (for tests)
 	Q_INVOKABLE void addFolder(const QUrl& folder);
 	Q_INVOKABLE void removeFolder(const QString& folder);
+	Q_INVOKABLE int tracksUnder(const QString& folder);   // what removeFolder would take with it
 	Q_INVOKABLE void rescan();
 	Q_INVOKABLE void dismissNotice();
 	// Measures how loud the music is that has not been measured yet (see loudness_job.h), in a
 	// thread of its own; it can be stopped, and what was done stays done.
-	Q_INVOKABLE void measureLoudness();
+	Q_INVOKABLE void measureLoudness();    // asked for: also what could not be measured before
 	Q_INVOKABLE void stopMeasuring();
 	// From now on new music is measured by itself, after each look through the folders (wanted
 	// while everything is played equally loud; without it a new album would play at its own level).
@@ -211,6 +215,9 @@ public:
 	// What is in a queue, as entries of a playlist.
 	void addItemsToPlaylist(qint64 playlist, const std::vector<arietta::QueueItem>& items);
 	Q_INVOKABLE qint64 albumOfTrack(qint64 track);
+	// The picture of a track's album as the views ask for it ("" where there is none): for rows
+	// that know only the track (the queue's).
+	Q_INVOKABLE QString coverOfTrack(qint64 track);
 	// Corrections (Library::correct): what the listener says an album and its tracks are
 	// called, kept in the library and never written into a file. `albumNames`: what the album
 	// and its tracks are called now, for a page to change it: "album", "albumartist", "date",
@@ -260,12 +267,19 @@ public:
 	// What writing would do in the folder chosen: lines to show ("3 files to make."), none for a
 	// folder that is not there yet.
 	Q_INVOKABLE QStringList convertPlan(const QVariantMap& what, const QVariantMap& options);
+	// The same, worked out in a thread: `convertPlanned` when it is there (`convertPlanning`
+	// meanwhile); an answer to a question asked again since is dropped.
+	Q_INVOKABLE void lookAtConvertPlan(const QVariantMap& what, const QVariantMap& options);
+	QStringList convertPlanned() const { return convert_planned_; }
+	bool convertPlanning() const { return convert_planning_; }
 	Q_INVOKABLE void convert(const QVariantMap& what, const QVariantMap& options);
 	Q_INVOKABLE void stopConvert();
 	// "state" ("working", "done"), "done", "total", "current", "made", "kept", "problems" and
 	// "notes" (lines), "playlist" (the M3U file), "folder" and "folderUrl", "cancelled". Empty
 	// before the first.
 	Q_PROPERTY(QVariantMap converting READ converting NOTIFY convertingChanged)
+	Q_PROPERTY(QStringList convertPlanned READ convertPlanned NOTIFY convertPlannedChanged)
+	Q_PROPERTY(bool convertPlanning READ convertPlanning NOTIFY convertPlannedChanged)
 	QVariantMap converting() const { return converting_; }
 	void waitForConvert();             // for tests
 	bool writingNames() const { return writing_names_; }
@@ -330,6 +344,10 @@ public:
 	// "tracks", "genres" (each entry "name", "by", "id", "plays", "seconds", "text"),
 	// "recent" (the latest first: "when", "title", "artist", "album", "albumId", "trackId",
 	// "text", "counted", "there"), and "played" of "all" tracks of the library.
+	// What the home page shows (HomePage.qml): long tracks left in the middle ("goOn": trackId,
+	// title, artist, album, albumId, cover, place, seconds, placeText), and the albums played
+	// lately and added lately ("played", "added": albumId, title, artist, year, cover).
+	Q_INVOKABLE QVariantMap home();
 	Q_INVOKABLE QVariantMap listening(int period);
 	// Forgets the record (the counts of plays beside the tracks stay).
 	Q_INVOKABLE void forgetListening();
@@ -369,6 +387,7 @@ signals:
 	void ratingsWriteChanged();
 	void loudnessWriteChanged();
 	void convertingChanged();
+	void convertPlannedChanged();
 	void playerImportChanged();
 	void listeningChanged();           // something was added to the record of what was listened to, or it was forgotten
 	void namesWritten(int written, int already, const QVariantList& kept, bool stopped);
@@ -427,6 +446,7 @@ private:
 	bool every_composer_ = false;
 	void fillComposerWorks(bool same);
 	void reloadComposers();
+	int searches_ = 0;
 	RowModel albums_, artists_, album_tracks_, artist_albums_, found_artists_, found_albums_, found_tracks_, playlists_, playlist_entries_, rule_tracks_, folder_folders_, folder_tracks_,
 	    stations_;
 	QVariantMap album_, playlist_, folder_;
@@ -446,6 +466,10 @@ private:
 	std::thread measure_thread_;
 	std::atomic<bool> stop_measure_{false};
 	bool measuring_ = false, keep_measured_ = false;
+	// Tracks that could not be measured since the start: their albums are left when the app
+	// measures by itself (after every scan), until the listener asks or Arietta starts again.
+	std::set<int64_t> not_measured_;
+	void measure(bool asked);
 	QString loudness_text_;
 	void sayLoudness();                                  // what is measured, in a line
 	std::thread names_thread_;
@@ -458,6 +482,11 @@ private:
 	void startWriting(arietta::Written what);
 	QString names_write_text_;
 	std::thread convert_thread_;
+	QStringList convert_planned_;
+	bool convert_planning_ = false;
+	std::atomic<int> plan_asked_{0};
+	QThreadPool plan_pool_;            // one thread: the plans, one after the other
+	QStringList plan_lines(const arietta::ConvertPlan& plan, bool replace) const;
 	std::atomic<bool> stop_convert_{false};
 	QVariantMap converting_;
 	std::vector<int64_t> convertTracks(const QVariantMap& what, QString* name = nullptr);

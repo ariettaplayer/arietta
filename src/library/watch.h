@@ -40,6 +40,7 @@ public:
 		size_t folders = 0;                            // folders being watched
 		size_t refused = 0;                            // folders the system would not watch
 		size_t unreachable = 0;                        // library folders that are not there now
+		bool failed = false;                           // the system gave no way to watch: nothing is reported
 	};
 
 	// `changed` is called from a thread of the watch's own.

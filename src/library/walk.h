@@ -26,6 +26,15 @@ struct WalkedFolder {
 };
 
 // Calls `visit` for the folder and for every folder below it. A visit that returns false ends the walk.
-void walk_folders(const std::filesystem::path& root, const std::set<std::string>& other_roots, const std::function<bool(const WalkedFolder&)>& visit);
+// `unlisted`, where given, gets the path inside the root ("" for the root) of every folder that
+// could not be listed or not wholly (no permission, an error of the disk) and of every link that
+// leads nowhere now or cannot be followed: what is known to lie there may still be there.
+void walk_folders(const std::filesystem::path& root, const std::set<std::string>& other_roots, const std::function<bool(const WalkedFolder&)>& visit,
+                  std::vector<std::string>* unlisted = nullptr);
+
+// Whether a path inside a root lies in a folder inside it ("" is the root itself).
+inline bool lies_within(const std::string& inside, const std::string& folder) {
+	return folder.empty() || inside == folder || (inside.size() > folder.size() && inside.compare(0, folder.size(), folder) == 0 && inside[folder.size()] == '/');
+}
 
 }  // namespace arietta

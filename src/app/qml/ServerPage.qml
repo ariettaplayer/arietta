@@ -34,6 +34,7 @@ Item {
         Repeater {
             model: servers.kept.count > 1 ? servers.kept : null
             TextButton {
+                choice: true
                 required property var model
                 text: model.name
                 name: qsTr("The music on %1").arg(model.name)
@@ -42,8 +43,8 @@ Item {
                 onClicked: servers.show(model.key)
             }
         }
-        TextButton { text: qsTr("Albums"); role: Accessible.PageTab; lit: page.view === "albums"; visible: servers.shown !== ""; onClicked: servers.showAlbums() }
-        TextButton { text: qsTr("Artists"); role: Accessible.PageTab; lit: page.view === "artists"; visible: servers.shown !== ""; onClicked: servers.showArtists() }
+        TextButton { choice: true; text: qsTr("Albums"); role: Accessible.PageTab; lit: page.view === "albums"; visible: servers.shown !== ""; onClicked: servers.showAlbums() }
+        TextButton { choice: true; text: qsTr("Artists"); role: Accessible.PageTab; lit: page.view === "artists"; visible: servers.shown !== ""; onClicked: servers.showArtists() }
         Field {
             id: looked
             width: 300
@@ -118,9 +119,9 @@ Item {
                 visible: page.view === "search"
                 spacing: 8
                 topPadding: 8
-                TextButton { text: qsTr("Songs (%1)").arg(servers.tracks.count); role: Accessible.PageTab; lit: page.found === "songs"; onClicked: page.found = "songs" }
-                TextButton { text: qsTr("Albums (%1)").arg(servers.albums.count); role: Accessible.PageTab; lit: page.found === "albums"; onClicked: page.found = "albums" }
-                TextButton { text: qsTr("Artists (%1)").arg(servers.artists.count); role: Accessible.PageTab; lit: page.found === "artists"; onClicked: page.found = "artists" }
+                TextButton { choice: true; text: qsTr("Songs (%1)").arg(servers.tracks.count); role: Accessible.PageTab; lit: page.found === "songs"; onClicked: page.found = "songs" }
+                TextButton { choice: true; text: qsTr("Albums (%1)").arg(servers.albums.count); role: Accessible.PageTab; lit: page.found === "albums"; onClicked: page.found = "albums" }
+                TextButton { choice: true; text: qsTr("Artists (%1)").arg(servers.artists.count); role: Accessible.PageTab; lit: page.found === "artists"; onClicked: page.found = "artists" }
             }
         }
     }

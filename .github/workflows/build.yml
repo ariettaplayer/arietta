@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 Arietta contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Every change to the public repository is built and tested on the distributions Arietta is known
+# to build on, each in a container of its own with its own compiler and libraries
+# (tools/distro_check.sh): any compiler warning fails it. No job has a sound device, and none
+# makes sound: the integration tests run a PipeWire of their own with a null sink.
+name: build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  distribution:
+    name: ${{ matrix.distro }}
+    # Only where the sources are public (the private repository has a workflow of its own).
+    if: github.repository == 'ariettaplayer/arietta'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian-13           # the oldest: GCC 14, Qt 6.8, PipeWire 1.4 (no DoP into its null sink)
+          - distro: ubuntu-26.04
+            integration: "1"
+          - distro: fedora-44
+            integration: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build without a warning, and test
+        env:
+          JOBS: "4"
+          ARIETTA_NO_WARNINGS: "1"
+          ARIETTA_TEST_INTEGRATION: ${{ matrix.integration }}
+        run: tools/distro_check.sh "${{ matrix.distro }}" "$RUNNER_TEMP/distro"
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: logs-${{ matrix.distro }}
+          path: |
+            ${{ runner.temp }}/distro/${{ matrix.distro }}/*.log
+            ${{ runner.temp }}/distro/${{ matrix.distro }}/build/*.log
+          if-no-files-found: ignore
+
+  licences:
+    name: Licences (REUSE)
+    if: github.repository == 'ariettaplayer/arietta'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: pipx run reuse==6.3.0 lint

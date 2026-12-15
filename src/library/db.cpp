@@ -123,4 +123,11 @@ void Db::add_text_function(const char* name, std::string (*function)(std::string
 int64_t Db::last_id() const { return sqlite3_last_insert_rowid(db_); }
 int64_t Db::changes() const { return sqlite3_changes64(db_); }
 
+void Db::wait_at_most(int ms) { sqlite3_busy_timeout(db_, ms); }
+
+std::string Db::file() const {
+	const char* name = sqlite3_db_filename(db_, "main");
+	return name ? name : "";
+}
+
 }  // namespace arietta

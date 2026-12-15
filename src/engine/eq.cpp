@@ -9,6 +9,7 @@
 #include <filesystem>
 
 #include "engine/numbers.h"
+#include "engine/tiny_numbers.h"
 
 namespace arietta {
 
@@ -206,10 +207,24 @@ EqProfile parse_eq(std::string_view text, const std::string& name) {
 		} else {
 			known = false;
 		}
+		// A shelf given by a slope ("LS 6dB", "HS 12 dB", "LSC 10.8 dB"): Equalizer APO's reference
+		// names these but gives no formula for them, so they are counted, not guessed at.
+		bool sloped = false;
+		if ((band.kind == EqBand::Kind::LowShelf || band.kind == EqBand::Kind::HighShelf) && known && w + 2 < words.size()) {
+			std::string after = upper(words[w + 2]);
+			if (after.size() > 2 && after.ends_with("DB")) after.resize(after.size() - 2);
+			double slope;
+			sloped = number_of(after, slope);
+		}
 		bool has_hz = false, has_gain = false;
 		for (size_t i = w + 2; i + 1 < words.size(); ++i) {
 			const std::string key = upper(words[i]);
 			double value;
+			// "BW Oct 0.1667": the bell's width in octaves, the cookbook's bandwidth.
+			if (key == "BW" && i + 2 < words.size() && upper(words[i + 1]) == "OCT" && number_of(words[i + 2], value)) {
+				band.q = value > 0 && value < 64 ? std::sqrt(std::pow(2.0, value)) / (std::pow(2.0, value) - 1) : 0.0;
+				continue;
+			}
 			if (!number_of(words[i + 1], value)) continue;
 			if (key == "FC") {
 				band.hz = value;
@@ -221,8 +236,8 @@ EqProfile parse_eq(std::string_view text, const std::string& name) {
 				band.q = value;
 			}
 		}
-		// A shelf given as a slope ("LS 6 dB") or a kind this does not know: counted, not guessed at.
-		if (!known || !has_hz || band.hz <= 0 || band.q <= 0 || (needs_gain && !has_gain)) {
+		// A shelf given as a slope or a kind this does not know: counted, not guessed at.
+		if (!known || sloped || !has_hz || band.hz <= 0 || band.q <= 0 || (needs_gain && !has_gain)) {
 			++profile.passed_over;
 			continue;
 		}
@@ -299,6 +314,7 @@ Equaliser::Equaliser(const EqProfile& profile, uint32_t rate, uint32_t channels)
 void Equaliser::reset() { std::fill(state_.begin(), state_.end(), 0.0); }
 
 void Equaliser::process(double* samples, size_t frames) {
+	const TinyAsZero tiny;
 	// Lowered first, so that nothing in between goes over full scale either; then filter by filter
 	// (transposed direct form II, in double precision: the sum of what the filters add in rounding
 	// lies far below what any converter resolves).

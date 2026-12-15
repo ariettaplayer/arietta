@@ -1,0 +1,16 @@
+Steinberg's ASIO SDK 2.3.5 (01.11.2026), as downloaded from Steinberg's developer pages
+(www.steinberg.net/developers) on 2026-12-12, taken under the GNU General Public License,
+version 3, which its LICENSE.txt allows as an alternative to Steinberg's own licence.
+
+Kept here, unchanged: common/asio.h, common/asiosys.h, common/iasiodrv.h (the interface a host
+talks to a driver through; Arietta loads drivers itself and uses none of the SDK's code) and the
+top-level LICENSE.txt. The two logos in logo/ are Steinberg's ASIO Compatible Logo as the SDK's
+folder "Steinberg ASIO Logo Artwork" has it, under other file names, the pictures unchanged:
+
+  logo/asio-compatible-logo-white.svg  ASIO-compatible-logo-Steinberg-®-white-transparent-RGB.svg
+  logo/asio-compatible-logo.png        ASIO-compatible-logo-Steinberg-TM-BW.png
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH. Where Arietta names ASIO it
+follows the Steinberg ASIO Usage Guidelines that come with the SDK (version 2.3.5): the logo
+where ASIO is chosen or set up in the app, in the documentation and on web pages that name it,
+the ® at its first use, and the sentence above.

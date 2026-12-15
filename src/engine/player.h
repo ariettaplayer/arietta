@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "engine/crossfade.h"
+#include "engine/device_caps.h"
 #include "engine/eq.h"
 #include "engine/processing.h"
 #include "engine/resampler.h"
@@ -35,14 +36,15 @@ struct NowPlaying {
 	// The same in its parts: what Arietta does to the samples, one entry per stage and in their
 	// order (empty: nothing), and what becomes of them from there to the device.
 	std::vector<std::string> stages;
+	std::vector<std::string> stage_kinds;   // each stage's kind (Processor::kind: "eq", "resample", "crossfade" ...), "" for none
 	std::string device_path;
 	// What reaches the device is what is in the file, sample for sample (bit for bit, for DSD
 	// that goes out as DSD), and that is checked: Arietta does nothing to it, and nothing does
 	// on the way from there. What a window lights its mark for.
 	bool exact = false;
 	bool shaped = false;           // a dither on the way is noise-shaped (the listener's setting at work: dither.h)
-	bool voice_quieter = false;    // the voice is made quieter in what plays (the listener's setting at work: voice.h)
 	double duration = 0;
+	double from = 0;                   // where in it it is first heard (further in after a jump, or going on where it was left)
 	bool converted_from_dsd = false;   // the file holds DSD, but PCM made from it is what plays
 	uint64_t id = 0;                   // the queue entry's own number (see QueueEntry); it stays when the queue is edited
 	// If it is played at another level than its own, to be as loud as the rest (see level.h):
@@ -82,9 +84,11 @@ struct PlayerEvents {
 	// Nothing plays any more and nothing is waiting to (the queue ended, or playback was halted), in
 	// a player that was told to stay (set_stay).
 	std::function<void()> on_idle;
-	// Playback stopped at the end of a track because that was asked for (set_stop_after). `next`:
-	// the number of the entry that would have come, 0 if none. on_idle follows.
-	std::function<void(uint64_t next)> on_stopped_after;
+	// Playback stopped at the end of a track because that was asked for (set_stop_after), or at an
+	// entry the output would not take or failed in (a player that stays). `next`: the number of the
+	// entry "play" goes on with, 0 if none; `seconds`: where in it (0 after a track's end; the
+	// place heard where the output failed). on_idle follows.
+	std::function<void(uint64_t next, double seconds)> on_stopped_after;
 	// An entry is no longer the one being heard, having got as far as `position` seconds. `ended`:
 	// it played to its end (and the next one follows, or nothing does); otherwise the listener left
 	// it, for another entry or for silence. Going elsewhere within the same entry is not leaving it.
@@ -154,23 +158,20 @@ public:
 	// Whether pre-emphasis is undone where a disc or its sheet says it was mastered with it (on
 	// unless switched off; see deemphasis.h). Such a track has the stage, and only such a track.
 	void set_deemphasis(bool on);
-	// The middle of the stereo picture taken out where the voice is, for singing along (voice.h;
-	// off unless asked for), on audio that is left and right. Changed while such audio plays, it
-	// is heard at once (the stream is made anew at its place).
-	void set_voice_quieter(bool on);
 	// Another speed or pitch (see speed.h), for music or for talk (`talk`: an audiobook, a
 	// podcast; is_talk), never for a station; as recorded: off. Like the equaliser it works on
 	// PCM: DSD is converted for it (and that is said), and Dolby and DTS are decoded here instead
 	// of being handed to a receiver. The place in the track goes on in the track's own seconds (a
 	// minute of a track at twice its speed takes half a minute).
 	void set_speed(const SpeedSetting& setting, bool talk = false);
-	// Everything as DSD: PCM is made into DSD at this rate (2822400 for DSD64, twice and four
-	// times that for DSD128 and DSD256) with a modulator of the given order (see pcm_to_dsd.h);
-	// 0: off. DSD that nothing is done to still goes out as it is. DSD that has to become PCM on
+	// Everything as DSD: PCM is made into DSD at this rate (2822400 for DSD64, twice, four and
+	// eight times that for DSD128, DSD256 and DSD512) with the modulator that looks ahead where
+	// this computer keeps up with it (`order` 0), or the plain one of order 5 or 7 (see
+	// pcm_to_dsd.h); 0: off. DSD that nothing is done to still goes out as it is. DSD that has to become PCM on
 	// the way (an equaliser, a mix, levelling) is made into DSD again. Where the output takes no
 	// DSD at that rate, and while the volume is turned down, PCM is played and that is said.
 	// Thread-safe; what plays is rebuilt at the place it is at.
-	void set_dsd_output(uint32_t dsd_rate, unsigned order = 7);
+	void set_dsd_output(uint32_t dsd_rate, unsigned order = 0);
 	uint32_t dsd_output() const { return to_dsd_rate_.load(); }
 	// Which of Arietta's filters does the work wherever the sample rate is changed here (see
 	// resampler.h); the sharp, symmetric one unless another is asked for.
@@ -179,6 +180,11 @@ public:
 	// that is a power of two times its own, through that filter. Off unless asked for. Not for
 	// DSD, and not where "everything as DSD" does the same in its own way.
 	void set_upsampling(bool on);
+	// Which rate upsampling goes to (device_caps.h): as it is made, the highest rate the device has
+	// that is two to sixteen times the file's; or at most so many times, at most a rate, rates of
+	// the other family too, or one rate for everything. Taken on as set_upsampling is, where it
+	// is on.
+	void set_upsample_to(const UpsampleTo& to);
 	// Bits per sample to send. 0 (default): as many as the audio has, reduced with dither only if the
 	// device takes fewer. -1: never reduce here. 8 to 24: always reduce to that many, with dither.
 	void set_output_bits(int bits) { output_bits_ = bits; }
@@ -248,6 +254,7 @@ private:
 	// Something was asked that moves playback elsewhere or stops it (what an opening that takes
 	// long gives up for).
 	bool moving_asked();
+	bool requests_waiting();               // anything asked and not yet taken
 
 	std::unique_ptr<Output> out_;
 	PlayerEvents events_;
@@ -266,9 +273,10 @@ private:
 	std::atomic<double> level_target_{-18.0};
 	std::atomic<bool> level_dsd_{false};
 	std::atomic<uint32_t> to_dsd_rate_{0};
-	std::atomic<unsigned> to_dsd_order_{7};
+	std::atomic<unsigned> to_dsd_order_{0};
 	std::atomic<ResampleFilter> filter_{ResampleFilter::Sharp};
 	std::atomic<bool> upsampling_{false};
+	UpsampleTo upsample_to_;          // under mutex_
 	// Those four as one number: what a stream of PCM was opened under.
 	uint64_t conversion_key() const {
 		return ((uint64_t)to_dsd_rate_.load() << 16) | ((uint64_t)to_dsd_order_.load() << 8) | ((uint64_t)filter_.load() << 1) | (upsampling_.load() ? 1 : 0);

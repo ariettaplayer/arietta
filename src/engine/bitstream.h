@@ -121,6 +121,7 @@ public:
 	// After a jump: what was gathered is forgotten.
 	void reset();
 	uint64_t passed_over() const { return passed_over_; }
+	size_t held() const { return unit_.size(); }   // bytes of a unit (a frame) gathered and not yet laid out
 	// The rate of the audio in the frames seen so far (for DTS its core's); 0 before the first.
 	uint32_t audio_rate() const { return audio_rate_; }
 	// Bytes of one burst where the coding has one length for all (0 for DTS: by its frames).

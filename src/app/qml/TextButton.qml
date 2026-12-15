@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 
-// A button made of a word. `strong`: the one thing to do on a page. `lit`: a switch that is on.
+// A button made of a word, in three kinds that look apart:
+// - an action (the default): something is done when it is pressed. A filled block.
+//   `strong`: the one thing to do on a page, and anything that writes into files: signal red.
+// - a choice (`choice`, and every tab, `role: Accessible.PageTab`): one of several ways of
+//   something, or a part of a page. Its outline only; `lit` is the one chosen.
+// `lit` on an action is a word it says for a moment ("added", "Really ...?").
 // Tab reaches it and Space or Enter presses it (Press.qml); `name` is what a screen reader says
 // where the word alone does not say enough.
 Rectangle {
@@ -12,6 +17,8 @@ Rectangle {
     property bool keyed: true             // false inside a row of a list (the list has the keys there)
     property bool strong: false
     property bool lit: false
+    property bool choice: false
+    readonly property bool chooses: choice || role === Accessible.PageTab
     property bool enabledNow: true
     property int role: Accessible.Button  // Accessible.PageTab for one of a row that chooses what is shown
     signal clicked()
@@ -26,8 +33,10 @@ Rectangle {
 
     implicitWidth: Math.max(label.implicitWidth, own.implicitWidth) + 28
     implicitHeight: 34
-    color: strong ? (area.containsMouse ? Qt.lighter(Theme.signal, 1.1) : Theme.signal) : area.containsMouse ? Theme.raised : "transparent"
-    border.color: strong ? "transparent" : lit || saidWord.length > 0 ? Theme.signal : Theme.line
+    color: strong ? (area.containsMouse ? Qt.lighter(Theme.signal, 1.1) : Theme.signal)
+         : chooses ? (area.containsMouse ? Theme.raised : "transparent")
+         : area.containsMouse ? Qt.tint(Theme.raised, Theme.light ? "#14000000" : "#14FFFFFF") : Theme.raised
+    border.color: strong ? "transparent" : lit || saidWord.length > 0 ? Theme.signal : chooses ? Theme.line : "transparent"
     border.width: 1
     opacity: enabledNow ? 1 : 0.4
 
@@ -37,7 +46,7 @@ Rectangle {
         id: label
         anchors.centerIn: parent
         text: button.saidWord.length > 0 ? button.saidWord : button.text
-        color: button.strong ? Theme.night : button.lit || button.saidWord.length > 0 ? Theme.signal : Theme.paper
+        color: button.strong ? (Theme.light ? "#FFFFFF" : Theme.night) : button.lit || button.saidWord.length > 0 ? Theme.signal : button.chooses ? Theme.dim : Theme.paper
         font.family: Theme.face
         font.pixelSize: Theme.small
         font.bold: button.strong

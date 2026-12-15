@@ -233,7 +233,18 @@ bool Remote::has_key(const QByteArray& key) const {
 Remote::Reply Remote::in_the_window(std::function<Reply()> work) {
 	auto promise = std::make_shared<std::promise<Reply>>();
 	std::future<Reply> answer = promise->get_future();
-	QMetaObject::invokeMethod(this, [promise, work = std::move(work)] { promise->set_value(work()); }, Qt::QueuedConnection);
+	// What the work throws is the phone's "500", not the end of the program (it runs inside Qt's
+	// event loop, which lets no exception through).
+	QMetaObject::invokeMethod(
+		this,
+		[promise, work = std::move(work)] {
+			try {
+				promise->set_value(work());
+			} catch (...) {
+				promise->set_value({500, json({{"error", "it went wrong here"}})});
+			}
+		},
+		Qt::QueuedConnection);
 	while (answer.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
 		if (closing_) return {503, json({{"error", "Arietta is closing"}})};
 	return answer.get();

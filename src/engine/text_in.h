@@ -28,6 +28,8 @@
 // which the most of its files are there is the right one: a wrong code page does not make
 // up the name of a file that exists. This is what reads a Central European playlist
 // rightly, and it needs no detector (only the system's converter, iconv).
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -41,7 +43,10 @@ std::string text_to_utf8(std::string_view bytes);
 using NamedFiles = std::function<std::vector<std::string>(const std::string& reading)>;
 std::string text_to_utf8(std::string_view bytes, const NamedFiles& named);
 
+// Well-formed UTF-8: no overlong forms, no halves of UTF-16 pairs, nothing beyond U+10FFFF.
 bool valid_utf8(std::string_view text);
+// How many bytes the UTF-8 character at text[i] has, or 0 where no well-formed one begins there.
+size_t utf8_length(std::string_view text, size_t i);
 // Windows-1252 as UTF-8.
 std::string western_to_utf8(std::string_view text);
 

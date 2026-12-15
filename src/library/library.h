@@ -73,6 +73,7 @@ struct AlbumRow {
 	// (`cover_embedded`). Empty: none was found. load_cover() in cover.h reads it.
 	std::string cover;
 	bool cover_embedded = false;
+	int64_t cover_mark = 0;   // the picture's file, its size and time as one number: another picture under the same name has another
 };
 
 struct TrackRow {
@@ -257,6 +258,7 @@ public:
 	int64_t add_root(const std::string& path);           // the id; the same id if it is there already
 	std::vector<Root> roots();
 	void remove_root(int64_t id);                         // with everything known about its files
+	int64_t tracks_in_root(int64_t id);                   // what remove_root() would take with it
 
 	// --- For the scanner -------------------------------------------------------------------------
 	struct KnownFile {
@@ -277,6 +279,7 @@ public:
 	struct FolderImage {
 		std::string folder, name;                         // the folder inside the root, and the file's name
 		int64_t size = 0;
+		int64_t mtime = 0;                                // as std::filesystem counts it
 	};
 	void set_folder_images(int64_t root, const std::vector<FolderImage>& images);
 	// Chooses every album's picture anew from the images known and the pictures inside the files;
@@ -292,18 +295,42 @@ public:
 	struct MissingFile {
 		int64_t id = 0, size = 0, mtime = 0;
 		std::string name;                                 // the file's name without folders
+		int64_t root = 0;
+		std::string folder;                               // inside the root; "" for the root itself
 		std::string fingerprint;                          // from tags and length; empty if there is too little to tell
 	};
 	std::vector<MissingFile> missing_files();
 	static std::string fingerprint(const FileRecord& record);
 
-	// Several changes as one step (much faster, and all or nothing).
+	// Several changes as one step (much faster, and all or nothing); begin() inside begin() is
+	// part of the outer change. Use Together rather than these two by hand: a statement that
+	// throws between them would leave the change open.
 	void begin();
 	void commit();
+	// Several statements that go into the library together or not at all: begin() as it is made,
+	// done() commits. Left without done() (a statement threw), everything since it was made is
+	// undone and the connection is as it was before it. Inside another change it cannot be undone
+	// by itself: it spoils the outer one, whose done() then undoes all of it and throws DbError.
+	class Together {
+	public:
+		explicit Together(Library& library);
+		~Together();
+		Together(const Together&) = delete;
+		Together& operator=(const Together&) = delete;
+		void done();
+
+	private:
+		Library& library_;
+		int depth_;                    // the library's depth before this one began
+		bool done_ = false;
+	};
 	// Brings what was written lately into the library file itself (it waits in a file beside it
 	// until then). Done by itself now and then and when the library is closed properly; worth
 	// asking for after a lot was written.
 	void tidy();
+	// How long a change waits for another connection's to end before it fails with "database is
+	// locked": five seconds unless set (tests set less).
+	void wait_at_most(int ms) { db_.wait_at_most(ms); }
 
 	// --- Questions -------------------------------------------------------------------------------
 	std::vector<AlbumRow> albums(const AlbumQuery& query = {});
@@ -324,6 +351,9 @@ public:
 	// Every track the library knows in a file (by its full path) that is there: the tracks of a
 	// disc image in both its forms, of an album in one file, or the one track. None: not known.
 	std::vector<TrackRow> file_tracks(const std::string& path);
+	// Whether the file is one of the library's own (under one of its folders, read or not, there
+	// now or away): what nothing of Arietta may write over.
+	bool holds_file(const std::string& path);
 	std::vector<PersonRow> people(Role role = Role::AlbumArtist);
 	// The composers of classical music: those with a track that names its work (WORK) or is of a
 	// classical genre (classical_genre_key), counted with all their tracks. A library's composers
@@ -359,6 +389,11 @@ public:
 	// itself again (`going_on_from`). Noted whenever it stops being heard; 0: from its beginning.
 	void note_left(int64_t track, double left_at, double duration, bool ended);
 	double left_off(int64_t track);
+	// The long tracks left in the middle that are there, the latest left first, with where each
+	// was left (the home page's "Go on").
+	std::vector<std::pair<TrackRow, double>> left_off_tracks(int limit);
+	// The albums whose tracks were played last, the latest first.
+	std::vector<AlbumRow> albums_played_lately(int limit);
 	// What another player knows (read by read_player in player_import.h), matched to the library's
 	// tracks by path: the same path, the same with capitals aside, or the only file of the library
 	// whose last two or three parts of the path are the same (so a record from another computer,
@@ -522,10 +557,14 @@ public:
 	std::vector<LoudnessJob> loudness_work(bool again = false);
 	struct TrackLoudness {
 		int64_t track = 0;
-		double lufs = 0, peak = 0;                        // lufs of -200: nothing could be measured
+		double lufs = 0, peak = 0;                        // lufs of -200: silence, nothing to measure
+		bool measured = true;                             // false: it could not be measured (its own
+		                                                  // loudness stays unknown, its album's is kept)
 	};
 	// The tracks of one job, with the loudness and the highest sample of them taken together.
-	void store_loudness(const std::vector<TrackLoudness>& tracks, double album_lufs, double album_peak);
+	// `album_tracks`: how many tracks the album has (-1: as many as are given); fewer given than it
+	// has leaves the album to be measured still.
+	void store_loudness(const std::vector<TrackLoudness>& tracks, double album_lufs, double album_peak, int album_tracks = -1);
 	struct LoudnessCount {
 		int64_t tracks = 0, measured = 0, from_tags = 0;  // from_tags: not measured, but the file says
 	};
@@ -616,6 +655,7 @@ public:
 private:
 	int64_t now() const;
 	void make_schema();
+	void keep_a_copy(int64_t version);   // `<file>.before-v<version>`, before an upgrade
 	int64_t person_id(const std::string& name, const std::string& sort_name);
 	int64_t genre_id(const std::string& name);
 	void write_track(int64_t file, int64_t root, const std::string& folder, const std::string& file_name, int64_t track_id, const TrackRecord& record);
@@ -637,7 +677,10 @@ private:
 
 	Db db_;
 	int depth_ = 0;                                       // begin() inside begin()
+	bool spoilt_ = false;                                 // a part of the change in progress failed
+	void undo(int to);                                    // back to depth `to` (see library.cpp)
 	std::unordered_set<int64_t> touched_albums_;
+	bool relink_due_ = true;                              // a track came or came back since playlists were relinked
 	std::function<int64_t()> clock_;
 };
 

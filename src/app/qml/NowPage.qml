@@ -11,7 +11,6 @@ Item {
     id: page
     readonly property string heading: qsTr("Now playing")
     signal albumOpened(var albumId)
-    signal karaokeAsked()
     readonly property bool something: playback.playing || playback.waiting
     // The words are shown if the listener chose them and the song has some.
     property bool wordsChosen: playback.setting("lyricsShown", false) === true
@@ -110,6 +109,7 @@ Item {
                     visible: playback.trackId > 0
                     side: 12
                     spacing: 6
+                    says: true
                     value: 0
                     onRated: value => library.rate(playback.trackId, value)
                     function look() { value = playback.trackId > 0 ? library.ratingOf(playback.trackId) : 0 }
@@ -162,13 +162,6 @@ Item {
                         }
                     }
                     Item { Layout.fillWidth: true }
-                    // The words over the whole window, for singing along (Ctrl+K).
-                    TextButton {
-                        visible: page.showWords && playback.lyricsTimed
-                        text: qsTr("Karaoke")
-                        name: qsTr("Karaoke: the words over the whole window, for singing along")
-                        onClicked: page.karaokeAsked()
-                    }
                 }
             }
 
@@ -230,10 +223,23 @@ Item {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: step.modelData.text
-                                    color: step.modelData.kind === "device" && !playback.bitPerfect ? Theme.dim : Theme.paper
+                                    color: stepArea.containsMouse ? Theme.signal : step.modelData.kind === "device" && !playback.bitPerfect ? Theme.dim : Theme.paper
                                     font.family: Theme.face
                                     font.pixelSize: Theme.normal
                                     wrapMode: Text.Wrap
+                                    // A step leads to the setting behind it (the equaliser, Settings' Sound or
+                                    // Output, the album of the file).
+                                    Press {
+                                        id: stepArea
+                                        readonly property string lead: page.leadOf(step.modelData.stage)
+                                        enabled: lead.length > 0
+                                        visible: enabled
+                                        anchors.margins: -3
+                                        name: step.modelData.text
+                                        description: page.leadWords(lead)
+                                        tip: description
+                                        onActivated: page.follow(step.modelData.stage)
+                                    }
                                 }
                             }
                         }
@@ -474,16 +480,36 @@ Item {
 
     // The steps of the way: the file, the stages, the device.
     function steps() {
-        const list = [{ kind: "file", label: qsTr("the file"), text: playback.sourceText, last: false }]
+        const list = [{ kind: "file", stage: "file", label: qsTr("the file"), text: playback.sourceText, last: false }]
         const stages = playback.pathStages
-        for (let i = 0; i < stages.length; ++i) list.push({ kind: "stage", label: qsTr("Arietta"), text: stages[i], last: false })
+        const kinds = playback.pathKinds
+        for (let i = 0; i < stages.length; ++i) list.push({ kind: "stage", stage: kinds[i] || "", label: qsTr("Arietta"), text: stages[i], last: false })
         // "Everything equally loud" on, and this track left at its own level: why (with nothing
         // else done, in the same step; else a step of its own).
         const notLevelled = playback.notLevelled.length > 0 ? qsTr("not levelled: %1").arg(playback.notLevelled) : ""
-        if (stages.length === 0) list.push({ kind: "stage", label: qsTr("Arietta"), text: notLevelled.length > 0 ? qsTr("changes nothing (%1)").arg(notLevelled) : qsTr("changes nothing"), last: false })
-        else if (notLevelled.length > 0) list.push({ kind: "stage", label: qsTr("Arietta"), text: notLevelled, last: false })
-        list.push({ kind: "device", label: qsTr("from there"), text: playback.devicePath, last: true })
+        if (stages.length === 0) list.push({ kind: "stage", stage: notLevelled.length > 0 ? "level" : "", label: qsTr("Arietta"), text: notLevelled.length > 0 ? qsTr("changes nothing (%1)").arg(notLevelled) : qsTr("changes nothing"), last: false })
+        else if (notLevelled.length > 0) list.push({ kind: "stage", stage: "level", label: qsTr("Arietta"), text: notLevelled, last: false })
+        list.push({ kind: "device", stage: "device", label: qsTr("from there"), text: playback.devicePath, last: true })
         return list
+    }
+    // Where a step of the way leads (as Roon's signal path does): to the setting behind it, by the
+    // kind the engine names (Processor::kind), never by its words. "" where it leads nowhere.
+    function leadOf(stage) {
+        if (stage === "file") return playback.albumId > 0 ? "album" : ""
+        if (stage === "eq") return "eq"
+        if (["level", "crossfeed", "correction", "speed", "crossfade", "deemphasis", "downmix"].indexOf(stage) >= 0) return "sound"
+        if (["resample", "to-dsd", "dsd-to-pcm", "dither", "arrange", "device"].indexOf(stage) >= 0) return "output"
+        return ""
+    }
+    function follow(stage) {
+        const lead = leadOf(stage)
+        if (lead === "album") ApplicationWindow.window.openAlbum(playback.albumId)
+        else if (lead === "eq") ApplicationWindow.window.openEq()
+        else if (lead.length > 0) ApplicationWindow.window.showSettings(lead)
+    }
+    function leadWords(lead) {
+        return lead === "album" ? qsTr("Opens the album") : lead === "eq" ? qsTr("Opens the equaliser")
+             : lead === "sound" ? qsTr("Opens Settings, Sound") : lead === "output" ? qsTr("Opens Settings, Output") : ""
     }
     // The five entries of the queue behind the one that plays.
     function coming() {

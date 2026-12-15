@@ -182,6 +182,7 @@ Endpoint read_endpoint(IMMDevice* device) {
 struct WaveInfo {
 	bool ok = false;
 	uint32_t rate = 0, channels = 0, mask = 0;
+	uint32_t given_mask = 0;            // as the format had it (0: none; `mask` is then the usual one)
 	unsigned bits = 0, valid = 0;
 	bool is_float = false;
 };
@@ -197,7 +198,7 @@ WaveInfo info_of(const WAVEFORMATEX* w) {
 	if (w->wFormatTag == WAVE_FORMAT_EXTENSIBLE && w->cbSize >= 22) {
 		const auto* x = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(w);
 		if (x->Samples.wValidBitsPerSample) i.valid = x->Samples.wValidBitsPerSample;
-		i.mask = x->dwChannelMask;
+		i.mask = i.given_mask = x->dwChannelMask;
 		i.is_float = IsEqualGUID(x->SubFormat, kSubtypeFloat);
 	}
 	if (i.mask == 0) i.mask = usual_mask(i.channels);
@@ -649,10 +650,12 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 			if (sample_ == S::F32) {
 				// Windows' engine mixes in float, which carries 24 bits exactly; the device has its own.
 				volume_.configure(channels, rate, container, fmt_.bits);
-				volume_.set_device_bits(engine.ok && !engine.is_float && engine.valid ? std::min(engine.valid, 24u) : 24u);
+				volume_.set_carry_bits(24);       // the engine mixes in float
+				volume_.set_device_bits(engine.ok && !engine.is_float && engine.valid ? engine.valid : 0u);
 			} else {
 				const unsigned bits = valid_bits(sample_);
 				volume_.configure(channels, rate, container, fmt_.pcm == PcmFormat::F32 ? bits : std::min<unsigned>(fmt_.bits, bits));
+				volume_.set_carry_bits(32);
 				volume_.set_device_bits(bits);
 			}
 		}
@@ -825,7 +828,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 	};
 	const auto finish_discard = [&] {
 		const int64_t delay = measure();
-		rpos_.store(wpos_.load());
+		rpos_.store(discard_to_.load());   // where the ring stood when the jump was asked for (discard waits half a second)
 		delay_frames_ = 0;
 		idle_run = (uint64_t)std::max<int64_t>(delay, 0);   // what the device still holds is not audio of the new place
 		primed = false;
@@ -1164,6 +1167,7 @@ void WasapiOutput::convert(const uint8_t* in, size_t bytes) {
 			}
 		}
 		break;
+	case PcmFormat::F64: break;   // never given to an output: only between two of Arietta's own stages
 	}
 }
 
@@ -1241,6 +1245,7 @@ void WasapiOutput::discard() {
 	if (!thread_.joinable()) return;
 	started_ = false;
 	volume_.settle();
+	discard_to_ = wpos_.load();
 	discard_req_ = true;
 	for (int i = 0; i < 100 && discard_req_.load() && !failed_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
 	if (failed_.load()) {
@@ -1273,11 +1278,11 @@ uint64_t WasapiOutput::played_bytes() const {
 	// What the device thread has handed over, less what the device has not played yet.
 	const uint64_t handed = rpos_.load();
 	const int64_t pending = std::max<int64_t>(delay_frames_.load(), 0) * (int64_t)stride_;
-	return pending >= (int64_t)handed ? 0 : handed - (uint64_t)pending;
+	return given(pending >= (int64_t)handed ? 0 : handed - (uint64_t)pending);
 }
 
 double WasapiOutput::starved_seconds() const {
-	const double per_second = bytes_per_second();
+	const double per_second = (double)rate_ * (double)stride_;
 	return per_second > 0 ? (double)starved_bytes_.load() / per_second : 0.0;
 }
 
@@ -1375,7 +1380,7 @@ std::string wave_words(const WAVEFORMATEX* w) {
 	const WaveInfo i = info_of(w);
 	if (!i.ok) return "not said";
 	char text[160];
-	std::snprintf(text, sizeof text, "%s %u bits (%u valid), %u channels (mask 0x%x), %u Hz", i.is_float ? "float" : "integer", i.bits, i.valid, i.channels, i.mask, i.rate);
+	std::snprintf(text, sizeof text, "%s %u bits (%u valid), %s, %u Hz", i.is_float ? "float" : "integer", i.bits, i.valid, mask_words(i.channels, i.given_mask).c_str(), i.rate);
 	return text;
 }
 

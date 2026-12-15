@@ -46,7 +46,7 @@ int64_t Library::add_station(const StationRow& station) {
 	const std::string url = one_line(station.url);
 	if (url.empty()) return 0;
 	if (const int64_t there = find_station(url)) return there;
-	begin();
+	Together change(*this);
 	Statement last = db_.prepare("SELECT COALESCE(MAX(position), 0) FROM stations");
 	const int64_t position = last.step() ? last.integer(0) + 1 : 1;
 	std::string name = one_line(station.name);
@@ -62,7 +62,7 @@ int64_t Library::add_station(const StationRow& station) {
 	    .bind(8, position)
 	    .run();
 	const int64_t id = db_.last_id();
-	commit();
+	change.done();
 	return id;
 }
 
@@ -97,9 +97,9 @@ void Library::move_station(int64_t id, int to) {
 	all.erase(at);
 	to = std::clamp(to, 0, (int)all.size());
 	all.insert(all.begin() + to, moving);
-	begin();
+	Together change(*this);
 	for (size_t i = 0; i < all.size(); ++i) db_.prepare("UPDATE stations SET position = ? WHERE id = ?").bind(1, (int64_t)i + 1).bind(2, all[i].id).run();
-	commit();
+	change.done();
 }
 
 void Library::station_heard(const std::string& url) {

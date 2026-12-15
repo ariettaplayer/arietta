@@ -24,6 +24,8 @@
 
 namespace arietta {
 
+namespace fs = std::filesystem;
+
 namespace {
 
 // The library file as its first version had it. A new file is made as this and then brought up
@@ -387,6 +389,20 @@ CREATE TABLE passed_lists (
 UPDATE files SET mtime = -1 WHERE id IN (SELECT t.file FROM tracks t JOIN credits c ON c.track = t.id JOIN people p ON p.id = c.person
 	WHERE c.role IN (3, 5) AND p.name LIKE '%,%');
 )sql"},
+	// 16: an album's picture carries a mark of the file it is read from (its size and time), so
+	// that a picture replaced under the same name is another picture to the views, which keep
+	// pictures by their addresses. The next scan notes the pictures' times and the marks.
+	{16, R"sql(
+ALTER TABLE folder_images ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE albums ADD COLUMN cover_mark INTEGER NOT NULL DEFAULT 0;
+)sql"},
+	// 17: which meter made a measurement (kLoudnessMeter). Those of before, 0, are measured again by
+	// themselves: until 2026-12-11 the meter looked for true peaks only where the newest sample was
+	// high and never at a piece's last samples, so its peaks read low (loud masters by 0.34 dB on
+	// average). Their numbers are used meanwhile.
+	{17, R"sql(
+ALTER TABLE tracks ADD COLUMN measured_by INTEGER NOT NULL DEFAULT 0;
+)sql"},
 };
 
 constexpr int kSchemaVersion = std::end(kUpgrades)[-1].to;
@@ -401,7 +417,7 @@ const char* const kTrackSelect =
 
 const char* const kAlbumSelect =
 	"SELECT a.id, a.title, a.artist, a.date, a.original_date, a.year, a.tracks, a.discs, a.seconds, a.format, a.channels, a.compilation,"
-	" a.label, a.catalog_number, a.added, a.cover, a.cover_embedded FROM albums a ";
+	" a.label, a.catalog_number, a.added, a.cover, a.cover_embedded, a.cover_mark FROM albums a ";
 
 AlbumRow album_row(Statement& s) {
 	AlbumRow a;
@@ -422,6 +438,7 @@ AlbumRow album_row(Statement& s) {
 	a.added = s.integer(14);
 	a.cover = s.text(15);
 	a.cover_embedded = s.integer(16) != 0;
+	a.cover_mark = s.integer(17);
 	return a;
 }
 
@@ -629,13 +646,28 @@ Library::~Library() = default;
 int64_t Library::now() const { return clock_ ? clock_() : (int64_t)std::time(nullptr); }
 
 void Library::make_schema() {
-	Statement version = db_.prepare("PRAGMA user_version");
-	version.step();
-	const int64_t found = version.integer(0);
-	version.reset();
+	const auto version_now = [&] {
+		Statement version = db_.prepare("PRAGMA user_version");
+		version.step();
+		const int64_t at = version.integer(0);
+		version.reset();
+		return at;
+	};
+	int64_t found = version_now();
 	if (found == kSchemaVersion) return;
 	if (found > kSchemaVersion) throw DbError("library database: this library was made by a newer version of Arietta");
+	// A library of before is copied beside itself as it is, first: real libraries exist, and a step
+	// that went wrong would otherwise be final. One such copy is kept.
+	if (found != 0) keep_a_copy(found);
 	Transaction all(db_);
+	// Another program (or another connection of this one) may have brought it along while this one
+	// waited for the lock: the version is read again under it.
+	found = version_now();
+	if (found == kSchemaVersion) {
+		all.commit();
+		return;
+	}
+	if (found > kSchemaVersion) throw DbError("library database: this library was made by a newer version of Arietta");
 	if (found == 0) {
 		db_.exec(kSchema);
 	} else {
@@ -654,6 +686,27 @@ void Library::make_schema() {
 	all.commit();
 }
 
+void Library::keep_a_copy(int64_t version) {
+	const std::string file = db_.file();
+	if (file.empty()) return;
+	const fs::path path(file);
+	const std::string name = path.filename().string() + ".before-v";
+	const fs::path copy = path.parent_path() / (name + std::to_string(version));
+	std::error_code fault;
+	for (const fs::directory_entry& other : fs::directory_iterator(path.parent_path(), fault)) {
+		const std::string seen = other.path().filename().string();
+		if (seen.starts_with(name) && other.path() != copy) fs::remove(other.path(), fault);
+	}
+	if (fs::exists(copy, fault)) return;   // made by another that brings it along at the same time
+	try {
+		Statement into = db_.prepare("VACUUM INTO ?");
+		into.bind(1, std::string_view(copy.generic_string()));
+		into.step();
+	} catch (const DbError& e) {
+		if (!fs::exists(copy, fault)) throw DbError(std::string("library database: no copy of it as it was could be kept before bringing it along (") + e.what() + ")");
+	}
+}
+
 void Library::tidy() {
 	if (depth_ > 0) return;
 	try {
@@ -663,12 +716,59 @@ void Library::tidy() {
 	}
 }
 
+// The statement first, then the count: a BEGIN that fails ("database is locked") leaves the
+// connection as it was. (Counted first, one such failure left every later change of the session
+// outside any transaction, and tidy() never brought the log into the file again.) A change inside
+// another is only counted: a savepoint for each would halve the speed of a scan, which stores
+// every file as a change of its own inside its batch.
 void Library::begin() {
-	if (depth_++ == 0) db_.exec("BEGIN IMMEDIATE");
+	if (depth_ == 0) {
+		db_.exec("BEGIN IMMEDIATE");
+		spoilt_ = false;
+	}
+	++depth_;
 }
 
 void Library::commit() {
-	if (depth_ > 0 && --depth_ == 0) db_.exec("COMMIT");
+	if (depth_ <= 0) return;
+	if (depth_ > 1) {
+		--depth_;
+		return;
+	}
+	if (spoilt_) {
+		undo(0);
+		throw DbError("library: a part of this change failed, so none of it was kept");
+	}
+	db_.exec("COMMIT");
+	depth_ = 0;
+}
+
+// Back to depth `to`. From the outermost change everything since BEGIN is undone; a part of a
+// change cannot be undone by itself, so it spoils the whole, which its commit() then undoes.
+void Library::undo(int to) {
+	if (depth_ <= to) return;
+	depth_ = to;
+	if (to > 0) {
+		spoilt_ = true;
+		return;
+	}
+	spoilt_ = false;
+	try {
+		db_.exec("ROLLBACK");
+	} catch (const DbError&) {
+		// SQLite may have undone the transaction itself (a full disk): nothing is open any more.
+	}
+}
+
+Library::Together::Together(Library& library) : library_(library), depth_(library.depth_) { library_.begin(); }
+
+Library::Together::~Together() {
+	if (!done_) library_.undo(depth_);
+}
+
+void Library::Together::done() {
+	library_.commit();
+	done_ = true;
 }
 
 // --- Folders -------------------------------------------------------------------------------------
@@ -692,13 +792,19 @@ std::vector<Library::Root> Library::roots() {
 }
 
 void Library::remove_root(int64_t id) {
-	begin();
+	Together change(*this);
 	Statement albums = db_.prepare("SELECT DISTINCT t.album FROM tracks t JOIN files f ON f.id = t.file WHERE f.root = ? AND t.album IS NOT NULL");
 	albums.bind(1, id);
 	while (albums.step()) touched_albums_.insert(albums.integer(0));
 	db_.prepare("DELETE FROM roots WHERE id = ?").bind(1, id).run();
 	finish_changes();
-	commit();
+	change.done();
+}
+
+int64_t Library::tracks_in_root(int64_t id) {
+	Statement count = db_.prepare("SELECT COUNT(*) FROM tracks t JOIN files f ON f.id = t.file WHERE f.root = ?");
+	count.bind(1, id);
+	return count.step() ? count.integer(0) : 0;
 }
 
 void Library::scanned(int64_t root) { db_.prepare("UPDATE roots SET last_scan = ? WHERE id = ?").bind(1, now()).bind(2, root).run(); }
@@ -752,7 +858,7 @@ int64_t Library::genre_id(const std::string& name) {
 }
 
 void Library::store(int64_t root, const std::string& path_in_root, const FileRecord& record) {
-	begin();
+	Together change(*this);
 	std::string folder, name;
 	split_path(path_in_root, folder, name);
 	int64_t file = 0;
@@ -803,7 +909,7 @@ void Library::store(int64_t root, const std::string& path_in_root, const FileRec
 		album.reset();
 		db_.prepare("DELETE FROM tracks WHERE id = ?").bind(1, id).run();
 	}
-	commit();
+	change.done();
 }
 
 bool means_various_artists(const std::string& name) {
@@ -815,6 +921,7 @@ bool means_various_artists(const std::string& name) {
 }
 
 void Library::write_track(int64_t file, int64_t, const std::string& folder, const std::string& file_name, int64_t id, const TrackRecord& record) {
+	relink_due_ = true;
 	Tags tags = record.tags;
 	// What the tags do not say, the folder's and the file's name may (see guess.h).
 	int guessed = fill_from_path(folder.empty() ? file_name : folder + "/" + file_name, record.subtrack >= 0, tags);
@@ -946,9 +1053,19 @@ void Library::assign_album(int64_t track) {
 	if (!title.empty()) {
 		const std::string place = std::to_string(root) + "/" + album_folder(folder) + "\x1f" + fold(title);
 		const std::string key = place + "\x1f" + fold(artist) + "\x1f" + mb;
+		// A file that does not say which edition it is (no MusicBrainz id) stays with the edition of
+		// the same name, folder and artist it was joined to (finish_changes), when it is read again.
+		bool stays = false;
+		if (mb.empty() && old != 0) {
+			Statement was = db_.prepare("SELECT key FROM albums WHERE id = ?");
+			was.bind(1, old);
+			stays = was.step() && was.text(0).starts_with(key);
+		}
 		Statement find = db_.prepare("SELECT id FROM albums WHERE key = ?");
 		find.bind(1, key);
-		if (find.step()) {
+		if (stays) {
+			album = old;
+		} else if (find.step()) {
 			album = find.integer(0);
 		} else {
 			// An album that is called something else now (tagged anew, or put right by the
@@ -1084,12 +1201,13 @@ void Library::refresh_album(int64_t album) {
 }
 
 void Library::move_file(int64_t file, int64_t root, const std::string& path_in_root) {
-	begin();
+	Together change(*this);
 	std::string folder, name;
 	split_path(path_in_root, folder, name);
 	db_.prepare("UPDATE files SET root = ?, path = ?, folder = ?, name = ?, missing_since = NULL WHERE id = ?")
 		.bind(1, root).bind(2, path_in_root).bind(3, folder).bind(4, name).bind(5, file).run();
 	db_.prepare("UPDATE tracks SET present = 1 WHERE file = ?").bind(1, file).run();
+	relink_due_ = true;
 	// Playlist entries note where their file is, for the day the library loses the track.
 	db_.prepare("UPDATE playlist_items SET path = (SELECT (CASE WHEN r.path = '/' THEN '' ELSE r.path END) || '/' || ?2 FROM roots r WHERE r.id = ?3)"
 	            " WHERE track IN (SELECT id FROM tracks WHERE file = ?1)")
@@ -1099,35 +1217,36 @@ void Library::move_file(int64_t file, int64_t root, const std::string& path_in_r
 	all.bind(1, file);
 	while (all.step()) tracks.push_back(all.integer(0));
 	for (const int64_t track : tracks) assign_album(track);
-	commit();
+	change.done();
 }
 
 void Library::mark_missing(int64_t file) {
-	begin();
+	Together change(*this);
 	db_.prepare("UPDATE files SET missing_since = ? WHERE id = ? AND missing_since IS NULL").bind(1, now()).bind(2, file).run();
 	db_.prepare("UPDATE tracks SET present = 0 WHERE file = ?").bind(1, file).run();
 	Statement albums = db_.prepare("SELECT DISTINCT album FROM tracks WHERE file = ? AND album IS NOT NULL");
 	albums.bind(1, file);
 	while (albums.step()) touched_albums_.insert(albums.integer(0));
-	commit();
+	change.done();
 }
 
 void Library::mark_present(int64_t file) {
-	begin();
+	Together change(*this);
 	db_.prepare("UPDATE files SET missing_since = NULL WHERE id = ?").bind(1, file).run();
 	db_.prepare("UPDATE tracks SET present = 1 WHERE file = ?").bind(1, file).run();
+	relink_due_ = true;
 	Statement albums = db_.prepare("SELECT DISTINCT album FROM tracks WHERE file = ? AND album IS NOT NULL");
 	albums.bind(1, file);
 	while (albums.step()) touched_albums_.insert(albums.integer(0));
-	commit();
+	change.done();
 }
 
 void Library::set_folder_images(int64_t root, const std::vector<FolderImage>& images) {
-	begin();
+	Together change(*this);
 	db_.prepare("DELETE FROM folder_images WHERE root = ?").bind(1, root).run();
-	Statement add = db_.prepare("INSERT INTO folder_images (root, folder, name, size) VALUES (?, ?, ?, ?)");
-	for (const FolderImage& image : images) add.bind(1, root).bind(2, image.folder).bind(3, image.name).bind(4, image.size).run();
-	commit();
+	Statement add = db_.prepare("INSERT INTO folder_images (root, folder, name, size, mtime) VALUES (?, ?, ?, ?, ?)");
+	for (const FolderImage& image : images) add.bind(1, root).bind(2, image.folder).bind(3, image.name).bind(4, image.size).bind(5, image.mtime).run();
+	change.done();
 }
 
 namespace {
@@ -1161,7 +1280,7 @@ int cover_rank(const std::string& name) {
 }  // namespace
 
 void Library::refresh_covers(const std::vector<int64_t>* only) {
-	begin();
+	Together change(*this);
 	struct Place {
 		int64_t root;
 		std::string root_path, folder;
@@ -1174,10 +1293,12 @@ void Library::refresh_covers(const std::vector<int64_t>* only) {
 		while (albums.step()) ids.push_back(albums.integer(0));
 	}
 	Statement folders = db_.prepare("SELECT DISTINCT f.root, r.path, f.folder FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root WHERE t.album = ? AND t.present = 1");
-	Statement images = db_.prepare("SELECT name, size FROM folder_images WHERE root = ? AND folder = ?");
-	Statement inside = db_.prepare("SELECT r.path, f.path FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root"
+	Statement images = db_.prepare("SELECT name, size, mtime FROM folder_images WHERE root = ? AND folder = ?");
+	Statement inside = db_.prepare("SELECT r.path, f.path, f.size, f.mtime FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root"
 	                               " WHERE t.album = ? AND t.present = 1 AND f.has_picture = 1 ORDER BY t.disc, t.track, f.path LIMIT 1");
-	Statement set = db_.prepare("UPDATE albums SET cover = ?, cover_embedded = ? WHERE id = ? AND (cover IS NOT ?1 OR cover_embedded <> ?2)");
+	Statement set = db_.prepare("UPDATE albums SET cover = ?, cover_embedded = ?, cover_mark = ? WHERE id = ? AND (cover IS NOT ?1 OR cover_embedded <> ?2 OR cover_mark <> ?3)");
+	// What tells a picture from another under the same name: the size and time of its file.
+	const auto mark_of = [](int64_t size, int64_t time) { return (int64_t)((uint64_t)size * 1000003u + (uint64_t)time + 1); };
 	Statement chosen = db_.prepare("SELECT e.value FROM track_edits e JOIN tracks t ON t.id = e.track WHERE t.album = ? AND e.field = 'picture' AND e.value <> '' ORDER BY t.disc, t.track LIMIT 1");
 	for (const int64_t album : ids) {
 		// Where to look: the folders its files lie in, the album's own folder above the folders of
@@ -1199,6 +1320,7 @@ void Library::refresh_covers(const std::vector<int64_t>* only) {
 		// the files: an image that is alone in its folder whatever it is called, and last the first
 		// by name of those that do not say they are something else (page one of a scanned booklet).
 		std::string best, lone, first;
+		int64_t best_mark = 0, lone_mark = 0, first_mark = 0;
 		int best_rank = 0;
 		int64_t best_size = -1;
 		for (size_t i = 0; i < places.size(); ++i) {
@@ -1206,65 +1328,125 @@ void Library::refresh_covers(const std::vector<int64_t>* only) {
 			images.bind(1, place.root).bind(2, place.folder);
 			int count = 0;
 			std::string only;
+			int64_t only_mark = 0;
 			while (images.step()) {
 				const std::string name = images.text(0);
 				const int64_t size = images.integer(1);
+				const int64_t mark = mark_of(size, images.integer(2));
 				const std::string full = (place.root_path == "/" ? std::string() : place.root_path) + "/" + (place.folder.empty() ? name : place.folder + "/" + name);
 				++count;
 				only = full;
+				only_mark = mark;
 				const int said = cover_rank(name);
 				const int rank = said * 2 + (i < own ? 1 : 0);       // the album's own folders before the side folders
 				if (said > 0 && (rank > best_rank || (rank == best_rank && size > best_size))) {
 					best = full;
+					best_mark = mark;
 					best_rank = rank;
 					best_size = size;
 				}
-				if (said == 0 && (first.empty() || sort_key(full) < sort_key(first))) first = full;
+				if (said == 0 && (first.empty() || sort_key(full) < sort_key(first))) {
+					first = full;
+					first_mark = mark;
+				}
 			}
 			images.reset();
-			if (count == 1 && lone.empty() && i < own) lone = only;
+			if (count == 1 && lone.empty() && i < own) {
+				lone = only;
+				lone_mark = only_mark;
+			}
 		}
 		std::string cover = best;
+		int64_t cover_mark = best_mark;
 		bool embedded = false;
 		// What the listener chose goes before all of it, while the file is there.
 		chosen.bind(1, album);
 		if (chosen.step()) {
 			std::error_code ec;
-			if (std::filesystem::exists(chosen.text(0), ec)) cover = chosen.text(0);
+			if (std::filesystem::exists(chosen.text(0), ec)) {
+				cover = chosen.text(0);
+				const auto size = std::filesystem::file_size(cover, ec);
+				const auto time = std::filesystem::last_write_time(cover, ec);
+				cover_mark = ec ? 0 : mark_of((int64_t)size, (int64_t)time.time_since_epoch().count());
+			}
 		}
 		chosen.reset();
 		if (cover.empty()) {
 			inside.bind(1, album);
 			if (inside.step()) {
 				cover = (inside.text(0) == "/" ? std::string() : inside.text(0)) + "/" + inside.text(1);
+				cover_mark = mark_of(inside.integer(2), inside.integer(3));
 				embedded = true;
 			}
 			inside.reset();
 		}
-		if (cover.empty()) cover = lone;
-		if (cover.empty()) cover = first;
-		if (cover.empty()) set.bind_null(1);
-		else set.bind(1, cover);
-		set.bind(2, embedded ? 1 : 0).bind(3, album).run();
+		if (cover.empty()) {
+			cover = lone;
+			cover_mark = lone_mark;
+		}
+		if (cover.empty()) {
+			cover = first;
+			cover_mark = first_mark;
+		}
+		if (cover.empty()) {
+			set.bind_null(1);
+			cover_mark = 0;
+		} else {
+			set.bind(1, cover);
+		}
+		set.bind(2, embedded ? 1 : 0).bind(3, cover_mark).bind(4, album).run();
 	}
-	commit();
+	change.done();
 }
 
 std::vector<Library::MissingFile> Library::missing_files() {
 	std::vector<MissingFile> out;
-	Statement all = db_.prepare("SELECT id, size, mtime, name, COALESCE(fingerprint, '') FROM files WHERE missing_since IS NOT NULL");
-	while (all.step()) out.push_back({all.integer(0), all.integer(1), all.integer(2), all.text(3), all.text(4)});
+	Statement all = db_.prepare("SELECT id, size, mtime, name, COALESCE(fingerprint, ''), root, folder FROM files WHERE missing_since IS NOT NULL");
+	while (all.step()) out.push_back({all.integer(0), all.integer(1), all.integer(2), all.text(3), all.integer(5), all.text(6), all.text(4)});
 	return out;
 }
 
 std::vector<int64_t> Library::finish_changes(int64_t forget_missing_after) {
-	begin();
+	Together change(*this);
 	if (forget_missing_after >= 0) {
 		Statement gone = db_.prepare("SELECT DISTINCT t.album FROM tracks t JOIN files f ON f.id = t.file WHERE f.missing_since IS NOT NULL AND f.missing_since <= ? AND t.album IS NOT NULL");
 		gone.bind(1, now() - forget_missing_after);
 		while (gone.step()) touched_albums_.insert(gone.integer(0));
 		gone.reset();
 		db_.prepare("DELETE FROM files WHERE missing_since IS NOT NULL AND missing_since <= ?").bind(1, now() - forget_missing_after).run();
+	}
+	// Tracks that say whose the album is and not which edition (no MusicBrainz id) belong to the
+	// edition of that title and artist in the same folder that does say it, where there is exactly
+	// one (a tagger's run that did not get to every file): two editions beside them stay apart.
+	{
+		const std::unordered_set<int64_t> touched = touched_albums_;
+		std::unordered_set<std::string> places;
+		for (const int64_t album : touched) {
+			Statement where = db_.prepare("SELECT place FROM albums WHERE id = ?");
+			where.bind(1, album);
+			if (where.step()) places.insert(where.text(0));
+		}
+		for (const std::string& place : places) {
+			// By the folded artist: the album without an id, and those with one.
+			std::map<std::string, std::pair<int64_t, std::vector<int64_t>>> by_artist;
+			Statement same = db_.prepare("SELECT id, key FROM albums WHERE place = ? AND EXISTS (SELECT 1 FROM tracks t WHERE t.album = albums.id)");
+			same.bind(1, place);
+			while (same.step()) {
+				const std::string key = same.text(1);
+				const size_t last = key.rfind('\x1f');
+				if (last == std::string::npos || last <= place.size()) continue;
+				const std::string artist = key.substr(place.size() + 1, last - place.size() - 1), mb = key.substr(last + 1);
+				auto& group = by_artist[artist];
+				if (mb.empty()) group.first = same.integer(0);
+				else group.second.push_back(same.integer(0));
+			}
+			for (const auto& [artist, group] : by_artist) {
+				if (artist.empty() || group.first == 0 || group.second.size() != 1) continue;
+				db_.prepare("UPDATE tracks SET album = ? WHERE album = ?").bind(1, group.second[0]).bind(2, group.first).run();
+				touched_albums_.insert(group.first);
+				touched_albums_.insert(group.second[0]);
+			}
+		}
 	}
 	// Tracks that name an album but not whose it is belong to the album of that title in the same
 	// folder, if there is exactly one that says whose it is (a file or two without that tag, or
@@ -1299,7 +1481,7 @@ std::vector<int64_t> Library::finish_changes(int64_t forget_missing_after) {
 	db_.exec("DELETE FROM people WHERE NOT EXISTS (SELECT 1 FROM credits c WHERE c.person = people.id)");
 	db_.exec("DELETE FROM genres WHERE NOT EXISTS (SELECT 1 FROM track_genres g WHERE g.genre = genres.id)");
 	relink_playlists();
-	commit();
+	change.done();
 	return std::vector<int64_t>(albums.begin(), albums.end());
 }
 
@@ -1347,8 +1529,10 @@ std::vector<TrackRow> Library::track_rows(Statement& s, double enough_seconds) {
 		// How loud it is: Arietta's own measurement where there is one that still fits the track
 		// (its length is what was measured), else what the file's tags say.
 		LoudnessValues& l = t.loudness;
-		const bool fits = !s.is_null(38) && std::fabs(s.real(40) - t.seconds) < 0.01;
-		if (fits && s.real(38) > -100.0) {
+		// (What was stored fits by its length: a track that could not be measured has no loudness
+		// of its own there, and its album's from the tracks that could.)
+		const bool fits = !s.is_null(40) && std::fabs(s.real(40) - t.seconds) < 0.01;
+		if (fits && !s.is_null(38) && s.real(38) > -100.0) {
 			l.has_track = true;
 			l.track_gain_db = kReferenceLufs - s.real(38);
 			l.track_peak = s.real(39);
@@ -1614,6 +1798,20 @@ std::vector<TrackRow> Library::file_tracks(const std::string& given) {
 	return {};
 }
 
+bool Library::holds_file(const std::string& given) {
+	const std::string path = kept_path(given);
+	Statement s = db_.prepare("SELECT 1 FROM files WHERE root = ?1 AND path = ?2");
+	for (const Root& root : roots()) {
+		const std::string base = root.path == "/" ? std::string() : root.path;
+		if (path.size() <= base.size() + 1 || path.compare(0, base.size(), base) != 0 || path[base.size()] != '/') continue;
+		s.bind(1, root.id).bind(2, std::string_view(path).substr(base.size() + 1));
+		const bool held = s.step();
+		s.reset();
+		if (held) return true;
+	}
+	return false;
+}
+
 std::vector<PersonRow> Library::people(Role role) {
 	Statement s = db_.prepare("SELECT p.id, p.name, COUNT(DISTINCT t.album), COUNT(DISTINCT t.id) FROM people p JOIN credits c ON c.person = p.id"
 	                          " JOIN tracks t ON t.id = c.track WHERE c.role = ? AND t.present = 1 AND t.alternate = 0 GROUP BY p.id ORDER BY p.sort, p.name");
@@ -1860,8 +2058,11 @@ std::vector<Library::LoudnessJob> Library::loudness_work(bool again) {
 		int measured_with;
 	};
 	std::vector<Seen> all;
-	Statement s = db_.prepare("SELECT t.id, COALESCE(t.album, 0), t.alternate, t.measured_lufs IS NOT NULL AND ABS(COALESCE(t.measured_seconds, -1) - t.seconds) < 0.01,"
-	                          " COALESCE(t.measured_album_tracks, 0) FROM tracks t WHERE t.present = 1 ORDER BY COALESCE(t.album, 0), t.alternate, t.disc, t.track, t.id");
+	// (A measurement of an older meter counts as none: the album is measured again.)
+	Statement s = db_.prepare("SELECT t.id, COALESCE(t.album, 0), t.alternate, t.measured_lufs IS NOT NULL AND ABS(COALESCE(t.measured_seconds, -1) - t.seconds) < 0.01"
+	                          " AND t.measured_by >= ?, COALESCE(t.measured_album_tracks, 0) FROM tracks t WHERE t.present = 1"
+	                          " ORDER BY COALESCE(t.album, 0), t.alternate, t.disc, t.track, t.id");
+	s.bind(1, kLoudnessMeter);
 	while (s.step()) all.push_back({s.integer(0), s.integer(1), s.integer(2) != 0, s.integer(3) != 0, (int)s.integer(4)});
 	std::vector<LoudnessJob> jobs;
 	for (size_t from = 0; from < all.size();) {
@@ -1884,18 +2085,24 @@ std::vector<Library::LoudnessJob> Library::loudness_work(bool again) {
 	return jobs;
 }
 
-void Library::store_loudness(const std::vector<TrackLoudness>& tracks, double album_lufs, double album_peak) {
-	begin();
+void Library::store_loudness(const std::vector<TrackLoudness>& tracks, double album_lufs, double album_peak, int album_tracks) {
+	const int64_t with = album_tracks >= 0 ? album_tracks : (int64_t)tracks.size();
+	Together change(*this);
 	Statement set = db_.prepare("UPDATE tracks SET measured_lufs = ?, measured_peak = ?, measured_seconds = seconds, measured_album_lufs = ?, measured_album_peak = ?,"
-	                            " measured_album_tracks = ? WHERE id = ?");
-	for (const TrackLoudness& t : tracks) set.bind(1, t.lufs).bind(2, t.peak).bind(3, album_lufs).bind(4, album_peak).bind(5, (int64_t)tracks.size()).bind(6, t.track).run();
-	commit();
+	                            " measured_album_tracks = ?, measured_by = ? WHERE id = ?");
+	for (const TrackLoudness& t : tracks) {
+		if (t.measured) set.bind(1, t.lufs).bind(2, t.peak);
+		else set.bind_null(1).bind_null(2);
+		set.bind(3, album_lufs).bind(4, album_peak).bind(5, with).bind(6, kLoudnessMeter).bind(7, t.track).run();
+	}
+	change.done();
 }
 
 Library::LoudnessCount Library::loudness_count() {
 	LoudnessCount count;
-	Statement s = db_.prepare("SELECT COUNT(*), COALESCE(SUM(measured_lufs IS NOT NULL AND ABS(COALESCE(measured_seconds, -1) - seconds) < 0.01), 0),"
+	Statement s = db_.prepare("SELECT COUNT(*), COALESCE(SUM(measured_lufs IS NOT NULL AND ABS(COALESCE(measured_seconds, -1) - seconds) < 0.01 AND measured_by >= ?), 0),"
 	                          " COALESCE(SUM(measured_lufs IS NULL AND (track_gain IS NOT NULL OR album_gain IS NOT NULL)), 0) FROM tracks WHERE present = 1");
+	s.bind(1, kLoudnessMeter);
 	if (s.step()) {
 		count.tracks = s.integer(0);
 		count.measured = s.integer(1);
@@ -2106,9 +2313,9 @@ bool Library::correct_album(int64_t album, const std::string& field, const std::
 		while (of.step()) tracks.push_back(of.integer(0));
 	}
 	if (tracks.empty()) return false;
-	begin();
+	Together change(*this);
 	for (const int64_t track : tracks) correct(track, field, value);
-	commit();
+	change.done();
 	return true;
 }
 
@@ -2119,9 +2326,9 @@ void Library::uncorrect_album(int64_t album, const std::string& field) {
 		of.bind(1, album);
 		while (of.step()) tracks.push_back(of.integer(0));
 	}
-	begin();
+	Together change(*this);
 	for (const int64_t track : tracks) uncorrect(track, field);
-	commit();
+	change.done();
 }
 
 int Library::corrected_in_album(int64_t album) {
@@ -2180,7 +2387,7 @@ std::vector<Library::NamesWork> Library::loudness_tags_work(int64_t album, int64
 	// was measured with the tracks it has now (Library::loudness_work's own rule).
 	const std::string ref = plain_number(kReferenceLufs);
 	const std::string which =
-	    "t.bits <> 1 AND t.measured_lufs > -100 AND ABS(COALESCE(t.measured_seconds, -1) - t.seconds) < 0.01"
+	    "t.bits <> 1 AND t.measured_lufs > -100 AND ABS(COALESCE(t.measured_seconds, -1) - t.seconds) < 0.01 AND t.measured_by >= " + std::to_string(kLoudnessMeter) +
 	    " AND (COALESCE(t.album, 0) = 0 OR (t.measured_album_lufs > -100 AND t.measured_album_tracks ="
 	    " (SELECT count(*) FROM tracks x WHERE x.album = t.album AND x.alternate = t.alternate AND x.present = 1)))"
 	    // ... and the file does not say it (an Opus file keeps no peaks, and its gains in 1/256 dB).
@@ -2255,13 +2462,13 @@ bool Library::set_album_picture(int64_t album, const std::string& image_path) {
 		while (of.step()) tracks.push_back(of.integer(0));
 	}
 	if (tracks.empty()) return false;
-	begin();
+	Together change(*this);
 	for (const int64_t track : tracks) {
 		if (image_path.empty()) db_.prepare("DELETE FROM track_edits WHERE track = ? AND field = 'picture'").bind(1, track).run();
 		else db_.prepare("INSERT INTO track_edits (track, field, value) VALUES (?1, 'picture', ?2) ON CONFLICT (track, field) DO UPDATE SET value = ?2").bind(1, track).bind(2, image_path).run();
 		read_again(track);
 	}
-	commit();
+	change.done();
 	return true;
 }
 
@@ -2314,6 +2521,38 @@ double Library::left_off(int64_t track) {
 	Statement s = db_.prepare("SELECT seconds FROM left_off WHERE track = ?");
 	s.bind(1, track);
 	return s.step() ? s.real(0) : 0;
+}
+
+std::vector<std::pair<TrackRow, double>> Library::left_off_tracks(int limit) {
+	std::vector<int64_t> ids;
+	std::vector<double> places;
+	Statement s = db_.prepare("SELECT l.track, l.seconds FROM left_off l JOIN tracks t ON t.id = l.track WHERE t.present = 1 ORDER BY l.at DESC, l.track LIMIT ?");
+	s.bind(1, (int64_t)std::max(limit, 0));
+	while (s.step()) {
+		ids.push_back(s.integer(0));
+		places.push_back(s.real(1));
+	}
+	std::vector<std::pair<TrackRow, double>> out;
+	const std::vector<TrackRow> rows = tracks(ids);
+	for (size_t i = 0; i < ids.size(); ++i)
+		for (const TrackRow& t : rows)
+			if (t.id == ids[i]) {
+				out.emplace_back(t, places[i]);
+				break;
+			}
+	return out;
+}
+
+std::vector<AlbumRow> Library::albums_played_lately(int limit) {
+	std::vector<AlbumRow> out;
+	Statement s = db_.prepare("SELECT album, MAX(last_played) AS latest FROM tracks WHERE present = 1 AND album IS NOT NULL AND last_played > 0"
+	                          " GROUP BY album ORDER BY latest DESC, album LIMIT ?");
+	s.bind(1, (int64_t)std::max(limit, 0));
+	while (s.step()) {
+		AlbumRow a;
+		if (album(s.integer(0), a)) out.push_back(std::move(a));
+	}
+	return out;
 }
 
 }  // namespace arietta

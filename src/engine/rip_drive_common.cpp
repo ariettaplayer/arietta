@@ -77,6 +77,14 @@ SubQ parse_subq(const uint8_t q[12]) {
 	return out;
 }
 
+size_t cdtext_bytes(const uint8_t* reply, size_t held) {
+	if (held < 4) return 0;
+	const size_t said = (size_t)reply[0] << 8 | reply[1];   // counts the bytes after these two
+	if (said <= 2) return 0;
+	const size_t bytes = std::min(said - 2, held - 4);
+	return bytes - bytes % 18;
+}
+
 bool q_skew_of(RipDrive& drive, int& skew) {
 	const std::vector<CdAudioTrack> tracks = cd_audio_tracks(drive.toc());
 	if (tracks.empty()) return false;

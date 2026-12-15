@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 Arietta contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Where a player on the network is in its stream, worked out from answers of made-up players
+// that answer the way real ones do.
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <functional>
+
+#include "engine/player_place.h"
+
+using arietta::PlayerPlace;
+
+namespace {
+
+// A made-up player: told to play at second 100; its first sound comes `fills` seconds later.
+struct Made {
+	double fills = 0;                  // seconds between "play" and the first sound
+	bool whole = false;                // counts in whole seconds
+	bool says = true;                  // says where it is at all
+	bool zero = false;                 // ... or says zero for ever
+	bool playing_while_filling = true; // says "PLAYING" from the start (else "TRANSITIONING" until there is sound)
+	double stale = 0;                  // for so many seconds it goes on answering about what it played before ...
+	double stale_time = 187;           // ... which was this far in
+	double reads_ahead = 0;            // it says how far it has read, so many seconds beyond what it has played
+	bool blank = false;                // it answers nothing at all: no state, no time
+	// What it has really played at `t`.
+	double truth(double t) const { return std::max(0.0, t - 100 - fills); }
+	void answer(PlayerPlace& place, double t) const {
+		const bool sound = t - 100 >= fills;
+		const std::string state = sound || playing_while_filling ? "PLAYING" : "TRANSITIONING";
+		if (t - 100 < stale) return place.said(t, "PLAYING", stale_time, false);
+		if (blank) return place.said(t, "", -1.0);
+		double at = says ? (zero ? 0.0 : truth(t) + reads_ahead) : -1.0;
+		if (whole && at > 0) at = std::floor(at);
+		place.said(t, state, at);
+	}
+};
+
+// Asks every second (the first time after `first`), looks sixty times a second, and reports the
+// most the place was ahead of and behind the truth, and the furthest it ever went back.
+struct Followed {
+	double ahead = 0, behind = 0, back = 0;
+};
+Followed follow(const Made& player, double seconds, double first = 0.3, double from = 0) {
+	PlayerPlace place;
+	place.begin(100);
+	Followed f;
+	double asked = 100 + first - 1, last = 0;
+	for (int n = 0; n <= (int)(seconds * 60); ++n) {
+		const double t = 100 + n / 60.0;
+		if (t >= asked + 1) {
+			asked += 1;
+			player.answer(place, t);
+		}
+		const double at = place.at(t, 1e9);
+		f.back = std::max(f.back, last - at);
+		last = at;
+		if (t - 100 < from) continue;
+		f.ahead = std::max(f.ahead, at - player.truth(t));
+		f.behind = std::max(f.behind, player.truth(t) - at);
+	}
+	return f;
+}
+
+}  // namespace
+
+TEST(PlayerPlace, APlayerThatSaysWhereItIsToTheThousandth) {
+	const Followed f = follow({}, 30);
+	EXPECT_LT(f.ahead, 0.4);
+	EXPECT_LT(f.behind, 0.35);         // until the first answer nothing is known: a third of a second here
+	EXPECT_LT(f.back, 0.06);
+}
+
+TEST(PlayerPlace, WholeSecondsDoNotMakeTheTimeJump) {
+	// The time bar runs evenly between answers that only name the second.
+	for (double first : {0.1, 0.5, 0.95}) {
+		const Followed f = follow({.fills = 0.4, .whole = true}, 60, first, 3);
+		EXPECT_LT(f.ahead, 0.9) << first;
+		EXPECT_LT(f.behind, 0.9) << first;
+		EXPECT_LT(f.back, 0.4) << first;
+	}
+}
+
+TEST(PlayerPlace, NothingIsCountedWhileAPlayerFillsUp) {
+	// "Playing", it says, three seconds before the first sound.
+	for (bool whole : {false, true}) {
+		const Followed f = follow({.fills = 3.2, .whole = whole}, 30);
+		EXPECT_LT(f.ahead, whole ? 0.9 : 0.4) << whole;
+		EXPECT_LT(f.back, 0.4) << whole;
+	}
+	// One that says "transitioning" meanwhile is no different.
+	const Followed f = follow({.fills = 3.2, .playing_while_filling = false}, 30);
+	EXPECT_LT(f.ahead, 0.4);
+}
+
+TEST(PlayerPlace, AnAnswerAboutWhatWasPlayedBeforeIsNotBelieved) {
+	// For two seconds after it was told to play something new, it still says "3:07".
+	const Followed f = follow({.fills = 2.5, .stale = 2.0}, 30);
+	EXPECT_LT(f.ahead, 0.4);
+	EXPECT_LT(f.back, 0.06);
+	// It says which stream it means: that is what tells such an answer from a time of this one.
+	PlayerPlace place;
+	place.begin(100);
+	place.said(100.5, "PLAYING", 0.4, false);
+	EXPECT_EQ(place.at(100.6, 1e9), 0);
+	place.said(101.5, "PLAYING", 1.2, true);
+	EXPECT_NEAR(place.at(101.5, 1e9), 1.2, 1e-9);
+}
+
+TEST(PlayerPlace, PlayersThatDoNotSay) {
+	// No time at all: the time it has been playing, by our clock.
+	Followed f = follow({.fills = 0, .says = false}, 20);
+	EXPECT_LT(f.ahead, 0.01);
+	EXPECT_LT(f.behind, 0.35);
+	EXPECT_LT(f.back, 0.01);
+	// Zero for ever: the same, once it is clear that nothing else will come.
+	f = follow({.fills = 0, .zero = true}, 20, 0.3, 6);
+	EXPECT_LT(f.ahead, 0.01);
+	EXPECT_LT(f.behind, 0.35);
+}
+
+TEST(PlayerPlace, ASlipIsLeftOutAndWhatGoesOnIsFollowed) {
+	PlayerPlace place;
+	place.begin(100);
+	for (int s = 1; s <= 20; ++s) place.said(100 + s, "PLAYING", s - 0.5);
+	EXPECT_NEAR(place.at(120, 1e9), 19.5, 0.1);
+	// One answer from nowhere.
+	place.said(121, "PLAYING", 3.0);
+	EXPECT_NEAR(place.at(121, 1e9), 20.5, 0.1);
+	place.said(122, "PLAYING", 21.5);
+	EXPECT_NEAR(place.at(122.5, 1e9), 22.0, 0.1);
+	// A time that cannot be: more than has passed since it was told to play.
+	place.said(123, "PLAYING", 500.0);
+	EXPECT_NEAR(place.at(123, 1e9), 22.5, 0.1);
+	// But a player that really is elsewhere and goes on from there is followed.
+	place.said(124, "PLAYING", 10.0);
+	place.said(125, "PLAYING", 11.0);
+	EXPECT_NEAR(place.at(125, 1e9), 24.5, 0.1);
+	place.said(126, "PLAYING", 12.0);
+	EXPECT_NEAR(place.at(126.5, 1e9), 12.5, 0.1);
+	// A count that stands still: the player has run dry and waits for more. The place waits with it.
+	for (int s = 127; s < 140; ++s) place.said(s, "PLAYING", 12.0);
+	EXPECT_NEAR(place.at(140, 1e9), 12.7, 0.7);
+}
+
+TEST(PlayerPlace, PausesStopsAndWhatWasFetched) {
+	PlayerPlace place;
+	place.begin(100);
+	place.said(100.5, "PLAYING", 0.5);
+	place.said(101.5, "PLAYING", 1.5);
+	// Paused by us: it stands at once, before the player says so.
+	place.pause(102.0, true);
+	EXPECT_NEAR(place.at(102.0, 1e9), 2.0, 0.01);
+	EXPECT_NEAR(place.at(104.0, 1e9), 2.0, 0.01);
+	place.said(102.5, "PAUSED_PLAYBACK", 2.05);
+	EXPECT_NEAR(place.at(105.0, 1e9), 2.05, 0.06);
+	place.pause(105.0, false);
+	place.said(105.5, "PLAYING", 2.5);
+	EXPECT_NEAR(place.at(106.0, 1e9), 3.0, 0.1);
+	EXPECT_TRUE(place.playing());
+	// It stops (it ran out, or was told to): the place stands.
+	place.said(106.5, "STOPPED", 0);
+	EXPECT_FALSE(place.playing());
+	EXPECT_NEAR(place.at(110.0, 1e9), 3.5, 0.1);
+	// Never beyond what it came for.
+	EXPECT_EQ(place.at(110.0, 1.25), 1.25);
+	// A new stream begins at nothing.
+	place.begin(200);
+	EXPECT_EQ(place.at(200.5, 1e9), 0);
+}
+
+// A player whose answers have nothing in them: no news, for a while (an AV receiver gives
+// such answers while it fills its buffer, and plays seconds later); after five seconds it is
+// taken to play since it was told to, and our clock is the place.
+TEST(PlayerPlace, APlayerThatAnswersNothingAtAll) {
+	const Followed f = follow({.fills = 0.5, .blank = true}, 30, 0.3, 5.5);
+	EXPECT_LT(f.ahead, 0.55);                                  // ahead by as long as it took to begin, at most
+	EXPECT_LT(f.behind, 0.35);
+	EXPECT_LT(f.back, 0.01);
+	// Answers with nothing in them, then "transitioning" and "playing" from zero, as the
+	// receiver did: the place is nothing until it plays.
+	PlayerPlace place;
+	place.begin(100);
+	place.said(101, "", -1);
+	place.said(102.5, "", -1);
+	EXPECT_EQ(place.at(103.5, 1e9), 0);
+	place.said(103.5, "TRANSITIONING", 32);
+	place.said(103.9, "PLAYING", 0);
+	EXPECT_EQ(place.at(104.5, 1e9), 0);
+	place.said(104.8, "PLAYING", 1);
+	EXPECT_NEAR(place.at(104.8, 1e9), 1.5, 1e-9);
+	// A pause of ours stands the clock still, whatever it says.
+	PlayerPlace quiet;
+	quiet.begin(100);
+	quiet.said(106, "", -1);
+	EXPECT_NEAR(quiet.at(106, 1e9), 6.0, 1e-9);
+	quiet.pause(108, true);
+	quiet.said(109, "", -1);
+	EXPECT_NEAR(quiet.at(115, 1e9), 8.0, 1e-9);
+	quiet.pause(115, false);
+	EXPECT_NEAR(quiet.at(116, 1e9), 9.0, 1e-9);
+}
+
+// The same receiver said "0:00:32" seven seconds after it was told to play: it counts how far
+// it has read. Such times are left out, and our clock is the place.
+TEST(PlayerPlace, APlayerThatSaysHowFarItHasRead) {
+	for (bool whole : {false, true}) {
+		const Followed f = follow({.fills = 0.3, .whole = whole, .reads_ahead = 25}, 40, 0.3, 4);
+		EXPECT_LT(f.ahead, 0.4) << whole;
+		EXPECT_LT(f.behind, 0.4) << whole;
+		EXPECT_LT(f.back, 0.01) << whole;
+	}
+}

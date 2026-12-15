@@ -107,7 +107,8 @@ GridView {
                         id: kind
                         anchors.centerIn: parent
                         text: tile.format + (tile.channels > 2 ? " · " + qsTr("%1 ch", "channels").arg(tile.channels) : "")
-                        color: Theme.paper
+                        // On a dark band over the picture, light in both looks.
+                        color: "#F2EEE4"
                         font.pixelSize: 10
                     }
                 }

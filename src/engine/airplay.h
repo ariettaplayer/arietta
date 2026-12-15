@@ -112,6 +112,9 @@ public:
 		// (an AV receiver did not answer SETUP until it had been told the time). Where it is
 		// taken, any port.
 		uint16_t timing_port = 19870;
+		// Tests only: each run begins as if it had been sent for so many frames already (2^32 of
+		// them is 27 hours at 44.1 kHz).
+		uint64_t run_aged = 0;
 	};
 	explicit AirPlayOutput(Options options);
 	~AirPlayOutput() override;
@@ -135,6 +138,10 @@ public:
 	bool can_retry() const override;
 	bool set_gain(double linear) override;
 	OutputPath path() const override;
+	// Passed on to the receiver's display where it shows such things (`md` in what it says of
+	// itself has 0 for the names, 2 for the place; where it says nothing, both are sent), by the
+	// sending thread once what it names is heard there.
+	void now_heard(const Heard& heard) override;
 
 private:
 	using Clock = std::chrono::steady_clock;
@@ -169,6 +176,7 @@ private:
 	uint64_t heard_frames(double behind = 0) const;
 	void fail(const std::string& why);
 	bool keep_alive(std::unique_lock<std::mutex>& lock);
+	void show(std::unique_lock<std::mutex>& lock);
 
 	Options options_;
 	AudioFormat fmt_;
@@ -201,7 +209,11 @@ private:
 	uint32_t rtp_ = 0;
 	bool run_live_ = false, first_packet_ = true;
 	Clock::time_point run_began_{};
+	bool to_show_ = false;                  // `shown_` is to be told to the receiver
+	Heard shown_;
+	Clock::time_point shown_when_{};
 	uint32_t run_rtp_ = 0;
+	uint64_t run_sent_ = 0;             // frames sent in the present run: counted in 64 bits, as a run may last days
 	std::deque<Run> runs_;
 	double starved_ = 0;
 	std::deque<std::pair<uint16_t, std::vector<uint8_t>>> sent_packets_;      // for packets asked for again

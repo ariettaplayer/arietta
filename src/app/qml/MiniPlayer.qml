@@ -24,6 +24,7 @@ Window {
 
     // The full window, on a page of it ("now", "album" with `albumId`) or as it was left ("").
     signal fullAsked(string page, var albumId)
+    signal quitAsked()
     onClosing: close => {
         close.accepted = false
         mini.fullAsked("", 0)
@@ -31,7 +32,10 @@ Window {
 
     // The player's keys, as in the full window; Ctrl+M goes back to it. Escape takes the keys off
     // what they are on, so that the space bar plays and pauses again.
-    PlayerKeys { onMiniAsked: mini.fullAsked("", 0) }
+    PlayerKeys {
+        onMiniAsked: mini.fullAsked("", 0)
+        onQuitAsked: mini.quitAsked()
+    }
     Item { id: keysAway; objectName: "keysAway" }
     Shortcut { sequence: "Escape"; onActivated: keysAway.forceActiveFocus() }
 
@@ -147,24 +151,22 @@ Window {
                 Layout.fillWidth: true
                 spacing: 18
                 Repeater {
-                    model: [{ sign: "⏮", act: "previous" }, { sign: "", act: "pause" }, { sign: "⏭", act: "next" }]
-                    Text {
-                        textFormat: Text.PlainText
-                        Accessible.ignored: true
-                        required property var modelData
-                        text: modelData.act === "pause" ? (playback.playing && !playback.paused ? "⏸" : "▶") : modelData.sign
+                    model: ["previous", "pause", "next"]
+                    Sign {
+                        required property string modelData
+                        shape: modelData === "pause" ? (playback.playing && !playback.paused ? "pause" : "play") : modelData
                         color: key.containsMouse ? Theme.signal : Theme.paper
-                        font.family: Theme.face
-                        font.pixelSize: modelData.act === "pause" ? 28 : 19
+                        implicitWidth: modelData === "pause" ? 28 : 19
+                        implicitHeight: modelData === "pause" ? 28 : 19
                         Layout.preferredWidth: 32
-                        horizontalAlignment: Text.AlignHCenter
+                        Layout.alignment: Qt.AlignVCenter
                         Press {
                             id: key
                             anchors.margins: -6
                             ring: 2
-                            name: modelData.act === "pause" ? (playback.playing && !playback.paused ? qsTr("Pause") : qsTr("Play"))
-                                  : modelData.act === "next" ? qsTr("Next track") : qsTr("Previous track")
-                            onActivated: modelData.act === "pause" ? playback.togglePause() : modelData.act === "next" ? playback.next() : playback.previous()
+                            name: modelData === "pause" ? (playback.playing && !playback.paused ? qsTr("Pause") : qsTr("Play"))
+                                  : modelData === "next" ? qsTr("Next track") : qsTr("Previous track")
+                            onActivated: modelData === "pause" ? playback.togglePause() : modelData === "next" ? playback.next() : playback.previous()
                         }
                     }
                 }

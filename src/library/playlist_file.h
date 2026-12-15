@@ -36,6 +36,8 @@ struct FoundPlaylistFile {
 	std::string path;                  // inside the library folder
 	int64_t size = 0, mtime = 0;
 };
-void keep_found_playlists(Library& library, int64_t root, const std::string& root_path, const std::vector<FoundPlaylistFile>& files);
+// Lists in `unlisted` folders (inside the root: the walk could not list them) are left as they are.
+void keep_found_playlists(Library& library, int64_t root, const std::string& root_path, const std::vector<FoundPlaylistFile>& files,
+                          const std::vector<std::string>& unlisted = {});
 
 }  // namespace arietta

@@ -51,6 +51,10 @@ class Lookup : public QObject {
 	Q_PROPERTY(bool pictureComing READ pictureComing NOTIFY changed)
 
 public:
+	// How long to wait before asking again after "busy": what the catalogue's Retry-After names (in
+	// seconds, ten minutes at most) or the pause between questions, whichever is longer, a little
+	// longer at each try.
+	static qint64 retry_after_ms(const QByteArray& named, int pause_ms, int tries);
 	// `kept`: where fetched pictures are put for the time being (a folder for the app's own passing files).
 	explicit Lookup(LibraryStore* library, const QString& kept, QObject* parent = nullptr);
 	~Lookup() override;
@@ -72,7 +76,11 @@ public:
 	Q_INVOKABLE void find(qint64 album, const QString& title = {}, const QString& artist = {});
 	// Asks for a CD in a drive by the disc's name and table of contents (cd_toc.h): nothing else
 	// is sent. `disc`: its tracks with their lengths, and the names it carries, if any.
-	void findDisc(const QString& discId, const QString& toc, const arietta::LookupAlbum& disc);
+	// A disc by its name and table of contents. An edition that has this very disc is taken by itself
+	// (`take` false: only listed). Where MusicBrainz does not know the disc, it answers with albums of
+	// as many tracks of about the same lengths, which may be anything: those are only listed, for
+	// the listener to choose one or none.
+	void findDisc(const QString& discId, const QString& toc, const arietta::LookupAlbum& disc, bool take = true);
 	// Looks at another of the editions found.
 	Q_INVOKABLE void choose(const QString& id);
 	Q_INVOKABLE void clear();

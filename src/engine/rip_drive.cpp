@@ -287,19 +287,25 @@ public:
 		cdtext_t* text = nullptr;
 		bool own = false;
 		if (!image_ && !plain_) {
-			if (uint8_t* reply = mmc_read_cdtext(cd_)) {
-				const size_t length = (size_t)reply[0] << 8 | reply[1];   // counts the two bytes after it
-				if (length > 2 && !refused()) {
+			// Into a buffer of our own (libcdio's mmc_read_cdtext sizes one by the drive's first
+			// answer and then believes its second), and no more of it than the buffer holds.
+			std::vector<uint8_t> reply(4 + 512 * 18);
+			mmc_cdb_t cdb{};
+			CDIO_MMC_SET_COMMAND(cdb.field, CDIO_MMC_GPCMD_READ_TOC);
+			cdb.field[1] = CDIO_CDROM_MSF;
+			cdb.field[2] = CDIO_MMC_READTOC_FMT_CDTEXT;
+			cdb.field[7] = (uint8_t)(reply.size() >> 8);
+			cdb.field[8] = (uint8_t)(reply.size() & 0xff);
+			if (done(mmc_run_cmd(cd_, 10000, &cdb, SCSI_MMC_DATA_READ, (unsigned)reply.size(), reply.data())))
+				if (const size_t bytes = cdtext_bytes(reply.data(), reply.size()); bytes > 0) {
 					text = cdtext_init();
 					own = true;
-					if (cdtext_data_init(text, reply + 4, length - 2) != 0) {
+					if (cdtext_data_init(text, reply.data() + 4, bytes) != 0) {
 						cdtext_destroy(text);
 						text = nullptr;
 						own = false;
 					}
 				}
-				std::free(reply);
-			}
 		} else text = cdio_get_cdtext(cd_);
 		if (!text) return false;
 		disc = texts_of(text, 0);

@@ -99,6 +99,7 @@ Item {
                 wrapMode: Text.Wrap
                 text: discs.namesFrom === "MusicBrainz" ? qsTr("Names from MusicBrainz")
                       : discs.namesFrom === "the disc" ? qsTr("Names from the disc itself")
+                      : discs.namesFrom === "you" ? qsTr("Names you typed")
                       : discs.lookingUp ? "" : qsTr("No names for this disc")
                 color: Theme.paper
             }
@@ -109,23 +110,48 @@ Item {
                 text: discs.said
                 color: discs.lookupFailed ? Theme.signal : Theme.dim
             }
-            // Pressings of the same disc in several editions: which one this is.
+            // Pressings of the same disc in several editions: which one this is. Or, where MusicBrainz
+            // does not know the disc, albums of as many tracks of about the same lengths, which may be
+            // anything: nothing of those is taken until one is chosen. "None of these" is always there.
             Choice {
-                name: qsTr("Edition")
-                visible: discs.editions.length > 1
-                Layout.fillWidth: true
-                lights: false
-                value: {
+                id: editionChoice
+                readonly property bool guesses: discs.editions.length > 0 && !discs.editions[0].thisDisc
+                readonly property string chosenId: {
                     for (const e of discs.editions) if (e.chosen) return e.id
                     return ""
                 }
-                options: discs.editions.map(e => ({ value: e.id, text: e.line !== "" ? e.line : e.title }))
-                onChosen: value => discs.choose(value)
+                name: guesses ? qsTr("Album") : qsTr("Edition")
+                visible: discs.editions.length > 1 || discs.editions.length === 1 && chosenId === ""
+                Layout.fillWidth: true
+                lights: false
+                value: chosenId
+                options: (chosenId === "" ? [{ value: "", text: qsTr("Is it one of these?") }] : [])
+                         .concat(discs.editions.map(e => guesses
+                             ? { value: e.id, text: e.artist !== "" ? qsTr("%1 by %2").arg(e.title).arg(e.artist) : e.title,
+                                 note: [e.line, e.words].filter(w => w !== "").join("  ·  ") }
+                             : { value: e.id, text: e.line !== "" ? e.line : e.title }))
+                         .concat([{ value: "none", text: qsTr("None of these") }])
+                onChosen: value => { if (value !== "") discs.choose(value) }
             }
-            TextButton {
-                visible: !discs.lookingUp && discs.namesFrom !== "MusicBrainz" || discs.lookupFailed
-                text: qsTr("Look it up again")
-                onClicked: discs.lookUp()
+            Flow {
+                Layout.fillWidth: true
+                spacing: 10
+                TextButton {
+                    visible: !discs.lookingUp && discs.namesFrom !== "MusicBrainz" && discs.editions.length === 0 || discs.lookupFailed
+                    text: qsTr("Look it up again")
+                    onClicked: discs.lookUp()
+                }
+                // Names that are not this disc's, also those kept from an earlier time.
+                TextButton {
+                    visible: !discs.lookingUp && discs.namesFrom === "MusicBrainz" && !discs.ripping
+                    text: qsTr("Not this album")
+                    onClicked: discs.otherNames()
+                }
+                TextButton {
+                    visible: !discs.ripping
+                    text: discs.namesFrom === "" ? qsTr("Type the names") : qsTr("Change the names")
+                    onClicked: ApplicationWindow.window.openDiscNames()
+                }
             }
             Item { Layout.fillHeight: true }
         }

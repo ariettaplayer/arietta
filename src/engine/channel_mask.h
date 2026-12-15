@@ -5,6 +5,7 @@
 // dwChannelMask, SPEAKER_FRONT_LEFT = 1, ...), and the channels come in the order of those bits.
 // Pure logic, so that it is tested on every system.
 #include <cstdint>
+#include <string>
 
 #include "engine/audio_format.h"
 
@@ -17,5 +18,9 @@ ChannelLayout layout_of_mask(uint32_t mask, uint32_t channels);
 uint32_t mask_of_layout(const ChannelLayout& layout, uint32_t channels);
 // The usual mask for a count of channels (what Windows takes for a stream that names none).
 uint32_t usual_mask(uint32_t channels);
+// A count of channels and the mask a format gave with it, in words for a report: "2 channels
+// (mask 0x3)", or where it gave none "2 channels (no mask; taken as 0x3)": a driver that names no
+// loudspeakers is what such a report is for.
+std::string mask_words(uint32_t channels, uint32_t given_mask);
 
 }  // namespace arietta

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -66,9 +67,27 @@ PipeReader& pipe_reader(HANDLE in) {
 
 void keys_as_typed() { restore(); }
 
+namespace {
+UINT g_out_page = 0, g_in_page = 0;
+
+void code_pages_back() {
+	std::fflush(stdout);
+	std::fflush(stderr);
+	if (g_out_page) SetConsoleOutputCP(g_out_page);
+	if (g_in_page) SetConsoleCP(g_in_page);
+}
+}  // namespace
+
 void prepare_console() {
+	static bool prepared = false;
+	if (prepared) return;
+	prepared = true;
+	g_out_page = GetConsoleOutputCP();   // 0: no console to write to
+	g_in_page = GetConsoleCP();
+	if (!g_out_page && !g_in_page) return;
 	SetConsoleOutputCP(CP_UTF8);
 	SetConsoleCP(CP_UTF8);
+	std::atexit(code_pages_back);
 }
 
 void keys_as_pressed() {

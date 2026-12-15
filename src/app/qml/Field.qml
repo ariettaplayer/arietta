@@ -9,6 +9,7 @@ Rectangle {
     property string hint
     property bool secret: false        // what is typed is not shown (a password)
     signal accepted()
+    signal editingFinished()           // Enter, or the keys gone elsewhere
     function take() { input.forceActiveFocus() }
 
     implicitWidth: 240
@@ -36,6 +37,7 @@ Rectangle {
         clip: true
         selectByMouse: true
         onAccepted: field.accepted()
+        onEditingFinished: field.editingFinished()
         Keys.onPressed: event => editMenu.keys(event)
         EditMenu { id: editMenu }
         Label2 {

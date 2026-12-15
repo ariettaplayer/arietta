@@ -51,8 +51,19 @@ bool upnp_names_itself(const std::string& location, const std::string& from);
 
 // Asks everybody on the local network, from each of this computer's addresses, and describes
 // those who answer as players. `from_port`: the port the question is sent from and the
-// answers come to (0: any).
+// answers come to (0: any). Players found so before in this program are asked directly
+// meanwhile (upnp_remembered), and are among those found where they answer that way.
 std::vector<UpnpPlayer> upnp_find(int wait_ms = 2500, uint16_t from_port = 0);
+
+// The players a search of this program has found (their descriptions, 32 at most), each asked
+// for its description again, all at once: those that answer within `timeout_ms`. A firewall here
+// commonly lets in only the answers to a search sent from Arietta's own port, and where that port
+// is taken (an AirPlay session answers the receiver's questions about the time there), a search
+// hears nothing; asking a player directly is a connection from here, which comes back. Until
+// 2026-12-13 a receiver played to by AirPlay was gone from the list as a player on the network.
+std::vector<UpnpPlayer> upnp_remembered(int timeout_ms);
+// Remembers a player's description as a search does (tests).
+void upnp_remember(const std::string& description);
 
 // A player at an address the listener names: the address of its description, or its name or
 // number on the network. For the latter it is asked directly, and then looked for at the

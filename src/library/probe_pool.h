@@ -18,6 +18,8 @@ public:
 		std::string helper;                // the arietta-probe program; empty: default_probe_path()
 		unsigned workers = 0;              // how many at once; 0: a few, by the number of processors
 		double seconds_per_file = 120;     // a file that takes longer is given up
+		std::vector<std::string> write_in; // the folders the helpers may write in (the tag writer's copies beside the
+		                                   // files, the converter's folder); none: they write nothing (confine.h)
 	};
 	explicit ProbePool(const Options& options);
 	~ProbePool();

@@ -118,6 +118,7 @@ size_t AudioFormat::frame_bytes() const {
 	case PcmFormat::S16: return 2u * channels;
 	case PcmFormat::S32: return 4u * channels;
 	case PcmFormat::F32: return 4u * channels;
+	case PcmFormat::F64: return 8u * channels;
 	}
 	return 0;
 }
@@ -139,7 +140,7 @@ std::string AudioFormat::describe() const {
 	if (kind == SampleKind::DSD) {
 		std::snprintf(buf, sizeof buf, "DSD%u · %.4f MHz · %u ch", dsd_multiple(rate), rate / 1e6, channels);
 	} else {
-		const char* f = pcm == PcmFormat::F32 ? " float" : "";
+		const char* f = pcm == PcmFormat::F32 || pcm == PcmFormat::F64 ? " float" : "";
 		if (rate % 1000 == 0)
 			std::snprintf(buf, sizeof buf, "%u-bit%s / %u kHz · %u ch", bits, f, rate / 1000, channels);
 		else

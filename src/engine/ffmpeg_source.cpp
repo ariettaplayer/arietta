@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/ffmpeg_source.h"
 
+#include "engine/float_samples.h"
+#include "engine/level.h"
 #include "engine/numbers.h"
 
 #include <algorithm>
@@ -246,7 +248,7 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 		static const int ready = avformat_network_init();
 		(void)ready;
 		fmt_ = avformat_alloc_context();
-		if (!fmt_) throw SourceError("cannot open " + path + ": out of memory");
+		if (!fmt_) throw SourceError(network ? std::string("out of memory") : "cannot open " + path + ": out of memory");
 		if (network->stop) fmt_->interrupt_callback = {interrupted, const_cast<std::atomic<bool>*>(network->stop)};
 		// How much of a station is looked at before it plays: half a second of audio and an
 		// eighth of a mebibyte at most (FFmpeg's own five seconds and five megabytes are that
@@ -270,9 +272,11 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	int r = avformat_open_input(&fmt_, url.c_str(), nullptr, &options);
 	av_dict_free(&options);
 	if (r < 0) throw SourceError(network ? av_err(r) : "cannot open " + path + ": " + av_err(r));
+	// An address from the network is never part of what is said: a server's holds what signs in to
+	// it (its token, or a password), and the station's own source names what it reads otherwise.
 	auto fail = [&](const std::string& why) {
 		release();   // the destructor does not run when a constructor throws
-		throw SourceError(why + ": " + path);
+		throw SourceError(network ? why : why + ": " + path);
 	};
 	// FFmpeg finds a format by looking at the bytes, and in bytes that are no audio at all (a damaged
 	// file) it now and then "finds" one of the formats that have no header, only a short mark that
@@ -307,6 +311,7 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	case PcmFormat::S16: format_.bits = 16; break;
 	case PcmFormat::S32: format_.bits = (raw > 0 && raw <= 32) ? (uint32_t)raw : 32; break;
 	case PcmFormat::F32: format_.bits = 32; break;
+	case PcmFormat::F64: break;   // (FFmpeg's doubles are handed out as F32)
 	}
 	if (format_.rate == 0 || format_.channels == 0 || format_.channels > 8) fail("unsupported channel count or rate");
 
@@ -346,14 +351,15 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 			size_t used = 0;
 			const double db = parse_number(g, 0, &used);
 			if (used > 0) {
+				if (!believable_gain(db)) return;
 				has = true;
 				gain = db;
-				peak = parse_number(tag(st->metadata, fmt_->metadata, peak_key));
+				peak = believable_peak(parse_number(tag(st->metadata, fmt_->metadata, peak_key)), db);
 				return;
 			}
 			const std::string r = tag(st->metadata, fmt_->metadata, r128_key);
 			const double steps = parse_number(r, 0, &used);
-			if (used > 0) {
+			if (used > 0 && believable_gain(steps / 256.0 + 5.0)) {
 				has = true;
 				gain = steps / 256.0 + 5.0;
 			}
@@ -501,10 +507,11 @@ void FfmpegSource::append(const AVFrame* f) {
 			switch (packed) {
 			case AV_SAMPLE_FMT_U8: { int16_t v = (int16_t)((p[0] - 128) << 8); std::memcpy(out, &v, 2); break; }
 			case AV_SAMPLE_FMT_S16:
-			case AV_SAMPLE_FMT_S32:
-			case AV_SAMPLE_FMT_FLT: std::memcpy(out, p, out_bps); break;
+			case AV_SAMPLE_FMT_S32: std::memcpy(out, p, out_bps); break;
+			// (What is no number is silence: float_samples.h.)
+			case AV_SAMPLE_FMT_FLT: { float v; std::memcpy(&v, p, 4); v = safe_sample(v); std::memcpy(out, &v, 4); break; }
 			case AV_SAMPLE_FMT_S64: { int64_t v; std::memcpy(&v, p, 8); int32_t w = (int32_t)(v >> 32); std::memcpy(out, &w, 4); break; }
-			case AV_SAMPLE_FMT_DBL: { double v; std::memcpy(&v, p, 8); float w = (float)v; std::memcpy(out, &w, 4); break; }
+			case AV_SAMPLE_FMT_DBL: { double v; std::memcpy(&v, p, 8); float w = safe_sample(v); std::memcpy(out, &w, 4); break; }
 			default: throw SourceError("unsupported sample format");
 			}
 		}

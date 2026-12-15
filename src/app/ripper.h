@@ -25,8 +25,9 @@ class Ripper : public QObject {
 	Q_OBJECT
 	// "state": "" (nothing yet), "working", "done", "failed", "stopped"; "stage" (table,
 	// accuraterip, ctdb, offset, reading, checking, again, settling), "track", "tracks", "part"
-	// (0 to 1); when done: "folder", "folderUrl", "log", "problem", "drive", "offset",
-	// "results" ([{"number", "title", "verdict": accurate|agreed|doubtful|stopped, "ar", "ctdb",
+	// (0 to 1), "pace" (of the first readings, in times the music's pace; 0 not known), "left"
+	// (seconds, worked out; -1 not known), "once" (read once from now on); when done: "folder", "folderUrl", "log", "problem", "drive", "offset",
+	// "results" ([{"number", "title", "verdict": accurate|agreed|once|doubtful|stopped|repaired|unproven, "ar", "ctdb",
 	// "mended"}]), "accurate", "doubtful", "discInCtdb".
 	Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
 
@@ -42,6 +43,9 @@ public:
 	// "testAll", "hiddenTrack", "check" (ask the databases).
 	Q_INVOKABLE void start(const QVariantMap& options);
 	Q_INVOKABLE void stop();
+	// Tracks the databases do not prove are read once from their next one on (RipOptions::read_once),
+	// or again as chosen at the start.
+	Q_INVOKABLE void readOnce(bool once);
 	Q_INVOKABLE QString usualFolder() const;      // the system's music folder
 
 	// For tests: other addresses for the databases (AccurateRip's base, the CUETools database's
@@ -58,6 +62,7 @@ private:
 		std::condition_variable ended;
 		Ripper* owner = nullptr;
 		bool stop = false, done = false;
+		bool once = false;
 	};
 	void put(const QVariantMap& changes);
 	void ended();                                 // in the window's thread, when the rip is over

@@ -10,6 +10,8 @@ import QtQuick.Controls.Basic
 KeyedList {
     id: list
     property bool withAlbum: false
+    property bool withFormat: withAlbum    // each track's kind and quality (an album's own page: where they differ)
+    property bool withPlays: false         // how often each was played (an album's own page)
     property string albumArtist
     signal played(int row)
     signal queued(var trackId, bool next)
@@ -59,6 +61,7 @@ KeyedList {
         required property string discHeader
         required property bool guessed
         required property int rating
+        required property int plays
         readonly property bool heard: playback.playing && row.trackId === playback.trackId
         readonly property bool picked: list.isChosen(row.trackId)
         readonly property alias line: line
@@ -70,6 +73,8 @@ KeyedList {
             if (list.withAlbum && row.album.length > 0) words.push(row.album)
             words.push(library.timeText(row.seconds))
             if (row.rating > 0) words.push(qsTr("rated %1 of 5").arg(row.rating / 2))
+            if (list.withPlays && row.plays > 0) words.push(qsTr("%n play(s)", "", row.plays))
+            if (list.withFormat && !list.withAlbum) words.push(row.format)
             if (row.heard) words.push(qsTr("playing"))
             return (row.number > 0 && !list.withAlbum ? row.number + ". " : "") + words.join(", ")
         }
@@ -181,7 +186,13 @@ KeyedList {
                     onRated: value => library.rate(row.trackId, value)
                 }
                 Label2 {
-                    visible: list.withAlbum
+                    visible: list.withPlays
+                    text: row.plays > 0 ? qsTr("%n play(s)", "", row.plays) : ""
+                    width: 70
+                    horizontalAlignment: Text.AlignRight
+                }
+                Label2 {
+                    visible: list.withFormat
                     text: row.format
                     width: 86
                     horizontalAlignment: Text.AlignRight

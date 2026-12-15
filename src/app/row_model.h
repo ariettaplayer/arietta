@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QVariant>
 #include <QVector>
+#include <algorithm>
 
 class RowModel : public QAbstractListModel {
 	Q_OBJECT
@@ -45,11 +46,26 @@ public:
 			if (!rows_.isEmpty() || !rows.isEmpty()) reset(std::move(rows));
 			return;
 		}
-		const auto id = [](const QVariantList& row) { return row.isEmpty() ? QString() : row[0].toString(); };
-		QHash<QString, int> old_place, new_place;
+		// Ids that are numbers are compared as numbers: made into text, a queue of a whole library
+		// took 79 ms a change instead of 22.
+		const auto number = [](const QVariantList& row) {
+			return !row.isEmpty() && (row[0].typeId() == QMetaType::LongLong || row[0].typeId() == QMetaType::Int);
+		};
+		if (std::all_of(rows_.cbegin(), rows_.cend(), number) && std::all_of(rows.cbegin(), rows.cend(), number))
+			update_by(std::move(rows), [](const QVariantList& row) { return row[0].toLongLong(); });
+		else
+			update_by(std::move(rows), [](const QVariantList& row) { return row.isEmpty() ? QString() : row[0].toString(); });
+	}
+
+private:
+	template <class Id>
+	void update_by(QVector<QVariantList> rows, const Id& id) {
+		using Key = decltype(id(rows[0]));
+		QHash<Key, int> old_place, new_place;
 		for (int i = 0; i < rows_.size(); ++i) old_place.insert(id(rows_[i]), i);
 		for (int i = 0; i < rows.size(); ++i) new_place.insert(id(rows[i]), i);
 		if (old_place.size() != rows_.size() || new_place.size() != rows.size()) return reset(std::move(rows));
+		if (moved_one(rows, id)) return;
 		// The rows that stay must come in the order they had.
 		int before = -1, runs = 0;
 		bool in_run = false;
@@ -92,13 +108,39 @@ public:
 			endInsertRows();
 			i = last;
 		}
+		take_values(rows);
+		if ((int)rows_.size() != count_before) emit countChanged();
+	}
+
+	// The same rows with one of them at another place (an entry of the queue moved): told as a move.
+	template <class Id>
+	bool moved_one(const QVector<QVariantList>& rows, const Id& id) {
+		if (rows.size() != rows_.size()) return false;
+		int a = 0, b = (int)rows.size() - 1;
+		while (a < (int)rows.size() && id(rows[a]) == id(rows_[a])) ++a;
+		while (b > a && id(rows[b]) == id(rows_[b])) --b;
+		if (a >= b) return false;
+		bool up = id(rows[a]) == id(rows_[b]), down = id(rows[b]) == id(rows_[a]);
+		for (int i = a; up && i < b; ++i) up = id(rows[i + 1]) == id(rows_[i]);
+		for (int i = a; down && i < b; ++i) down = id(rows[i]) == id(rows_[i + 1]);
+		if (!up && !down) return false;
+		const int from = up ? b : a, to = up ? a : b;
+		beginMoveRows({}, from, from, {}, up ? a : b + 1);
+		rows_.move(from, to);
+		endMoveRows();
+		take_values(rows);
+		return true;
+	}
+	// The values of rows that are in their places, where they differ.
+	void take_values(const QVector<QVariantList>& rows) {
 		for (int i = 0; i < rows.size(); ++i) {
 			if (rows_[i] == rows[i]) continue;
 			rows_[i] = rows[i];
 			emit dataChanged(index(i), index(i));
 		}
-		if ((int)rows_.size() != count_before) emit countChanged();
 	}
+
+public:
 	// One value of one row, without telling the views that everything is new.
 	void set(int row, const QString& role, const QVariant& value) {
 		const int column = (int)roles_.indexOf(role);

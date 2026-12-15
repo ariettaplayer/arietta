@@ -29,8 +29,11 @@ public:
 	// everything taken); -1 when nothing has come yet.
 	long take(char* to, size_t n);
 	// Ends it: by force, or (`kill` false) by closing its input and waiting until it has gone,
-	// which a helper does when its input ends.
+	// which a helper does when its input ends (two seconds at most: then by force).
 	void stop(bool kill);
+
+	// What it has written and has not been taken yet, as far as this process holds it.
+	size_t waiting() const;
 
 	// Waits until one of them has something to take or is gone, `timeout_ms` at most.
 	static void wait_any(const std::vector<HelperProcess*>& helpers, int timeout_ms);

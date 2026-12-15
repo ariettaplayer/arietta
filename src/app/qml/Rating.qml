@@ -11,6 +11,9 @@ Item {
     property int value: 0                  // 0: none; otherwise 1 to 10, two for each mark
     property int side: 9
     property bool keyed: true
+    // A word beside the marks, where they stand alone (under the title on "Now playing"): five
+    // empty squares were not taken for a rating. In a list's column of ratings it is not needed.
+    property bool says: false
     property alias spacing: row.spacing
     signal rated(int value)
     readonly property int pointed: {       // the mark the pointer is on, 1 to 5; 0: none
@@ -72,6 +75,15 @@ Item {
                     onClicked: rating.rated(rating.value === (parent.index + 1) * 2 ? 0 : (parent.index + 1) * 2)
                 }
             }
+        }
+        Label2 {
+            visible: rating.says
+            anchors.verticalCenter: parent.verticalCenter
+            leftPadding: 6
+            caps: true
+            color: rating.pointed > 0 ? Theme.paper : Theme.dim
+            text: rating.pointed > 0 ? (rating.pointed * 2 === rating.value ? qsTr("no rating") : qsTr("%1 of 5").arg(rating.pointed))
+                                     : rating.value > 0 ? "" : qsTr("rate it")
         }
     }
     Ring { anchors.margins: -4; shown: rating.activeFocus }

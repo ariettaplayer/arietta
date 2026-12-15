@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -33,37 +34,58 @@ constexpr DWORD kWhat = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NA
 // WaitForMultipleObjects takes 64 at most; one is the wake-up.
 constexpr size_t kMostRoots = MAXIMUM_WAIT_OBJECTS - 1;
 
+// A library folder taken for one on a file system that does not report changes (tests only): its
+// request is refused as such a system refuses it, with the request marked as pending.
+bool refused_for_tests(const std::string& root) {
+	const char* given = std::getenv("ARIETTA_TEST_WATCH_REFUSED");
+	return given && root == given;
+}
+
 // One library folder and everything under it.
 struct Watched {
 	std::string root;
 	HANDLE folder = INVALID_HANDLE_VALUE;
 	HANDLE done = nullptr;
 	OVERLAPPED asked{};
+	bool waiting = false;          // a request was taken and its answer not read yet
 	alignas(DWORD) char buffer[64 * 1024];
 
 	~Watched() {
 		if (folder != INVALID_HANDLE_VALUE) {
-			CancelIoEx(folder, &asked);
-			DWORD ignored = 0;
-			GetOverlappedResult(folder, &asked, &ignored, TRUE);
+			// Only a request that was taken has an answer to wait for: one that was refused at once
+			// never signals, and GetOverlappedResult would wait for it for ever.
+			if (waiting) {
+				CancelIoEx(folder, &asked);
+				DWORD ignored = 0;
+				GetOverlappedResult(folder, &asked, &ignored, TRUE);
+			}
 			CloseHandle(folder);
 		}
 		if (done) CloseHandle(done);
 	}
 
-	bool open() {
+	enum class Opened { Yes, NoFolder, Refused };
+	Opened open() {
 		folder = CreateFileW(windows::wide(root).c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 		                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
-		if (folder == INVALID_HANDLE_VALUE) return false;
+		if (folder == INVALID_HANDLE_VALUE) return Opened::NoFolder;
 		done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-		return done && ask();
+		if (!done) return Opened::NoFolder;
+		return ask() ? Opened::Yes : Opened::Refused;
 	}
 
 	bool ask() {
 		ResetEvent(done);
 		asked = OVERLAPPED{};
 		asked.hEvent = done;
-		return ReadDirectoryChangesW(folder, buffer, sizeof buffer, TRUE, kWhat, nullptr, &asked, nullptr);
+		if (refused_for_tests(root)) {
+			asked.Internal = STATUS_PENDING;
+			SetLastError(ERROR_INVALID_FUNCTION);
+			waiting = false;
+			return false;
+		}
+		waiting = ReadDirectoryChangesW(folder, buffer, sizeof buffer, TRUE, kWhat, nullptr, &asked, nullptr);
+		return waiting;
 	}
 };
 
@@ -114,7 +136,11 @@ struct FolderWatch::Impl {
 	std::vector<std::string> watched_roots, unreachable;
 
 	// Opens a watch for every library folder that has none (and closes those of folders that are
-	// no longer among them), and counts the folders.
+	// no longer among them), and counts the folders. Every folder is gone through each time the
+	// watches are opened anew, not only to count: under Wine a recursive watch reports only what
+	// lies in folders the program has opened since the watch began (Windows' own reports the whole
+	// tree). A version that went through only folders not counted yet (2026-12-11) heard nothing
+	// under a library folder after the first folder came (FolderWatch.AFolderThereBefore...).
 	void walk() {
 		std::vector<std::unique_ptr<Watched>> now;
 		unreachable.clear();
@@ -136,7 +162,15 @@ struct FolderWatch::Impl {
 				}
 				w = std::make_unique<Watched>();
 				w->root = root;
-				if (!w->open()) {
+				const Watched::Opened opened = w->open();
+				if (opened == Watched::Opened::Refused) {
+					// The folder is there and its file system reports no changes (some mounts of
+					// cloud drives and network folders): not watched, and said so. Not looked for
+					// again either: it is there, and a scan each time would find nothing new.
+					++refused;
+					continue;
+				}
+				if (opened != Watched::Opened::Yes) {
 					unreachable.push_back(root);
 					continue;
 				}
@@ -159,6 +193,7 @@ struct FolderWatch::Impl {
 	// What one watch has to say. `again`: the folders have to be gone through anew.
 	bool read_events(Watched& w, bool& again) {
 		DWORD got = 0;
+		w.waiting = false;   // its answer is taken now, whatever it is
 		if (!GetOverlappedResult(w.folder, &w.asked, &got, FALSE)) {
 			// The folder itself went away (or its drive did).
 			again = true;
@@ -187,6 +222,7 @@ struct FolderWatch::Impl {
 
 	void run() {
 		bool pending = false;
+		bool went = false;   // the watches were opened anew for a change since the last report
 		Clock::time_point first{}, last{}, looked = Clock::now();
 		for (;;) {
 			DWORD wait = INFINITE;
@@ -232,6 +268,7 @@ struct FolderWatch::Impl {
 				watched.clear();
 				walk();
 				looked = Clock::now();
+				if (counts) went = true;
 			}
 			if (acting_on) {
 				const std::lock_guard<std::mutex> lock(mutex);
@@ -247,7 +284,13 @@ struct FolderWatch::Impl {
 				pending = false;
 				// A library folder that was deleted says nothing of itself (what was in it did):
 				// before the change is reported, the folders that are gone are known as gone.
-				bool gone = false;
+				// And a watch opened anew between a folder's content going and the folder itself
+				// going holds that folder open: Windows then refuses to open it, which the look
+				// below sees, but elsewhere (Wine) it is there for whoever asks until the watch
+				// lets go of it. So where watches were opened anew since the last report, they are
+				// once more now that things are quiet.
+				bool gone = went;
+				went = false;
 				for (auto& w : watched) {
 					std::error_code ec;
 					if (!fs::is_directory(w->root, ec)) gone = true;
@@ -269,6 +312,7 @@ FolderWatch::FolderWatch(std::function<void()> changed, Options options) : impl_
 	impl_->options = options;
 	impl_->wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	if (impl_->wake) impl_->thread = std::thread([this] { impl_->run(); });
+	else impl_->state.failed = true;
 }
 
 FolderWatch::~FolderWatch() {

@@ -80,7 +80,7 @@ struct Picture {
 std::vector<std::string> names_in(const std::string& value);
 // Writers (composers, lyricists) named in one value with commas between them taken apart: only
 // where every part is a whole name of two words or more ("Laurence Tolhurst, Robert Smith"), since
-// a name is also written surname first ("Llorente, Manuel F.", "Bach, Johann Sebastian"), and a
+// a name is also written surname first ("Moreno, Miguel F.", "Bach, Johann Sebastian"), and a
 // band's name may hold a comma ("Crosby, Stills, Nash & Young"). Not for artists.
 std::vector<std::string> writers_apart(const std::vector<std::string>& names);
 

@@ -7,6 +7,9 @@
 // an answer for each on its output, both as a length (four bytes, lowest first) followed by that
 // many bytes. It ends when its input ends. Nothing a file
 // holds can harm more than this process: if it dies, the scanner notes the file and starts another.
+// And it is confined before it reads anything (confine.h): no network, no programs, and no file
+// written but where it was told it may: started with --writes (for the tag writer and the
+// converter), its first message names those folders; otherwise nowhere.
 #ifdef _WIN32
 #include <windows.h>
 #include <fcntl.h>
@@ -18,7 +21,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
+#include "engine/confine.h"
 #include "engine/game_music.h"
 #include "library/probe.h"
 
@@ -34,9 +39,26 @@ int main(int argc, char** argv) {
 	_setmode(_fileno(stdin), _O_BINARY);
 	_setmode(_fileno(stdout), _O_BINARY);
 #endif
-	if (argc == 2 && std::string(argv[1]) == "--game-music") return arietta::game_music_helper(stdin, stdout);
+	const std::string first = argc == 2 ? argv[1] : "";
+	const bool writes = first == "--writes";
+	std::vector<std::string> write_in;
+	if (writes) {
+		unsigned char head[4];
+		if (!read_exactly(head, 4)) return 0;
+		const uint32_t length = head[0] | (uint32_t)head[1] << 8 | (uint32_t)head[2] << 16 | (uint32_t)head[3] << 24;
+		if (length == 0 || length > (16u << 20)) return 2;
+		std::string where(length, '\0');
+		if (!read_exactly(where.data(), length) || where[0] != '\x06') return 2;
+		for (size_t at = 1, end; at < where.size(); at = end + 1) {
+			end = where.find('\0', at);
+			if (end == std::string::npos) return 2;
+			if (end > at) write_in.push_back(where.substr(at, end - at));
+		}
+	}
+	arietta::confine_helper(write_in);
+	if (first == "--game-music") return arietta::game_music_helper(stdin, stdout);
 	// With a file's name: what would be read from it, for people.
-	if (argc == 2) {
+	if (argc == 2 && !writes) {
 		const arietta::FileRecord record = arietta::probe_file(argv[1]);
 		if (!record.problem.empty()) std::printf("problem: %s\n", record.problem.c_str());
 		for (const arietta::TrackRecord& t : record.tracks) {

@@ -91,14 +91,14 @@ NamesResult write_library_names(Library& library, int64_t album, int64_t track, 
 		const bool done = prepared.ok && put_in_place(prepared, &why);
 		if (done) {
 			// The file says it itself now: the library need not say it over the file any more.
-			library.begin();
+			Library::Together change(library);
 			for (const int64_t id : work.tracks)
 				for (const auto& [field, value] : work.names) {
 					if (options.what == Written::Ratings) library.file_says_rating(id, std::atoi(value.c_str()));
 					else if (options.what == Written::Loudness) library.file_says_loudness(id, field, parse_number(value));
 					else library.uncorrect(id, field);
 				}
-			library.commit();
+			change.done();
 			if (prepared.same) ++result.already;
 			else ++result.written;
 		} else {
@@ -113,6 +113,7 @@ NamesResult write_library_names(Library& library, int64_t album, int64_t track, 
 	pool_options.helper = options.helper;
 	pool_options.workers = options.workers > 0 ? options.workers : 2;
 	pool_options.seconds_per_file = 600;
+	for (const auto* t : todo) pool_options.write_in.push_back(std::filesystem::path(t->path).parent_path().generic_string());   // the copies beside the files
 	ProbePool pool(pool_options);
 	result.isolated = pool.isolated();
 	const auto here = [&](size_t at) { finish(at, prepare_names(todo[at]->path, changes_of(*todo[at]), options.cancelled)); };

@@ -7,7 +7,10 @@
 
 namespace arietta::cli {
 
-// Text out in UTF-8 (on Windows the console's code page is set to it; elsewhere it is already).
+// Text out in UTF-8. On Windows the console's code pages are set to it, and put back as they were
+// when the program ends (a PowerShell window is the listener's own); elsewhere it is UTF-8 already.
+// Every program that writes to a terminal calls it first: one that did not printed "·" and "®" as
+// "┬╖" and "┬«" in a console of code page 437 (arietta-endpoint, 2026-12-15).
 void prepare_console();
 
 // Keys one at a time, unechoed (where the input is a terminal), until keys_as_typed() or the

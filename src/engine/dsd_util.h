@@ -21,6 +21,13 @@ constexpr std::array<uint8_t, 256> make_bit_reverse_table() {
 }
 inline constexpr auto kBitReverse = make_bit_reverse_table();
 
+// Whether two of a device's ways of taking DSD (bytes of a channel side by side, 0 read as 1; the
+// first sample in the lowest bit or the highest) pack it differently. A stream packed for the one
+// is noise in the other.
+inline bool dsd_layout_differs(int32_t interleave_a, bool lsb_a, int32_t interleave_b, bool lsb_b) {
+	return (interleave_a ? interleave_a : 1) != (interleave_b ? interleave_b : 1) || lsb_a != lsb_b;
+}
+
 // Packs canonical DSD (byte-interleaved per channel, MSB first) into the layout a device negotiated:
 // `interleave` bytes of one channel in a row (negative = byte order reversed inside the group, i.e.
 // little-endian words), and LSB-first bit order if `lsb_first`. Example: DSD_U32_BE = interleave 4, MSB.

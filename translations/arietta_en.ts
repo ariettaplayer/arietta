@@ -202,6 +202,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n library folder(s) are not watched, because the system reports no changes there (or watches no more): what changes there is found by &quot;Scan again&quot;.</source>
+        <translation>
+            <numerusform>One library folder is not watched, because the system reports no changes there (or watches no more): what changes there is found by &quot;Scan again&quot;.</numerusform>
+            <numerusform>%n library folders are not watched, because the system reports no changes there (or watches no more): what changes there is found by &quot;Scan again&quot;.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%1 of %n folder(s) are not watched, because the system allows no more (fs.inotify.max_user_watches): what changes there is found by &quot;Scan again&quot;.</source>
         <translation>
             <numerusform>%1 of %n folder are not watched, because the system allows no more (fs.inotify.max_user_watches): what changes there is found by &quot;Scan again&quot;.</numerusform>
@@ -339,6 +346,13 @@
         <translation>
             <numerusform>%n file there that Arietta did not make, or that was changed since: left as it is.</numerusform>
             <numerusform>%n files there that Arietta did not make, or that were changed since: left as they are.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) there that are music of the library itself: never written over.</source>
+        <translation>
+            <numerusform>%n file there that is music of the library itself: never written over.</numerusform>
+            <numerusform>%n files there that are music of the library itself: never written over.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -498,10 +512,24 @@
 <context>
     <name>Lookup</name>
     <message numerus="yes">
+        <source>MusicBrainz does not know this disc. It has %n album(s) with as many tracks of about the same lengths: if one of them is this disc, choose it.</source>
+        <translation>
+            <numerusform>MusicBrainz does not know this disc. It has an album with as many tracks of about the same lengths: if it is this disc, choose it.</numerusform>
+            <numerusform>MusicBrainz does not know this disc. It has %n albums with as many tracks of about the same lengths: if one of them is this disc, choose it.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Found on MusicBrainz: %n edition(s) with this disc, the likeliest first.</source>
         <translation>
             <numerusform>Found on MusicBrainz.</numerusform>
             <numerusform>Found on MusicBrainz: %n editions with this disc, the likeliest first.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Found on MusicBrainz: %n edition(s) with this disc. Choose the one this is, or none.</source>
+        <translation>
+            <numerusform>Found on MusicBrainz: an edition with this disc. Choose it if it is this one, or none.</numerusform>
+            <numerusform>Found on MusicBrainz: %n editions with this disc. Choose the one this is, or none.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -564,6 +592,16 @@
         <translation>
             <numerusform>The names will be written into %n file of this album.</numerusform>
             <numerusform>The names will be written into %n files of this album.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>NowBar</name>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n track</numerusform>
+            <numerusform>%n tracks</numerusform>
         </translation>
     </message>
 </context>
@@ -739,13 +777,6 @@
         </translation>
     </message>
     <message numerus="yes">
-        <source>%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</source>
-        <translation>
-            <numerusform>%n track may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</numerusform>
-            <numerusform>%n tracks may not be right: a sector was never read the same way often enough, or the databases know the tracks otherwise.</numerusform>
-        </translation>
-    </message>
-    <message numerus="yes">
         <source>The whole disc is as %n other rip(s) in the CUETools database have it.</source>
         <translation>
             <numerusform>The whole disc is as %n other rip in the CUETools database has it.</numerusform>
@@ -755,6 +786,27 @@
 </context>
 <context>
     <name>Ripper</name>
+    <message numerus="yes">
+        <source>%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</source>
+        <translation>
+            <numerusform>%n track may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</numerusform>
+            <numerusform>%n tracks may not be right: a sector was never read the same way often enough, or the databases know the tracks otherwise.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>No sector was left in doubt, but none of the %n track(s) could be proved accurate by the databases: a sector the drive gives wrongly without saying so is not seen.</source>
+        <translation>
+            <numerusform>No sector was left in doubt, but the track could not be proved accurate by the databases: a sector the drive gives wrongly without saying so is not seen.</numerusform>
+            <numerusform>No sector was left in doubt, but none of the %n tracks could be proved accurate by the databases: a sector the drive gives wrongly without saying so is not seen.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>No sector was left in doubt; %1 of %n track(s) proved accurate by the databases, the others could not be: a sector the drive gives wrongly without saying so is not seen in those.</source>
+        <translation>
+            <numerusform>No sector was left in doubt; %1 of %n track proved accurate by the databases, the others could not be: a sector the drive gives wrongly without saying so is not seen in those.</numerusform>
+            <numerusform>No sector was left in doubt; %1 of %n tracks proved accurate by the databases, the others could not be: a sector the drive gives wrongly without saying so is not seen in those.</numerusform>
+        </translation>
+    </message>
     <message numerus="yes">
         <source>The CD is ripped; %n track(s) may not be right (the log says where).</source>
         <translation>
@@ -849,6 +901,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>Ratings, play counts and corrected names of its %n track(s) go with it.</source>
+        <translation>
+            <numerusform>Ratings, play counts and corrected names of its %n track go with it.</numerusform>
+            <numerusform>Ratings, play counts and corrected names of its %n tracks go with it.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n file(s) would get the loudness that was measured.</source>
         <translation>
             <numerusform>%n file would get the loudness that was measured.</numerusform>
@@ -877,6 +936,16 @@
         <translation>
             <numerusform>%n station with “%1” in its name.</numerusform>
             <numerusform>%n stations with “%1” in their name.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>TrackList</name>
+    <message numerus="yes">
+        <source>%n play(s)</source>
+        <translation>
+            <numerusform>%n play</numerusform>
+            <numerusform>%n plays</numerusform>
         </translation>
     </message>
 </context>

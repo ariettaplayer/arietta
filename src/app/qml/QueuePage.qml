@@ -5,7 +5,9 @@ import QtQuick.Controls.Basic
 
 // The queue in the order it plays. From the keyboard: Enter plays an entry, Alt+Up and Alt+Down
 // move it, Delete takes it out (all those chosen, where it is one of them), the menu key offers
-// the same. Several are chosen as KeyedList.qml says: to play next, or out of the queue.
+// the same. Several are chosen as KeyedList.qml says: to play next, or out of the queue. With the
+// pointer an entry is dragged by its grip (in place of its number under the pointer) to where it
+// is to play.
 Item {
     readonly property string heading: qsTr("Queue")
 
@@ -23,7 +25,22 @@ Item {
         spacing: 8
         visible: playback.queue.count > 0
         TextButton { text: qsTr("Keep as a playlist"); onClicked: ApplicationWindow.window.choosePlaylist([], 0, true) }
-        TextButton { text: qsTr("Clear"); onClicked: playback.clearQueue() }
+        TextButton {
+            // A long queue (a whole library, an evening put together) is asked about first.
+            id: clear
+            property bool sure: false
+            text: sure ? qsTr("Really clear it?") : qsTr("Clear")
+            lit: sure
+            onClicked: {
+                if (!sure && playback.queue.count > 20) {
+                    sure = true
+                    return
+                }
+                sure = false
+                playback.clearQueue()
+            }
+            Timer { running: clear.sure; interval: 6000; onTriggered: clear.sure = false }
+        }
     }
     KeyedList {
         id: list
@@ -38,6 +55,44 @@ Item {
         function removeChosen() {
             playback.removeEntries(chosenValues("entryId"))
             chooseNone()
+        }
+        // Dragging an entry by its grip: where it would go is a line between two rows, the list
+        // scrolls by itself near its ends, and it is moved where it is let go.
+        readonly property int rowHeight: 40
+        property int dragFrom: -1              // the row being dragged; -1: none
+        property var dragEntry: 0
+        property int dropAt: -1                // the gap it would go to: before that row (count: at the end)
+        property real dragY: 0                 // the pointer, in the list's own place
+        function dragTo(y) {
+            dragY = y
+            dropAt = Math.max(0, Math.min(count, Math.round((y + contentY - originY) / rowHeight)))
+        }
+        function dropped() {
+            const from = dragFrom, to = dropAt
+            dragFrom = -1
+            dropAt = -1
+            if (from < 0 || to < 0 || to === from || to === from + 1) return
+            playback.moveEntry(dragEntry, to > from ? to - 1 : to)
+            Qt.callLater(() => list.currentIndex = to > from ? to - 1 : to)
+        }
+        Timer {
+            interval: 30
+            repeat: true
+            running: list.dragFrom >= 0 && (list.dragY < 30 || list.dragY > list.height - 30)
+            onTriggered: {
+                const by = list.dragY < 30 ? -12 : 12
+                list.contentY = Math.max(list.originY, Math.min(list.originY + list.contentHeight - list.height, list.contentY + by))
+                list.dragTo(list.dragY)
+            }
+        }
+        Rectangle {
+            visible: list.dragFrom >= 0 && list.dropAt >= 0
+            z: 5
+            x: 0
+            y: list.originY + list.dropAt * list.rowHeight - 1
+            width: list.width
+            height: 2
+            color: Theme.signal
         }
         // An entry moved by the keys stays the current one.
         function move(index, by) {
@@ -77,9 +132,11 @@ Item {
             required property string album
             required property double seconds
             required property bool current
+            required property var trackId
             readonly property bool picked: list.isChosen(row.entryId)
             width: list.width
-            height: 40
+            height: list.rowHeight
+            opacity: list.dragFrom === row.index ? 0.5 : 1
             color: row.picked ? Theme.chosen : over.hovered ? Theme.raised : "transparent"
             Accessible.role: Accessible.ListItem
             Accessible.name: [row.title].concat([row.artist, row.album].filter(s => s.length > 0)).concat([library.timeText(row.seconds)])
@@ -95,14 +152,39 @@ Item {
                 x: 12
                 width: 30
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !(over.hovered || grip.pressed)
                 text: row.index + 1
                 horizontalAlignment: Text.AlignRight
                 font.pixelSize: Theme.normal
                 color: row.current ? Theme.signal : Theme.dim
             }
-            Text {
+            // The grip, where the number is, under the pointer: two columns of three dots.
+            Grid {
+                anchors.right: place.right
+                anchors.rightMargin: 2
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !place.visible
+                columns: 2
+                spacing: 3
+                Repeater {
+                    model: 6
+                    Rectangle { width: 3; height: 3; color: grip.containsMouse || grip.pressed ? Theme.paper : Theme.dim }
+                }
+            }
+            // The album's picture, where the entry is a track of the library.
+            Cover {
+                id: picture
                 anchors.left: place.right
-                anchors.leftMargin: 16
+                anchors.leftMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                width: 30
+                height: 30
+                source: row.trackId > 0 ? library.coverOfTrack(row.trackId) : ""
+                name: row.album.length > 0 ? row.album : row.title
+            }
+            Text {
+                anchors.left: picture.right
+                anchors.leftMargin: 14
                 anchors.right: tail.left
                 anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
@@ -149,6 +231,28 @@ Item {
             }
             // keys: Enter, the list's; Shift and Ctrl with the arrows and Space choose
             MouseArea { anchors.fill: parent; anchors.rightMargin: 260; onClicked: mouse => list.clickedAt(row.index, mouse.modifiers); onDoubleClicked: playback.playEntry(row.entryId) }
+            // keys: Alt+Up and Alt+Down move the entry, and the row's menu
+            MouseArea {
+                id: grip
+                readonly property bool queueGrip: true
+                x: 0
+                width: place.x + place.width + 4
+                height: parent.height
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                onPressed: mouse => {
+                    list.dragEntry = row.entryId
+                    list.dragFrom = row.index
+                    list.dragTo(mapToItem(list, mouse.x, mouse.y).y)
+                }
+                onPositionChanged: mouse => { if (pressed) list.dragTo(mapToItem(list, mouse.x, mouse.y).y) }
+                onReleased: list.dropped()
+                onCanceled: {
+                    list.dragFrom = -1
+                    list.dropAt = -1
+                }
+            }
             HoverHandler { id: over }
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: list.rightClickedAt(row.index, row) }
         }

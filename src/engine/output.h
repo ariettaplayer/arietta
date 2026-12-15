@@ -83,6 +83,15 @@ public:
 	// softly also does so by itself where it cuts: at a pause and its end, in discard() and close().
 	virtual void begin_softly() {}
 	virtual OutputPath path() const = 0;
+	// What is heard now: a track has become audible (also after a jump in it, `at` seconds into
+	// it; `length` 0 where it is not known), or a station has said what it plays. An output that
+	// shows it somewhere (a receiver's display) may pass it on; it is called on the player's
+	// thread, so it must not wait for anything.
+	struct Heard {
+		std::string title, artist, album;
+		double at = 0, length = 0;
+	};
+	virtual void now_heard(const Heard&) {}
 };
 
 }  // namespace arietta

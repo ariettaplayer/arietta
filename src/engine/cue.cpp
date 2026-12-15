@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/cue.h"
 
+#include "engine/file_seek.h"
+#include "engine/path_text.h"
 #include "engine/text_in.h"
 
 #include "engine/ffmpeg_source.h"
@@ -176,8 +178,8 @@ bool read_flac_cue_block(const std::string& path, CueSheet& sheet) {
 	uint8_t head[10];
 	if (read(head, 4) && std::memcmp(head, "ID3", 3) == 0 && read(head + 4, 6)) {
 		// An ID3 tag in front, which some programs write: passed over.
-		const long length = (long)(((head[6] & 0x7F) << 21) | ((head[7] & 0x7F) << 14) | ((head[8] & 0x7F) << 7) | (head[9] & 0x7F)) + ((head[5] & 0x10) ? 20 : 10);
-		if (std::fseek(f, length, SEEK_SET) != 0 || !read(head, 4)) head[0] = 0;
+		const uint64_t length = (uint64_t)(((head[6] & 0x7F) << 21) | ((head[7] & 0x7F) << 14) | ((head[8] & 0x7F) << 7) | (head[9] & 0x7F)) + ((head[5] & 0x10) ? 20 : 10);
+		if (!seek_to(f, length) || !read(head, 4)) head[0] = 0;
 	}
 	if (std::memcmp(head, "fLaC", 4) == 0) {
 		uint32_t rate = 0;
@@ -195,7 +197,7 @@ bool read_flac_cue_block(const std::string& path, CueSheet& sheet) {
 					found = parse_flac_cue_block(block.data(), block.size(), rate, path, sheet);
 					break;
 				}
-			} else if (std::fseek(f, (long)length, SEEK_CUR) != 0) {
+			} else if (!seek_on(f, length)) {
 				break;
 			}
 			if (h[0] & 0x80) break;   // the last block before the audio
@@ -388,7 +390,8 @@ bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet
 			// have been written on another computer: then the file beside the sheet).
 			const std::string beside = there_or_alike((folder / as_named.filename()).generic_string());
 			std::string named_place = beside;
-			if (as_named.is_absolute()) {
+			// (Never a name of another computer than the sheet's: on Windows looking it up signs in there.)
+			if (as_named.is_absolute() && !names_another_computer(name, folder_name)) {
 				std::error_code ec;
 				const std::string there = there_or_alike(as_named.generic_string());
 				if (fs::exists(there, ec)) named_place = there;

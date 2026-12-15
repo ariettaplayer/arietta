@@ -4,6 +4,7 @@
 #include "app/web_agent.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -16,6 +17,7 @@
 #include <QUrlQuery>
 
 #include <algorithm>
+#include <memory>
 #include <numeric>
 
 #include "app/library_store.h"
@@ -131,7 +133,16 @@ LookupRelease release_from(const QJsonObject& e) {
 }
 
 Lookup::Lookup(LibraryStore* library, const QString& kept, QObject* parent)
-	: QObject(parent), library_(library), kept_(kept), catalogue_(QStringLiteral("https://musicbrainz.org/ws/2")), covers_(QStringLiteral("https://coverartarchive.org")) {}
+	: QObject(parent), library_(library), kept_(kept), catalogue_(QStringLiteral("https://musicbrainz.org/ws/2")), covers_(QStringLiteral("https://coverartarchive.org")) {
+	// The pictures fetched to be shown are passing files: one a CD keeps, or the listener keeps
+	// for an album, is copied elsewhere. Those of a day ago go (each CD put in and each edition
+	// looked at left one, up to 24 MiB, for ever); a newer one may be on the screen of another
+	// Arietta, or of the other lookup that shares the folder.
+	if (kept_.isEmpty()) return;
+	const QDateTime day_ago = QDateTime::currentDateTimeUtc().addDays(-1);
+	for (const QFileInfo& f : QDir(kept_).entryInfoList({QStringLiteral("looked-up-*.jpg"), QStringLiteral("looked-up-*.png")}, QDir::Files))
+		if (f.lastModified().toUTC() < day_ago) QFile::remove(f.filePath());
+}
 
 Lookup::~Lookup() = default;
 
@@ -154,6 +165,16 @@ QElapsedTimer& shared_clock() {
 }
 qint64 shared_next_turn = 0;
 }  // namespace
+
+// (In seconds, ten minutes at most: times a thousand in an int it overflowed above 2,147,483 s, came
+// out negative, and the catalogue was asked again at once. A date, which the header may also be,
+// is the usual pause.)
+qint64 Lookup::retry_after_ms(const QByteArray& named, int pause_ms, int tries) {
+	bool number = false;
+	const qlonglong seconds = named.trimmed().toLongLong(&number);
+	const qint64 ms = number ? std::clamp<qint64>(seconds, 0, 600) * 1000 : 0;
+	return std::max<qint64>(ms, pause_ms) * (tries + 1);
+}
 
 void Lookup::fail(const QString& what) {
 	said_ = what;
@@ -197,7 +218,25 @@ void Lookup::ask(const QUrl& url, std::function<void(int, const QByteArray&)> an
 		request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 		request.setTransferTimeout(needed ? 20000 : 45000);         // a large picture from a slow archive takes its time
 		QNetworkReply* reply = net_.get(request);
-		connect(reply, &QNetworkReply::finished, this, [this, reply, url, answered, tries, generation, needed] {
+		// The answer is read as it comes, and let go of once it is larger than any taken here (or at
+		// once, where it says it will be): held to the end, a server that sent gigabytes, or without
+		// end, had it all in memory. Qt reads on a thread of its own, faster than this one hears of
+		// it, so its own buffer is small: it stops reading while that is full.
+		reply->setReadBufferSize(1 << 20);
+		auto body = std::make_shared<QByteArray>();
+		const auto take = [reply, body] {
+			if (reply->property("tooLarge").toBool()) return;
+			const qint64 told = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+			if (told <= kLargestAnswer) body->append(reply->readAll());
+			if (told > kLargestAnswer || body->size() > kLargestAnswer) {
+				reply->setProperty("tooLarge", true);
+				body->clear();
+				reply->abort();
+			}
+		};
+		connect(reply, &QNetworkReply::readyRead, this, take);
+		connect(reply, &QNetworkReply::finished, this, [this, reply, url, answered, tries, generation, needed, body, take] {
+			take();
 			reply->deleteLater();
 			const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 			if (generation != generation_) {
@@ -207,11 +246,23 @@ void Lookup::ask(const QUrl& url, std::function<void(int, const QByteArray&)> an
 			}
 			if (status == 503 && tries + 1 < kTries) {
 				// Busy: again after the time it names (a second, as a rule), and a little longer each time.
-				const int named = reply->rawHeader("Retry-After").toInt() * 1000;
-				QTimer::singleShot(std::max(named, pause_ms_) * (tries + 1), this, [this, url, answered, tries, needed] { ask(url, answered, tries + 1, needed); });
+				// Not if another lookup has begun meanwhile: the answer would belong to that one.
+				QTimer::singleShot((int)retry_after_ms(reply->rawHeader("Retry-After"), pause_ms_, tries), this, [this, url, answered, tries, needed, generation] {
+					if (generation != generation_) {
+						--waiting_;
+						emit changed();
+						return;
+					}
+					ask(url, answered, tries + 1, needed);
+				});
 				return;
 			}
 			--waiting_;
+			if (reply->property("tooLarge").toBool()) {
+				answered(status ? status : 200, {});
+				emit changed();
+				return;
+			}
 			if (status == 0 && !needed) {
 				answered(0, {});
 				emit changed();
@@ -221,8 +272,7 @@ void Lookup::ask(const QUrl& url, std::function<void(int, const QByteArray&)> an
 				fail(Lookup::tr("The catalogue could not be reached (%1). Is this computer on the internet?").arg(reply->errorString()));
 				return;
 			}
-			const QByteArray body = reply->size() <= kLargestAnswer ? reply->readAll() : QByteArray();
-			answered(status, body);
+			answered(status, *body);
 			emit changed();
 		});
 	});
@@ -240,7 +290,7 @@ QVariantList Lookup::editions() const {
 		if (!r.label.empty()) line.push_back(text(r.label));
 		if (!r.status.empty() && r.status != "Official") line.push_back(text(r.status).toLower());
 		out.push_back(QVariantMap{{"id", text(r.id)}, {"title", text(r.title)}, {"artist", text(r.artist)}, {"line", line.join(QStringLiteral("  ·  "))}, {"fit", fits_[i].score},
-		                          {"words", text(fits_[i].words)}, {"chosen", text(r.id) == chosen_id_}});
+		                          {"words", text(fits_[i].words)}, {"chosen", text(r.id) == chosen_id_}, {"thisDisc", r.exact_disc}});
 	}
 	return out;
 }
@@ -297,7 +347,7 @@ void Lookup::find(qint64 album, const QString& title, const QString& artist) {
 	});
 }
 
-void Lookup::findDisc(const QString& discId, const QString& toc, const LookupAlbum& disc) {
+void Lookup::findDisc(const QString& discId, const QString& toc, const LookupAlbum& disc, bool take) {
 	clear();
 	mine_ = disc;
 	track_ids_.clear();
@@ -313,7 +363,7 @@ void Lookup::findDisc(const QString& discId, const QString& toc, const LookupAlb
 	query.addQueryItem(QStringLiteral("fmt"), QStringLiteral("json"));
 	url.setQuery(query);
 	const std::string id = discId.toStdString();
-	ask(url, [this, id](int status, const QByteArray& body) {
+	ask(url, [this, id, take](int status, const QByteArray& body) {
 		const QJsonObject answer = QJsonDocument::fromJson(body).object();
 		if (status == 404 || (status == 200 && answer.value("releases").toArray().isEmpty())) {
 			said_ = Lookup::tr("MusicBrainz does not know this disc.");
@@ -343,8 +393,16 @@ void Lookup::findDisc(const QString& discId, const QString& toc, const LookupAlb
 			said_ = Lookup::tr("MusicBrainz does not know this disc.");
 			return;
 		}
+		if (!found_[0].exact_disc) {
+			// MusicBrainz does not know this disc: what it answered with are albums that merely have
+			// as many tracks of about the same lengths (on a real disc, eight songs of four minutes
+			// brought albums of another country). None of them is taken by itself.
+			said_ = tr("MusicBrainz does not know this disc. It has %n album(s) with as many tracks of about the same lengths: if one of them is this disc, choose it.", "", (int)found_.size());
+			return;
+		}
 		said_ = found_.size() == 1 ? tr("Found on MusicBrainz.") : tr("Found on MusicBrainz: %n edition(s) with this disc, the likeliest first.", "", (int)found_.size());
-		choose(text(found_[0].id));
+		if (take) choose(text(found_[0].id));
+		else said_ = tr("Found on MusicBrainz: %n edition(s) with this disc. Choose the one this is, or none.", "", (int)found_.size());
 	});
 }
 
@@ -413,7 +471,8 @@ void Lookup::show(size_t index) {
 	for (size_t t = 0; t < names.tracks.size() && t < track_ids_.size(); ++t)
 		tracks.push_back(QVariantMap{{"trackId", track_ids_[t]}, {"found", names.tracks[t].found}, {"number", names.tracks[t].number}, {"title", text(names.tracks[t].title)},
 		                             {"artist", text(names.tracks[t].artist)}});
-	chosen_ = {{"id", text(r.id)}, {"title", text(names.title)}, {"artist", text(names.artist)}, {"year", text(names.year)}, {"genre", text(names.genre)}, {"tracks", tracks}, {"picture", QString()}};
+	chosen_ = {{"id", text(r.id)}, {"title", text(names.title)}, {"artist", text(names.artist)}, {"year", text(names.year)}, {"genre", text(names.genre)}, {"tracks", tracks}, {"picture", QString()},
+	           {"disc", r.disc}, {"discs", r.discs}};   // which of the edition's discs the listener's is (0: not known), and how many it has
 	// The edition's own picture where the catalogue says it has one; the album's in any case.
 	fetchPicture(text(r.id), r.has_front, text(r.group));
 }

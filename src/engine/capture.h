@@ -25,6 +25,7 @@ struct Recording {
 	uint32_t channels = 0;
 	ChannelLayout layout{};         // where its channels belong, where the recording says
 	std::vector<int32_t> samples;   // interleaved, 32 bits a sample (a 16-bit capture's moved up)
+	unsigned bits = 32;             // what the capture holds of a sample (16 for a 16-bit device): no more can be told
 	unsigned gaps = 0;              // times the recording itself lost samples (its device overran)
 	bool cut = false;               // it reached the longest it may be and stopped there
 	std::string error;              // what went wrong while it recorded

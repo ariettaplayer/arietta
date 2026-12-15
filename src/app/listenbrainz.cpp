@@ -232,6 +232,20 @@ void ListenBrainz::later(int ms) {
 	again_.start(std::clamp(ms, 0, kLongestWait));
 }
 
+// What the service took, noted in the library as sent. Where the library cannot (its file held by
+// another connection, the disk full), that is said and sending waits: the same listens go again
+// later, and the service drops a listen it has (the same time and names).
+bool ListenBrainz::noteSent(const std::vector<int64_t>& ids) {
+	try {
+		library_->own().sent(ids);
+		return true;
+	} catch (const std::exception& e) {
+		say(tr("The library could not note what was sent (%1); sending goes on later.").arg(QString::fromUtf8(e.what())), true);
+		later(retry_ms_);
+		return false;
+	}
+}
+
 void ListenBrainz::pump() {
 	if (!on() || refused_ || sending_ || again_.isActive()) return;
 	std::vector<Library::Outgoing> batch;
@@ -253,7 +267,7 @@ void ListenBrainz::pump() {
 		}
 	}
 	if (!unreadable.empty()) {
-		library_->own().sent(unreadable);
+		if (!noteSent(unreadable)) return;
 		countWaiting();
 	}
 	if (ids.empty()) {
@@ -273,11 +287,13 @@ void ListenBrainz::tookBatch(QNetworkReply* reply, const std::vector<int64_t>& i
 	sending_ = nullptr;
 	const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 	const int left = header_number(reply, "X-RateLimit-Remaining", -1);
-	const int reset_ms = std::max(1, header_number(reply, "X-RateLimit-Reset-In", 10)) * 1000;
+	// (Held to half an hour: the number is the service's, and seconds of more than 24 days do not
+	// fit milliseconds in an int.)
+	const int reset_ms = std::clamp(header_number(reply, "X-RateLimit-Reset-In", 10), 1, 1800) * 1000;
 	if (status == 200) {
 		failures_ = 0;
 		if (singles_ > 0) --singles_;
-		library_->own().sent(ids);
+		if (!noteSent(ids)) return;
 		countWaiting();
 		say(waiting_ == 0 ? ListenBrainz::tr("Everything heard is sent.") : tr("Sending: %n listen(s) still wait.", "", waiting_), false);
 		if (left == 0) later(reset_ms);
@@ -290,7 +306,7 @@ void ListenBrainz::tookBatch(QNetworkReply* reply, const std::vector<int64_t>& i
 			singles_ = ids.size();
 		} else {
 			if (singles_ > 0) --singles_;
-			library_->own().sent(ids);
+			if (!noteSent(ids)) return;
 			countWaiting();
 			say(ListenBrainz::tr("ListenBrainz refused one listen (%1); it is left out.").arg(reason_of(reply)), true);
 		}

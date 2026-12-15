@@ -18,4 +18,33 @@ inline std::string kept_path(std::string path) {
 	return path;
 }
 
+// The computer a path names when it is another one's ("//server/share/...", as kept_path writes
+// Windows' "\\server\share\..."; also "//?/UNC/server/share/..."), its name in small letters;
+// empty for a path of this computer ("//./" and "//?/C:/..." are Windows' names for this one's).
+// On POSIX systems a path rarely begins so: a name in a file is made normal first, which folds
+// the two slashes into one.
+inline std::string share_host(const std::string& path) {
+	if (path.size() < 3 || path[0] != '/' || path[1] != '/' || path[2] == '/') return {};
+	size_t from = 2;
+	if (path.compare(2, 2, "./") == 0) return {};
+	if (path.compare(2, 2, "?/") == 0) {
+		if (path.size() < 8 || (path.compare(4, 4, "UNC/") != 0 && path.compare(4, 4, "unc/") != 0)) return {};
+		from = 8;
+	}
+	const size_t end = path.find('/', from);
+	std::string host = path.substr(from, end == std::string::npos ? std::string::npos : end - from);
+	for (char& c : host)
+		if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+	return host;
+}
+
+// Whether a name written in a file (a cue sheet, a playlist) points at another computer than the
+// file itself lies on. Looking such a name up on Windows connects to that computer and offers it
+// the listener's sign-in, so a name of the kind is never looked up for what a file says; a file
+// on a share naming files of the same computer is as good as any.
+inline bool names_another_computer(const std::string& named, const std::string& file) {
+	const std::string host = share_host(named);
+	return !host.empty() && host != share_host(file);
+}
+
 }  // namespace arietta

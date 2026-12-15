@@ -33,16 +33,21 @@ void stop(Worker& w, bool kill_it) {
 	w.answer.clear();
 }
 
-bool start(Worker& w, const std::string& helper) {
-	w.job = -1;
-	w.answer.clear();
-	return w.helper.start(helper);
-}
-
 bool ask(Worker& w, const std::string& path) {
 	const auto size = (uint32_t)path.size();
 	const char head[4] = {(char)size, (char)(size >> 8), (char)(size >> 16), (char)(size >> 24)};
 	return w.helper.send(head, 4) && w.helper.send(path.data(), path.size());
+}
+
+// A helper that writes is told first where (a message it does not answer: byte 6 and the folders,
+// each ended by a zero byte), and confines itself to those before it reads anything.
+bool start(Worker& w, const std::string& helper, const std::vector<std::string>& write_in) {
+	w.job = -1;
+	w.answer.clear();
+	if (write_in.empty()) return w.helper.start(helper);
+	std::string where = "\x06";
+	for (const std::string& f : write_in) where += f + '\0';
+	return w.helper.start(helper, {"--writes"}) && ask(w, where);
 }
 
 // The length the answer says it has, once its first four bytes are there.
@@ -74,7 +79,7 @@ ProbePool::ProbePool(const Options& options) : impl_(std::make_unique<Impl>()) {
 	impl_->workers.resize(count);
 	// One question to see that the helper is there and speaks our language: a file that does not exist.
 	Worker& first = impl_->workers[0];
-	if (start(first, impl_->options.helper) && ask(first, "/")) {
+	if (start(first, impl_->options.helper, impl_->options.write_in) && ask(first, "/")) {
 		const Clock::time_point until = Clock::now() + std::chrono::seconds(10);
 		std::string answer;
 		for (;;) {
@@ -149,7 +154,7 @@ bool ProbePool::ask_all(const std::vector<std::string>& questions, const Answer&
 		// Work for everyone who is free.
 		for (Worker& w : impl_->workers) {
 			if (w.job >= 0 || next >= questions.size()) continue;
-			if (!w.helper.running() && !start(w, impl_->options.helper)) continue;
+			if (!w.helper.running() && !start(w, impl_->options.helper, impl_->options.write_in)) continue;
 			const size_t job = next++;
 			if (questions[job].empty() || questions[job].size() > 65536) {
 				done(job, {}, "the question is too long");

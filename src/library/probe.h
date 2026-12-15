@@ -55,6 +55,10 @@ bool unpack(std::string_view bytes, NamesWrite& prepared);
 std::string convert_question(const ConvertTrack& job, const ConvertOptions& options);
 std::string pack(const ConvertResult& result);
 bool unpack(std::string_view bytes, ConvertResult& result);
+// And for the picture inside an audio file (cover.h), as chosen there; no data: none.
+std::string picture_question(const std::string& path);
+std::string pack(const Picture& picture);
+bool unpack(std::string_view bytes, Picture& picture);
 // What the helper answers to a question, whichever kind it is (probe_main.cpp is a loop around this).
 std::string answer_question(const std::string& question);
 

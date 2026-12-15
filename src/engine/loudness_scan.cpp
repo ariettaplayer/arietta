@@ -37,6 +37,13 @@ size_t to_floats(const AudioFormat& f, const uint8_t* in, size_t bytes, std::vec
 	case PcmFormat::F32:
 		std::memcpy(out.data(), in, count * 4);
 		break;
+	case PcmFormat::F64:
+		for (size_t i = 0; i < count; ++i) {
+			double v;
+			std::memcpy(&v, in + i * 8, 8);
+			out[i] = (float)v;
+		}
+		break;
 	}
 	return frames;
 }

@@ -79,6 +79,12 @@ bool get_varint(std::string_view b, size_t& at, uint64_t& v) {
 
 }  // namespace
 
+void note_closed(std::vector<std::string>& closed, const std::string& name) {
+	if (std::find(closed.begin(), closed.end(), name) != closed.end()) return;
+	if (closed.size() >= 64) closed.erase(closed.begin());
+	closed.push_back(name);
+}
+
 std::string cast_frame(const CastMessage& m) {
 	std::string body;
 	put_varint(body, 1 << 3);                      // protocol_version: CASTV2_1_0
@@ -276,7 +282,7 @@ private:
 		const std::string type = said["type"].str();
 		std::lock_guard lock(m_);
 		if (m.space == kConnection && type == "CLOSE") {
-			closed_.push_back(m.source);
+			note_closed(closed_, m.source);
 			changed_.notify_all();
 			return;
 		}

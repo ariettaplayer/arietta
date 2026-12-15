@@ -24,11 +24,16 @@ Item {
     readonly property var job: library.converting
     readonly property bool working: job.state === "working"
     property bool again: false
-    // What writing would do in the folder chosen, asked again after each job.
-    readonly property var planned: {
-        page.job
-        return page.working ? [] : library.convertPlan(page.what, Object.assign({ again: page.again }, page.chosen))
+    // What writing would do in the folder chosen, asked again after each choice and each job. It
+    // is worked out in a thread (a question to the disk for each track), and comes when it is there.
+    readonly property var planned: page.working ? [] : library.convertPlanned
+    function lookAtPlan() {
+        if (!page.working) library.lookAtConvertPlan(page.what, Object.assign({ again: page.again }, page.chosen))
     }
+    onChosenChanged: lookAtPlan()
+    onAgainChanged: lookAtPlan()
+    onWorkingChanged: lookAtPlan()
+    Component.onCompleted: lookAtPlan()
 
     function choose(key, value) {
         const c = Object.assign({}, chosen)
@@ -89,6 +94,7 @@ Item {
                 Repeater {
                     model: page.kinds
                     TextButton {
+                        choice: true
                         required property var modelData
                         text: modelData.name
                         lit: page.kind.id === modelData.id
@@ -114,6 +120,7 @@ Item {
                 Repeater {
                     model: page.rates[page.kind.id] ?? []
                     TextButton {
+                        choice: true
                         required property var modelData
                         text: modelData.text
                         lit: (page.chosen.kbps ?? 0) === modelData.value
@@ -130,6 +137,7 @@ Item {
                 Repeater {
                     model: [{ value: 0, text: qsTr("As the music has it") }, { value: 96000, text: qsTr("%1 kHz").arg(96) }, { value: 48000, text: qsTr("%1 kHz").arg(48) }]
                     TextButton {
+                        choice: true
                         required property var modelData
                         text: modelData.text
                         lit: (page.chosen.rate ?? 0) === modelData.value
@@ -145,6 +153,7 @@ Item {
                 Repeater {
                     model: [{ value: 0, text: qsTr("As the music has them") }, { value: 24, text: qsTr("%1 bits").arg(24) }, { value: 16, text: qsTr("%1 bits").arg(16) }]
                     TextButton {
+                        choice: true
                         required property var modelData
                         text: modelData.text
                         lit: (page.chosen.bits ?? 0) === modelData.value
@@ -157,8 +166,8 @@ Item {
                 visible: page.kind.lossless
                 spacing: 8
                 Label2 { text: qsTr("Channels"); Layout.preferredWidth: 200 }
-                TextButton { text: qsTr("As the music has them"); lit: !page.chosen.stereo; enabledNow: !page.working; onClicked: page.choose("stereo", false) }
-                TextButton { text: qsTr("Mixed down to stereo"); lit: page.chosen.stereo === true; enabledNow: !page.working; onClicked: page.choose("stereo", true) }
+                TextButton { choice: true; text: qsTr("As the music has them"); lit: !page.chosen.stereo; enabledNow: !page.working; onClicked: page.choose("stereo", false) }
+                TextButton { choice: true; text: qsTr("Mixed down to stereo"); lit: page.chosen.stereo === true; enabledNow: !page.working; onClicked: page.choose("stereo", true) }
             }
             Label2 {
                 visible: page.kind.lossless
@@ -199,16 +208,16 @@ Item {
             RowLayout {
                 spacing: 8
                 Label2 { text: qsTr("Files that are there already"); Layout.preferredWidth: 200 }
-                TextButton { text: qsTr("Are left as they are"); lit: !page.again; enabledNow: !page.working; onClicked: page.again = false }
-                TextButton { text: qsTr("Are made again"); lit: page.again; enabledNow: !page.working; onClicked: page.again = true }
+                TextButton { choice: true; text: qsTr("Are left as they are"); lit: !page.again; enabledNow: !page.working; onClicked: page.again = false }
+                TextButton { choice: true; text: qsTr("Are made again"); lit: page.again; enabledNow: !page.working; onClicked: page.again = true }
             }
             // Tracks chosen in a list are no album or playlist the folder could be kept in step with.
             RowLayout {
                 visible: page.what.tracks === undefined
                 spacing: 8
                 Label2 { text: qsTr("Made here before for this, and no longer part of it"); Layout.preferredWidth: 200; wrapMode: Text.WordWrap }
-                TextButton { text: qsTr("Is left as it is"); lit: page.chosen.inStep !== true; enabledNow: !page.working; onClicked: page.choose("inStep", false) }
-                TextButton { text: qsTr("Is removed"); lit: page.chosen.inStep === true; enabledNow: !page.working; onClicked: page.choose("inStep", true) }
+                TextButton { choice: true; text: qsTr("Is left as it is"); lit: page.chosen.inStep !== true; enabledNow: !page.working; onClicked: page.choose("inStep", false) }
+                TextButton { choice: true; text: qsTr("Is removed"); lit: page.chosen.inStep === true; enabledNow: !page.working; onClicked: page.choose("inStep", true) }
             }
             Label2 {
                 Layout.fillWidth: true
@@ -216,6 +225,11 @@ Item {
                 wrapMode: Text.WordWrap
                 color: Theme.dim
                 text: qsTr("Arietta notes in the folder what it made there. Written again, only what is new or has changed is made, so a card for a player or a folder for a phone can follow a playlist. A file Arietta did not make, or that was changed since, is never removed.")
+            }
+            Label2 {
+                visible: library.convertPlanning && !page.working && (page.chosen.folder ?? "") !== ""
+                color: Theme.dim
+                text: qsTr("Looking at the folder…")
             }
             Repeater {
                 model: page.planned

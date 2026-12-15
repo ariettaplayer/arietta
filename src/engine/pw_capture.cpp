@@ -6,6 +6,8 @@
 #include "engine/pw_capture.h"
 
 #include <atomic>
+#include <cerrno>
+#include <ctime>
 #include <mutex>
 
 #include "engine/pw_channels.h"
@@ -17,6 +19,16 @@
 #include <spa/utils/result.h>
 
 namespace arietta {
+
+// Until a time on the loop's own clock: pw_thread_loop_timed_wait counts whole seconds, and a
+// round ends at every signal, so "thirty rounds" was thirty seconds where three were meant.
+bool wait_on_loop(pw_thread_loop* loop, const std::function<bool()>& done, double seconds) {
+	timespec until{};
+	if (pw_thread_loop_get_time(loop, &until, (int64_t)(seconds * 1e9)) < 0) return done();
+	while (!done())
+		if (pw_thread_loop_timed_wait_full(loop, &until) == -ETIMEDOUT) return done();
+	return true;
+}
 
 namespace {
 
@@ -150,7 +162,7 @@ bool PwCapture::start(uint32_t rate, uint32_t channels, const ChannelLayout& lay
 	bool ok = r >= 0;
 	std::string why = ok ? std::string() : std::string("cannot connect to PipeWire: ") + spa_strerror(r);
 	// Until it records (it is linked to the monitor and audio flows), three seconds at most.
-	for (int i = 0; ok && !in_->streaming && !in_->failed && i < 30; ++i) pw_thread_loop_timed_wait(in_->loop, 1);
+	if (ok) wait_on_loop(in_->loop, [this] { return in_->streaming || in_->failed; }, 3.0);
 	pw_thread_loop_unlock(in_->loop);
 	if (ok && !in_->streaming) {
 		std::lock_guard lock(in_->mutex);

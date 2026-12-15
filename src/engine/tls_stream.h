@@ -44,8 +44,10 @@ public:
 	// A server's side, for tests: the connection someone made to us, with this certificate and
 	// key (PEM); the handshake done.
 	static std::unique_ptr<TlsStream> accept(net::Stream connection, const std::string& certificate, const std::string& key, int timeout_ms, std::string* error = nullptr);
-	// A certificate and key made up for tests (PEM), for `accept`.
-	static bool make_certificate(std::string& certificate, std::string& key);
+	// A certificate and key made up for tests (PEM), for `accept`; with `host`, a certificate of
+	// that name or address (its common name and its one alternative name), which a client checking
+	// names takes.
+	static bool make_certificate(std::string& certificate, std::string& key, const std::string& host = {});
 
 private:
 	TlsStream() = default;

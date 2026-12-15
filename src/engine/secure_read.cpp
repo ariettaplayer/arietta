@@ -207,6 +207,7 @@ namespace {
 constexpr int kWords = kCdSectorBytes / 2;   // samples of one channel in a sector
 constexpr int kMuteFrames = 32;              // a run of zeros this long can be the drive's silence
 constexpr int kDeadFrames = 4;               // this long where the music stops dead into it
+constexpr int64_t kMostDeadFrames = 22050;   // and no longer, read alike (half a second: a pause in music, or before a hidden song, is longer)
 
 uint16_t word_at(const std::vector<uint8_t>& data, int w) {
 	return (uint16_t)(data[(size_t)2 * w] | data[(size_t)2 * w + 1] << 8);
@@ -308,8 +309,14 @@ void SecureReader::choose(Sector& s) {
 	}
 	s.kept = top;
 	if (s.versions.size() == 1 && !s.failed && !s.misplaced) {
-		// The same every time: sure where some read did not flag it.
+		// The same every time: sure where some read did not flag it (and where the music broke off
+		// into silence in it, once it came so `agree` times).
 		const Version& v = s.versions[0];
+		if (s.dead && v.count < options_.agree) {
+			s.settled = false;
+			s.unsure.assign(kWords, 1);
+			return;
+		}
 		if (v.clean >= 1 || v.flagged.empty()) {
 			s.settled = v.clean >= 1;
 			if (!s.settled) s.unsure.assign(kWords, 1);
@@ -497,6 +504,7 @@ bool SecureReader::test(int64_t keep_from, int64_t keep_to) {
 		wanted[i] = !proven;
 		total += wanted[i];
 		// What another proved is right as it came, whatever the drive's pointers said of it.
+		sectors_[i].proven = proven;
 		if (proven && !sectors_[i].versions.empty()) sectors_[i].settled = true;
 	}
 	tested_ = true;
@@ -516,6 +524,46 @@ bool SecureReader::test(int64_t keep_from, int64_t keep_to) {
 		i = j;
 	}
 	return true;
+}
+
+int SecureReader::doubt_dead_silence() {
+	// The frames as they stand now, across the sectors: a run of silence may go on over several.
+	auto data_of = [&](size_t i) -> const uint8_t* {
+		const Sector& n = sectors_[i];
+		return !n.blend.empty() ? n.blend.data() : n.kept >= 0 ? n.versions[(size_t)n.kept].data.data() : nullptr;
+	};
+	auto silent = [](const uint8_t* frame) { return frame[0] == 0 && frame[1] == 0 && frame[2] == 0 && frame[3] == 0; };
+	const int64_t frames = (int64_t)sectors_.size() * kCdSectorFrames;
+	const int64_t origin = (int64_t)first_lsn_ * kCdSectorFrames - traits_.offset;   // the disc frame of frame 0
+	// Only the stretch's own frames: the silence between two tracks ends at a track's end, and the
+	// music of the next is not this stretch's.
+	auto frame = [&](int64_t at) -> const uint8_t* {
+		if (at < 0 || at >= frames || origin + at < from_ || origin + at >= to_) return nullptr;
+		const uint8_t* d = data_of((size_t)(at / kCdSectorFrames));
+		return d ? d + (size_t)(at % kCdSectorFrames) * 4 : nullptr;
+	};
+	int doubted = 0;
+	for (int64_t f = 0; f < frames;) {
+		const uint8_t* here = frame(f);
+		if (!here || !silent(here)) {
+			++f;
+			continue;
+		}
+		int64_t e = f;
+		for (const uint8_t* x = here; x && silent(x); x = frame(++e)) {}
+		const uint8_t* before = frame(f - 1);
+		const uint8_t* after = frame(e);
+		if (e - f >= kDeadFrames && e - f <= kMostDeadFrames && before && after && frame_loud(before) && frame_loud(after))
+			for (int64_t i = f / kCdSectorFrames; i <= (e - 1) / kCdSectorFrames; ++i) {
+				Sector& s = sectors_[(size_t)i];
+				if (!s.readable || !s.settled || s.proven || s.versions.size() != 1 || s.failed || s.misplaced || s.dead) continue;
+				s.dead = true;
+				choose(s);
+				++doubted;
+			}
+		f = e;
+	}
+	return doubted;
 }
 
 bool SecureReader::settle() {
@@ -568,7 +616,7 @@ std::vector<Suspect> SecureReader::suspects() const {
 	std::vector<Suspect> out;
 	for (size_t i = 0; i < sectors_.size(); ++i) {
 		const Sector& s = sectors_[i];
-		if (!s.readable || (!s.differs && !s.flagged && !s.failed && !s.misplaced)) continue;
+		if (!s.readable || (!s.differs && !s.flagged && !s.failed && !s.misplaced && !s.dead)) continue;
 		Suspect x;
 		x.lsn = first_lsn_ + (int32_t)i;
 		x.reads = s.reads;
@@ -576,6 +624,7 @@ std::vector<Suspect> SecureReader::suspects() const {
 		x.flagged = s.flagged;
 		x.failed = s.failed;
 		x.misplaced = s.misplaced;
+		x.dead = s.dead;
 		x.settled = s.settled;
 		x.ways = (int)s.versions.size();
 		for (const Version& v : s.versions) {
@@ -597,6 +646,20 @@ std::vector<CtdbDoubt> SecureReader::doubtful_words() const {
 	std::vector<uint8_t> flagged((size_t)kWords), differs((size_t)kWords);
 	for (size_t i = 0; i < sectors_.size(); ++i) {
 		const Sector& s = sectors_[i];
+		const int64_t base = (int64_t)(first_lsn_ + (int32_t)i) * kCdSectorFrames - traits_.offset;
+		if (s.readable && s.settled && s.dead && s.versions.size() == 1 && !s.proven) {
+			// The music broke off into silence at every read: its silence is the drive's, as little
+			// to be trusted as what it never gave.
+			const std::vector<uint8_t>& d = s.versions[0].data;
+			for (int f = 0; f < kCdSectorFrames; ++f) {
+				const int64_t frame = base + f;
+				if (frame_silent(d, f) && frame >= from_ && frame < to_) {
+					out.push_back({frame * 2, 0});
+					out.push_back({frame * 2 + 1, 0});
+				}
+			}
+			continue;
+		}
 		if (!s.readable || s.settled) continue;
 		std::fill(flagged.begin(), flagged.end(), 0);
 		std::fill(differs.begin(), differs.end(), 0);
@@ -606,7 +669,6 @@ std::vector<CtdbDoubt> SecureReader::doubtful_words() const {
 		for (size_t v = 1; v < s.versions.size(); ++v)
 			for (int w = 0; w < kWords; ++w)
 				if (std::memcmp(s.versions[v].data.data() + 2 * w, s.versions[0].data.data() + 2 * w, 2) != 0) differs[(size_t)w] = 1;
-		const int64_t base = (int64_t)(first_lsn_ + (int32_t)i) * kCdSectorFrames - traits_.offset;
 		for (int w = 0; w < kWords; ++w) {
 			int rank;
 			if (!s.versions.empty() && !s.unsure.empty() && !s.unsure[(size_t)w]) continue;

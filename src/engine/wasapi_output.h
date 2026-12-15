@@ -65,8 +65,8 @@ public:
 	bool finished() const override;
 	void discard() override;
 	void set_paused(bool paused) override;
-	double bytes_per_second() const override { return (double)rate_ * (double)stride_; }
-	uint64_t written_bytes() const override { return wpos_.load(); }
+	double bytes_per_second() const override { return (double)rate_ * (double)given_frame(); }
+	uint64_t written_bytes() const override { return given(wpos_.load()); }
 	uint64_t played_bytes() const override;
 	double starved_seconds() const override;
 	DeviceCaps capabilities() const override;
@@ -101,6 +101,11 @@ private:
 	Sample sample_ = Sample::S32;
 	uint32_t rate_ = 0;                  // frames per second of the stream to the device
 	size_t sample_bytes_ = 0, stride_ = 0, in_group_ = 0;
+	// The counts the player sees are bytes of the format it gave to open() (16-bit audio goes into
+	// the ring as 32-bit samples); DoP keeps the ring's, since the player neither fades nor holds it.
+	// Both count whole frames, so the conversion is exact.
+	size_t given_frame() const { return transport_ == Transport::Pcm ? fmt_.frame_bytes() : stride_; }
+	uint64_t given(uint64_t ring) const { return stride_ == 0 || given_frame() == stride_ ? ring : ring / stride_ * given_frame(); }
 	size_t lead_frames_ = 0;
 	bool hold_signal_ = false;           // a screen or a receiver: keep the signal through pauses
 	DopPacker dop_packer_;
@@ -117,6 +122,7 @@ private:
 	std::thread thread_;
 	void* wake_ = nullptr;               // an event that wakes the device thread at once (close)
 	std::atomic<bool> quit_{false}, failed_{false}, retry_{false}, paused_{false}, discard_req_{false};
+	std::atomic<uint64_t> discard_to_{0};   // where the ring stood when the jump was asked for: the new place begins there
 	std::atomic<bool> started_{false}, draining_{false}, drained_{false};
 	std::atomic<int64_t> delay_frames_{0};          // audio the device still holds, as last measured
 	std::atomic<uint64_t> starved_bytes_{0};

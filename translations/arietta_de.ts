@@ -2,6 +2,197 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="de_DE">
 <context>
+    <name>AboutPart</name>
+    <message>
+        <source>the window</source>
+        <translation>das Fenster</translation>
+    </message>
+    <message>
+        <source>reading and decoding most kinds of file, and stations</source>
+        <translation>Lesen und Dekodieren der meisten Dateiarten, und Sender</translation>
+    </message>
+    <message>
+        <source>audio CDs and ripping</source>
+        <translation>Audio-CDs und Rippen</translation>
+    </message>
+    <message>
+        <source>the music of game consoles</source>
+        <translation>die Musik von Spielkonsolen</translation>
+    </message>
+    <message>
+        <source>speed and pitch</source>
+        <translation>Geschwindigkeit und Tonhöhe</translation>
+    </message>
+    <message>
+        <source>Google Cast</source>
+        <translation>Google Cast</translation>
+    </message>
+    <message>
+        <source>guessing how old texts were written</source>
+        <translation>Erkennen, wie alte Texte kodiert sind</translation>
+    </message>
+    <message>
+        <source>SACD images and DSDIFF files</source>
+        <translation>SACD-Abbilder und DSDIFF-Dateien</translation>
+    </message>
+    <message>
+        <source>DST-compressed DSD</source>
+        <translation>DST-komprimiertes DSD</translation>
+    </message>
+    <message>
+        <source>ASIO® drivers</source>
+        <translation>ASIO®-Treiber</translation>
+    </message>
+    <message>
+        <source>the names in files</source>
+        <translation>die Namen in Dateien</translation>
+    </message>
+    <message>
+        <source>the library</source>
+        <translation>die Bibliothek</translation>
+    </message>
+    <message>
+        <source>Arietta&apos;s own words and numbers</source>
+        <translation>Ariettas eigene Wörter und Zahlen</translation>
+    </message>
+    <message>
+        <source>searching without regard to accents and capitals</source>
+        <translation>Suchen ohne Rücksicht auf Akzente und Großschreibung</translation>
+    </message>
+    <message>
+        <source>The library, its playlists, equalisers and filters</source>
+        <translation>Die Bibliothek, ihre Wiedergabelisten, Equalizer und Filter</translation>
+    </message>
+    <message>
+        <source>The settings and the queue</source>
+        <translation>Die Einstellungen und die Warteschlange</translation>
+    </message>
+    <message>
+        <source>Copies of pictures and other things it can make again</source>
+        <translation>Kopien von Bildern und anderes, das sich neu erstellen lässt</translation>
+    </message>
+    <message>
+        <source>public domain</source>
+        <translation>gemeinfrei</translation>
+    </message>
+    <message>
+        <source>Version %1 (%2)</source>
+        <translation>Version %1 (%2)</translation>
+    </message>
+    <message>
+        <source>Version %1</source>
+        <translation>Version %1</translation>
+    </message>
+    <message>
+        <source>By %1 and Arietta&apos;s contributors</source>
+        <translation>Von %1 und den Mitwirkenden an Arietta</translation>
+    </message>
+    <message>
+        <source>A music player for every kind of file, bit-perfect PCM and native DSD, with the way to the device shown step by step.</source>
+        <translation>Ein Musikspieler für jede Art von Datei, bitgenaues PCM und natives DSD, der den Weg zum Gerät Schritt für Schritt zeigt.</translation>
+    </message>
+    <message>
+        <source>Website</source>
+        <translation>Website</translation>
+    </message>
+    <message>
+        <source>Arietta&apos;s website</source>
+        <translation>Ariettas Website</translation>
+    </message>
+    <message>
+        <source>Source code</source>
+        <translation>Quellcode</translation>
+    </message>
+    <message>
+        <source>Arietta&apos;s source code</source>
+        <translation>Ariettas Quellcode</translation>
+    </message>
+    <message>
+        <source>What is new</source>
+        <translation>Neuigkeiten</translation>
+    </message>
+    <message>
+        <source>What is new in each release</source>
+        <translation>Was in jeder Version neu ist</translation>
+    </message>
+    <message>
+        <source>Report a problem</source>
+        <translation>Ein Problem melden</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>Kopiert</translation>
+    </message>
+    <message>
+        <source>Copy these details</source>
+        <translation>Diese Angaben kopieren</translation>
+    </message>
+    <message>
+        <source>Copy the version and the versions of what Arietta is made of, for a report</source>
+        <translation>Die Version und die Versionen dessen, woraus Arietta besteht, für eine Meldung kopieren</translation>
+    </message>
+    <message>
+        <source>Licence</source>
+        <translation>Lizenz</translation>
+    </message>
+    <message>
+        <source>Arietta is free software: you may use it, share it, study and change it under the GNU General Public License. Its own code is under version 3 or later; the Windows programs as a whole are under version 3 only, as Steinberg&apos;s ASIO® SDK, which they are built with, is.</source>
+        <translation>Arietta ist freie Software: Sie dürfen sie unter der GNU General Public License benutzen, weitergeben, untersuchen und verändern. Ihr eigener Code steht unter Version 3 oder später; die Windows-Programme als Ganzes stehen nur unter Version 3, wie Steinbergs ASIO®-SDK, mit dem sie gebaut sind.</translation>
+    </message>
+    <message>
+        <source>Arietta is free software: you may use it, share it, study and change it under the GNU General Public License, version 3 or later.</source>
+        <translation>Arietta ist freie Software: Sie dürfen sie unter der GNU General Public License, Version 3 oder später, benutzen, weitergeben, untersuchen und verändern.</translation>
+    </message>
+    <message>
+        <source>It comes with no warranty. The typeface Arietta Sans is under the SIL Open Font License 1.1, the logo and icons under CC BY-SA 4.0.</source>
+        <translation>Sie kommt ohne jede Gewährleistung. Die Schrift Arietta Sans steht unter der SIL Open Font License 1.1, das Logo und die Symbole unter CC BY-SA 4.0.</translation>
+    </message>
+    <message>
+        <source>Hide the licence</source>
+        <translation>Lizenz ausblenden</translation>
+    </message>
+    <message>
+        <source>Read the licence</source>
+        <translation>Lizenz lesen</translation>
+    </message>
+    <message>
+        <source>The GNU General Public License</source>
+        <translation>Die GNU General Public License</translation>
+    </message>
+    <message>
+        <source>ASIO compatible</source>
+        <translation>ASIO-kompatibel</translation>
+    </message>
+    <message>
+        <source>ASIO is a registered trademark of Steinberg Media Technologies GmbH.</source>
+        <translation>ASIO ist eine eingetragene Marke der Steinberg Media Technologies GmbH.</translation>
+    </message>
+    <message>
+        <source>Made with</source>
+        <translation>Gebaut mit</translation>
+    </message>
+    <message>
+        <source>Names of albums and discs come from MusicBrainz (its names CC0, its genres CC BY-NC-SA 3.0), rips are checked against AccurateRip and the CUETools database, stations come from radio-browser.info and the words of songs from LRCLIB: each only when you ask for it. SACD, DSD, Dolby, DTS, Google Cast, AirPlay and other names of formats and products are trademarks of their owners; Arietta is not affiliated with any of them.</source>
+        <translation>Namen von Alben und CDs kommen von MusicBrainz (seine Namen CC0, seine Genres CC BY-NC-SA 3.0), Rips werden mit AccurateRip und der CUETools-Datenbank verglichen, Sender kommen von radio-browser.info und Liedtexte von LRCLIB: jeweils nur, wenn Sie danach fragen. SACD, DSD, Dolby, DTS, Google Cast, AirPlay und andere Namen von Formaten und Produkten sind Marken ihrer Inhaber; Arietta ist mit keinem von ihnen verbunden.</translation>
+    </message>
+    <message>
+        <source>On this computer</source>
+        <translation>Auf diesem Computer</translation>
+    </message>
+    <message>
+        <source>System</source>
+        <translation>System</translation>
+    </message>
+    <message>
+        <source>Show</source>
+        <translation>Zeigen</translation>
+    </message>
+    <message>
+        <source>Show the folder of: %1</source>
+        <translation>Den Ordner zeigen von: %1</translation>
+    </message>
+</context>
+<context>
     <name>AlbumGrid</name>
     <message>
         <source>Open</source>
@@ -122,6 +313,22 @@
 </context>
 <context>
     <name>AlbumPage</name>
+    <message>
+        <source>Add to a playlist…</source>
+        <translation>Zu einer Wiedergabeliste hinzufügen…</translation>
+    </message>
+    <message>
+        <source>Edit tags</source>
+        <translation>Tags bearbeiten</translation>
+    </message>
+    <message>
+        <source>Show the folder</source>
+        <translation>Ordner zeigen</translation>
+    </message>
+    <message>
+        <source>Open in %1</source>
+        <translation>In %1 öffnen</translation>
+    </message>
     <message numerus="yes">
         <source>%n track(s)</source>
         <translation>
@@ -161,16 +368,16 @@
         <translation>angehängt</translation>
     </message>
     <message>
-        <source>Into a playlist</source>
-        <translation>In eine Wiedergabeliste</translation>
-    </message>
-    <message>
-        <source>Correct the names</source>
-        <translation>Namen berichtigen</translation>
-    </message>
-    <message>
         <source>Write as other files</source>
         <translation>Als andere Dateien schreiben</translation>
+    </message>
+    <message>
+        <source>More…</source>
+        <translation>Mehr…</translation>
+    </message>
+    <message>
+        <source>More for this album</source>
+        <translation>Mehr zu diesem Album</translation>
     </message>
     <message>
         <source>%1 channels</source>
@@ -612,6 +819,10 @@
         <translation>Arietta vermerkt im Ordner, was es dort erzeugt hat. Wird erneut geschrieben, entsteht nur, was neu ist oder sich geändert hat; so kann eine Karte für einen Player oder ein Ordner für ein Telefon einer Wiedergabeliste folgen. Eine Datei, die Arietta nicht erzeugt hat oder die seitdem geändert wurde, wird nie entfernt.</translation>
     </message>
     <message>
+        <source>Looking at the folder…</source>
+        <translation>Der Ordner wird angesehen…</translation>
+    </message>
+    <message>
         <source>Write the files</source>
         <translation>Die Dateien schreiben</translation>
     </message>
@@ -705,6 +916,77 @@
     </message>
 </context>
 <context>
+    <name>DiscNamesPage</name>
+    <message>
+        <source>The CD&apos;s names</source>
+        <translation>Die Namen der CD</translation>
+    </message>
+    <message>
+        <source>The CD&apos;s names were changed.</source>
+        <translation>Die Namen der CD wurden geändert.</translation>
+    </message>
+    <message>
+        <source>No CD is in the drive.</source>
+        <translation>Es ist keine CD im Laufwerk.</translation>
+    </message>
+    <message>
+        <source>Another CD is in the drive now: the names typed here were for the disc before, and are not kept for this one.</source>
+        <translation>Jetzt ist eine andere CD im Laufwerk: Die hier eingegebenen Namen waren für die CD davor und werden für diese nicht übernommen.</translation>
+    </message>
+    <message>
+        <source>The CD was taken out: the names typed here were for it, and are kept only with it in the drive.</source>
+        <translation>Die CD wurde herausgenommen: Die hier eingegebenen Namen waren für sie und werden nur übernommen, wenn sie im Laufwerk ist.</translation>
+    </message>
+    <message>
+        <source>Start with this disc</source>
+        <translation>Mit dieser CD beginnen</translation>
+    </message>
+    <message>
+        <source>For a disc MusicBrainz does not know, or names wrongly. What you keep here is this disc&apos;s from now on: its tracks in the queue, a rip of it and the disc put in again have it. A track without an artist of its own is the album&apos;s.</source>
+        <translation>Für eine CD, die MusicBrainz nicht kennt oder falsch benennt. Was Sie hier behalten, gehört von nun an zu dieser CD: ihre Titel in der Warteschlange, ein Rip von ihr und die wieder eingelegte CD bekommen es. Ein Titel ohne eigenen Interpreten hat den des Albums.</translation>
+    </message>
+    <message>
+        <source>Album</source>
+        <translation>Album</translation>
+    </message>
+    <message>
+        <source>Artist</source>
+        <translation>Interpret</translation>
+    </message>
+    <message>
+        <source>Year</source>
+        <translation>Jahr</translation>
+    </message>
+    <message>
+        <source>Genre</source>
+        <translation>Genre</translation>
+    </message>
+    <message>
+        <source>Its tracks: title, artist</source>
+        <translation>Ihre Titel: Name, Interpret</translation>
+    </message>
+    <message>
+        <source>Title of track %1</source>
+        <translation>Name von Titel %1</translation>
+    </message>
+    <message>
+        <source>Artist of track %1</source>
+        <translation>Interpret von Titel %1</translation>
+    </message>
+    <message>
+        <source>Keep</source>
+        <translation>Behalten</translation>
+    </message>
+    <message>
+        <source>As it was</source>
+        <translation>Wie vorher</translation>
+    </message>
+    <message>
+        <source>The disc is being ripped with the names it had when the rip began.</source>
+        <translation>Die CD wird mit den Namen gerippt, die sie zu Beginn des Rippens hatte.</translation>
+    </message>
+</context>
+<context>
     <name>DiscPage</name>
     <message>
         <source>Arietta was built without libcdio, which reads audio CDs.</source>
@@ -770,6 +1052,10 @@
         <translation>Namen von der CD selbst</translation>
     </message>
     <message>
+        <source>Names you typed</source>
+        <translation>Von Ihnen eingegebene Namen</translation>
+    </message>
+    <message>
         <source>No names for this disc</source>
         <translation>Keine Namen für diese CD</translation>
     </message>
@@ -778,8 +1064,36 @@
         <translation>Edition</translation>
     </message>
     <message>
+        <source>Album</source>
+        <translation>Album</translation>
+    </message>
+    <message>
+        <source>Is it one of these?</source>
+        <translation>Ist es eines davon?</translation>
+    </message>
+    <message>
+        <source>%1 by %2</source>
+        <translation>%1 von %2</translation>
+    </message>
+    <message>
+        <source>None of these</source>
+        <translation>Keines davon</translation>
+    </message>
+    <message>
         <source>Look it up again</source>
         <translation>Erneut nachschlagen</translation>
+    </message>
+    <message>
+        <source>Not this album</source>
+        <translation>Nicht dieses Album</translation>
+    </message>
+    <message>
+        <source>Type the names</source>
+        <translation>Namen eingeben</translation>
+    </message>
+    <message>
+        <source>Change the names</source>
+        <translation>Namen ändern</translation>
     </message>
     <message>
         <source>Tracks of the disc</source>
@@ -844,6 +1158,14 @@
         <translation>Titel %1</translation>
     </message>
     <message>
+        <source>You said that none of the albums MusicBrainz has is this disc.</source>
+        <translation>Sie haben gesagt, dass keines der Alben bei MusicBrainz diese CD ist.</translation>
+    </message>
+    <message>
+        <source>Kept for this disc, and given to a rip of it.</source>
+        <translation>Für diese CD behalten und an einen Rip von ihr weitergegeben.</translation>
+    </message>
+    <message>
         <source>Names found on MusicBrainz when this disc was in the drive before.</source>
         <translation>Namen, die bei MusicBrainz gefunden wurden, als diese CD schon einmal im Laufwerk lag.</translation>
     </message>
@@ -882,8 +1204,36 @@
         <translation>Der Equalizer „%1“ wurde geändert.</translation>
     </message>
     <message>
+        <source>An equaliser&apos;s profile</source>
+        <translation>Ein Equalizer-Profil</translation>
+    </message>
+    <message>
+        <source>Profiles (*.txt)</source>
+        <translation>Profile (*.txt)</translation>
+    </message>
+    <message>
+        <source>All files (*)</source>
+        <translation>Alle Dateien (*)</translation>
+    </message>
+    <message>
         <source>No profile is in use</source>
         <translation>Es wird kein Profil verwendet</translation>
+    </message>
+    <message>
+        <source>Choose one of yours, load one from a file, or make one of your own. A profile is a text file as Equalizer APO and the AutoEq project write them (for headphones: the file called ParametricEQ.txt).</source>
+        <translation>Wählen Sie eines Ihrer Profile, laden Sie eines aus einer Datei, oder legen Sie ein eigenes an. Ein Profil ist eine Textdatei, wie Equalizer APO und das AutoEq-Projekt sie schreiben (für Kopfhörer: die Datei namens ParametricEQ.txt).</translation>
+    </message>
+    <message>
+        <source>Load one from a file, or make one of your own. A profile is a text file as Equalizer APO and the AutoEq project write them (for headphones: the file called ParametricEQ.txt).</source>
+        <translation>Laden Sie eines aus einer Datei, oder legen Sie ein eigenes an. Ein Profil ist eine Textdatei, wie Equalizer APO und das AutoEq-Projekt sie schreiben (für Kopfhörer: die Datei namens ParametricEQ.txt).</translation>
+    </message>
+    <message>
+        <source>Load a profile</source>
+        <translation>Profil laden</translation>
+    </message>
+    <message>
+        <source>Make a new one</source>
+        <translation>Neues anlegen</translation>
     </message>
     <message>
         <source>Played %1 dB lower, so that what the curve raises cannot clip.</source>
@@ -990,42 +1340,38 @@
     </message>
 </context>
 <context>
-    <name>KaraokePage</name>
+    <name>HomePage</name>
     <message>
-        <source>Karaoke</source>
-        <translation>Karaoke</translation>
+        <source>Home</source>
+        <translation>Start</translation>
     </message>
     <message>
-        <source>Voice quieter</source>
-        <translation>Stimme leiser</translation>
+        <source>%1 by %2</source>
+        <translation>%1 von %2</translation>
     </message>
     <message>
-        <source>Voice quieter, for singing along</source>
-        <translation>Stimme leiser, zum Mitsingen</translation>
+        <source>Opens the album</source>
+        <translation>Öffnet das Album</translation>
     </message>
     <message>
-        <source>Leave the whole screen</source>
-        <translation>Vollbild verlassen</translation>
+        <source>Go on</source>
+        <translation>Weiterhören</translation>
     </message>
     <message>
-        <source>Whole screen</source>
-        <translation>Vollbild</translation>
+        <source>Go on with %1 at %2</source>
+        <translation>%1 bei %2 weiterhören</translation>
     </message>
     <message>
-        <source>Back</source>
-        <translation>Zurück</translation>
+        <source>Played lately</source>
+        <translation>Zuletzt gespielt</translation>
     </message>
     <message>
-        <source>Nothing is playing</source>
-        <translation>Es läuft nichts</translation>
+        <source>Added lately</source>
+        <translation>Zuletzt hinzugefügt</translation>
     </message>
     <message>
-        <source>The words of this song have no times, so they cannot be followed here.</source>
-        <translation>Der Text dieses Lieds hat keine Zeiten, darum kann ihm hier nicht gefolgt werden.</translation>
-    </message>
-    <message>
-        <source>This song has no words here. “Now playing” can look them up online.</source>
-        <translation>Zu diesem Lied gibt es hier keinen Text. „Jetzt läuft“ kann ihn online nachschlagen.</translation>
+        <source>What you add and play is here to go back to: the albums played and added lately, and long tracks left in the middle, to go on where you were.</source>
+        <translation>Was Sie hinzufügen und spielen, finden Sie hier wieder: die zuletzt gespielten und hinzugefügten Alben und lange Titel, die Sie in der Mitte verlassen haben, um dort weiterzuhören.</translation>
     </message>
 </context>
 <context>
@@ -1132,6 +1478,10 @@
         </translation>
     </message>
     <message>
+        <source>These folders cannot be watched now: the system gives Arietta no way to (it allows only so many, and other programs have them). What changes is found by &quot;Scan again&quot;.</source>
+        <translation>Diese Ordner können jetzt nicht überwacht werden: Das System gibt Arietta keinen Weg dazu (es erlaubt nur so viele, und andere Programme haben sie). Was sich ändert, findet „Neu einlesen“.</translation>
+    </message>
+    <message>
         <source>New music in these folders is taken in by itself.</source>
         <translation>Neue Musik in diesen Ordnern wird von selbst aufgenommen.</translation>
     </message>
@@ -1140,6 +1490,13 @@
         <translation>
             <numerusform>%n Ordner ist gerade nicht erreichbar und wird später wieder gesucht.</numerusform>
             <numerusform>%n Ordner sind gerade nicht erreichbar und werden später wieder gesucht.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n library folder(s) are not watched, because the system reports no changes there (or watches no more): what changes there is found by &quot;Scan again&quot;.</source>
+        <translation>
+            <numerusform>%n Ordner der Bibliothek wird nicht überwacht, weil das System dort keine Änderungen meldet (oder keine weiteren überwacht); was sich dort ändert, findet „Neu einlesen“.</numerusform>
+            <numerusform>%n Ordner der Bibliothek werden nicht überwacht, weil das System dort keine Änderungen meldet (oder keine weiteren überwacht); was sich dort ändert, findet „Neu einlesen“.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -1248,6 +1605,10 @@
             <numerusform>%n Dateien: %1 neu, %2 geändert, %3 verschoben, %4 verschwunden</numerusform>
         </translation>
     </message>
+    <message>
+        <source>%1: this folder could not be read, so the music the library knows in it is left as it was</source>
+        <translation>%1: Dieser Ordner konnte nicht gelesen werden; die Musik, die die Bibliothek darin kennt, bleibt, wie sie war</translation>
+    </message>
     <message numerus="yes">
         <source>%n file(s) could not be read</source>
         <translation>
@@ -1332,6 +1693,13 @@
         <translation>
             <numerusform>%n vorhandene Datei, die Arietta nicht erzeugt hat oder die seitdem geändert wurde: bleibt, wie sie ist.</numerusform>
             <numerusform>%n vorhandene Dateien, die Arietta nicht erzeugt hat oder die seitdem geändert wurden: bleiben, wie sie sind.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) there that are music of the library itself: never written over.</source>
+        <translation>
+            <numerusform>%n vorhandene Datei ist Musik der Bibliothek selbst: wird nie überschrieben.</numerusform>
+            <numerusform>%n vorhandene Dateien sind Musik der Bibliothek selbst: werden nie überschrieben.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -1464,6 +1832,10 @@
         <translation>%1 h %2 min</translation>
     </message>
     <message>
+        <source>%1 of %2</source>
+        <translation>%1 von %2</translation>
+    </message>
+    <message>
         <source>d MMMM yyyy</source>
         <comment>a date: 7 December 2026</comment>
         <translation>d. MMMM yyyy</translation>
@@ -1556,6 +1928,10 @@
     <message>
         <source>Not connected: nothing is sent.</source>
         <translation>Nicht verbunden: Es wird nichts gesendet.</translation>
+    </message>
+    <message>
+        <source>The library could not note what was sent (%1); sending goes on later.</source>
+        <translation>Die Bibliothek konnte nicht vermerken, was gesendet wurde (%1); das Senden geht später weiter.</translation>
     </message>
     <message>
         <source>Everything heard is sent.</source>
@@ -1903,6 +2279,13 @@
         <source>MusicBrainz is too busy to answer just now.</source>
         <translation>MusicBrainz ist gerade zu beschäftigt, um zu antworten.</translation>
     </message>
+    <message numerus="yes">
+        <source>MusicBrainz does not know this disc. It has %n album(s) with as many tracks of about the same lengths: if one of them is this disc, choose it.</source>
+        <translation>
+            <numerusform>MusicBrainz kennt diese CD nicht. Es hat %n Album mit ebenso vielen Titeln von etwa gleicher Länge: Wenn es diese CD ist, wählen Sie es.</numerusform>
+            <numerusform>MusicBrainz kennt diese CD nicht. Es hat %n Alben mit ebenso vielen Titeln von etwa gleicher Länge: Wenn eines davon diese CD ist, wählen Sie es.</numerusform>
+        </translation>
+    </message>
     <message>
         <source>Found on MusicBrainz.</source>
         <translation>Bei MusicBrainz gefunden.</translation>
@@ -1912,6 +2295,13 @@
         <translation>
             <numerusform>Bei MusicBrainz gefunden: %n Edition mit dieser CD.</numerusform>
             <numerusform>Bei MusicBrainz gefunden: %n Editionen mit dieser CD, die wahrscheinlichste zuerst.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Found on MusicBrainz: %n edition(s) with this disc. Choose the one this is, or none.</source>
+        <translation>
+            <numerusform>Bei MusicBrainz gefunden: %n Edition mit dieser CD. Wählen Sie sie, wenn sie es ist, oder keine.</numerusform>
+            <numerusform>Bei MusicBrainz gefunden: %n Editionen mit dieser CD. Wählen Sie die richtige oder keine.</numerusform>
         </translation>
     </message>
     <message>
@@ -2002,6 +2392,22 @@
         <translation> · Arietta</translation>
     </message>
     <message>
+        <source>My profile</source>
+        <translation>Mein Profil</translation>
+    </message>
+    <message>
+        <source>My profile %1</source>
+        <translation>Mein Profil %1</translation>
+    </message>
+    <message>
+        <source>A CD is being ripped: quitting ends the rip where it is, with the tracks that are done.</source>
+        <translation>Eine CD wird gerade gerippt: Beenden bricht das Rippen dort ab, wo es steht; die fertigen Titel bleiben.</translation>
+    </message>
+    <message>
+        <source>Files are being written: quitting ends the writing where it is, with the files that are done.</source>
+        <translation>Gerade werden Dateien geschrieben: Beenden bricht das Schreiben dort ab, wo es steht; die fertigen Dateien bleiben.</translation>
+    </message>
+    <message>
         <source>Now playing</source>
         <translation>Jetzt läuft</translation>
     </message>
@@ -2028,6 +2434,10 @@
     <message>
         <source>Server</source>
         <translation>Server</translation>
+    </message>
+    <message>
+        <source>Home</source>
+        <translation>Start</translation>
     </message>
     <message>
         <source>Radio</source>
@@ -2092,6 +2502,18 @@
     <message>
         <source>Stay here</source>
         <translation>Hierbleiben</translation>
+    </message>
+    <message>
+        <source>Quit Arietta?</source>
+        <translation>Arietta beenden?</translation>
+    </message>
+    <message>
+        <source>Stay</source>
+        <translation>Bleiben</translation>
+    </message>
+    <message>
+        <source>Quit</source>
+        <translation>Beenden</translation>
     </message>
 </context>
 <context>
@@ -2164,8 +2586,8 @@
 <context>
     <name>NamesPage</name>
     <message>
-        <source>What it is called</source>
-        <translation>Wie es heißt</translation>
+        <source>Edit tags</source>
+        <translation>Tags bearbeiten</translation>
     </message>
     <message numerus="yes">
         <source>%n file(s) have the names now.</source>
@@ -2354,8 +2776,12 @@
         <translation>Jetzt läuft: %1</translation>
     </message>
     <message>
-        <source>stop after this</source>
-        <translation>danach anhalten</translation>
+        <source>Stop after this track</source>
+        <translation>Nach diesem Titel anhalten</translation>
+    </message>
+    <message>
+        <source>Stops after this track</source>
+        <translation>Hält nach diesem Titel an</translation>
     </message>
     <message>
         <source>shuffle albums</source>
@@ -2368,6 +2794,18 @@
     <message>
         <source>shuffle</source>
         <translation>zufällig</translation>
+    </message>
+    <message>
+        <source>Shuffles albums, each kept whole</source>
+        <translation>Mischt Alben, jedes bleibt ganz</translation>
+    </message>
+    <message>
+        <source>Shuffles tracks</source>
+        <translation>Mischt Titel</translation>
+    </message>
+    <message>
+        <source>Shuffle</source>
+        <translation>Zufällig</translation>
     </message>
     <message>
         <source>Pause</source>
@@ -2398,6 +2836,18 @@
         <translation>wiederholen</translation>
     </message>
     <message>
+        <source>Repeats this track</source>
+        <translation>Wiederholt diesen Titel</translation>
+    </message>
+    <message>
+        <source>Repeats the queue</source>
+        <translation>Wiederholt die Warteschlange</translation>
+    </message>
+    <message>
+        <source>Repeat</source>
+        <translation>Wiederholen</translation>
+    </message>
+    <message>
         <source>Place in the track</source>
         <translation>Stelle im Titel</translation>
     </message>
@@ -2422,8 +2872,28 @@
         <translation>Signalweg</translation>
     </message>
     <message>
-        <source>volume</source>
-        <translation>Lautstärke</translation>
+        <source>Sound again</source>
+        <translation>Ton wieder an</translation>
+    </message>
+    <message>
+        <source>Silence</source>
+        <translation>Stumm</translation>
+    </message>
+    <message>
+        <source>Sound again (Ctrl+Shift+Down)</source>
+        <translation>Ton wieder an (Strg+Umschalt+Ab)</translation>
+    </message>
+    <message>
+        <source>Silence (Ctrl+Shift+Down)</source>
+        <translation>Stumm (Strg+Umschalt+Ab)</translation>
+    </message>
+    <message>
+        <source>The queue</source>
+        <translation>Die Warteschlange</translation>
+    </message>
+    <message>
+        <source>Mini player (Ctrl+M)</source>
+        <translation>Miniplayer (Strg+M)</translation>
     </message>
     <message>
         <source>silent</source>
@@ -2441,6 +2911,13 @@
         <source>Volume</source>
         <translation>Lautstärke</translation>
     </message>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n Titel</numerusform>
+            <numerusform>%n Titel</numerusform>
+        </translation>
+    </message>
     <message>
         <source>queue</source>
         <translation>Warteschlange</translation>
@@ -2452,10 +2929,6 @@
     <message>
         <source>queue · %1</source>
         <translation>Warteschlange · %1</translation>
-    </message>
-    <message>
-        <source>mini</source>
-        <translation>mini</translation>
     </message>
     <message>
         <source>Mini player</source>
@@ -2491,14 +2964,6 @@
     <message>
         <source>Lyrics</source>
         <translation>Liedtext</translation>
-    </message>
-    <message>
-        <source>Karaoke</source>
-        <translation>Karaoke</translation>
-    </message>
-    <message>
-        <source>Karaoke: the words over the whole window, for singing along</source>
-        <translation>Karaoke: der Text über das ganze Fenster, zum Mitsingen</translation>
     </message>
     <message>
         <source>Shown while it plays: the output is only opened then.</source>
@@ -2608,6 +3073,22 @@
         <source>from there</source>
         <translation>von dort</translation>
     </message>
+    <message>
+        <source>Opens the album</source>
+        <translation>Öffnet das Album</translation>
+    </message>
+    <message>
+        <source>Opens the equaliser</source>
+        <translation>Öffnet den Equalizer</translation>
+    </message>
+    <message>
+        <source>Opens Settings, Sound</source>
+        <translation>Öffnet Einstellungen, Klang</translation>
+    </message>
+    <message>
+        <source>Opens Settings, Output</source>
+        <translation>Öffnet Einstellungen, Ausgabe</translation>
+    </message>
 </context>
 <context>
     <name>Playback</name>
@@ -2622,6 +3103,10 @@
     <message>
         <source>AirPlay on the network: Arietta plays, and sends it the sound at 44.1 kHz and 16 bits</source>
         <translation>AirPlay im Netzwerk: Arietta spielt und schickt dem Gerät den Ton mit 44,1 kHz und 16 Bit</translation>
+    </message>
+    <message>
+        <source>an endpoint of Arietta&apos;s own on the network: it plays through its own output, and says what becomes of the sound there</source>
+        <translation>ein Endpunkt von Arietta selbst im Netzwerk: Er spielt über seine eigene Ausgabe und sagt, was dort aus dem Klang wird</translation>
     </message>
     <message>
         <source>in use at the moment: what it can do is not known</source>
@@ -2672,6 +3157,10 @@
         <translation>Unter %1 wurde kein Player gefunden: %2</translation>
     </message>
     <message>
+        <source>Found: %1, an endpoint of Arietta&apos;s own. Type the six figures it shows under the address to pair with it.</source>
+        <translation>Gefunden: %1, ein Endpunkt von Arietta selbst. Geben Sie unter der Adresse die sechs Ziffern ein, die er zeigt, um ihn zu koppeln.</translation>
+    </message>
+    <message>
         <source>%1 is in the list of outputs already.</source>
         <translation>%1 steht schon in der Liste der Ausgaben.</translation>
     </message>
@@ -2682,6 +3171,30 @@
     <message>
         <source>Found: %1. It is in the list of outputs now.</source>
         <translation>Gefunden: %1. Er steht jetzt in der Liste der Ausgaben.</translation>
+    </message>
+    <message>
+        <source>Not paired: %1</source>
+        <translation>Nicht gekoppelt: %1</translation>
+    </message>
+    <message>
+        <source>This Arietta is paired with %1 already.</source>
+        <translation>Dieses Arietta ist mit %1 bereits gekoppelt.</translation>
+    </message>
+    <message>
+        <source>Paired with %1: Arietta plays to it from now on.</source>
+        <translation>Mit %1 gekoppelt: Arietta spielt von nun an dorthin.</translation>
+    </message>
+    <message>
+        <source>Paired with %1. Choose it in the list of outputs to play there.</source>
+        <translation>Mit %1 gekoppelt. Wählen Sie ihn in der Liste der Ausgaben, um dort zu spielen.</translation>
+    </message>
+    <message>
+        <source>The output is being checked: change this when the check is done.</source>
+        <translation>Die Ausgabe wird gerade geprüft: Ändern Sie das, wenn die Prüfung fertig ist.</translation>
+    </message>
+    <message>
+        <source>The output is being checked: play when the check is done.</source>
+        <translation>Die Ausgabe wird gerade geprüft: Spielen Sie ab, wenn die Prüfung fertig ist.</translation>
     </message>
     <message>
         <source>The system&apos;s default output</source>
@@ -2698,6 +3211,18 @@
     <message>
         <source>directly and exclusively, past the sound system · </source>
         <translation>direkt und exklusiv, am Audiosystem vorbei · </translation>
+    </message>
+    <message>
+        <source>through its ASIO® driver, to the device alone</source>
+        <translation>über seinen ASIO®-Treiber, exklusiv zum Gerät</translation>
+    </message>
+    <message>
+        <source>an ASIO® driver that hands the sound on to the system</source>
+        <translation>ein ASIO®-Treiber, der den Klang an das System weiterreicht</translation>
+    </message>
+    <message>
+        <source>what it takes is asked the first time it plays</source>
+        <translation>was er annimmt, wird erfragt, wenn er zum ersten Mal spielt</translation>
     </message>
     <message>
         <source>added by its address</source>
@@ -2892,6 +3417,10 @@
         </translation>
     </message>
     <message>
+        <source>A profile called &quot;%1&quot; is kept already; this one is kept as &quot;%2&quot;.</source>
+        <translation>Ein Profil namens „%1“ gibt es schon; dieses wird als „%2“ behalten.</translation>
+    </message>
+    <message>
         <source>That is no name to keep it under.</source>
         <translation>Unter diesem Namen lässt es sich nicht speichern.</translation>
     </message>
@@ -2984,10 +3513,6 @@
         <translation>Was jetzt spielt, ist ein Sender: Er hat kein Ende, das in das Nächste übergeblendet werden könnte.</translation>
     </message>
     <message>
-        <source>What plays now has no stereo picture of left and right to take the middle out of: it plays as it is.</source>
-        <translation>Was jetzt läuft, hat kein Stereobild aus links und rechts, aus dem die Mitte genommen werden könnte: Es läuft, wie es ist.</translation>
-    </message>
-    <message>
         <source>At work on what plays now.</source>
         <translation>Bei dem, was jetzt spielt, am Werk.</translation>
     </message>
@@ -3000,12 +3525,28 @@
         <translation>Der Filter konnte nicht in %1 gespeichert werden</translation>
     </message>
     <message>
+        <source>A filter called &quot;%1&quot; is kept already; this one is kept as &quot;%2&quot;.</source>
+        <translation>Einen Filter namens „%1“ gibt es schon; dieser wird als „%2“ behalten.</translation>
+    </message>
+    <message>
         <source>There is a filter called &quot;%1&quot; already.</source>
         <translation>Es gibt schon einen Filter namens „%1“.</translation>
     </message>
     <message>
         <source>The filter could not be given another name.</source>
         <translation>Der Filter konnte nicht umbenannt werden.</translation>
+    </message>
+    <message>
+        <source>The settings kept at %1 could not be read, nor set aside; Arietta starts with its own and keeps nothing until it is started again.</source>
+        <translation>Die in %1 gespeicherten Einstellungen konnten weder gelesen noch beiseitegelegt werden; Arietta beginnt mit seinen eigenen und speichert nichts, bis es neu gestartet wird.</translation>
+    </message>
+    <message>
+        <source>The settings kept at %1 were written by a later Arietta and could not be read. They were set aside as %2; Arietta starts with its own.</source>
+        <translation>Die in %1 gespeicherten Einstellungen stammen von einem neueren Arietta und konnten nicht gelesen werden. Sie wurden als %2 beiseitegelegt; Arietta beginnt mit seinen eigenen.</translation>
+    </message>
+    <message>
+        <source>The settings kept at %1 could not be read. They were set aside as %2; Arietta starts with its own.</source>
+        <translation>Die in %1 gespeicherten Einstellungen konnten nicht gelesen werden. Sie wurden als %2 beiseitegelegt; Arietta beginnt mit seinen eigenen.</translation>
     </message>
     <message>
         <source>Now: repeat queue.</source>
@@ -3362,6 +3903,10 @@ Wiedergabelisten-Dateien in den Musikordnern erscheinen hier von selbst.</transl
         <translation>Leeren</translation>
     </message>
     <message>
+        <source>Really clear it?</source>
+        <translation>Wirklich leeren?</translation>
+    </message>
+    <message>
         <source>Move to play next</source>
         <translation>Als Nächstes spielen</translation>
     </message>
@@ -3471,6 +4016,10 @@ Arietta geht nur ins Netz, während ein Sender läuft und wenn Sie das Verzeichn
         <translation>Sender vergessen</translation>
     </message>
     <message>
+        <source>Really forget it?</source>
+        <translation>Wirklich vergessen?</translation>
+    </message>
+    <message>
         <source>playing</source>
         <translation>läuft</translation>
     </message>
@@ -3489,6 +4038,10 @@ Arietta geht nur ins Netz, während ein Sender läuft und wenn Sie das Verzeichn
     <message>
         <source>forget</source>
         <translation>vergessen</translation>
+    </message>
+    <message>
+        <source>really forget?</source>
+        <translation>wirklich vergessen?</translation>
     </message>
     <message numerus="yes">
         <source>heard %n time(s)</source>
@@ -3557,6 +4110,53 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>not rated</source>
         <translation>nicht bewertet</translation>
+    </message>
+    <message>
+        <source>no rating</source>
+        <translation>keine Bewertung</translation>
+    </message>
+    <message>
+        <source>%1 of 5</source>
+        <translation>%1 von 5</translation>
+    </message>
+    <message>
+        <source>rate it</source>
+        <translation>bewerten</translation>
+    </message>
+</context>
+<context>
+    <name>ReleaseWatch</name>
+    <message>
+        <source>This Arietta does not know where its releases are published.</source>
+        <translation>Dieses Arietta weiß nicht, wo seine Versionen veröffentlicht werden.</translation>
+    </message>
+    <message>
+        <source>Asking GitHub…</source>
+        <translation>GitHub wird gefragt …</translation>
+    </message>
+    <message>
+        <source>GitHub&apos;s answer was too long to be about a release.</source>
+        <translation>Die Antwort von GitHub war zu lang, um von einer Version zu handeln.</translation>
+    </message>
+    <message>
+        <source>GitHub asked Arietta to wait; it looks again later.</source>
+        <translation>GitHub hat Arietta gebeten zu warten; es sieht später wieder nach.</translation>
+    </message>
+    <message>
+        <source>GitHub could not be reached: %1</source>
+        <translation>GitHub ist nicht erreichbar: %1</translation>
+    </message>
+    <message>
+        <source>GitHub gave an answer Arietta does not understand (%1).</source>
+        <translation>GitHub hat eine Antwort gegeben, die Arietta nicht versteht (%1).</translation>
+    </message>
+    <message>
+        <source>This is the newest release, %1.</source>
+        <translation>Dies ist die neueste Version, %1.</translation>
+    </message>
+    <message>
+        <source>Arietta %1 is out: Settings, General, has its page.</source>
+        <translation>Arietta %1 ist erschienen; die Seite dazu steht unter Einstellungen, Allgemein.</translation>
     </message>
 </context>
 <context>
@@ -3692,6 +4292,10 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Was in %1 abwich, wird erneut gelesen</translation>
     </message>
     <message>
+        <source>Reading what the drive doubted in %1</source>
+        <translation>Was das Laufwerk in %1 anzweifelte, wird erneut gelesen</translation>
+    </message>
+    <message>
         <source>Putting the rip right with the CUETools database&apos;s parity</source>
         <translation>Der Rip wird mit der Parität der CUETools-Datenbank berichtigt</translation>
     </message>
@@ -3724,6 +4328,10 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <source>Read twice, alike; no database knows it</source>
         <translation>Zweimal gleich gelesen; keine Datenbank kennt ihn</translation>
     </message>
+    <message>
+        <source>Read once, every doubt settled; no database knows it</source>
+        <translation>Einmal gelesen, jeder Zweifel geklärt; keine Datenbank kennt ihn</translation>
+    </message>
     <message numerus="yes">
         <source>Mended with the CUETools database (%n sample(s) put right) as far as its parity reaches, but not proven: the log says where</source>
         <translation>
@@ -3753,6 +4361,10 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
             <numerusform>%n Titel</numerusform>
             <numerusform>%n Titel</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>Change the names</source>
+        <translation>Namen ändern</translation>
     </message>
     <message>
         <source>Each track is read and compared with what other people&apos;s drives read from the same pressing (AccurateRip and the CUETools database). Where they prove it right, it is read once; where they do not, it is read again with the drive&apos;s cache emptied, and a sector that came two ways is read until one way comes three times. The names are those the CD page shows.</source>
@@ -3797,6 +4409,14 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Every track twice</source>
         <translation>Jeder Titel zweimal</translation>
+    </message>
+    <message>
+        <source>Once</source>
+        <translation>Einmal</translation>
+    </message>
+    <message>
+        <source>For a damaged disc the drive reads slowly: no track is read a second time. The sectors the drive flags or cannot give, and those in which the music breaks off into silence, are read again until they agree; a sector the drive reads wrongly without saying so goes unseen, unless a database knows the track.</source>
+        <translation>Für eine beschädigte CD, die das Laufwerk langsam liest: Kein Titel wird ein zweites Mal gelesen. Die Sektoren, die das Laufwerk markiert oder nicht liefert, und jene, in denen die Musik abrupt in Stille abbricht, werden erneut gelesen, bis sie übereinstimmen; ein Sektor, den das Laufwerk falsch liest, ohne es zu melden, bleibt unbemerkt, sofern keine Datenbank den Titel kennt.</translation>
     </message>
     <message>
         <source>Music hidden before track 1</source>
@@ -3859,6 +4479,22 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Wie weit der Rip ist</translation>
     </message>
     <message>
+        <source>About %1 left</source>
+        <translation>Noch etwa %1</translation>
+    </message>
+    <message>
+        <source>the drive reads this disc at %1 times the music&apos;s pace</source>
+        <translation>das Laufwerk liest diese CD mit dem %1-Fachen der Abspielgeschwindigkeit</translation>
+    </message>
+    <message>
+        <source>The drive reads this disc slowly, most likely because it is damaged. Reading once from now on leaves out the second reading of every track the databases do not prove: the sectors the drive doubts are still read until they agree, but a sector it reads wrongly without saying so goes unseen.</source>
+        <translation>Das Laufwerk liest diese CD langsam, wahrscheinlich weil sie beschädigt ist. Ab jetzt nur einmal zu lesen, lässt das zweite Lesen jedes Titels weg, den die Datenbanken nicht belegen: Die Sektoren, die das Laufwerk anzweifelt, werden weiterhin gelesen, bis sie übereinstimmen, aber ein Sektor, den es falsch liest, ohne es zu melden, bleibt unbemerkt.</translation>
+    </message>
+    <message>
+        <source>Read once from now on</source>
+        <translation>Ab jetzt einmal lesen</translation>
+    </message>
+    <message>
         <source>The CD could not be ripped: %1</source>
         <translation>Die CD konnte nicht gerippt werden: %1</translation>
     </message>
@@ -3867,22 +4503,15 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Angehalten. Die zuvor gerippten Titel sind vollständig; das Protokoll sagt, wie weit es kam.</translation>
     </message>
     <message numerus="yes">
-        <source>%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</source>
-        <translation>
-            <numerusform>%n Titel ist womöglich nicht richtig: ein Sektor wurde nie oft genug gleich gelesen, oder die Datenbanken kennen den Titel anders.</numerusform>
-            <numerusform>%n Titel sind womöglich nicht richtig: ein Sektor wurde nie oft genug gleich gelesen, oder die Datenbanken kennen die Titel anders.</numerusform>
-        </translation>
-    </message>
-    <message>
-        <source>No errors.</source>
-        <translation>Keine Fehler.</translation>
-    </message>
-    <message numerus="yes">
         <source>The whole disc is as %n other rip(s) in the CUETools database have it.</source>
         <translation>
             <numerusform>Die ganze CD ist so, wie %n anderer Rip in der CUETools-Datenbank sie hat.</numerusform>
             <numerusform>Die ganze CD ist so, wie %n andere Rips in der CUETools-Datenbank sie haben.</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>Ripped into %1, since %2 holds files of the same names, which a rip never replaces.</source>
+        <translation>In %1 gerippt, da %2 Dateien gleichen Namens enthält, die ein Rip nie ersetzt.</translation>
     </message>
     <message>
         <source>Hidden track</source>
@@ -3903,6 +4532,31 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
 </context>
 <context>
     <name>Ripper</name>
+    <message numerus="yes">
+        <source>%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</source>
+        <translation>
+            <numerusform>%n Titel ist womöglich nicht richtig: ein Sektor wurde nie oft genug gleich gelesen, oder die Datenbanken kennen den Titel anders.</numerusform>
+            <numerusform>%n Titel sind womöglich nicht richtig: ein Sektor wurde nie oft genug gleich gelesen, oder die Datenbanken kennen die Titel anders.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>No errors: every track proved accurate.</source>
+        <translation>Keine Fehler: jeder Titel als fehlerfrei belegt.</translation>
+    </message>
+    <message numerus="yes">
+        <source>No sector was left in doubt, but none of the %n track(s) could be proved accurate by the databases: a sector the drive gives wrongly without saying so is not seen.</source>
+        <translation>
+            <numerusform>Kein Sektor blieb im Zweifel, aber der Titel ließ sich durch die Datenbanken nicht als fehlerfrei belegen: Ein Sektor, den das Laufwerk falsch liefert, ohne es zu melden, bleibt unbemerkt.</numerusform>
+            <numerusform>Kein Sektor blieb im Zweifel, aber keiner der %n Titel ließ sich durch die Datenbanken als fehlerfrei belegen: Ein Sektor, den das Laufwerk falsch liefert, ohne es zu melden, bleibt unbemerkt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>No sector was left in doubt; %1 of %n track(s) proved accurate by the databases, the others could not be: a sector the drive gives wrongly without saying so is not seen in those.</source>
+        <translation>
+            <numerusform>Kein Sektor blieb im Zweifel; %1 von %n Titel durch die Datenbanken als fehlerfrei belegt, die anderen ließen sich nicht belegen: Ein Sektor, den das Laufwerk falsch liefert, ohne es zu melden, bleibt in diesen unbemerkt.</numerusform>
+            <numerusform>Kein Sektor blieb im Zweifel; %1 von %n Titeln durch die Datenbanken als fehlerfrei belegt, die anderen ließen sich nicht belegen: Ein Sektor, den das Laufwerk falsch liefert, ohne es zu melden, bleibt in diesen unbemerkt.</numerusform>
+        </translation>
+    </message>
     <message numerus="yes">
         <source>The CD is ripped; %n track(s) may not be right (the log says where).</source>
         <translation>
@@ -3967,6 +4621,14 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Not rated yet</source>
         <translation>Noch nicht bewertet</translation>
+    </message>
+    <message>
+        <source>The rule was changed.</source>
+        <translation>Die Regel wurde geändert.</translation>
+    </message>
+    <message>
+        <source>The playlist has not been made yet.</source>
+        <translation>Die Wiedergabeliste ist noch nicht angelegt.</translation>
     </message>
     <message>
         <source>Its name</source>
@@ -4300,10 +4962,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Noch leer</translation>
     </message>
     <message>
-        <source>From another player</source>
-        <translation>Aus einem anderen Player</translation>
-    </message>
-    <message>
         <source>Ratings, play counts and playlists that another player kept: Strawberry, Clementine, Rhythmbox, Kodi, the stickers of MPD, or the library list iTunes and MusicBee write. Its record is only read. A track rated here keeps its rating; plays are added, and taking in the same record again adds only what was played there since.</source>
         <translation>Bewertungen, Wiedergabezähler und Wiedergabelisten, die ein anderer Player aufbewahrt hat: Strawberry, Clementine, Rhythmbox, Kodi, die Sticker von MPD oder die Bibliotheksliste, die iTunes und MusicBee schreiben. Seine Aufzeichnungen werden nur gelesen. Ein hier bewerteter Titel behält seine Bewertung; Wiedergaben werden hinzugezählt, und wer dieselben Aufzeichnungen noch einmal übernimmt, bekommt nur hinzu, was seither dort gespielt wurde.</translation>
     </message>
@@ -4519,10 +5177,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Wird Arietta gestartet, während es schon läuft, öffnet es sich kein zweites Mal: Das vorhandene Fenster kommt nach vorne, und Dateien, die im Dateimanager geöffnet werden, spielen darin.</translation>
     </message>
     <message>
-        <source>Programs in the menus</source>
-        <translation>Programme in den Menüs</translation>
-    </message>
-    <message>
         <source>Remove</source>
         <translation>Entfernen</translation>
     </message>
@@ -4663,10 +5317,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Jeder Titel beginnt an seinem Anfang.</translation>
     </message>
     <message>
-        <source>From a phone</source>
-        <translation>Vom Smartphone aus</translation>
-    </message>
-    <message>
         <source>Off: nothing of Arietta can be reached from the network. On, a phone on the same network shows what plays and the library in its browser and is the remote: the music is played here, by this Arietta, to the output chosen (a player on the network too).</source>
         <translation>Aus: Nichts von Arietta ist aus dem Netzwerk erreichbar. Ein: Ein Smartphone im selben Netzwerk zeigt in seinem Browser, was läuft, und die Bibliothek, und dient als Fernbedienung: Die Musik wird hier abgespielt, von diesem Arietta, auf der gewählten Ausgabe (auch auf einem Player im Netzwerk).</translation>
     </message>
@@ -4785,10 +5435,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Wenn ein Player nicht von selbst gefunden wird oder still bleibt, obwohl er spielen soll, ist meist eine Firewall auf diesem Computer der Grund: Sie muss das lokale Netzwerk an Port 19870 hereinlassen (mit ufw: sudo ufw allow from 192.168.1.0/24 to any port 19870, mit den Zahlen Ihres eigenen Netzwerks).</translation>
     </message>
     <message>
-        <source>Everything equally loud</source>
-        <translation>Alles gleich laut</translation>
-    </message>
-    <message>
         <source>By tracks</source>
         <translation>Nach Titeln</translation>
     </message>
@@ -4855,10 +5501,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         </translation>
     </message>
     <message>
-        <source>Pre-emphasis</source>
-        <translation>Pre-Emphasis</translation>
-    </message>
-    <message>
         <source>Undone where the disc says so</source>
         <translation>Rückgängig gemacht, wo die CD es angibt</translation>
     </message>
@@ -4911,6 +5553,48 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Die folgenden Einstellungen gehören zur verwendeten Ausgabe. Eine andere Ausgabe hat ihre eigenen: Was zu Kopfhörern passt, bleibt bei den Kopfhörern.</translation>
     </message>
     <message>
+        <source>Dark</source>
+        <comment>the colours of the window</comment>
+        <translation>Dunkel</translation>
+    </message>
+    <message>
+        <source>Light</source>
+        <comment>the colours of the window</comment>
+        <translation>Hell</translation>
+    </message>
+    <message>
+        <source>New releases</source>
+        <translation>Neue Versionen</translation>
+    </message>
+    <message>
+        <source>Say when a newer Arietta is out</source>
+        <translation>Sagen, wenn ein neueres Arietta erscheint</translation>
+    </message>
+    <message>
+        <source>Look now</source>
+        <translation>Jetzt nachsehen</translation>
+    </message>
+    <message>
+        <source>Arietta %1 is out (this is %2): its page says what is new and has the files.</source>
+        <translation>Arietta %1 ist erschienen (dies ist %2): Die Seite dazu sagt, was neu ist, und hat die Dateien.</translation>
+    </message>
+    <message>
+        <source>Installed from Arietta&apos;s own Flatpak repository, it comes with the updates of your other Flatpaks.</source>
+        <translation>Aus Ariettas eigenem Flatpak-Repository installiert, kommt die neue Version mit den Aktualisierungen Ihrer anderen Flatpaks.</translation>
+    </message>
+    <message>
+        <source>Arietta asks GitHub once a day whether a newer release is out, and says so here and in the bar. It sends nothing but its name and version, and downloads nothing.</source>
+        <translation>Arietta fragt GitHub einmal am Tag, ob eine neuere Version erschienen ist, und sagt es hier und in der Leiste. Es sendet nichts als seinen Namen und seine Version und lädt nichts herunter.</translation>
+    </message>
+    <message>
+        <source>Off: nobody is asked. On, Arietta asks GitHub once a day whether a newer release is out, and says so here and in the bar; it sends nothing but its name and version, and downloads nothing. &quot;Look now&quot; asks once.</source>
+        <translation>Aus: Niemand wird gefragt. Ein: Arietta fragt GitHub einmal am Tag, ob eine neuere Version erschienen ist, und sagt es hier und in der Leiste; es sendet nichts als seinen Namen und seine Version und lädt nichts herunter. „Jetzt nachsehen“ fragt einmal.</translation>
+    </message>
+    <message>
+        <source>Its page</source>
+        <translation>Zur Seite</translation>
+    </message>
+    <message>
         <source>A code for the phone&apos;s camera, which opens the page and lets the phone in</source>
         <translation>Ein Code für die Kamera des Telefons, der die Seite öffnet und das Telefon hereinlässt</translation>
     </message>
@@ -4921,6 +5605,17 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>A phone is let in once and keeps a key from then on; the figures change with every phone. It is the same port as for players on the network (19870), so the same line for a firewall lets phones in. The page is plain HTTP and for your own network only: who comes from elsewhere is turned away. Put on the phone&apos;s home screen (“Add to Home screen” in its browser), the page opens as an app of its own; on an iPhone it then asks for figures once more.</source>
         <translation>Ein Telefon wird einmal hereingelassen und behält von da an einen Schlüssel; die Ziffern ändern sich mit jedem Telefon. Es ist derselbe Port wie für Player im Netzwerk (19870), dieselbe Regel in einer Firewall lässt also auch Telefone herein. Die Seite ist einfaches HTTP und nur für Ihr eigenes Netzwerk: Wer von anderswo kommt, wird abgewiesen. Auf den Startbildschirm des Telefons gelegt („Zum Startbildschirm hinzufügen“ in seinem Browser), öffnet sich die Seite als eigene App; auf einem iPhone fragt sie dann noch einmal nach Ziffern.</translation>
+    </message>
+    <message>
+        <source>Really take it out?</source>
+        <translation>Wirklich entfernen?</translation>
+    </message>
+    <message numerus="yes">
+        <source>Ratings, play counts and corrected names of its %n track(s) go with it.</source>
+        <translation>
+            <numerusform>Bewertungen, Wiedergabezähler und berichtigte Namen seines %n Titels gehen mit.</numerusform>
+            <numerusform>Bewertungen, Wiedergabezähler und berichtigte Namen seiner %n Titel gehen mit.</numerusform>
+        </translation>
     </message>
     <message>
         <source>Servers of your own</source>
@@ -4963,8 +5658,108 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Den Server hinzufügen</translation>
     </message>
     <message>
-        <source>Delay on the receiver</source>
-        <translation>Verzögerung am Empfänger</translation>
+        <source>ASIO compatible</source>
+        <translation>ASIO-kompatibel</translation>
+    </message>
+    <message>
+        <source>An ASIO® driver in the list is the device maker&apos;s own way to the device alone, with nothing of Windows&apos; in between. Arietta plays two channels through it, on its first two outputs, and native DSD where the driver takes it. ASIO is a registered trademark of Steinberg Media Technologies GmbH.</source>
+        <translation>Ein ASIO®-Treiber in der Liste ist der eigene Weg des Geräteherstellers exklusiv zum Gerät, ohne etwas von Windows dazwischen. Arietta spielt darüber zwei Kanäle auf seinen ersten beiden Ausgängen, und natives DSD, wo der Treiber es annimmt. ASIO ist eine eingetragene Marke der Steinberg Media Technologies GmbH.</translation>
+    </message>
+    <message>
+        <source>Pairing…</source>
+        <translation>Wird gekoppelt …</translation>
+    </message>
+    <message>
+        <source>Pair</source>
+        <translation>Koppeln</translation>
+    </message>
+    <message>
+        <source>As high as it goes</source>
+        <translation>So hoch es geht</translation>
+    </message>
+    <message>
+        <source>Twice the file&apos;s rate</source>
+        <translation>Doppelte Rate der Datei</translation>
+    </message>
+    <message>
+        <source>Four times</source>
+        <translation>Vierfach</translation>
+    </message>
+    <message>
+        <source>Up to 192 kHz</source>
+        <translation>Bis 192 kHz</translation>
+    </message>
+    <message>
+        <source>192 kHz for everything</source>
+        <translation>192 kHz für alles</translation>
+    </message>
+    <message>
+        <source>PCM goes out at twice the file&apos;s rate (44.1 kHz as 88.2, 48 as 96) where this output has it.</source>
+        <translation>PCM geht mit der doppelten Rate der Datei hinaus (44,1 kHz als 88,2, 48 als 96), wo diese Ausgabe sie hat.</translation>
+    </message>
+    <message>
+        <source>PCM goes out at four times the file&apos;s rate (44.1 kHz as 176.4, 48 as 192) or twice, as far as this output goes.</source>
+        <translation>PCM geht mit der vierfachen Rate der Datei hinaus (44,1 kHz als 176,4, 48 als 192) oder der doppelten, so weit diese Ausgabe reicht.</translation>
+    </message>
+    <message>
+        <source>PCM goes out at the highest rate up to 192 kHz this output has that is 2, 4 or 8 times the file&apos;s own (44.1 kHz as 176.4).</source>
+        <translation>PCM geht mit der höchsten Rate bis 192 kHz hinaus, die diese Ausgabe hat und die das 2-, 4- oder 8-Fache der Rate der Datei ist (44,1 kHz als 176,4).</translation>
+    </message>
+    <message>
+        <source>PCM goes out at 192 kHz whatever the file&apos;s rate (44.1 kHz too, by a ratio that is no whole number), or at the highest rate below it this output has.</source>
+        <translation>PCM geht mit 192 kHz hinaus, welche Rate die Datei auch hat (auch 44,1 kHz, in einem Verhältnis, das keine ganze Zahl ist), oder mit der höchsten Rate darunter, die diese Ausgabe hat.</translation>
+    </message>
+    <message>
+        <source>PCM goes out at the highest rate this output has that is 2, 4, 8 or 16 times the file&apos;s own.</source>
+        <translation>PCM geht mit der höchsten Rate hinaus, die diese Ausgabe hat und die das 2-, 4-, 8- oder 16-Fache der Rate der Datei ist.</translation>
+    </message>
+    <message>
+        <source> So the work a DAC otherwise does in its chip is done here, with a longer filter. DSD is left alone.</source>
+        <translation> So wird die Arbeit, die ein DAC sonst in seinem Chip macht, hier getan, mit einem längeren Filter. DSD bleibt unberührt.</translation>
+    </message>
+    <message>
+        <source>Sharp, little ringing before</source>
+        <translation>Scharf, wenig Vorschwingen</translation>
+    </message>
+    <message>
+        <source>Apodizing</source>
+        <translation>Apodisierend</translation>
+    </message>
+    <message>
+        <source>Sharp, little ringing before: the sharp one in level, its ringing moved so that only a little of it comes before a sound (some 30 dB less than the sharp one&apos;s a millisecond before) and the rest behind, with less of it after than the one that rings only behind.</source>
+        <translation>Scharf, wenig Vorschwingen: im Pegel wie der scharfe, sein Schwingen so verschoben, dass nur wenig davon vor einem Klang kommt (eine Millisekunde davor rund 30 dB weniger als beim scharfen) und der Rest danach, mit weniger Nachschwingen als bei dem, der nur nachschwingt.</translation>
+    </message>
+    <message>
+        <source>Apodizing: keeps everything up to 19 kHz and nothing above 20.1 (for 44.1 kHz audio), with all of its ringing behind a sound. Because it ends below the recording&apos;s own filter, it also takes away the ringing that filter left before the sounds. The first time it is needed for a rate it takes a second or two to design.</source>
+        <translation>Apodisierend: behält alles bis 19 kHz und nichts über 20,1 (bei 44,1 kHz), mit seinem ganzen Schwingen nach einem Klang. Weil er unterhalb des eigenen Filters der Aufnahme endet, nimmt er auch das Schwingen weg, das jener Filter vor den Klängen hinterlassen hat. Wenn er zum ersten Mal für eine Rate gebraucht wird, dauert sein Entwurf ein, zwei Sekunden.</translation>
+    </message>
+    <message>
+        <source>The modulator</source>
+        <translation>Der Modulator</translation>
+    </message>
+    <message>
+        <source>Looks ahead</source>
+        <translation>Mit Vorausschau</translation>
+    </message>
+    <message>
+        <source>Order 7</source>
+        <translation>Ordnung 7</translation>
+    </message>
+    <message>
+        <source>Order 5</source>
+        <translation>Ordnung 5</translation>
+    </message>
+    <message>
+        <source>Order 7: the plain modulator, light on the processor, with some 25 dB more noise below 20 kHz at DSD64 than the one that looks ahead.</source>
+        <translation>Ordnung 7: der einfache Modulator, leicht für den Prozessor, mit bei DSD64 rund 25 dB mehr Rauschen unter 20 kHz als der mit Vorausschau.</translation>
+    </message>
+    <message>
+        <source>Order 5: the plain modulator of a lower order, with some 17 dB more noise below 20 kHz than order 7.</source>
+        <translation>Ordnung 5: der einfache Modulator niedrigerer Ordnung, mit rund 17 dB mehr Rauschen unter 20 kHz als Ordnung 7.</translation>
+    </message>
+    <message>
+        <source>Looks ahead: each bit is decided 64 samples later, from eight ways of going on, so that a stronger modulator can run without overload: its noise below 20 kHz is some 25 dB lower at DSD64 than the plain one&apos;s. It needs a fast processor, so it is used at DSD64 and DSD128 where this computer keeps up with it, and the plain one of order 7 elsewhere; the way to the device says which.</source>
+        <translation>Mit Vorausschau: jedes Bit wird 64 Samples später entschieden, aus acht Wegen weiter, so dass ein stärkerer Modulator ohne Übersteuerung laufen kann: sein Rauschen unter 20 kHz ist bei DSD64 rund 25 dB niedriger als das des einfachen. Er braucht einen schnellen Prozessor und wird daher bei DSD64 und DSD128 verwendet, wo dieser Computer mitkommt, sonst der einfache der Ordnung 7; der Weg zum Gerät sagt, welcher.</translation>
     </message>
     <message>
         <source>%1 s</source>
@@ -4973,6 +5768,22 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>The receiver plays the music this long after it is sent, so a jump, a resume or the first track take this long to be heard. Shorter needs a network that delays and loses less: if the sound drops out, choose more. Where the receiver says it needs more, it gets more.</source>
         <translation>Der Empfänger spielt die Musik so lange, nachdem sie gesendet wurde; so lange dauert es auch, bis ein Sprung, das Fortsetzen oder der erste Titel zu hören ist. Kürzer braucht ein Netzwerk, das weniger verzögert und verliert: Setzt der Ton aus, wählen Sie mehr. Wo der Empfänger sagt, dass er mehr braucht, bekommt er mehr.</translation>
+    </message>
+    <message>
+        <source>DoP: DSD over PCM</source>
+        <translation>DoP: DSD über PCM</translation>
+    </message>
+    <message>
+        <source>DSD to PCM</source>
+        <translation>DSD zu PCM</translation>
+    </message>
+    <message>
+        <source>Passthrough: Atmos, DTS:X and other streams to a receiver</source>
+        <translation>Passthrough: Atmos, DTS:X und andere Datenströme an einen Receiver</translation>
+    </message>
+    <message>
+        <source>ReplayGain: everything equally loud</source>
+        <translation>ReplayGain: alles gleich laut</translation>
     </message>
     <message>
         <source>By tracks: every track is brought to the loudness chosen under “How loud”, each measured by itself.</source>
@@ -4991,24 +5802,8 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Nie so weit angehoben, dass etwas übersteuert. DSD, das als DSD hinausgeht, behält seinen Pegel. Neue Musik wird von selbst gemessen.</translation>
     </message>
     <message>
-        <source>Voice quieter</source>
-        <translation>Stimme leiser</translation>
-    </message>
-    <message>
-        <source>For singing along</source>
-        <translation>Zum Mitsingen</translation>
-    </message>
-    <message>
-        <source>Voice quieter, for singing along</source>
-        <translation>Stimme leiser, zum Mitsingen</translation>
-    </message>
-    <message>
-        <source>Voice as recorded</source>
-        <translation>Stimme wie aufgenommen</translation>
-    </message>
-    <message>
-        <source>Frequency by frequency, what is the same in both channels is taken out between 150 Hz and 8 kHz, where a singer mostly is. The bass, the cymbals and whatever is placed to one side stay as they were. A voice recorded in stereo or with much echo stays in part, and anything else in the middle goes with the voice. Only for music in two channels, left and right.</source>
-        <translation>Frequenz für Frequenz wird, was in beiden Kanälen gleich ist, zwischen 150 Hz und 8 kHz herausgenommen, wo eine Stimme meist liegt. Der Bass, die Becken und alles, was zu einer Seite steht, bleiben, wie sie waren. Eine in Stereo oder mit viel Hall aufgenommene Stimme bleibt zum Teil, und alles andere in der Mitte geht mit der Stimme. Nur für Musik in zwei Kanälen, links und rechts.</translation>
+        <source>De-emphasis: pre-emphasis undone</source>
+        <translation>De-Emphasis: Pre-Emphasis aufgehoben</translation>
     </message>
     <message>
         <source>Crossfade</source>
@@ -5099,14 +5894,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Neues anlegen</translation>
     </message>
     <message>
-        <source>My profile</source>
-        <translation>Mein Profil</translation>
-    </message>
-    <message>
-        <source>My profile %1</source>
-        <translation>Mein Profil %1</translation>
-    </message>
-    <message>
         <source>Change it</source>
         <translation>Bearbeiten</translation>
     </message>
@@ -5117,6 +5904,18 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Another name for it</source>
         <translation>Neuer Name</translation>
+    </message>
+    <message>
+        <source>PCM to DSD: everything as DSD</source>
+        <translation>PCM zu DSD: alles als DSD</translation>
+    </message>
+    <message>
+        <source>AirPlay: delay on the receiver</source>
+        <translation>AirPlay: Verzögerung am Empfänger</translation>
+    </message>
+    <message>
+        <source>Really forget it?</source>
+        <translation>Wirklich vergessen?</translation>
     </message>
     <message>
         <source>Off: nothing is filtered.</source>
@@ -5159,10 +5958,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation> Für Aufnahmen, die mit Kopfhörern ermüden, weil ein Instrument nur auf einer Seite sitzt. Nicht für Lautsprecher.</translation>
     </message>
     <message>
-        <source>Mixing down</source>
-        <translation>Heruntermischen</translation>
-    </message>
-    <message>
         <source>The centre</source>
         <translation>Der Center-Kanal</translation>
     </message>
@@ -5191,10 +5986,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Der Basskanal wird weggelassen, wie es die Normen empfehlen (er ist für einen Subwoofer gedacht, 10 dB lauter); eingemischt geht er mit je -3 dB auf die vorderen Lautsprecher. Die ganze Mischung wird so weit abgesenkt, dass sie nicht übersteuern kann, und die Zeile mit dem Signalweg sagt, was getan wurde.</translation>
     </message>
     <message>
-        <source>Correction filter</source>
-        <translation>Korrekturfilter</translation>
-    </message>
-    <message>
         <source>Load a filter</source>
         <translation>Filter laden</translation>
     </message>
@@ -5211,6 +6002,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Upsampling</translation>
     </message>
     <message>
+        <source>About</source>
+        <translation>Über</translation>
+    </message>
+    <message>
         <source>This system sets the size of every Qt program itself (QT_SCALE_FACTOR), and Arietta keeps to it.</source>
         <translation>Dieses System legt die Größe aller Qt-Programme selbst fest (QT_SCALE_FACTOR), und Arietta hält sich daran.</translation>
     </message>
@@ -5225,6 +6020,14 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Start again now</source>
         <translation>Jetzt neu starten</translation>
+    </message>
+    <message>
+        <source>Colours</source>
+        <translation>Farben</translation>
+    </message>
+    <message>
+        <source>As the system&apos;s</source>
+        <translation>Wie das System</translation>
     </message>
     <message>
         <source>The mini player</source>
@@ -5251,6 +6054,14 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Auf diesem Desktop kann ein Programm nicht verlangen, dass sein Fenster über den anderen bleibt (Wayland überlässt das dem Desktop selbst): Das Menü des Desktops für das Fenster hat es (KDE Plasma: Alt+F3, Weitere Aktionen, Im Vordergrund halten; GNOME: Alt+Leertaste, Immer im Vordergrund).</translation>
     </message>
     <message>
+        <source>Remote control: from a phone</source>
+        <translation>Fernbedienung: vom Telefon</translation>
+    </message>
+    <message>
+        <source>Open with: programs in the menus</source>
+        <translation>Öffnen mit: Programme in den Menüs</translation>
+    </message>
+    <message>
         <source>A program named here is in the menu of every track and album (&quot;Open in …&quot;): a tag editor, a program that shows the sound&apos;s spectrum, one of your own. In its command, %f is the file (of an album, its first), %F every file, %d the folder; a command that names none gets the files at its end. Quotes keep spaces in a word. It is run directly, never through a shell.</source>
         <translation>Ein hier genanntes Programm steht im Menü jedes Titels und Albums („In … öffnen“): ein Tag-Editor, ein Programm, das das Spektrum des Klangs zeigt, ein eigenes. In seinem Befehl steht %f für die Datei (bei einem Album die erste), %F für alle Dateien, %d für den Ordner; ein Befehl, der nichts davon nennt, bekommt die Dateien an seinem Ende. Anführungszeichen halten Leerzeichen in einem Wort. Er wird direkt ausgeführt, nie über eine Shell.</translation>
     </message>
@@ -5271,16 +6082,12 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>mehrere Titel einer Liste auswählen; Escape: keinen; Strg+Leertaste: einen mehr oder weniger</translation>
     </message>
     <message>
-        <source>Ctrl+K</source>
-        <translation>Strg+K</translation>
-    </message>
-    <message>
-        <source>karaoke: the song&apos;s words over the whole window, and back; F11 there for the whole screen</source>
-        <translation>Karaoke: der Liedtext über das ganze Fenster, und zurück; dort F11 für das Vollbild</translation>
-    </message>
-    <message>
         <source>Music on a server of your own, Jellyfin or one that speaks the Subsonic API (Navidrome, Gonic, Airsonic, Ampache and others), shown under “Server” beside the library and played as the files it holds, untranscoded. Arietta asks the server for what you look at and play, and tells it what was heard so that it counts the plays. Your password is not kept, only the token the server gives or one made from the password (unless a Subsonic server takes no tokens; then the password has to be kept).</source>
         <translation>Musik auf einem eigenen Server, Jellyfin oder einem, der die Subsonic-Schnittstelle spricht (Navidrome, Gonic, Airsonic, Ampache und andere), gezeigt unter „Server“ neben der Bibliothek und gespielt als die Dateien, die er hat, ohne Umwandlung. Arietta fragt den Server nach dem, was Sie ansehen und abspielen, und sagt ihm, was gehört wurde, damit er die Wiedergaben zählt. Ihr Passwort wird nicht aufbewahrt, nur das Token, das der Server gibt, oder eines, das aus dem Passwort gemacht wird (außer ein Subsonic-Server nimmt keine Token; dann muss das Passwort aufbewahrt werden).</translation>
+    </message>
+    <message>
+        <source>Import: from another player</source>
+        <translation>Import: aus einem anderen Player</translation>
     </message>
     <message>
         <source>A player on the network (a receiver, a streamer, a loudspeaker or television with Google Cast or AirPlay) is in the list when it answers. Chosen, it plays what Arietta plays: Arietta sends the sound from this computer, so this computer stays on. </source>
@@ -5295,16 +6102,20 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Google-Cast-Geräte bekommen bis zu 96 kHz und 24 Bit, AirPlay-Empfänger 44,1 kHz und 16 Bit (mehr wird umgerechnet und mit Dither verringert), und zwar auf dem Weg des ersten AirPlay, den die meisten nehmen: Ein Gerät, das nur AirPlay 2 nimmt, steht nicht in der Liste.</translation>
     </message>
     <message>
-        <source>To the output&apos;s highest rate</source>
-        <translation>Auf die höchste Abtastrate der Ausgabe</translation>
+        <source>%1 is an endpoint of Arietta&apos;s own that is not paired with this Arietta yet. Type the six figures it shows (in the window where it runs):</source>
+        <translation>%1 ist ein Endpunkt von Arietta selbst, der mit diesem Arietta noch nicht gekoppelt ist. Geben Sie die sechs Ziffern ein, die er zeigt (im Fenster, in dem er läuft):</translation>
+    </message>
+    <message>
+        <source>the six figures %1 shows</source>
+        <translation>die sechs Ziffern, die %1 zeigt</translation>
+    </message>
+    <message>
+        <source>An endpoint of Arietta&apos;s own is a small program, arietta-endpoint, on a computer beside a DAC: it is added by its address, as a player is, and paired once with the six figures it shows. It plays what Arietta sends it through its own output, with that DAC&apos;s clock, and says what becomes of the sound there, so the mark&apos;s bars can light. Every piece is checked on arrival. Its computer must let the local network in at port 19871.</source>
+        <translation>Ein Endpunkt von Arietta selbst ist ein kleines Programm, arietta-endpoint, auf einem Computer neben einem DAC: Er wird wie ein Player über seine Adresse hinzugefügt und einmal mit den sechs Ziffern gekoppelt, die er zeigt. Er spielt, was Arietta ihm sendet, über seine eigene Ausgabe mit dem Takt dieses DACs und sagt, was dort aus dem Klang wird, sodass die Balken des Zeichens leuchten können. Jedes Stück wird bei der Ankunft geprüft. Sein Computer muss das lokale Netzwerk an Port 19871 hereinlassen.</translation>
     </message>
     <message>
         <source>Not in use now: &quot;everything as DSD&quot; is on (below), and making DSD%1 raises the rate by itself, far beyond any PCM rate, through the filter chosen here. Upsampling is used only where PCM has to be played after all: while the volume is turned down, or to an output that takes no DSD.</source>
         <translation>Gerade nicht in Gebrauch: „Alles als DSD“ ist eingeschaltet (unten), und das Erzeugen von DSD%1 hebt die Abtastrate von selbst an, weit über jede PCM-Rate hinaus, mit dem hier gewählten Filter. Upsampling wird nur verwendet, wo doch PCM gespielt werden muss: solange die Lautstärke heruntergedreht ist, oder auf einer Ausgabe, die kein DSD nimmt.</translation>
-    </message>
-    <message>
-        <source>PCM goes out at the highest rate this output has that is 2, 4, 8 or 16 times the file&apos;s own, so that the work a DAC otherwise does in its chip is done here, with a longer filter. DSD is left alone.</source>
-        <translation>PCM geht mit der höchsten Abtastrate dieser Ausgabe hinaus, die das 2-, 4-, 8- oder 16-Fache der Rate der Datei ist, sodass die Arbeit, die ein DAC sonst in seinem Chip macht, hier erledigt wird, mit einem längeren Filter. DSD bleibt unberührt.</translation>
     </message>
     <message>
         <source>Off: PCM goes out at the file&apos;s own rate, untouched.</source>
@@ -5351,8 +6162,12 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation> Er wird überall verwendet, wo Arietta die Abtastrate ändert: hier, wenn eine Ausgabe nicht mit der Rate einer Datei laufen kann, und als erster Schritt von „Alles als DSD“.</translation>
     </message>
     <message>
-        <source>Everything as DSD</source>
-        <translation>Alles als DSD</translation>
+        <source>Downmix: mixing down</source>
+        <translation>Downmix: Heruntermischen</translation>
+    </message>
+    <message>
+        <source>Convolution: correction filter</source>
+        <translation>Faltung: Korrekturfilter</translation>
     </message>
     <message>
         <source>Off: PCM goes out as PCM.</source>
@@ -5367,10 +6182,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation> Für einen DAC, dem Sie lieber DSD zuführen. Es kostet Rechenzeit, bei den höheren Raten mehr.</translation>
     </message>
     <message>
-        <source>DSD over PCM</source>
-        <translation>DSD über PCM</translation>
-    </message>
-    <message>
         <source>On: where the output does not take DSD as DSD, it is sent inside PCM (DoP), and the DAC takes it out again.</source>
         <translation>Ein: Wo die Ausgabe DSD nicht als DSD nimmt, wird es in PCM verpackt gesendet (DoP), und der DAC packt es wieder aus.</translation>
     </message>
@@ -5381,10 +6192,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source> Only for a device whose maker says it takes DoP: one that does not plays it as faint noise or not at all. Most receivers take DSD over HDMI only from disc players, in a form a computer&apos;s HDMI output cannot send, and DoP not at all; if yours says it does, switch it on for that output.</source>
         <translation> Nur für ein Gerät, dessen Hersteller sagt, dass es DoP nimmt: Eines, das es nicht kann, spielt es als leises Rauschen oder gar nicht. Die meisten Receiver nehmen DSD über HDMI nur von Disc-Playern, in einer Form, die der HDMI-Ausgang eines Computers nicht senden kann, und DoP gar nicht; wenn Ihrer es kann, schalten Sie es für diese Ausgabe ein.</translation>
-    </message>
-    <message>
-        <source>DSD made into PCM</source>
-        <translation>DSD in PCM umgewandelt</translation>
     </message>
     <message>
         <source>Standard</source>
@@ -5433,10 +6240,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>As on the disc: a disc&apos;s reference level is 6 dB below PCM&apos;s full scale, so nothing can be cut off, and DSD sounds quieter than most PCM.</source>
         <translation>Wie auf der Disc: Der Referenzpegel einer Disc liegt 6 dB unter der Vollaussteuerung von PCM, so kann nichts abgeschnitten werden, und DSD klingt leiser als das meiste PCM.</translation>
-    </message>
-    <message>
-        <source>Atmos, DTS:X and other streams to a receiver</source>
-        <translation>Atmos, DTS:X und andere Datenströme zum Receiver</translation>
     </message>
     <message>
         <source>Decoded here</source>
@@ -5571,6 +6374,13 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>rated %1 of 5</source>
         <translation>bewertet mit %1 von 5</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n play(s)</source>
+        <translation>
+            <numerusform>%n-mal gespielt</numerusform>
+            <numerusform>%n-mal gespielt</numerusform>
+        </translation>
     </message>
     <message>
         <source>playing</source>
@@ -5760,18 +6570,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>playing</source>
         <translation>läuft</translation>
-    </message>
-    <message>
-        <source>+ playlist</source>
-        <translation>+ Liste</translation>
-    </message>
-    <message>
-        <source>next</source>
-        <translation>als nächstes</translation>
-    </message>
-    <message>
-        <source>+ queue</source>
-        <translation>+ Warteschlange</translation>
     </message>
     <message>
         <source>Nothing in the library yet</source>

@@ -168,6 +168,7 @@ Item {
                 Repeater {
                     model: [qsTr("7 days"), qsTr("30 days"), qsTr("12 months"), qsTr("Everything")]
                     TextButton {
+                        choice: true
                         required property string modelData
                         required property int index
                         text: modelData

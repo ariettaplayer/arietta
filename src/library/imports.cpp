@@ -53,6 +53,7 @@ constexpr size_t kShortestTail = 2;    // "Album/01 Song.flac": a file's name al
 struct KnownTrack {
 	int64_t id = 0;
 	std::string title;                 // folded
+	std::string artist;                // folded
 	int rating = 0;
 	int64_t plays = 0, skips = 0, last_played = 0;
 };
@@ -61,7 +62,7 @@ struct KnownTrack {
 class Shelves {
 public:
 	explicit Shelves(Db& db) {
-		Statement s = db.prepare("SELECT f.id, r.path, f.path, t.id, t.title, COALESCE(t.rating, 0), t.play_count, t.skip_count, COALESCE(t.last_played, 0)"
+		Statement s = db.prepare("SELECT f.id, r.path, f.path, t.id, t.title, COALESCE(t.rating, 0), t.play_count, t.skip_count, COALESCE(t.last_played, 0), t.artist"
 		                         " FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root ORDER BY f.id, t.id");
 		int64_t last_file = 0;
 		while (s.step()) {
@@ -84,18 +85,24 @@ public:
 			t.plays = s.integer(6);
 			t.skips = s.integer(7);
 			t.last_played = s.integer(8);
+			t.artist = fold(s.text(9));
 			tracks_[file].push_back(std::move(t));
 		}
 	}
 
-	// The file the path names; 0 if none, -1 if more than one fit.
-	int64_t file(const std::string& path) const {
+	// The file the path names; 0 if none, -1 if more than one fit. `by_tail`: found by the end of
+	// its path only (a record from another computer, or of a file the library does not hold).
+	int64_t file(const std::string& path, bool* by_tail = nullptr) const {
+		if (by_tail) *by_tail = false;
 		if (const auto it = exact_.find(path); it != exact_.end()) return it->second;
 		const std::string folded = folded_path(path);
 		if (const auto it = folded_.find(folded); it != folded_.end()) return it->second;
 		const std::vector<std::string_view> parts = parts_of(folded);
 		for (size_t n = std::min(kLongestTail, parts.size()); n >= kShortestTail; --n)
-			if (const auto it = tails_.find(tail(parts, n)); it != tails_.end()) return it->second;
+			if (const auto it = tails_.find(tail(parts, n)); it != tails_.end()) {
+				if (by_tail) *by_tail = true;
+				return it->second;
+			}
 		return 0;
 	}
 
@@ -106,6 +113,13 @@ private:
 	std::unordered_map<std::string, int64_t> exact_, folded_, tails_;
 	std::unordered_map<int64_t, std::vector<KnownTrack>> tracks_;
 };
+
+// Whether a track found by the end of its path is the song the record names: "Greatest Hits/01
+// Intro.mp3" of an album the library does not hold is not the library's song of that folder and
+// name, if the record calls it something else. What the record leaves empty says nothing.
+bool same_song(const KnownTrack& known, const ImportedTrack& t) {
+	return (t.title.empty() || fold(t.title) == known.title) && (t.artist.empty() || known.artist.empty() || fold(t.artist) == known.artist);
+}
 
 // The track of a file that the entry means: its only one, or the one of the same title.
 KnownTrack* track_of(std::vector<KnownTrack>& tracks, const std::string& title) {
@@ -143,7 +157,8 @@ ImportReport Library::import_player(const PlayerRecord& record, bool write) {
 	Statement noted = db_.prepare("SELECT plays, skips FROM imported WHERE source = ? AND track = ?");
 
 	for (const ImportedTrack& t : record.tracks) {
-		const int64_t file = shelves.file(t.path);
+		bool by_tail = false;
+		const int64_t file = shelves.file(t.path, &by_tail);
 		if (file == 0 || file == -1) {
 			if (file == -1) ++report.unclear;
 			else ++report.unmatched;
@@ -151,8 +166,9 @@ ImportReport Library::import_player(const PlayerRecord& record, bool write) {
 			continue;
 		}
 		KnownTrack* known = track_of(shelves.tracks(file), t.title);
-		if (!known) {
+		if (!known || (by_tail && !same_song(*known, t))) {
 			++report.unclear;
+			if (known && report.unmatched_examples.size() < 5) report.unmatched_examples.push_back(t.path);
 			continue;
 		}
 		++report.matched;
@@ -211,9 +227,10 @@ ImportReport Library::import_player(const PlayerRecord& record, bool write) {
 		NewList list;
 		list.name = p.name;
 		for (const ImportedTrack& e : p.entries) {
-			const int64_t file = shelves.file(e.path);
+			bool by_tail = false;
+			const int64_t file = shelves.file(e.path, &by_tail);
 			KnownTrack* known = file > 0 ? track_of(shelves.tracks(file), e.title) : nullptr;
-			if (!known) {
+			if (!known || (by_tail && !same_song(*known, e))) {
 				++report.entries_left_out;
 				continue;
 			}
@@ -226,35 +243,23 @@ ImportReport Library::import_player(const PlayerRecord& record, bool write) {
 	}
 
 	if (!write) return report;
-	const int depth_before = depth_;
-	try {
-		begin();
-		Statement rate = db_.prepare("UPDATE tracks SET rating = ? WHERE id = ? AND rating IS NULL");
-		Statement counts = db_.prepare("UPDATE tracks SET play_count = play_count + ?, skip_count = skip_count + ? WHERE id = ?");
-		Statement last = db_.prepare("UPDATE tracks SET last_played = ? WHERE id = ? AND (last_played IS NULL OR last_played < ?)");
-		Statement note = db_.prepare("INSERT INTO imported (source, track, plays, skips) VALUES (?, ?, ?, ?)"
-		                             " ON CONFLICT (source, track) DO UPDATE SET plays = excluded.plays, skips = excluded.skips");
-		for (const Change& c : changes) {
-			if (c.rating > 0) rate.bind(1, (int64_t)std::min(c.rating, 10)).bind(2, c.track).run();
-			if (c.plays > 0 || c.skips > 0) counts.bind(1, c.plays).bind(2, c.skips).bind(3, c.track).run();
-			if (c.last_played > 0) last.bind(1, c.last_played).bind(2, c.track).bind(3, c.last_played).run();
-			if (c.noted_plays > 0 || c.noted_skips > 0) note.bind(1, record.kind).bind(2, c.track).bind(3, c.noted_plays).bind(4, c.noted_skips).run();
-		}
-		for (const NewList& l : lists) {
-			const int64_t id = add_playlist(l.name);
-			add_to_playlist(id, l.entries);
-		}
-		commit();
-	} catch (...) {
-		if (depth_before == 0 && depth_ > 0) {
-			depth_ = 0;
-			try {
-				db_.exec("ROLLBACK");
-			} catch (...) {
-			}
-		}
-		throw;
+	Together change(*this);
+	Statement rate = db_.prepare("UPDATE tracks SET rating = ? WHERE id = ? AND rating IS NULL");
+	Statement counts = db_.prepare("UPDATE tracks SET play_count = play_count + ?, skip_count = skip_count + ? WHERE id = ?");
+	Statement last = db_.prepare("UPDATE tracks SET last_played = ? WHERE id = ? AND (last_played IS NULL OR last_played < ?)");
+	Statement note = db_.prepare("INSERT INTO imported (source, track, plays, skips) VALUES (?, ?, ?, ?)"
+	                             " ON CONFLICT (source, track) DO UPDATE SET plays = excluded.plays, skips = excluded.skips");
+	for (const Change& c : changes) {
+		if (c.rating > 0) rate.bind(1, (int64_t)std::min(c.rating, 10)).bind(2, c.track).run();
+		if (c.plays > 0 || c.skips > 0) counts.bind(1, c.plays).bind(2, c.skips).bind(3, c.track).run();
+		if (c.last_played > 0) last.bind(1, c.last_played).bind(2, c.track).bind(3, c.last_played).run();
+		if (c.noted_plays > 0 || c.noted_skips > 0) note.bind(1, record.kind).bind(2, c.track).bind(3, c.noted_plays).bind(4, c.noted_skips).run();
 	}
+	for (const NewList& l : lists) {
+		const int64_t id = add_playlist(l.name);
+		add_to_playlist(id, l.entries);
+	}
+	change.done();
 	return report;
 }
 

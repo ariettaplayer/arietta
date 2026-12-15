@@ -196,6 +196,7 @@ FolderWatch::FolderWatch(std::function<void()> changed, Options options) : impl_
 	impl_->fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 	impl_->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	if (impl_->fd >= 0 && impl_->wake >= 0) impl_->thread = std::thread([this] { impl_->run(); });
+	else impl_->state.failed = true;   // (the user's inotify instances used up, or no descriptors left)
 }
 
 FolderWatch::~FolderWatch() {

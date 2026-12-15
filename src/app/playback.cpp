@@ -20,6 +20,7 @@
 #include <QLocale>
 #include <QSaveFile>
 #include <QRandomGenerator>
+#include <QSysInfo>
 #include <QTimer>
 #include <cstdio>
 #include <unordered_map>
@@ -37,6 +38,7 @@
 #include "engine/output_report.h"
 #include "engine/system_audio.h"
 #include "engine/airplay.h"
+#include "engine/endpoint_output.h"
 #include "engine/cast.h"
 #include "engine/mdns.h"
 #include "engine/upnp.h"
@@ -49,7 +51,7 @@ using namespace arietta;
 namespace {
 
 const QStringList kEqBandRoles = {"kind", "hz", "gain", "q", "hasGain"};
-const QStringList kQueueRoles = {"entryId", "title", "artist", "album", "seconds", "current"};
+const QStringList kQueueRoles = {"entryId", "title", "artist", "album", "seconds", "current", "trackId"};    // trackId: the library's, 0 for none
 
 QString text(const std::string& s) { return QString::fromUtf8(s.data(), (qsizetype)s.size()); }
 
@@ -59,8 +61,19 @@ namespace {
 
 const QStringList kOutputRoles = {"kind", "outputId", "name", "detail", "chosen", "added"};      // added: a network player the listener named by its address
 
-std::unique_ptr<Output> make_output(const OutputChoice& choice) {
+std::unique_ptr<Output> make_output(const OutputChoice& choice, const QString& endpoint_keys) {
 	if (choice.kind == "none") return std::make_unique<NullOutput>();
+	if (choice.kind == "endpoint") {
+		// An endpoint of Arietta's own, known by where it is ("192.168.1.30"); paired before
+		// (pairEndpoint), or it says that it has not been.
+		EndpointPlace place;
+		if (!parse_endpoint_where(choice.id.toStdString(), place)) return std::make_unique<NullOutput>();
+		EndpointOutput::Options to;
+		to.host = place.host;
+		to.port = place.port;
+		to.keys_file = endpoint_keys.toStdString();
+		return std::make_unique<EndpointOutput>(to);
+	}
 	if (choice.kind == "network") {
 		// A player on the network, known by the address of its description; the rest it says itself when it is played to.
 		UpnpOutput::Options to;
@@ -119,12 +132,18 @@ QString airplay_words() {
 	return Playback::tr("AirPlay on the network: Arietta plays, and sends it the sound at 44.1 kHz and 16 bits");
 }
 
-// The words for a player kept or found, by its kind.
-QString player_words(const QString& kind) {
-	return kind == QLatin1String("cast") ? cast_words() : kind == QLatin1String("airplay") ? airplay_words() : network_words();
+QString endpoint_words() {
+	return Playback::tr("an endpoint of Arietta's own on the network: it plays through its own output, and says what becomes of the sound there");
 }
 
-bool is_player(const QString& kind) { return kind == QLatin1String("network") || kind == QLatin1String("cast") || kind == QLatin1String("airplay"); }
+// The words for a player kept or found, by its kind.
+QString player_words(const QString& kind) {
+	return kind == QLatin1String("cast") ? cast_words() : kind == QLatin1String("airplay") ? airplay_words() : kind == QLatin1String("endpoint") ? endpoint_words() : network_words();
+}
+
+bool is_player(const QString& kind) {
+	return kind == QLatin1String("network") || kind == QLatin1String("cast") || kind == QLatin1String("airplay") || kind == QLatin1String("endpoint");
+}
 
 // The kind a kept player is of ("network" for those kept before there were others).
 QString kept_kind(const QJsonValue& p) {
@@ -214,6 +233,7 @@ Playback::Playback(LibraryStore* library, const QString& state_file, const Outpu
 	eq_dir_ = QFileInfo(text(library_->file())).absolutePath() + QStringLiteral("/equalisers");
 	lyrics_dir_ = QFileInfo(text(library_->file())).absolutePath() + QStringLiteral("/lyrics");
 	correction_dir_ = QFileInfo(text(library_->file())).absolutePath() + QStringLiteral("/corrections");
+	endpoint_keys_ = QFileInfo(text(library_->file())).absolutePath() + QStringLiteral("/endpoints");
 	makeSession();
 	restoreState();
 	// Written now and then while things change, so that a crash or a power cut loses little.
@@ -252,13 +272,14 @@ void Playback::makeSession(bool silent) {
 	};
 	OutputChoice none = output_;
 	none.kind = QStringLiteral("none");
-	session_ = std::make_unique<Session>(make_output(silent ? none : output_), std::move(on));
+	session_ = std::make_unique<Session>(make_output(silent ? none : output_, endpoint_keys_), std::move(on));
 }
 
 // The session is tied to its output, so another output means another session: the queue, the
 // place in it and the settings are carried over, and what was playing goes on.
 QJsonObject Playback::settingsOfOutput() const {
-	return {{"equaliser", eq_name_}, {"correction", correction_name_}, {"crossfeed", crossfeed()}, {"toDsd", to_dsd_}, {"upsampling", upsampling_}, {"filter", filter()},
+	return {{"equaliser", eq_name_}, {"correction", correction_name_}, {"crossfeed", crossfeed()}, {"toDsd", to_dsd_}, {"modulator", modulator_}, {"upsampling", upsampling_},
+	        {"upsampleTo", upsample_to_}, {"filter", filter()},
 	        {"streams", streams_}, {"dop", output_.dop}, {"delay", output_.delay},
 	        {"mix", QJsonObject{{"centre", mix_levels_.centre_db}, {"surrounds", mix_levels_.surround_db}, {"lfe", mix_levels_.lfe}}},
 	        {"dsdFilter", QString::fromLatin1(dsd_filter_name(dsd_to_pcm_.filter))}, {"dsdUp", dsdUp()}};
@@ -274,7 +295,9 @@ void Playback::takeSettingsOfOutput(const QJsonObject& settings) {
 	dsd_filter_from(settings.value("dsdFilter").toString().toStdString(), dsd_filter);
 	setDsdToPcm((int)dsd_filter, settings.value("dsdUp").toBool());
 	setFilter(settings.value("filter").toInt());
+	setUpsampleTo(settings.value("upsampleTo").toString(QStringLiteral("highest")));
 	setUpsampling(settings.value("upsampling").toBool());
+	modulator_ = settings.value("modulator").toInt();
 	setToDsd(settings.value("toDsd").toInt());
 	setStreams(settings.value("streams").toBool(true));
 	// DSD over PCM is a word about the output's DAC: it is part of the choice the session was made with (make_output).
@@ -302,8 +325,22 @@ void Playback::setUpsampling(bool on) {
 	emit progressChanged();
 }
 
+void Playback::setUpsampleTo(const QString& words) {
+	UpsampleTo to;
+	if (!parse_upsample_to(words.toStdString(), to)) to = UpsampleTo{};
+	upsample_to_ = QString::fromStdString(upsample_to_text(to));
+	session_->set_upsample_to(to);
+	state_dirty_ = true;
+	emit progressChanged();
+}
+
+void Playback::setModulator(int order) {
+	modulator_ = order == 7 || order == 5 ? order : 0;
+	setToDsd(to_dsd_);
+}
+
 void Playback::setFilter(int filter) {
-	filter_ = filter == 1 ? ResampleFilter::SharpMinimum : filter == 2 ? ResampleFilter::Gentle : filter == 3 ? ResampleFilter::GentleMinimum : ResampleFilter::Sharp;
+	filter_ = filter >= 0 && filter <= (int)ResampleFilter::Apodizing ? (ResampleFilter)filter : ResampleFilter::Sharp;
 	session_->set_resample_filter(filter_);
 	state_dirty_ = true;
 	emit progressChanged();
@@ -314,7 +351,6 @@ void Playback::carryOver(const SessionState& before) {
 	session_->set_repeat(before.repeat);
 	session_->set_level_target(before.level_target);
 	session_->set_deemphasis(before.deemphasis);
-	session_->set_voice_quieter(before.voice_quieter);
 	session_->set_crossfade(before.crossfade);
 	session_->set_speed(before.speed);
 	session_->set_speed(before.talk_speed, true);
@@ -360,19 +396,50 @@ void Playback::chooseOutput(const QString& kind, const QString& id) {
 	for (int i = 0; i < outputs_.count(); ++i)
 		if (outputs_.value(i, "kind").toString() == kind && outputs_.value(i, "outputId").toString() == id) to.name = outputs_.value(i, "name").toString();
 	changeOutput(to);
+	if (kind == QLatin1String("endpoint")) lookAtEndpoint(id, to.name);
+}
+
+// Whether an endpoint chosen has this Arietta's key: one connection, its challenge read and
+// nothing sent (the endpoint lets such a look go without a word). Not paired, its figures are
+// asked for where the endpoint was added (`toPair`), not left to the first song's failure.
+void Playback::lookAtEndpoint(const QString& id, const QString& name) {
+	if (endpoint_look_.joinable()) endpoint_look_.join();
+	endpoint_look_ = std::thread([this, id, name, keys = endpoint_keys_.toStdString()] {
+		EndpointPlace place;
+		std::string why;
+		const bool there = endpoint_at(id.toStdString(), keys, place, &why);
+		QMetaObject::invokeMethod(this, [this, id, name, there, place] {
+			if (closing_ || !there) return;
+			if (!place.paired) {
+				to_pair_ = QVariantMap{{"id", id}, {"name", place.name.empty() ? name : text(place.name)}};
+				emit pairingChanged();
+			} else if (to_pair_.value("id").toString() == id) {
+				to_pair_.clear();
+				emit pairingChanged();
+			}
+		}, Qt::QueuedConnection);
+	});
 }
 
 void Playback::addPlayer(const QString& where) {
 	if (where.trimmed().isEmpty()) return;
 	if (adder_.joinable()) adder_.join();
 	note(tr("Looking for a player at %1").arg(where.trimmed()));
-	adder_ = std::thread([this, where = where.trimmed().toStdString()] {
-		// A UPnP player first (it says the most of itself), then a Google Cast device, then an
-		// AirPlay receiver.
+	adder_ = std::thread([this, where = where.trimmed().toStdString(), keys = endpoint_keys_.toStdString()] {
+		// An endpoint of Arietta's own first (one connection at its port), then a UPnP player (it
+		// says the most of itself), then a Google Cast device, then an AirPlay receiver.
 		UpnpPlayer player;
 		std::string why;
 		QString kind = QStringLiteral("network");
-		bool found = upnp_at(where, player, &why);
+		EndpointPlace endpoint;
+		std::string not_endpoint;
+		bool found = endpoint_at(where, keys, endpoint, &not_endpoint, 1500);
+		if (found) {
+			kind = QStringLiteral("endpoint");
+			player.name = endpoint.name;
+			player.description = endpoint.where();
+		}
+		if (!found) found = upnp_at(where, player, &why);
 		if (!found) {
 			CastDevice device;
 			std::string not_cast;
@@ -393,7 +460,9 @@ void Playback::addPlayer(const QString& where) {
 				player.description = device.where();
 			}
 		}
-		QMetaObject::invokeMethod(this, [this, found, player, why, where, kind] {
+		QMetaObject::invokeMethod(this, [this, found, player, why, where, kind, endpoint] {
+			// Carried out by the destructor's last look at what was posted: the app is going.
+			if (closing_) return;
 			if (!found) {
 				say(tr("No player was found at %1: %2").arg(text(where), text(why)));
 				return;
@@ -414,7 +483,11 @@ void Playback::addPlayer(const QString& where) {
 			players_ = kept;
 			state_dirty_ = true;
 			saveState();
-			if (had) note(tr("%1 is in the list of outputs already.").arg(text(player.name)));
+			if (kind == QLatin1String("endpoint") && !endpoint.paired) {
+				note(tr("Found: %1, an endpoint of Arietta's own. Type the six figures it shows under the address to pair with it.").arg(text(player.name)));
+				to_pair_ = QVariantMap{{"id", description}, {"name", text(player.name)}};
+				emit pairingChanged();
+			} else if (had) note(tr("%1 is in the list of outputs already.").arg(text(player.name)));
 			else if (answered) note(tr("%1 was in the list of outputs already, since it answered when players were looked for. Now it stays there also when it does not answer.").arg(text(player.name)));
 			else note(tr("Found: %1. It is in the list of outputs now.").arg(text(player.name)));
 			listOutputs();
@@ -422,7 +495,56 @@ void Playback::addPlayer(const QString& where) {
 	});
 }
 
+void Playback::pairEndpoint(const QString& figures) {
+	// The endpoint that waits for its figures, else the one in use.
+	const QString id = !to_pair_.value("id").toString().isEmpty() ? to_pair_.value("id").toString()
+	                 : output_.kind == QLatin1String("endpoint") ? output_.id : QString();
+	if (id.isEmpty() || pairing_) return;
+	if (pairer_.joinable()) pairer_.join();
+	EndpointPlace place;
+	if (!parse_endpoint_where(id.toStdString(), place)) return;
+	pairing_ = true;
+	emit pairingChanged();
+	EndpointOutput::Options to;
+	to.host = place.host;
+	to.port = place.port;
+	to.keys_file = endpoint_keys_.toStdString();
+	// What the endpoint shows of this Arietta, so that its keeper can tell one Arietta from another.
+	to.name = (QStringLiteral("Arietta on ") + QSysInfo::machineHostName()).toStdString();
+	to.figures = figures.trimmed().toStdString();
+	const std::string where = id.toStdString();
+	pairer_ = std::thread([this, to, where, id] {
+		// Paired already: nothing more (a second connection from here would take the endpoint
+		// over from the session's own).
+		EndpointPlace now;
+		std::string why;
+		bool ok = endpoint_at(where, to.keys_file, now, &why);
+		bool before = ok && now.paired;
+		std::string name = now.name;
+		if (ok && !before) {
+			EndpointOutput out(to);
+			ok = out.reach(&why);
+			name = out.endpoint_name();
+		}
+		QMetaObject::invokeMethod(this, [this, ok, before, why, name, id] {
+			if (closing_) return;
+			pairing_ = false;
+			if (ok && to_pair_.value("id").toString() == id) to_pair_.clear();
+			emit pairingChanged();
+			const bool in_use = output_.kind == QLatin1String("endpoint") && output_.id == id;
+			if (!ok) say(tr("Not paired: %1").arg(text(why)));
+			else if (before) note(tr("This Arietta is paired with %1 already.").arg(text(name)));
+			else if (in_use) note(tr("Paired with %1: Arietta plays to it from now on.").arg(text(name)));
+			else note(tr("Paired with %1. Choose it in the list of outputs to play there.").arg(text(name)));
+		}, Qt::QueuedConnection);
+	});
+}
+
 void Playback::forgetPlayer(const QString& description) {
+	if (to_pair_.value("id").toString() == description) {
+		to_pair_.clear();
+		emit pairingChanged();
+	}
 	QJsonArray kept;
 	for (const QJsonValue& p : players_)
 		if (p.toObject().value("description").toString() != description) kept.push_back(p);
@@ -432,8 +554,17 @@ void Playback::forgetPlayer(const QString& description) {
 	listOutputs();
 }
 
+// While the output is checked, the session is on no output and the device is the check's: nothing
+// may play (it would play into nothing, be counted as heard and go on on the device afterwards)
+// and nothing may make the session anew on the device (`changing`: a setting of the output).
+bool Playback::busyChecking(bool changing) {
+	if (!checking_) return false;
+	say(changing ? tr("The output is being checked: change this when the check is done.") : tr("The output is being checked: play when the check is done."));
+	return true;
+}
+
 void Playback::setDop(bool dop) {
-	if (dop == output_.dop) return;
+	if (dop == output_.dop || busyChecking(true)) return;
 	OutputChoice to = output_;
 	to.dop = dop;
 	changeOutput(to);
@@ -441,14 +572,17 @@ void Playback::setDop(bool dop) {
 
 void Playback::setAirplayDelay(double seconds) {
 	seconds = std::clamp(seconds, 0.25, 4.0);
-	if (seconds == output_.delay) return;
+	if (seconds == output_.delay || busyChecking(true)) return;
 	OutputChoice to = output_;
 	to.delay = seconds;
 	changeOutput(to);
 }
 
 void Playback::listOutputs() {
-	if (listing_) return;
+	if (listing_ || closing_) return;
+	// An endpoint in use that has lost this Arietta's key (its keys file made anew) asks for its
+	// figures here too.
+	if (look_for_players_ && output_.kind == QLatin1String("endpoint")) lookAtEndpoint(output_.id, output_.name);
 	if (lister_.joinable()) lister_.join();
 	listing_ = true;
 	emit outputsListed();
@@ -468,6 +602,14 @@ void Playback::listOutputs() {
 		}
 		for (const DeviceCaps& o : list_outputs(Route::Direct))
 			rows.push_back({QString::fromStdString(route_kind(Route::Direct)), text(o.id), text(o.name), tr("directly and exclusively, past the sound system · ") + abilities(o), false, false});
+		// ASIO® drivers (Windows) by their names: one is loaded only when it plays, since loading
+		// it may take its device from another program. What one said it takes when it was asked
+		// (it played) is shown with it from then on, DSD too.
+		for (const DeviceCaps& o : list_outputs(Route::Asio)) {
+			QString words = o.hardware ? tr("through its ASIO® driver, to the device alone") : tr("an ASIO® driver that hands the sound on to the system");
+			words += QStringLiteral(" · ") + (o.rates.empty() && o.dsd_rates.empty() ? tr("what it takes is asked the first time it plays") : abilities(o));
+			rows.push_back({QString::fromStdString(route_kind(Route::Asio)), text(o.id), text(o.name), words, false, false});
+		}
 		// The sound devices of this computer are shown at once; the players on the network when
 		// those that answer have answered (asking around takes two or three seconds).
 		const auto show = [this](const QVector<QVariantList>& rows, bool done) {
@@ -543,8 +685,9 @@ void Playback::makeReport() {
 		                       (kind == "network" ? "A player on the network (" + id + "): what it does with the sound cannot be seen from here.\n"
 		                        : kind == "cast"  ? "A Google Cast device on the network (" + id + "): what it does with the sound cannot be seen from here.\n"
 		                        : kind == "airplay" ? "An AirPlay receiver on the network (" + id + "): what it does with the sound cannot be seen from here.\n"
+		                        : kind == "endpoint" ? "An endpoint of Arietta's own on the network (" + id + "): the way there is in the path line; a report about its device is made on the computer it is on (arietta-endpoint --report).\n"
 		                                          : std::string("Arietta plays into nothing here (it was started silent): there is no device to report on.\n"));
-		const QString all = QString::fromStdString(text) + QStringLiteral("\n") + app;
+		const QString all = QString::fromStdString(without_ids(text + "\n" + app.toStdString()));
 		QMetaObject::invokeMethod(this, [this, all] {
 			report_ = all;
 			reporting_ = false;
@@ -558,6 +701,7 @@ void Playback::copyReport() const {
 }
 
 void Playback::remakeSession(bool silent) {
+	if (!session_) return;
 	const SessionState before = session_->state();
 	const QJsonObject settings = settingsOfOutput();
 	session_.reset();
@@ -676,6 +820,7 @@ void Playback::selfTest(const QString& capture) {
 }
 
 void Playback::lookForCaptures() {
+	if (closing_) return;
 	if (capture_lister_.joinable()) capture_lister_.join();
 	Route route = Route::Shared;
 	const bool device = checkable();
@@ -709,6 +854,8 @@ Playback::~Playback() {
 	if (lister_.joinable()) lister_.join();
 	if (reporter_.joinable()) reporter_.join();
 	if (adder_.joinable()) adder_.join();
+	if (pairer_.joinable()) pairer_.join();
+	if (endpoint_look_.joinable()) endpoint_look_.join();
 	cover_pool_.waitForDone();
 	lyrics_stop_ = true;
 	lyrics_pool_.waitForDone();
@@ -719,6 +866,9 @@ Playback::~Playback() {
 	queue_pool_.waitForDone();
 	session_.reset();
 	QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+	// (What was posted returns at once now; should anything of it have started a thread all the same.)
+	if (lister_.joinable()) lister_.join();
+	if (capture_lister_.joinable()) capture_lister_.join();
 }
 
 void Playback::wake() {
@@ -753,9 +903,11 @@ void Playback::sync() {
 		QVector<QVariantList> rows;
 		for (size_t i = 0; i < state_.queue.size(); ++i) {
 			const QueueItem& q = state_.queue[i];
-			rows.push_back({(qint64)q.id, text(q.title), text(q.artist), text(q.album), q.seconds, (int)i == shown});
+			rows.push_back({(qint64)q.id, text(q.title), text(q.artist), text(q.album), q.seconds, (int)i == shown, (qint64)q.library_track});
 		}
-		queue_.reset(std::move(rows));
+		// Only what changed, so that the queue's page stays where it is (entries are told apart by
+		// their ids; a new order, as shuffling makes, is a new list).
+		queue_.update(std::move(rows));
 	} else {
 		if (!same_queue) {
 			// The same entries under new names (a disc's names came after it was queued).
@@ -920,15 +1072,7 @@ void Playback::lookForLyrics(const TrackRef* ref) {
 void Playback::showLyrics() {
 	lyrics_list_.clear();
 	for (const LyricLine& line : lyrics_.lines) {
-		QVariantMap shown{{QStringLiteral("at"), line.at >= 0 ? std::max(0.0, line.at + lyrics_shift_) : line.at}, {QStringLiteral("text"), text(line.text)}};
-		if (!line.pieces.empty()) {
-			QVariantList words;
-			for (const LyricPiece& piece : line.pieces)
-				words.push_back(QVariantMap{{QStringLiteral("text"), text(piece.text)}, {QStringLiteral("from"), std::max(0.0, piece.from + lyrics_shift_)}, {QStringLiteral("to"), std::max(0.0, piece.to + lyrics_shift_)}});
-			shown.insert(QStringLiteral("words"), words);
-			shown.insert(QStringLiteral("own"), line.own_times);
-		}
-		lyrics_list_.push_back(shown);
+		lyrics_list_.push_back(QVariantMap{{QStringLiteral("at"), line.at >= 0 ? std::max(0.0, line.at + lyrics_shift_) : line.at}, {QStringLiteral("text"), text(line.text)}});
 	}
 	emit lyricsChanged();
 	followLyrics();
@@ -961,12 +1105,6 @@ void Playback::shiftLyrics(double by) {
 	if (shift != 0) shifts.insert(key, shift);
 	setSetting(QStringLiteral("lyricsShifts"), shifts.toVariantMap());
 	showLyrics();
-}
-
-double Playback::placeNow() const {
-	double at = position();
-	if (state_.playing && !state_.paused && seek_target_ < 0) at += since_position_.elapsed() / 1000.0 * pace();
-	return at;
 }
 
 void Playback::followLyrics() {
@@ -1044,7 +1182,7 @@ void Playback::toQueue(std::vector<QueueItem> items, bool next) {
 void Playback::playItems(std::vector<QueueItem> items, size_t first) { start(std::move(items), first); }
 
 void Playback::start(std::vector<QueueItem> items, size_t first, bool chosen) {
-	if (items.empty() || !session_) return;
+	if (items.empty() || !session_ || busyChecking()) return;
 	first = std::min(first, items.size() - 1);
 	const QueueItem item = items[first];
 	const double from = chosen ? goOnFrom(item) : 0;
@@ -1110,7 +1248,7 @@ void Playback::playFolder(const QString& key, int row, bool below) {
 void Playback::queueFolder(const QString& key, bool next, bool below) { toQueue(library_->folderItems(key, below), next); }
 
 void Playback::playStation(const QString& url, const QString& name) {
-	if (session_) session_->play({station_item(url.toStdString(), name.toStdString())}, 0);
+	if (session_ && !busyChecking()) session_->play({station_item(url.toStdString(), name.toStdString())}, 0);
 }
 
 void Playback::queueStation(const QString& url, const QString& name, bool next) { toQueue({station_item(url.toStdString(), name.toStdString())}, next); }
@@ -1283,6 +1421,7 @@ qint64 Playback::saveQueueAsPlaylist(const QString& name) {
 }
 
 void Playback::playEntry(qint64 entry) {
+	if (busyChecking()) return;
 	// From where it was left, as when it is played from its album's page.
 	const auto chosen = std::find_if(state_.queue.begin(), state_.queue.end(), [&](const QueueItem& q) { return q.id == (uint64_t)entry; });
 	const double from = chosen != state_.queue.end() ? goOnFrom(*chosen) : 0;
@@ -1327,8 +1466,11 @@ void Playback::clearQueue() { session_->clear(); }
 
 void Playback::togglePause() {
 	// With nothing playing, the key goes on where the listener was (or at the queue's beginning).
-	if (!state_.playing) session_->resume();
-	else session_->toggle_pause();
+	if (!state_.playing) {
+		if (!busyChecking()) session_->resume();
+	} else {
+		session_->toggle_pause();
+	}
 }
 
 void Playback::stop() { session_->halt(); }
@@ -1336,11 +1478,6 @@ void Playback::setLevelMode(int mode) {
 	const LevelMode level = mode == 1 ? LevelMode::Track : mode == 2 ? LevelMode::Album : mode == 3 ? LevelMode::Auto : LevelMode::Off;
 	session_->set_level(level);
 	library_->keepMeasured(level != LevelMode::Off);
-	state_dirty_ = true;
-}
-
-void Playback::setVoiceQuieter(bool on) {
-	session_->set_voice_quieter(on);
 	state_dirty_ = true;
 }
 
@@ -1467,7 +1604,9 @@ void Playback::setLevelTarget(double lufs) {
 
 QStringList Playback::eqProfiles() const {
 	QStringList names;
-	for (const QString& file : QDir(eq_dir_).entryList({QStringLiteral("*.txt")}, QDir::Files, QDir::Name | QDir::IgnoreCase)) names.push_back(file.chopped(4));
+	for (const QString& file : QDir(eq_dir_).entryList({QStringLiteral("*.txt")}, QDir::Files)) names.push_back(file.chopped(4));
+	// By the names shown ("Phones" before "Phones 2": by the files' names the space came before the dot).
+	std::sort(names.begin(), names.end(), [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
 	return names;
 }
 
@@ -1594,6 +1733,10 @@ void Playback::hearEq() {
 	if (eq_name_.isEmpty() || eq_edit_.empty()) return;
 	eqDraftChanged();
 	eq_edit_.name = eq_name_.toStdString();
+	// What plays is opened anew at its place for a new profile (the gap of a seek): not for a click
+	// on a filter's mark without a drag, Enter in a field left as it was, or "Keep" after the change
+	// was heard, which change nothing of the sound.
+	if (eq_ && eq_->name == eq_edit_.name && same_filters(*eq_, eq_edit_) && eq_->preamp_db == eq_edit_.preamp_db) return;
 	eq_ = std::make_shared<EqProfile>(eq_edit_);
 	session_->set_equaliser(eq_);
 	emit eqEdited();
@@ -1613,6 +1756,11 @@ void Playback::keepEq() {
 	}
 	eq_kept_ = eq_edit_;
 	hearEq();
+	// The page learns that nothing is left to keep: hearEq() says nothing where the sound stays
+	// as it was, which it does at "Keep" after the change was heard. Until 2026-12-14 the page
+	// went on showing "Changed" with "Keep" and "As it was", which did nothing by then, and asked
+	// about changes not kept when it was left.
+	emit eqEdited();
 }
 
 // Back to what the profile's file says: the listener said "As it was".
@@ -1687,6 +1835,26 @@ bool Playback::copyEq(const QString& name, const QString& to) {
 	return eq_name_ == fresh;
 }
 
+namespace {
+
+QByteArray bytes_of(const QString& file) {
+	QFile f(file);
+	return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+// Whether a kept correction filter's folder holds the very files given (by content: two files of
+// one name were kept under other names).
+bool holds_the_same(const QString& folder, const std::vector<std::string>& paths) {
+	QList<QByteArray> kept, given;
+	for (const QFileInfo& f : QDir(folder).entryInfoList(QDir::Files)) kept.push_back(bytes_of(f.filePath()));
+	for (const std::string& p : paths) given.push_back(bytes_of(QString::fromStdString(p)));
+	std::sort(kept.begin(), kept.end());
+	std::sort(given.begin(), given.end());
+	return kept == given;
+}
+
+}  // namespace
+
 bool Playback::importEq(const QUrl& file) {
 	const QString path = file.isLocalFile() ? file.toLocalFile() : file.toString();
 	EqProfile profile;
@@ -1700,8 +1868,18 @@ bool Playback::importEq(const QUrl& file) {
 	name.replace(QLatin1Char('/'), QLatin1Char('-'));
 	if (name.isEmpty() || name.startsWith(QLatin1Char('.'))) name = QStringLiteral("Equaliser");
 	QDir().mkpath(eq_dir_);
-	const QString kept = eq_dir_ + QLatin1Char('/') + name + QStringLiteral(".txt");
-	QFile::remove(kept);
+	// Never in place of a profile that is kept (every AutoEq download is called "ParametricEQ.txt",
+	// and one kept may hold the listener's changes): the same content under this name or a numbered
+	// one is that profile, other content is kept beside it as "name 2", "name 3" and so on.
+	QString as = name;
+	for (int n = 2; QFile::exists(eq_dir_ + QLatin1Char('/') + as + QStringLiteral(".txt")); ++n) {
+		if (bytes_of(path) == bytes_of(eq_dir_ + QLatin1Char('/') + as + QStringLiteral(".txt"))) {
+			chooseEq(as);
+			return true;
+		}
+		as = name + QStringLiteral(" %1").arg(n);
+	}
+	const QString kept = eq_dir_ + QLatin1Char('/') + as + QStringLiteral(".txt");
 	if (!QFile::copy(path, kept)) {
 		say(tr("The profile could not be kept in %1").arg(eq_dir_));
 		return false;
@@ -1709,7 +1887,8 @@ bool Playback::importEq(const QUrl& file) {
 	QFile::setPermissions(kept, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther);
 	if (profile.passed_over > 0)
 		note(tr("%n line(s) of the profile are filters of a kind not known here; they are left out.", "", profile.passed_over));
-	chooseEq(name);
+	else if (as != name) note(tr("A profile called \"%1\" is kept already; this one is kept as \"%2\".").arg(name, as));
+	chooseEq(as);
 	return true;
 }
 
@@ -1754,6 +1933,12 @@ QStringList Playback::pathStages() const {
 	QStringList stages;
 	for (const std::string& stage : state_.now.stages) stages.push_back(text(stage));
 	return stages;
+}
+
+QStringList Playback::pathKinds() const {
+	QStringList kinds;
+	for (size_t i = 0; i < state_.now.stages.size(); ++i) kinds.push_back(i < state_.now.stage_kinds.size() ? QString::fromStdString(state_.now.stage_kinds[i]) : QString());
+	return kinds;
 }
 
 QString Playback::exactWhy() const {
@@ -1827,8 +2012,8 @@ void Playback::setDsdToPcm(int filter, bool up) {
 }
 
 void Playback::setToDsd(int multiple) {
-	to_dsd_ = multiple == 64 || multiple == 128 || multiple == 256 ? multiple : 0;
-	session_->set_dsd_output((uint32_t)to_dsd_ * 44100);
+	to_dsd_ = multiple == 64 || multiple == 128 || multiple == 256 || multiple == 512 ? multiple : 0;
+	session_->set_dsd_output((uint32_t)to_dsd_ * 44100, (unsigned)modulator_);
 	state_dirty_ = true;
 	emit progressChanged();
 }
@@ -1859,8 +2044,6 @@ QVariantMap Playback::soundNow() const {
 	if (live_ && speedOf(false).on()) said[QStringLiteral("speed")] = tr("What plays now is a station, heard as it comes: at its own speed and pitch.");
 	if (live_ && state_.crossfade.seconds > 0)
 		said[QStringLiteral("crossfade")] = tr("What plays now is a station: it has no end to fade into the next.");
-	if (state_.voice_quieter && !now.voice_quieter)
-		said[QStringLiteral("voice")] = tr("What plays now has no stereo picture of left and right to take the middle out of: it plays as it is.");
 	if (setting(QStringLiteral("noiseShaping"), true).toBool())
 		said[QStringLiteral("noiseShaping")] =
 		    now.shaped ? tr("At work on what plays now.")
@@ -1900,8 +2083,17 @@ bool Playback::importCorrection(const QList<QUrl>& files) {
 	QString name = text(read.name).trimmed();
 	name.replace(QLatin1Char('/'), QLatin1Char('-'));
 	if (name.isEmpty() || name.startsWith(QLatin1Char('.'))) name = QStringLiteral("Correction");
-	const QString kept = correction_dir_ + QLatin1Char('/') + name;
-	QDir(kept).removeRecursively();
+	// Never in place of a filter that is kept: the same files under this name or a numbered one are
+	// that filter, others are kept beside it as "name 2" and so on.
+	QString as = name;
+	for (int n = 2; QFileInfo::exists(correction_dir_ + QLatin1Char('/') + as); ++n) {
+		if (holds_the_same(correction_dir_ + QLatin1Char('/') + as, paths)) {
+			chooseCorrection(as);
+			return !correction_name_.isEmpty();
+		}
+		as = name + QStringLiteral(" %1").arg(n);
+	}
+	const QString kept = correction_dir_ + QLatin1Char('/') + as;
 	if (!QDir().mkpath(kept)) {
 		say(tr("The filter could not be kept in %1").arg(correction_dir_));
 		return false;
@@ -1910,16 +2102,17 @@ bool Playback::importCorrection(const QList<QUrl>& files) {
 	for (const std::string& path : paths) {
 		const QFileInfo from(text(path));
 		// Two files of the same name from two folders: both are kept.
-		QString as = from.fileName();
-		while (QFile::exists(kept + QLatin1Char('/') + as)) as = from.completeBaseName() + QStringLiteral(" %1.").arg(++number) + from.suffix();
-		if (!QFile::copy(from.filePath(), kept + QLatin1Char('/') + as)) {
+		QString file_as = from.fileName();
+		while (QFile::exists(kept + QLatin1Char('/') + file_as)) file_as = from.completeBaseName() + QStringLiteral(" %1.").arg(++number) + from.suffix();
+		if (!QFile::copy(from.filePath(), kept + QLatin1Char('/') + file_as)) {
 			say(tr("The filter could not be kept in %1").arg(correction_dir_));
 			QDir(kept).removeRecursively();
 			return false;
 		}
-		QFile::setPermissions(kept + QLatin1Char('/') + as, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther);
+		QFile::setPermissions(kept + QLatin1Char('/') + file_as, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther);
 	}
-	chooseCorrection(name);
+	if (as != name) note(tr("A filter called \"%1\" is kept already; this one is kept as \"%2\".").arg(name, as));
+	chooseCorrection(as);
 	return !correction_name_.isEmpty();
 }
 
@@ -1952,7 +2145,7 @@ void Playback::setRepeat(int repeat) { session_->set_repeat(repeat == 2 ? Player
 
 // The queue and the place in it, the volume and the repeat setting, as a small JSON file.
 void Playback::saveState() {
-	if (state_file_.isEmpty()) return;
+	if (state_file_.isEmpty() || keep_nothing_) return;
 	state_dirty_ = false;
 	QDir().mkpath(QFileInfo(state_file_).absolutePath());
 	// The queue has a file of its own beside this one, written when it is another queue: it
@@ -1981,7 +2174,6 @@ void Playback::saveState() {
 	                      {"loudness", (int)state_.level},
 	                      {"loudnessTarget", state_.level_target},
 	                      {"deemphasis", state_.deemphasis},
-	                      {"voiceQuieter", state_.voice_quieter},
 	                      {"crossfade", QJsonObject{{"seconds", state_.crossfade.seconds}, {"withinAlbums", state_.crossfade.within_albums}}},
 	                      {"speed", QJsonObject{{"speed", state_.speed.speed}, {"pitch", state_.speed.semitones}, {"back", QJsonArray{speed_back_.speed, speed_back_.semitones}},
 	                                            {"talk", QJsonArray{state_.talk_speed.speed, state_.talk_speed.semitones}}, {"talkBack", QJsonArray{talk_back_.speed, talk_back_.semitones}}}},
@@ -2015,15 +2207,42 @@ void Playback::writeQueueFile() {
 		                           {"album", text(q.album)},    {"seconds", q.seconds}});
 	}
 	QSaveFile queue(queueFile());
-	if (!(queue.open(QIODevice::WriteOnly) && queue.write(QJsonDocument(entries).toJson(QJsonDocument::Compact)) >= 0 && queue.commit())) queue_unwritten_ = true;
+	if (!queue.open(QIODevice::WriteOnly)) {
+		queue_unwritten_ = true;
+		return;
+	}
+	// The listener's alone, as the state file is: it names what was queued, and stations' addresses.
+	queue.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+	if (!(queue.write(QJsonDocument(entries).toJson(QJsonDocument::Compact)) >= 0 && queue.commit())) queue_unwritten_ = true;
 }
 
 void Playback::restoreState() {
 	if (state_file_.isEmpty()) return;
 	QFile file(state_file_);
 	if (!file.open(QIODevice::ReadOnly)) return;
-	const QJsonObject all = QJsonDocument::fromJson(file.readAll()).object();
-	if (all.value("version").toInt() != 1) return;
+	const QByteArray bytes = file.readAll();
+	file.close();
+	QJsonParseError fault;
+	const QJsonDocument read = QJsonDocument::fromJson(bytes, &fault);
+	const QJsonObject all = read.object();
+	if (all.value("version").toInt() != 1) {
+		// Cut short, edited by hand, or written by a later Arietta: set aside as it is, with the queue
+		// beside it, and never written over (it holds tokens, phones let in, every output's settings).
+		if (bytes.trimmed().isEmpty()) return;
+		const QString aside = state_file_ + QStringLiteral(".unread");
+		QFile::remove(aside);
+		const bool moved = QFile::rename(state_file_, aside);
+		if (QFile::exists(queueFile())) {
+			QFile::remove(queueFile() + QStringLiteral(".unread"));
+			QFile::rename(queueFile(), queueFile() + QStringLiteral(".unread"));
+		}
+		const bool later = read.isObject() && all.value("version").toInt() > 1;
+		keep_nothing_ = !moved;
+		if (!moved) say(tr("The settings kept at %1 could not be read, nor set aside; Arietta starts with its own and keeps nothing until it is started again.").arg(state_file_));
+		else if (later) say(tr("The settings kept at %1 were written by a later Arietta and could not be read. They were set aside as %2; Arietta starts with its own.").arg(state_file_, aside));
+		else say(tr("The settings kept at %1 could not be read. They were set aside as %2; Arietta starts with its own.").arg(state_file_, aside));
+		return;
+	}
 	// The queue: in its own file, or (a state file from before it had one) in this one.
 	QJsonArray entries = all.value("queue").toArray();
 	if (!all.contains("queue")) {
@@ -2070,7 +2289,6 @@ void Playback::restoreState() {
 	setRepeat(all.value("repeat").toInt());
 	setLevelTarget(all.value("loudnessTarget").toDouble(kReferenceLufs));
 	setDeemphasis(all.value("deemphasis").toBool(true));
-	setVoiceQuieter(all.value("voiceQuieter").toBool(false));
 	if (const QJsonObject fade = all.value("crossfade").toObject(); !fade.isEmpty()) setCrossfade(fade.value("seconds").toDouble(), fade.value("withinAlbums").toBool());
 	if (const QJsonObject speed = all.value("speed").toObject(); !speed.isEmpty()) {
 		const QJsonArray back = speed.value("back").toArray();

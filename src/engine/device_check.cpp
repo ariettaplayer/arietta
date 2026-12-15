@@ -149,20 +149,36 @@ KernelView parse_hw_params(const std::string& text) {
 	return k;
 }
 
+namespace {
+
+const DeviceLayout* most_channels(const DeviceCaps& caps) {
+	const DeviceLayout* most = nullptr;
+	for (const DeviceLayout& l : caps.layouts)
+		if (!most || l.channels > most->channels) most = &l;
+	return most;
+}
+
+}  // namespace
+
+CheckPair check_pair(const DeviceCaps& caps) {
+	CheckPair pair;
+	if (caps.channels && caps.channels < 2) pair.channels = caps.channels;
+	else if (!caps.layouts.empty() && std::none_of(caps.layouts.begin(), caps.layouts.end(), [](const DeviceLayout& l) { return l.channels == 2; })) {
+		const DeviceLayout* most = most_channels(caps);
+		pair.channels = most->channels;
+		pair.layout = most->speakers;
+	}
+	return pair;
+}
+
 std::vector<CheckTry> check_tries(const DeviceCaps& caps, const CheckOptions& options) {
 	std::vector<CheckTry> tries;
 	if (caps.rates.empty()) return tries;
 	// Two channels where it takes two; a device that takes fewer or only more is tried as it is.
-	uint32_t pair = 2;
-	ChannelLayout pair_layout{};
-	const DeviceLayout* most = nullptr;
-	for (const DeviceLayout& l : caps.layouts)
-		if (!most || l.channels > most->channels) most = &l;
-	if (caps.channels && caps.channels < 2) pair = caps.channels;
-	else if (!caps.layouts.empty() && std::none_of(caps.layouts.begin(), caps.layouts.end(), [](const DeviceLayout& l) { return l.channels == 2; })) {
-		pair = most->channels;
-		pair_layout = most->speakers;
-	}
+	const CheckPair two = check_pair(caps);
+	const uint32_t pair = two.channels;
+	const ChannelLayout pair_layout = two.layout;
+	const DeviceLayout* most = most_channels(caps);
 	const unsigned bits = caps.max_bits && caps.max_bits < 24 ? caps.max_bits : 24;
 	for (uint32_t rate : caps.rates) tries.push_back({pcm_format(bits, rate, pair, pair_layout)});
 	if (bits > 16)
@@ -243,14 +259,15 @@ std::vector<CheckResult> check_device(Route route, const std::string& id, const 
 			caps = std::move(c);
 			listed = true;
 		}
-	const bool direct = route == Route::Direct;
+	const bool direct = route != Route::Shared;   // the device alone: ALSA, WASAPI exclusive, an ASIO® driver
 	std::unique_ptr<Output> out = open_output(route, id, options.output, &why);
 	if (!out) {
 		say("No such output here: " + why);
 		return results;
 	}
-	if (!listed) {
-		// Not among the outputs listed (a device given by an ALSA name of its own): it is asked.
+	if (!listed || (caps.rates.empty() && caps.dsd_rates.empty())) {
+		// Not among the outputs listed (a device given by an ALSA name of its own), or listed by
+		// its name alone (an ASIO® driver, which is not loaded to be listed): it is asked.
 		caps = out->capabilities();
 		if (caps.name.empty()) caps.name = id;
 	}
@@ -265,8 +282,17 @@ std::vector<CheckResult> check_device(Route route, const std::string& id, const 
 	const std::string kernel = kernel_device_of(route, id.empty() ? caps.id : id);
 	say("Trying " + std::to_string(tries.size()) + " formats, digital silence in each, about " + std::to_string(int(std::ceil(tries.size() * (options.seconds + 0.8)))) +
 	    " seconds" + (kernel.empty() ? std::string(".") : ", watching the kernel's " + kernel + "."));
+	return run_check_tries(
+	    std::move(out), tries, kernel, direct, options, [&](const OutputOptions& o, std::string* why_not) { return open_output(route, id, o, why_not); }, say, stop);
+}
+
+std::vector<CheckResult> run_check_tries(std::unique_ptr<Output> out, const std::vector<CheckTry>& tries, const std::string& kernel, bool direct,
+                                         const CheckOptions& options, const OpenForDop& open_dop, const std::function<void(const std::string&)>& say,
+                                         const std::atomic<bool>& stop) {
+	std::vector<CheckResult> results;
 	// DSD over PCM needs an output that is allowed it; the others one that is not.
 	bool dop_part = false;
+	std::string no_dop;      // why the output could not be opened for it
 	for (const CheckTry& t : tries) {
 		if (stop) break;
 		if (t.dop && !dop_part) {
@@ -275,8 +301,21 @@ std::vector<CheckResult> check_device(Route route, const std::string& id, const 
 			OutputOptions dop = options.output;
 			dop.allow_dop = true;
 			dop.dop_only = true;
-			out = open_output(route, id, dop, &why);
-			if (!out) break;
+			std::string why;
+			out = open_dop(dop, &why);
+			if (!out) {
+				no_dop = "the output could not be opened for DSD over PCM: " + (why.empty() ? std::string("without a reason") : why);
+				say("DSD over PCM could not be tried: " + no_dop.substr(no_dop.find(": ") + 2));
+			}
+		}
+		// Each of its tries refused, with the reason: the summary said "as asked" without them.
+		if (t.dop && !out) {
+			CheckResult r;
+			r.tried = t;
+			r.error = no_dop;
+			say(check_words(r));
+			results.push_back(std::move(r));
+			continue;
 		}
 		CheckResult r = try_one(*out, t, kernel, options, stop);
 		r.findings = judge(r, direct);

@@ -24,6 +24,12 @@ namespace {
 
 // A file beside the music that is larger than this is not the words of a song.
 constexpr uintmax_t kLargestFile = 1 << 20;
+// Nor is a text that makes more lines than this, or more words than this in all (each time in
+// front of a line makes a line of its own): 16 GB were asked for by a megabyte (one line behind
+// 20,000 times). And a line is at most this many pieces, the last with the rest of its words.
+constexpr size_t kMostLines = 20000;
+constexpr size_t kMostText = 4u << 20;
+constexpr size_t kMostPieces = 256;
 
 std::string_view trimmed(std::string_view s) {
 	const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; };
@@ -269,6 +275,11 @@ int Lyrics::line_at(double seconds) const {
 }
 
 void spread_word_times(std::vector<LyricLine>& lines) {
+	// Each line lasts until the next line that comes later (one at the same time is this one's
+	// translation): found from the end in one pass, the lines being in the order of their times.
+	std::vector<double> limits(lines.size(), 1e300);
+	for (size_t i = lines.size(); i-- > 1;)
+		limits[i - 1] = lines[i].at > lines[i - 1].at ? lines[i].at : limits[i];
 	for (size_t i = 0; i < lines.size(); ++i) {
 		LyricLine& line = lines[i];
 		if (line.at < 0 || line.text.empty()) {
@@ -276,13 +287,7 @@ void spread_word_times(std::vector<LyricLine>& lines) {
 			line.own_times = false;
 			continue;
 		}
-		// Until the next line that comes later (one at the same time is this one's translation).
-		double limit = 1e300;
-		for (size_t j = i + 1; j < lines.size(); ++j)
-			if (lines[j].at > line.at) {
-				limit = lines[j].at;
-				break;
-			}
+		const double limit = limits[i];
 		if (line.own_times && !line.pieces.empty()) {
 			for (size_t k = 0; k < line.pieces.size(); ++k) {
 				LyricPiece& p = line.pieces[k];
@@ -294,7 +299,11 @@ void spread_word_times(std::vector<LyricLine>& lines) {
 			continue;
 		}
 		const std::string_view sung = std::string_view(line.text).substr(0, line.text.find('\n'));
-		const std::vector<std::string> words = words_of(sung);
+		std::vector<std::string> words = words_of(sung);
+		if (words.size() > kMostPieces) {
+			for (size_t k = kMostPieces; k < words.size(); ++k) words[kMostPieces - 1] += words[k];
+			words.resize(kMostPieces);
+		}
 		double total = 0;
 		for (const std::string& w : words) total += std::max(1.0, weight_of(w));
 		const double span = std::max(0.0, std::min(limit - line.at, singing_seconds(sung)));
@@ -369,6 +378,7 @@ Lyrics parse_lyrics(std::string_view text) {
 			out.lines.push_back({-1, r.words});
 		}
 		while (!out.lines.empty() && out.lines.back().text.empty()) out.lines.pop_back();
+		if (out.lines.size() > kMostLines) return {};
 		return out;
 	}
 	// With times: a line without one belongs to the line with a time before it; before the
@@ -389,6 +399,15 @@ Lyrics parse_lyrics(std::string_view text) {
 		} else {
 			groups.back().words += (groups.back().words.empty() ? "" : "\n") + r.words;
 		}
+	}
+	size_t lines = 0, made = 0;
+	for (const Timed& g : groups) {
+		size_t size = g.words.size();
+		for (const LyricPiece& piece : g.pieces) size += piece.text.size();
+		const size_t times = std::max<size_t>(1, g.times.size());
+		lines += times;
+		made += times * size;
+		if (lines > kMostLines || made > kMostText) return {};
 	}
 	for (const Timed& g : groups) {
 		if (g.times.empty()) out.lines.push_back({-1, g.words, {}, false});

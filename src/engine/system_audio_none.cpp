@@ -13,7 +13,7 @@ namespace {
 const char* const kNone = "Arietta has no sound output for this system yet";
 }
 
-std::string route_kind(Route route) { return route == Route::Shared ? "shared" : "direct"; }
+std::string route_kind(Route route) { return route == Route::Shared ? "shared" : route == Route::Direct ? "direct" : "asio"; }
 
 bool route_of(const std::string& kind, Route& route) {
 	if (kind == "shared") route = Route::Shared;
@@ -22,11 +22,13 @@ bool route_of(const std::string& kind, Route& route) {
 	return true;
 }
 
-std::string route_words(Route route) { return route == Route::Shared ? "Shared with other programs" : "Directly and exclusively"; }
+std::string route_words(Route route) {
+	return route == Route::Shared ? "Shared with other programs" : route == Route::Direct ? "Directly and exclusively" : "Through an ASIO® driver (Windows only)";
+}
 
 std::string sound_system_name() { return "none"; }
 
-std::string route_option(Route route) { return route == Route::Shared ? "--target" : "--direct"; }
+std::string route_option(Route route) { return route == Route::Shared ? "--target" : route == Route::Direct ? "--direct" : "--asio"; }
 
 std::vector<DeviceCaps> list_outputs(Route, std::string* why) {
 	if (why) *why = kNone;

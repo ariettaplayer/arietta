@@ -17,7 +17,7 @@ import QtQuick.Layouts
 Item {
     id: page
     property var albumId: 0
-    readonly property string heading: qsTr("What it is called")
+    readonly property string heading: qsTr("Edit tags")
     signal kept(var albumId)           // done: the album the tracks are in now (its number may be another)
 
     property var names: ({})           // as the library has them now
@@ -334,6 +334,7 @@ Item {
                             spacing: 8
                             TextButton { text: qsTr("Take these names"); strong: true; onClicked: { page.takeNames(); said(qsTr("taken")) } }
                             TextButton {
+                                choice: true
                                 text: qsTr("Take the picture")
                                 lit: page.takePicture
                                 visible: page.foundPicture.length > 0

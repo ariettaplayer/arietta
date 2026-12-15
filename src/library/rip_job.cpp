@@ -90,6 +90,7 @@ std::string verdict_words(RipVerdict v) {
 		case RipVerdict::Stopped: return "not finished";
 		case RipVerdict::Repaired: return "repaired with the CUETools database, and then accurate";
 		case RipVerdict::Mended: return "mended with the CUETools database's parity as far as it reaches, not proven";
+		case RipVerdict::ReadOnce: return "read once, every doubt settled (not proved by a database)";
 	}
 	return "";
 }
@@ -275,6 +276,15 @@ std::string rip_file_name(const RipNames& names, const RipTrack& track, bool var
 	return safe_file_name(number + title, 120);
 }
 
+double rip_time_left(const RipTiming& t) {
+	if (t.copied <= 0 || t.copying <= 0) return -1;
+	const double first = t.copying / (double)t.copied;   // a second reading takes as long as the first
+	const double again = t.once ? 0 : t.finished > 0 ? t.again / (double)t.finished : first;
+	const double settling = t.finished > 0 ? t.settling / (double)t.finished : 0;
+	const double copying_left = first * (double)std::max<int64_t>(0, t.sectors - t.copied);
+	return copying_left + std::max(0.0, (again + settling) * (double)std::max<int64_t>(0, t.sectors - t.finished) - t.now_after);
+}
+
 RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& names, const RipOptions& options,
                    const std::function<bool(const RipProgress&)>& progress) {
 	RipReport report;
@@ -371,15 +381,6 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 		}
 	}
 
-	// The folder.
-	const fs::path folder = fs::path(options.folder) / fs::path(rip_folder_name(names));
-	report.folder = folder.generic_string();
-	std::error_code made;
-	fs::create_directories(folder, made);
-	if (made) {
-		report.problem = "the folder " + report.folder + " could not be made: " + made.message();
-		return report;
-	}
 	const std::string ending = encode_kind(options.as).ending;
 	const std::string stem = safe_file_name(names.album.empty() ? "Audio CD" : names.album) + (names.discs > 1 ? " (disc " + std::to_string(std::max(names.disc, 1)) + ")" : "");
 	Picture picture;
@@ -455,6 +456,35 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 		plan.push_back(p);
 	}
 
+	// The folder. A rip never replaces a file that is there (another disc of the same names, a set
+	// whose discs' places are not known, this disc ripped before): where any file it would write is
+	// there, it takes "Album (2)", "(3)" and so on, and says so.
+	const fs::path meant = fs::path(options.folder) / fs::path(rip_folder_name(names));
+	std::vector<std::string> will_write = {stem + ".cue", stem + ".log", stem + ending};
+	for (const Plan& p : plan) will_write.push_back(rip_file_name(names, p.t, various) + ending);
+	const auto free_for_us = [&](const fs::path& f) {
+		return std::none_of(will_write.begin(), will_write.end(), [&](const std::string& name) {
+			std::error_code e;
+			return fs::symlink_status(f / name, e).type() != fs::file_type::not_found;   // (a fault counts as there)
+		});
+	};
+	fs::path folder = meant;
+	for (int n = 2; !free_for_us(folder); ++n) {
+		if (n > 999) {
+			report.problem = "every folder from " + meant.generic_string() + " to (999) holds files of the same names";
+			return report;
+		}
+		folder = meant.parent_path() / (meant.filename().generic_string() + " (" + std::to_string(n) + ")");
+	}
+	report.folder = folder.generic_string();
+	if (folder != meant) report.folder_meant = meant.generic_string();
+	std::error_code made;
+	fs::create_directories(folder, made);
+	if (made) {
+		report.problem = "the folder " + report.folder + " could not be made: " + made.message();
+		return report;
+	}
+
 	CtdbSum disc_sum(toc);
 	// The entry of the CUETools database a rip could be mended with: of this very table, with
 	// parity, the most rips. Its syndromes are worked out as the tracks come (a file of one disc
@@ -473,6 +503,10 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 	Writer one{options.as, options.kbps, {}, {}, {}};
 	bool one_open = false;
 	const double share = 1.0 / (double)plan.size();
+	// For the time left: what the tracks have taken so far.
+	RipTiming timing;
+	for (const Plan& p : plan) timing.sectors += (p.to - p.from) / kCdSectorFrames;
+	auto once_now = [&] { return options.read_once && options.read_once(); };
 	try {
 		for (size_t k = 0; k < plan.size() && going; ++k) {
 			Plan& p = plan[k];
@@ -484,16 +518,42 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 			ReadOptions reading = options.reading;
 			std::string doing;
 			RipStage stage = RipStage::Reading;
+			const int64_t sectors = (p.to - p.from) / kCdSectorFrames;
+			const int64_t copied_before = timing.copied;
+			const double copying_before = timing.copying;
+			const double track_began = drive.clock();
+			double after_began = 0;   // when its first reading ended
 			reading.progress = [&](int64_t done, int64_t total) {
+				const double now = drive.clock();
+				if (stage == RipStage::Reading) {
+					timing.copied = copied_before + std::min(done, sectors);
+					timing.copying = copying_before + (now - track_began);
+				} else timing.now_after = now - after_began;
+				timing.once = once_now();
+				at.pace = timing.copying > 0 ? (double)timing.copied * kCdSectorFrames / kCdRate / timing.copying : 0;
+				at.seconds_left = rip_time_left(timing);
 				return say(stage, doing, (double)k * share + share * (stage_from + stage_part * (total > 0 ? (double)done / (double)total : 1.0)));
 			};
 			SecureReader r(drive, traits, p.from, p.to, reading);
-			const double track_began = drive.clock();
 			doing = "Reading " + name;
 			if (!r.copy()) break;
+			timing.copied = copied_before + sectors;
+			timing.copying = copying_before + (drive.clock() - track_began);
+			after_began = drive.clock();
+			timing.now_after = 0;
+			// Done with as soon as it is known to be nothing: its time counts as its first reading's.
+			auto done_with = [&](double again_seconds, double settling_seconds) {
+				timing.finished += sectors;
+				timing.again += again_seconds;
+				timing.settling += settling_seconds;
+				timing.now_after = 0;
+			};
 			std::vector<uint8_t> samples = r.audio();
 			t.copy_crc = crc32_of(samples.data(), samples.size());
-			if (t.number == 0 && silent(samples)) continue;   // nothing hidden there: no track
+			if (t.number == 0 && silent(samples)) {   // nothing hidden there: no track
+				done_with(0, 0);
+				continue;
+			}
 
 			// What the databases say of the first reading.
 			auto check = [&](const std::vector<uint8_t>& s, int64_t& proven_from, int64_t& proven_to) {
@@ -526,14 +586,28 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 			const bool proved = check(samples, keep_from, keep_to);
 			stage_from = 0.6;
 			stage_part = 0.3;
-			doing = proved && !options.always_test ? "Checking the ends of " + name : "Reading " + name + " again";
-			stage = proved && !options.always_test ? RipStage::Checking : RipStage::ReadingAgain;
-			if (!r.test(proved && !options.always_test ? keep_from : 0, proved && !options.always_test ? keep_to : 0)) break;
+			// Read once where the listener chose so and nothing proves it: what a second reading
+			// would have shown is looked for in the first (the drive's silence), and read again with
+			// what the drive flagged or did not give.
+			const bool once = !proved && once_now();
+			if (once) {
+				if (report.read_once_from < 0) report.read_once_from = t.number;
+			} else {
+				doing = proved && !options.always_test ? "Checking the ends of " + name : "Reading " + name + " again";
+				stage = proved && !options.always_test ? RipStage::Checking : RipStage::ReadingAgain;
+				if (!r.test(proved && !options.always_test ? keep_from : 0, proved && !options.always_test ? keep_to : 0)) break;
+			}
+			// Where the music breaks off into silence: read again, also where two readings agree (a
+			// drive gives its silence the same way at every read; seen on a damaged disc, whose
+			// first track came alike twice with audible gaps).
+			r.doubt_dead_silence();
+			const double settle_began = drive.clock();
 			stage_from = 0.9;
 			stage_part = 0.1;
-			doing = "Reading what differed in " + name;
+			doing = once ? "Reading what the drive doubted in " + name : "Reading what differed in " + name;
 			stage = RipStage::Settling;
 			if (!r.settle()) break;
+			done_with(settle_began - after_began, drive.clock() - settle_began);
 			samples = r.audio();
 			t.seconds = drive.clock() - track_began;
 			t.test_crc = crc32_of(samples.data(), samples.size());
@@ -549,14 +623,29 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 			// against it only outside that stretch (the first sectors of the first track and the
 			// last of the last, which no sum covers). Until 2026-12-09 any such sector made a track
 			// doubtful though both databases agreed with it to the sample.
-			bool settled = true, unproved_doubt = false;
+			// A sector in which the music broke off into silence at every read is the drive's silence
+			// most likely, and counts as a doubt as one that never settled does.
+			bool doubt = false, unproved_doubt = false;
 			for (const Suspect& s : t.suspects) {
-				if (s.settled) continue;
-				settled = false;
+				if (s.settled && !(s.dead && s.ways == 1)) continue;
+				doubt = true;
 				const int64_t a = (int64_t)s.lsn * kCdSectorFrames - traits.offset, b = a + kCdSectorFrames;
 				unproved_doubt = unproved_doubt || !proved_now || a < keep_from || b > keep_to;
 			}
-			t.verdict = proved_now && !unproved_doubt ? RipVerdict::Accurate : settled ? RipVerdict::Agreed : RipVerdict::Doubtful;
+			// AccurateRip knows this pressing where the track's sector 450 as read is among its
+			// rips' sums (as the offset is found): a track it then does not have as read is not right
+			// somewhere, however alike the readings came. Until 2026-12-11 such a track could be
+			// "read twice alike".
+			if (p.audio_index >= 0 && samples.size() >= (size_t)451 * kCdSectorBytes) {
+				const uint32_t sum450 = accuraterip_crc450(samples.data() + (size_t)450 * kCdSectorBytes);
+				for (const AccurateRipPressing& pressing : pressings)
+					if ((size_t)p.audio_index < pressing.size() && pressing[(size_t)p.audio_index].crc450 != 0 && pressing[(size_t)p.audio_index].crc450 == sum450)
+						t.ar_pressing = true;
+			}
+			t.verdict = proved_now && !unproved_doubt                    ? RipVerdict::Accurate
+			            : doubt || (t.ar_pressing && !t.ar_match.accurate()) ? RipVerdict::Doubtful
+			            : once                                           ? RipVerdict::ReadOnce
+			                                                             : RipVerdict::Agreed;
 			if (p.audio_index >= 0) {
 				disc_sum.add(p.from, samples.data(), samples.size() / 4);
 				if (syndromes) syndromes->add(p.from, samples.data(), samples.size() / 4);
@@ -907,6 +996,9 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 	for (const std::string& line : system_lines()) log += line + "\n";
 	log += "\n";
 	log += (names.album_artist.empty() ? std::string("Unknown artist") : names.album_artist) + " / " + (names.album.empty() ? std::string("Unknown album") : names.album) + "\n\n";
+	if (!report.folder_meant.empty())   // (the folders' own names: a log is handed on, a path names the computer's user)
+		log += "Folder: \"" + fs::path(report.folder).filename().generic_string() + "\", since \"" + fs::path(report.folder_meant).filename().generic_string() +
+		       "\" holds files of the same names, which a rip never replaces\n";
 	log += "Drive: " + (drive.identity().name().empty() ? drive.device() : drive.identity().name()) + "\n";
 	if (const std::string way = drive.reached(); !way.empty()) log += "Reached through: " + way + "\n";
 	char offset[32];
@@ -941,6 +1033,10 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 	log += "Reading: each track once; read again with the cache emptied wherever AccurateRip or the CUETools database do not prove it" +
 	       std::string(options.always_test ? " (here: every track, whatever they say)" : "") + "; a sector that came two ways read up to " +
 	       std::to_string(options.reading.most_rereads) + " times more until each of its samples came one way " + std::to_string(options.reading.agree) + " times\n";
+	if (report.read_once_from >= 0)
+		log += "Read once, as chosen, from " + std::string(report.read_once_from == 0 ? "the music before track 1" : "track " + std::to_string(report.read_once_from)) +
+		       " on where no database proves a track: only the sectors the drive flagged, could not give, gave from another place, or in which the music broke off into "
+		       "silence were read again; a sector the drive gives wrongly without saying so is not found that way\n";
 	log += "Output: " + std::string(encode_kind(options.as).name) + (options.one_file ? ", the disc as one file with a cue sheet" : ", a file per track, the pause before a track at the end of the one before") + "\n\n";
 
 	const CdToc& toc = drive.toc();
@@ -971,7 +1067,7 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 	}
 	log += "\n";
 
-	int accurate = 0, agreed = 0, doubtful = 0, repaired = 0, mended = 0;
+	int accurate = 0, agreed = 0, once = 0, doubtful = 0, repaired = 0, mended = 0;
 	for (const RipTrack& t : report.tracks) {
 		log += t.number == 0 ? std::string("Music before track 1 (hidden in its pause)") : "Track " + std::to_string(t.number);
 		if (!t.title.empty()) log += ": " + t.title;
@@ -992,6 +1088,8 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 			else if (t.ar_match.accurate())
 				log += "accurate (" + std::string(t.ar_match.v2 ? "v2" : "v1") + ", confidence " + std::to_string(t.ar_match.confidence) + " of " + std::to_string(t.ar_match.total) + ")";
 			else log += "not among the " + std::to_string(t.ar_match.total) + " rips in the database";
+			if (!t.ar_match.accurate() && t.ar_pressing)
+				log += "; it has rips of this very pressing (their sector 450 is as read here), so something in the track as read is wrong";
 			log += "\n";
 			log += "  CUETools database: " + (t.ctdb_confidence > 0 ? "accurate (confidence " + std::to_string(t.ctdb_confidence) + ")" : report.ctdb.entries.empty() ? std::string("no entry") : std::string("not among its entries")) + "\n";
 		}
@@ -1003,11 +1101,13 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 			                         : s.failed  ? "the drive could not give it at times"
 			                         : s.flagged ? "the drive flagged it"
 			                         : s.ways == 1 && s.misplaced > 0 ? "the drive gave another place's audio for it at times"
+			                         : s.ways == 1 && s.dead          ? "the music broke off into silence in it"
 			                                                          : "it came two ways";
 			const int64_t place = std::max<int64_t>(0, (int64_t)s.lsn * kCdSectorFrames - tr.offset - (int64_t)t.start * kCdSectorFrames);
 			std::string end;
 			const std::string unsure = std::to_string(s.unsure) + (s.unsure == 1 ? " sample" : " samples");
 			if (s.settled && s.pieced) end = std::to_string(s.ways) + " ways, every sample one way at least " + std::to_string(options.reading.agree) + " times: put together from those";
+			else if (s.settled && s.ways == 1 && s.dead) end = "silence each time: most likely the drive's, in place of what it could not read";
 			else if (s.settled && s.ways == 1 && s.agreed > 0 && !s.clean) end = "the same way each time, every sample unflagged at some read";
 			else if (s.settled) end = std::to_string(s.agreed) + " alike";
 			else if (s.ways == 0) end = "never given: silence";
@@ -1035,6 +1135,7 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 		accurate += t.verdict == RipVerdict::Accurate;
 		repaired += t.verdict == RipVerdict::Repaired;
 		agreed += t.verdict == RipVerdict::Agreed;
+		once += t.verdict == RipVerdict::ReadOnce;
 		doubtful += t.verdict == RipVerdict::Doubtful;
 		mended += t.verdict == RipVerdict::Mended;
 	}
@@ -1045,6 +1146,7 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 	log += "  " + std::to_string(accurate) + " of " + std::to_string(n) + " tracks accurate";
 	if (repaired) log += ", " + std::to_string(repaired) + " repaired";
 	if (agreed) log += ", " + std::to_string(agreed) + " read twice alike";
+	if (once) log += ", " + std::to_string(once) + " read once";
 	if (mended) log += ", " + std::to_string(mended) + " mended but not proven";
 	if (doubtful) log += ", " + std::to_string(doubtful) + " doubtful";
 	log += "\n";

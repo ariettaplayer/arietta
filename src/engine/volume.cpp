@@ -50,11 +50,17 @@ void VolumeKernel::configure(unsigned channels, uint32_t rate, Container contain
 	for (unsigned bits = 8; bits <= 24; ++bits) dithers_.emplace_back(channels_, bits, rate, true, 0x9E3779B97F4A7C15ull + bits);
 }
 
-// The bits the device gets: what it takes, but no more than the buffer's samples hold.
+// The bits the device takes, no more than the buffer's samples hold (not known: those).
+unsigned VolumeKernel::taken_bits() const {
+	const unsigned container = container_bits(container_);
+	const unsigned device = device_bits_.load(std::memory_order_relaxed);
+	return std::clamp(device == 0 ? container : std::min(device, container), 8u, 32u);
+}
+
+// The grid the samples are brought to while the stage is at work: what the device takes, and no
+// more than the way to it carries exactly.
 unsigned VolumeKernel::out_bits() const {
-	unsigned device = device_bits_.load(std::memory_order_relaxed);
-	if (device == 0) device = 24;
-	return std::clamp(std::min(device, container_bits(container_)), 8u, 32u);
+	return std::clamp(std::min(taken_bits(), carry_bits_.load(std::memory_order_relaxed)), 8u, 32u);
 }
 
 bool VolumeKernel::process(uint8_t* data, size_t frames) {
@@ -75,7 +81,7 @@ bool VolumeKernel::process(uint8_t* data, size_t frames) {
 	}
 	const bool fading = fade_dir_ != 0 || fade_ != 1.0;
 	const unsigned bits = out_bits();
-	const bool reduce = audio_bits_ > bits;
+	const bool reduce = audio_bits_ > taken_bits();      // at full volume: only for a device that takes fewer bits
 	if (current_ == 1.0 && target == 1.0 && !reduce && !fading) {
 		working_bits_.store(0, std::memory_order_relaxed);
 		return false;

@@ -14,7 +14,11 @@ namespace arietta {
 MeasureResult measure_library(Library& library, const MeasureOptions& options) {
 	const auto started = std::chrono::steady_clock::now();
 	MeasureResult result;
-	const std::vector<Library::LoudnessJob> jobs = library.loudness_work(options.again);
+	std::vector<Library::LoudnessJob> jobs = library.loudness_work(options.again);
+	if (!options.again && !options.passed_over.empty())
+		std::erase_if(jobs, [&](const Library::LoudnessJob& job) {
+			return std::any_of(job.tracks.begin(), job.tracks.end(), [&](const TrackRow& t) { return options.passed_over.count(t.id) > 0; });
+		});
 	MeasureProgress progress;
 	progress.albums = jobs.size();
 	// One question per track, album after album, so that an album's tracks are done close together.
@@ -55,6 +59,7 @@ MeasureResult measure_library(Library& library, const MeasureOptions& options) {
 			result.music_seconds += r.seconds;
 		} else {
 			result.problems.emplace_back(track.ref().label(), r.problem.empty() ? "could not be measured" : r.problem);
+			result.failed.push_back(track.id);
 		}
 		progress.current = track.title;
 		++progress.tracks_done;
@@ -63,9 +68,11 @@ MeasureResult measure_library(Library& library, const MeasureOptions& options) {
 			std::vector<const std::vector<float>*> pieces;
 			std::vector<Library::TrackLoudness> rows;
 			double peak = 0;
+			// A track that could not be measured is not measured silence: its own loudness stays
+			// unknown, so the album is to be measured still (its loudness from the others is kept).
 			for (size_t t = 0; t < jobs[at.job].tracks.size(); ++t) {
 				const LoudnessResult& one = measured[at.job][t];
-				rows.push_back({jobs[at.job].tracks[t].id, one.ok ? one.lufs : kSilentLufs, one.ok ? one.true_peak : 0.0});
+				rows.push_back({jobs[at.job].tracks[t].id, one.lufs, one.true_peak, one.ok});
 				if (!one.ok) continue;
 				pieces.push_back(&one.blocks);
 				peak = std::max(peak, one.true_peak);

@@ -64,10 +64,13 @@ Popup {
                 required property string name
                 required property int entries
                 required property bool smart
-                // Nothing is put by hand into a playlist that keeps itself: it is not offered.
-                visible: !smart
+                required property bool found
+                // Nothing is put by hand into a playlist that keeps itself, nor into one found in
+                // the music folders (its file says what is in it): they are not offered.
+                readonly property bool offered: !smart && !found
+                visible: offered
                 width: lists.width
-                height: smart ? 0 : 36
+                height: offered ? 36 : 0
                 color: rowArea.containsMouse ? Theme.raised : "transparent"
                 Text {
                     textFormat: Text.PlainText
@@ -87,7 +90,7 @@ Popup {
                 }
                 Press {
                     id: rowArea
-                    enabled: !row.smart
+                    enabled: row.offered
                     name: qsTr("Into %1").arg(row.name)
                     description: qsTr("%n track(s)", "", row.entries)
                     onActivated: chooser.put(row.playlistId)

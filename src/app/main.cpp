@@ -92,6 +92,8 @@
 #include <memory>
 #include <vector>
 
+#include "app/about.h"
+#include "cli/terminal.h"
 #include "app/app_folders.h"
 #include "app/window_place.h"
 #include "app/cover_provider.h"
@@ -103,6 +105,7 @@
 #include "library/rip_drives.h"
 #include "app/languages.h"
 #include "app/listenbrainz.h"
+#include "app/release_watch.h"
 #include "app/servers.h"
 #include "app/station_finder.h"
 #include "app/system_media.h"
@@ -233,7 +236,9 @@ void use_the_console_started_from() {
 		if (out && std::freopen("CONOUT$", "w", stdout)) std::setvbuf(stdout, nullptr, _IONBF, 0);
 		if (err && std::freopen("CONOUT$", "w", stderr)) std::setvbuf(stderr, nullptr, _IONBF, 0);
 	}
-	// There is somewhere to write to: Qt's help and complaints about the command line go there.
+	// There is somewhere to write to: Qt's help and complaints about the command line go there,
+	// in UTF-8 as the rest (a track's name in an answer to --what).
+	arietta::cli::prepare_console();
 	qputenv("QT_COMMAND_LINE_PARSER_NO_GUI_MESSAGE_BOXES", "1");
 }
 #endif
@@ -348,8 +353,8 @@ static int run(int argc, char** argv, QStringList& again) {
 	const auto settle = [&]() -> Next {
 		for (const QString& name : args.positionalArguments()) {
 			// A file manager may hand over addresses ("file:///...") instead of names.
-			const QString path = name.startsWith(QLatin1String("file:")) ? QUrl(name).toLocalFile() : name;
-			if (!path.isEmpty()) asked.paths.push_back(QFileInfo(path).absoluteFilePath());
+			const QString path = path_given(name);
+			if (!path.isEmpty()) asked.paths.push_back(path);
 		}
 		asked.how = args.isSet("queue-next") ? 2 : args.isSet("queue") ? 1 : 0;
 		asked.together = args.isSet("together");
@@ -549,6 +554,12 @@ static int run(int argc, char** argv, QStringList& again) {
 	// Servers of the listener's own (servers.h): asked only once the listener has added one, and
 	// then only for what is shown and played. A picture of the app keeps no state, so knows none.
 	Servers servers(&playback, shot ? QString() : cache + QStringLiteral("/server-pictures"));
+	// A newer Arietta said (release_watch.h): asked only where the listener switched it on or
+	// presses "Look now". A picture keeps no state, so it is off there, and its address leads nowhere.
+	ReleaseWatch releases(&playback);
+	if (shot) releases.setAddress(QStringLiteral("http://127.0.0.1:9"));
+	// Which Arietta this is, for Settings' About part (about.h).
+	About about(QString::fromStdString(library->file()), state_file, shot ? QString() : cache);
 
 	QQmlApplicationEngine engine;
 	engine.addImageProvider(QStringLiteral("cover"), new CoverProvider(library->file(), copies));
@@ -563,6 +574,8 @@ static int run(int argc, char** argv, QStringList& again) {
 	engine.rootContext()->setContextProperty(QStringLiteral("stationFinder"), &station_finder);
 	engine.rootContext()->setContextProperty(QStringLiteral("lyricsLookup"), &lyrics_lookup);
 	engine.rootContext()->setContextProperty(QStringLiteral("servers"), &servers);
+	engine.rootContext()->setContextProperty(QStringLiteral("releases"), &releases);
+	engine.rootContext()->setContextProperty(QStringLiteral("about"), &about);
 	engine.addImageProvider(QStringLiteral("server"), new ServerPictures(&servers));
 	engine.rootContext()->setContextProperty(QStringLiteral("languages"), &languages);
 	engine.rootContext()->setContextProperty(QStringLiteral("textSizeInUse"), text_size_in_use);

@@ -114,6 +114,7 @@ private:
 
 	// Stage 1: tables_[b][v] is the contribution of byte value v at b bytes into the past.
 	std::vector<std::vector<double>> tables_;
+	std::vector<const double*> rows_;   // the tables' first entries, for run()
 	std::vector<std::vector<uint8_t>> bytes_;    // per channel: ring of the last bytes
 	size_t byte_pos_ = 0;
 

@@ -12,6 +12,19 @@ Item {
     id: page
     readonly property string heading: qsTr("Radio")
     property bool finding: false
+    // A kept station is forgotten at the second asking (its address may have come from the
+    // directory or a file no longer at hand, and its hours go with it): the station asked about
+    // once, for six seconds.
+    property var forgetting: 0
+    Timer { running: page.forgetting !== 0; interval: 6000; onTriggered: page.forgetting = 0 }
+    function forget(stationId) {
+        if (page.forgetting !== stationId) {
+            page.forgetting = stationId
+            return
+        }
+        page.forgetting = 0
+        library.removeStation(stationId)
+    }
     // Opens the directory, and looks for the words if any are given.
     function find(words) {
         finding = true
@@ -45,8 +58,8 @@ Item {
         x: 24
         y: 16
         spacing: 8
-        TextButton { text: qsTr("Kept stations"); lit: !page.finding; onClicked: page.finding = false }
-        TextButton { text: qsTr("Find in the directory"); lit: page.finding; onClicked: page.find("") }
+        TextButton { choice: true; text: qsTr("Kept stations"); lit: !page.finding; onClicked: page.finding = false }
+        TextButton { choice: true; text: qsTr("Find in the directory"); lit: page.finding; onClicked: page.find("") }
     }
     Row {
         id: tools
@@ -95,7 +108,7 @@ Item {
             offer([{ text: qsTr("Play"), act: () => playback.playStation(url, name) },
                    { text: qsTr("Play next"), act: () => playback.queueStation(url, name, true) },
                    { text: qsTr("Add to the queue"), act: () => playback.queueStation(url, name, false) },
-                   { text: qsTr("Forget the station"), act: () => library.removeStation(id) }], over)
+                   { text: page.forgetting === id ? qsTr("Really forget it?") : qsTr("Forget the station"), act: () => page.forget(id) }], over)
         }
         clip: true
         boundsBehavior: Flickable.StopAtBounds
@@ -153,10 +166,11 @@ Item {
                     model: [{ word: qsTr("play"), what: 0 }, { word: qsTr("next"), what: 1 }, { word: qsTr("+ queue"), what: 2 }, { word: qsTr("forget"), what: 3 }]
                     Label2 {
                         required property var modelData
-                        visible: over.hovered
-                        text: modelData.word
+                        readonly property bool asked: modelData.what === 3 && page.forgetting === row.stationId
+                        visible: over.hovered || asked
+                        text: asked ? qsTr("really forget?") : modelData.word
                         caps: true
-                        color: wordArea.containsMouse ? Theme.signal : Theme.dim
+                        color: wordArea.containsMouse || asked ? Theme.signal : Theme.dim
                         // keys: the row's menu
                         MouseArea {
                             id: wordArea
@@ -165,7 +179,7 @@ Item {
                             hoverEnabled: true
                             onClicked: {
                                 if (modelData.what === 0) playback.playStation(row.url, row.name)
-                                else if (modelData.what === 3) library.removeStation(row.stationId)
+                                else if (modelData.what === 3) page.forget(row.stationId)
                                 else playback.queueStation(row.url, row.name, modelData.what === 1)
                             }
                         }
@@ -195,8 +209,8 @@ Item {
             hint: finder.byGenre ? qsTr("A genre: jazz, classical, news...") : qsTr("Words of its name")
             onAccepted: stationFinder.search(text, finder.byGenre)
         }
-        TextButton { text: qsTr("by name"); lit: !finder.byGenre; onClicked: { finder.byGenre = false; if (looked.text.trim().length > 0) stationFinder.search(looked.text, false) } }
-        TextButton { text: qsTr("by genre"); lit: finder.byGenre; onClicked: { finder.byGenre = true; if (looked.text.trim().length > 0) stationFinder.search(looked.text, true) } }
+        TextButton { choice: true; text: qsTr("by name"); lit: !finder.byGenre; onClicked: { finder.byGenre = false; if (looked.text.trim().length > 0) stationFinder.search(looked.text, false) } }
+        TextButton { choice: true; text: qsTr("by genre"); lit: finder.byGenre; onClicked: { finder.byGenre = true; if (looked.text.trim().length > 0) stationFinder.search(looked.text, true) } }
         TextButton { text: qsTr("Look"); onClicked: stationFinder.search(looked.text, finder.byGenre) }
     }
     Label2 {

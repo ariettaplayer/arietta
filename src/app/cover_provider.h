@@ -30,6 +30,8 @@ public:
 	// The picture of an album, no smaller than asked for where the picture itself is that large
 	// (an empty size: as it is). Null if there is none.
 	QImage load(qint64 album, const QSize& requested);
+	// The same by the address's part a view asks for: "<album>?<what tells the picture apart>".
+	QImage load(const QString& id, const QSize& requested);
 	// The size a picture is kept in for a view that asks for `side` points; 0: as it is.
 	static int kept_side(int side);
 	// The small copy of an album's picture as a file, for those who want a file and not a

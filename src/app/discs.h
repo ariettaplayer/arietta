@@ -15,6 +15,7 @@
 #include <QObject>
 #include <QString>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <atomic>
 #include <condition_variable>
@@ -34,6 +35,7 @@ class Discs : public QObject {
 	Q_PROPERTY(bool supported READ supported CONSTANT)                      // reading CDs was built in
 	Q_PROPERTY(bool present READ present NOTIFY changed)                    // a disc with music is in a drive
 	Q_PROPERTY(QString device READ device NOTIFY changed)
+	Q_PROPERTY(QString discId READ discId NOTIFY changed)                   // the disc's own (MusicBrainz's id of it); "" none
 	// What keeps a disc from being shown, in a sentence ("The disc is being read", "Arietta may not
 	// open the drive ..."); "" when there is a disc or no drive has anything to say.
 	Q_PROPERTY(QString state READ state NOTIFY changed)
@@ -44,7 +46,7 @@ class Discs : public QObject {
 	// One for each track: "index", "number", "title", "artist", "seconds".
 	Q_PROPERTY(QVariantList tracks READ tracks NOTIFY changed)
 	Q_PROPERTY(double seconds READ seconds NOTIFY changed)
-	Q_PROPERTY(QString namesFrom READ namesFrom NOTIFY changed)             // "MusicBrainz", "the disc", ""
+	Q_PROPERTY(QString namesFrom READ namesFrom NOTIFY changed)             // "MusicBrainz", "the disc", "you" (typed), ""
 	Q_PROPERTY(int heard READ heard NOTIFY heardChanged)                    // the track being heard, -1: none of this disc
 	// The lookup: what it is doing or found, in a sentence; whether it is at work or failed; the
 	// editions found (as Lookup::editions) when there is more than one to choose from.
@@ -62,6 +64,7 @@ public:
 
 	bool supported() const;
 	bool present() const { return !disc_.tracks.empty(); }
+	QString discId() const;
 	QString device() const { return QString::fromStdString(disc_.device); }
 	QString state() const { return state_; }
 	QString title() const { return title_; }
@@ -91,6 +94,21 @@ public:
 	Q_INVOKABLE void eject();
 	Q_INVOKABLE void lookUp();                  // again (after a failure, or to see other editions)
 	Q_INVOKABLE void choose(const QString& edition);
+	// The names MusicBrainz gave are not this disc's: they are forgotten (also those kept from
+	// before), and what MusicBrainz has is listed again, none of it taken, for the listener to choose.
+	Q_INVOKABLE void otherNames();
+	// None of what MusicBrainz has is this disc: its own names (or none) stay, and so it is kept for
+	// it, so that the same disc put in again asks nobody.
+	Q_INVOKABLE void noneOfThese();
+	// The names as they stand, for typing them: "title", "artist", "year", "genre", and "tracks",
+	// one {"title", "artist"} each ("" where there is none, never "Track 1"; a track's artist ""
+	// where it is the album's, and typed so it is the album's).
+	Q_INVOKABLE QVariantMap names() const;
+	// Names the listener typed, in the same form: they are the disc's from now on (the queue's
+	// entries of it and a rip get them), kept for it as MusicBrainz's are, so the disc put in again
+	// has them and asks nobody. A picture that came with MusicBrainz's names goes with them.
+	// `forDisc`: the discId() they were typed for; for another (the disc changed meanwhile), nothing.
+	Q_INVOKABLE bool setNames(const QVariantMap& names, const QString& forDisc);
 
 	// For tests: look at the drives now instead of in two seconds, and wait for the answer.
 	void lookNow();
@@ -130,6 +148,8 @@ private:
 	void rename();                                // the queue's entries of this disc get its names
 	bool keepNames() const;
 	bool takeKeptNames();
+	void forgetKeptNames();
+	void lookUpFor(bool take);
 	void followHeard();
 	QString trackPath() const;                    // the path of this disc's tracks (cd_path)
 
@@ -140,10 +160,12 @@ private:
 	arietta::CdDisc disc_;
 	QString state_, title_, artist_, year_, picture_, names_from_;
 	QString genre_, release_;                     // from MusicBrainz: a genre, and the edition's id
+	int set_place_ = 0, set_size_ = 0;           // from MusicBrainz: which disc of its edition this is, of how many (0: not known)
 	bool ripping_ = false;
 	std::vector<std::pair<QString, QString>> track_names_;   // title, artist, for each track
 	int heard_ = -1;
 	bool asked_ = false;                          // the lookup was asked about this disc
+	bool refused_ = false;                        // the listener said none of MusicBrainz's albums is this disc
 
 	// The thread's own: what it last said to the window (it says nothing new while nothing changes).
 	std::shared_ptr<Watcher> watcher_;

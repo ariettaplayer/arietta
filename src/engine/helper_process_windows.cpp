@@ -36,9 +36,17 @@ struct HelperProcess::Impl {
 	HANDLE input = nullptr;        // our end of its input
 	HANDLE output = nullptr;       // our end of its output
 	std::thread reader;
-	std::string came;              // under lock(): what it wrote and has not been taken
+	std::string came;              // under lock(): what it wrote; from `front` on not taken yet
+	size_t front = 0;
 	bool gone = true;              // under lock(): its output has ended
+	bool stopping = false;         // under lock(): stop() runs, the reader reads on without keeping
 };
+
+namespace {
+// What the reader holds before it waits for some of it to be taken: then the helper waits in its
+// write, as a socket's buffer makes it wait on other systems.
+constexpr size_t kMostHeld = 1 << 20;
+}  // namespace
 
 HelperProcess::HelperProcess() : impl_(std::make_unique<Impl>()) {}
 HelperProcess::~HelperProcess() {
@@ -129,7 +137,9 @@ bool HelperProcess::start(const std::string& program, const std::vector<std::str
 	{
 		std::lock_guard<std::mutex> hold(lock());
 		impl_->came.clear();
+		impl_->front = 0;
 		impl_->gone = false;
+		impl_->stopping = false;
 	}
 	Impl* self = impl_.get();
 	impl_->reader = std::thread([self] {
@@ -137,14 +147,16 @@ bool HelperProcess::start(const std::string& program, const std::vector<std::str
 		for (;;) {
 			DWORD got = 0;
 			const BOOL read = ReadFile(self->output, buffer, sizeof buffer, &got, nullptr);
-			std::lock_guard<std::mutex> hold(lock());
+			std::unique_lock<std::mutex> hold(lock());
 			if (!read || got == 0) {
 				self->gone = true;
 				signal().notify_all();
 				return;
 			}
+			if (self->stopping) continue;
 			self->came.append(buffer, got);
 			signal().notify_all();
+			signal().wait(hold, [self] { return self->came.size() - self->front < kMostHeld || self->stopping; });
 		}
 	});
 	return true;
@@ -165,20 +177,41 @@ bool HelperProcess::send(const void* data, size_t size) {
 
 long HelperProcess::take(char* to, size_t n) {
 	std::lock_guard<std::mutex> hold(lock());
-	if (!impl_->came.empty()) {
-		const size_t k = std::min(n, impl_->came.size());
-		std::memcpy(to, impl_->came.data(), k);
-		impl_->came.erase(0, k);
+	Impl& i = *impl_;
+	if (i.front < i.came.size()) {
+		const size_t k = std::min(n, i.came.size() - i.front);
+		std::memcpy(to, i.came.data() + i.front, k);
+		i.front += k;
+		// What was taken is let go of now and then, not at every take (which moved all the rest).
+		if (i.front == i.came.size()) {
+			i.came.clear();
+			i.front = 0;
+		} else if (i.front >= kMostHeld / 2) {
+			i.came.erase(0, i.front);
+			i.front = 0;
+		}
+		signal().notify_all();
 		return (long)k;
 	}
-	return impl_->gone ? 0 : -1;
+	return i.gone ? 0 : -1;
+}
+
+size_t HelperProcess::waiting() const {
+	std::lock_guard<std::mutex> hold(lock());
+	return impl_->came.size() - impl_->front;
 }
 
 void HelperProcess::stop(bool kill_it) {
+	{
+		std::lock_guard<std::mutex> hold(lock());
+		impl_->stopping = true;   // the reader goes on reading, so a helper in its write can end
+		signal().notify_all();
+	}
 	if (impl_->input) CloseHandle(impl_->input);      // a helper at rest ends when its input does
 	impl_->input = nullptr;
 	if (impl_->process) {
-		if (kill_it) TerminateProcess(impl_->process, 1);
+		// A helper at rest ends when its input does; one that has not within two seconds is ended.
+		if (kill_it || WaitForSingleObject(impl_->process, 2000) != WAIT_OBJECT_0) TerminateProcess(impl_->process, 1);
 		WaitForSingleObject(impl_->process, INFINITE);
 		CloseHandle(impl_->process);
 		impl_->process = nullptr;
@@ -189,6 +222,7 @@ void HelperProcess::stop(bool kill_it) {
 	impl_->output = nullptr;
 	std::lock_guard<std::mutex> hold(lock());
 	impl_->came.clear();
+	impl_->front = 0;
 	impl_->gone = true;
 }
 
@@ -196,7 +230,7 @@ void HelperProcess::wait_any(const std::vector<HelperProcess*>& helpers, int tim
 	std::unique_lock<std::mutex> hold(lock());
 	signal().wait_for(hold, std::chrono::milliseconds(timeout_ms), [&] {
 		for (const HelperProcess* h : helpers)
-			if (h->impl_->process && (!h->impl_->came.empty() || h->impl_->gone)) return true;
+			if (h->impl_->process && (h->impl_->front < h->impl_->came.size() || h->impl_->gone)) return true;
 		return false;
 	});
 }

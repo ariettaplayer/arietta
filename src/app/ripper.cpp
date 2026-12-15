@@ -20,6 +20,19 @@ using namespace arietta;
 
 namespace {
 
+// The rip's headline: "No errors" only where every track was proved accurate. A track read once, or
+// twice alike, with no database to compare it with is not wrong as far as anything here can see,
+// but a sector the drive gives wrongly without saying so goes unseen: the headline said "No
+// errors." for such rips too, also where no track at all was proved.
+QString rip_summary(int tracks, int accurate, int doubtful) {
+	if (doubtful > 0)
+		return Ripper::tr("%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.", "", doubtful);
+	if (accurate >= tracks) return Ripper::tr("No errors: every track proved accurate.");
+	if (accurate == 0)
+		return Ripper::tr("No sector was left in doubt, but none of the %n track(s) could be proved accurate by the databases: a sector the drive gives wrongly without saying so is not seen.", "", tracks);
+	return Ripper::tr("No sector was left in doubt; %1 of %n track(s) proved accurate by the databases, the others could not be: a sector the drive gives wrongly without saying so is not seen in those.", "", tracks).arg(accurate);
+}
+
 QString text(const std::string& s) { return QString::fromStdString(s); }
 
 const char* stage_name(RipStage s) {
@@ -45,6 +58,7 @@ const char* verdict_name(RipVerdict v) {
 		case RipVerdict::Stopped: return "stopped";
 		case RipVerdict::Repaired: return "repaired";
 		case RipVerdict::Mended: return "unproven";
+		case RipVerdict::ReadOnce: return "once";
 	}
 	return "";
 }
@@ -102,6 +116,15 @@ void Ripper::stop() {
 	job_->stop = true;
 }
 
+void Ripper::readOnce(bool once) {
+	if (state_.value("state").toString() != QStringLiteral("working") || !job_) return;
+	{
+		std::lock_guard lock(job_->mutex);
+		job_->once = once;
+	}
+	put({{"once", once}});
+}
+
 void Ripper::start(const QVariantMap& options) {
 	if (state_.value("state").toString() == QStringLiteral("working")) return;
 	if (!discs_->present()) {
@@ -140,12 +163,19 @@ void Ripper::start(const QVariantMap& options) {
 
 	discs_->stopWhatPlaysFromIt();
 	discs_->setRipping(true);
-	state_ = {{"state", "working"}, {"stage", "table"}, {"track", 0}, {"tracks", (int)discs_->disc().tracks.size()}, {"part", 0.0}};
+	const bool once = options.value("once").toBool();
+	state_ = {{"state", "working"}, {"stage", "table"}, {"track", 0}, {"tracks", (int)discs_->disc().tracks.size()}, {"part", 0.0},
+	          {"pace", 0.0}, {"left", -1.0}, {"once", once}};
 	emit changed();
 
 	auto job = std::make_shared<Job>();
 	job->owner = this;
+	job->once = once;
 	job_ = job;
+	o.read_once = [job] {
+		std::lock_guard lock(job->mutex);
+		return job->once;
+	};
 	std::thread([job, o, names, device, memory]() {
 		// What the window is to know, posted to it while it is there.
 		auto post = [&](QVariantMap changes, bool last = false) {
@@ -172,13 +202,16 @@ void Ripper::start(const QVariantMap& options) {
 			const DriveTraits traits = prepare_drive(*drive, memory, o.fetch, &how);
 			RipStage stage = RipStage::Table;
 			int track = -1;
-			double part = -1;
+			double part = -1, said_at = -100;
 			const RipReport r = rip_disc(*drive, traits, names, o, [&](const RipProgress& p) {
-				if (p.stage != stage || p.track != track || p.part - part >= 0.002) {
+				// The time left changes with every piece read: said every few seconds at most.
+				const double now = drive->clock();
+				if (p.stage != stage || p.track != track || p.part - part >= 0.002 || now - said_at >= 5) {
 					stage = p.stage;
 					track = p.track;
 					part = p.part;
-					post({{"stage", stage_name(p.stage)}, {"track", p.track}, {"tracks", p.tracks}, {"part", p.part}});
+					said_at = now;
+					post({{"stage", stage_name(p.stage)}, {"track", p.track}, {"tracks", p.tracks}, {"part", p.part}, {"pace", p.pace}, {"left", p.seconds_left}});
 				}
 				return !stopped();
 			});
@@ -202,6 +235,7 @@ void Ripper::start(const QVariantMap& options) {
 			end = {{"state", r.ok ? "done" : was_stopped ? "stopped" : "failed"},
 			       {"problem", was_stopped ? QString() : text(r.problem)},
 			       {"folder", text(r.folder)},
+			       {"folderMeant", text(r.folder_meant)},
 			       {"folderUrl", QUrl::fromLocalFile(text(r.folder)).toString()},
 			       {"log", text(r.log)},
 			       {"drive", text(drive->identity().name())},
@@ -209,6 +243,7 @@ void Ripper::start(const QVariantMap& options) {
 			       {"results", results},
 			       {"accurate", accurate},
 			       {"doubtful", doubtful},
+			       {"summary", rip_summary((int)results.size(), accurate, doubtful)},
 			       {"discInCtdb", r.ctdb.matched >= 0 ? r.ctdb.confidence : 0},
 			       {"repaired", r.repair.done},
 			       {"repairTried", r.repair.tried}};

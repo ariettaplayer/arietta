@@ -114,7 +114,15 @@ SacdSource::SacdSource(const TrackRef& ref, Kind kind) : kind_(kind) {
 		else if (format_.channels == 6 && speakers == 4) format_.layout = {C::FL, C::FR, C::FC, C::LFE, C::SL, C::SR};
 	}
 	const uint32_t fps = reader_->get_framerate() ? reader_->get_framerate() : 75;
-	if (format_.rate == 0 || format_.channels == 0 || format_.channels > 6)
+	// The rates size every frame before a byte of audio is read, and a file can say anything: only
+	// DSD's rates (64 to 1024 times 44.1 or 48 kHz) and its 75 frames a second are taken.
+	const auto a_dsd_rate = [](uint32_t rate) {
+		for (const uint32_t base : {2822400u, 3072000u})
+			for (uint32_t times = 1; times <= 16; times *= 2)
+				if (rate == base * times) return true;
+		return false;
+	};
+	if (!a_dsd_rate(format_.rate) || fps != 75 || format_.channels == 0 || format_.channels > 6)
 		throw SourceError("unsupported SACD stream parameters in " + ref.path);
 	frame_bytes_ = (size_t)format_.rate / 8 / fps * format_.channels;
 	is_dst_ = reader_->is_dst();

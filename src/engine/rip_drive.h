@@ -103,6 +103,11 @@ public:
 // q_with_audio() asks of it.
 bool q_skew_of(RipDrive& drive, int& skew);
 
+// How many bytes of CD-Text packs a drive's answer to READ TOC of format 5 holds: four bytes of
+// head, then packs of 18 bytes; as many as the head says and the `held` bytes of the answer hold,
+// whole packs only (a drive's word on its length is not believed beyond what it was given room for).
+size_t cdtext_bytes(const uint8_t* reply, size_t held);
+
 // Opens a drive (or a cue sheet of an image) for ripping. Null with the reason in words where it
 // cannot be, or where audio CDs were not built in.
 std::unique_ptr<RipDrive> open_rip_drive(const std::string& device, std::string* why = nullptr);

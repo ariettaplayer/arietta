@@ -19,13 +19,13 @@ std::vector<Library::Outgoing> Library::outgoing(const std::string& service, siz
 
 void Library::sent(const std::vector<int64_t>& ids) {
 	if (ids.empty()) return;
-	begin();
+	Together change(*this);
 	Statement s = db_.prepare("DELETE FROM outbox WHERE id = ?");
 	for (const int64_t id : ids) {
 		s.bind(1, id).run();
 		s.reset();
 	}
-	commit();
+	change.done();
 }
 
 int64_t Library::waiting(const std::string& service) {

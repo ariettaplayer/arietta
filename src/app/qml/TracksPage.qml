@@ -115,7 +115,9 @@ Item {
             readonly property var fixedWidths: [yearWidth, lengthWidth, kindWidth, rateWidth, bitsWidth, ratingWidth, playsWidth, playedWidth, addedWidth]
             readonly property int fixed: fixedWidths.reduce((sum, w) => sum + w, 0)
             readonly property int shownColumns: 1 + page.shows("artist") + page.shows("album") + fixedWidths.filter(w => w > 0).length
-            readonly property real rest: width - 24 - fixed - (shownColumns + 1) * gap
+            // At the end of each row, room of its own for the row's menu ("…" under the pointer).
+            readonly property int moreWidth: 26
+            readonly property real rest: width - 24 - fixed - moreWidth - (shownColumns + 1) * gap
             readonly property real shares: 0.38 + (page.shows("artist") ? 0.30 : 0) + (page.shows("album") ? 0.32 : 0)
             readonly property real titleWidth: Math.max(90, rest * 0.38 / shares)
             readonly property real artistWidth: page.shows("artist") ? Math.max(70, rest * 0.30 / shares) : 0
@@ -318,38 +320,33 @@ Item {
                         text: line.added > 0 ? Qt.formatDate(new Date(line.added * 1000), "yyyy-MM-dd") : ""
                     }
                 }
-                // Under the pointer: into a playlist, next, to the queue's end (over the last columns).
-                Rectangle {
-                    visible: over.hovered
+                // Under the pointer, at the row's end in room of its own: the row's menu (play next,
+                // to the queue, into a playlist, the album), as a right click gives it. The words
+                // "+ playlist, next, + queue" were laid over the row until 2026-12-13: over the last
+                // columns they hid the rating's marks, over the end of the names the album's name.
+                Item {
+                    id: more
+                    readonly property bool rowMenu: true
+                    visible: over.hovered || moreArea.containsMouse
                     anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    width: table.moreWidth
                     height: parent.height
-                    width: deeds.implicitWidth + 32
-                    color: Theme.raised
                     Row {
-                        id: deeds
                         anchors.centerIn: parent
-                        spacing: 16
+                        spacing: 3
                         Repeater {
-                            model: [{ word: qsTr("+ playlist"), deed: 0 }, { word: qsTr("next"), deed: 1 }, { word: qsTr("+ queue"), deed: 2 }]
-                            Label2 {
-                                required property var modelData
-                                text: modelData.word
-                                caps: true
-                                color: deedArea.containsMouse ? Theme.signal : Theme.dim
-                                // keys: the row's menu
-                                MouseArea {
-                                    id: deedArea
-                                    anchors.fill: parent
-                                    anchors.margins: -6
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (parent.modelData.deed === 0) ApplicationWindow.window.choosePlaylist([line.trackId], 0, false)
-                                        else playback.queueTrack(line.trackId, parent.modelData.deed === 1)
-                                    }
-                                }
-                            }
+                            model: 3
+                            Rectangle { width: 3; height: 3; color: moreArea.containsMouse ? Theme.signal : Theme.dim }
                         }
+                    }
+                    // keys: the row's menu (the Menu key, or Shift+F10)
+                    MouseArea {
+                        id: moreArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: table.rightClickedAt(line.index, line)
                     }
                 }
             }

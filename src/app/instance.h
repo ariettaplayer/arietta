@@ -96,3 +96,6 @@ QString describe_what(const QJsonObject& answer);
 QString describe_queue(const QJsonObject& answer);
 // A place to seek to, from what --seek says and where what plays is now: false if it says none.
 bool place_asked(const QString& text, double now, double* seconds);
+// What a name given on the command line (or by a file manager) is to be handed over as: a file's
+// whole name, the name of the file an address "file:..." means, or a station's address as it is.
+QString path_given(const QString& name);

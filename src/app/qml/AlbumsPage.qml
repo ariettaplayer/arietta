@@ -84,7 +84,7 @@ Item {
         spacing: 18
         Image {
             anchors.horizontalCenter: parent.horizontalCenter
-            source: "qrc:/arietta/branding/logo/arietta-mark-on-dark.svg"
+            source: Theme.mark
             sourceSize.height: 96
         }
         Text {

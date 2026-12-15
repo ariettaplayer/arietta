@@ -177,11 +177,17 @@ void DsdToPcm::reset() {
 
 void DsdToPcm::run(const uint8_t* dsd, size_t frames, std::vector<float>& pcm) {
 	const size_t ring = tables_.size();
+	// The loops below go through pointers, not the vectors' [] (whose checks of every index, in a
+	// build with _GLIBCXX_ASSERTIONS, made this converter 30 % slower: the build's hardening).
+	rows_.resize(ring);
+	for (size_t b = 0; b < ring; ++b) rows_[b] = tables_[b].data();
+	const double* const* rows = rows_.data();
 	// Stage 1: one sample per byte and channel.
 	for (unsigned c = 0; c < channels_; ++c) {
-		std::vector<double>& out = work_[c];
-		out.resize(frames);
-		std::vector<uint8_t>& history = bytes_[c];
+		std::vector<double>& work = work_[c];
+		work.resize(frames);
+		double* out = work.data();
+		uint8_t* history = bytes_[c].data();
 		size_t pos = byte_pos_;
 		for (size_t f = 0; f < frames; ++f) {
 			history[pos] = dsd[f * channels_ + c];
@@ -189,12 +195,12 @@ void DsdToPcm::run(const uint8_t* dsd, size_t frames, std::vector<float>& pcm) {
 			double acc0 = 0, acc1 = 0;
 			size_t at = pos, b = 0;
 			for (; b + 2 <= ring; b += 2) {
-				acc0 += tables_[b][history[at]];
+				acc0 += rows[b][history[at]];
 				at = at == 0 ? ring - 1 : at - 1;
-				acc1 += tables_[b + 1][history[at]];
+				acc1 += rows[b + 1][history[at]];
 				at = at == 0 ? ring - 1 : at - 1;
 			}
-			if (b < ring) acc0 += tables_[b][history[at]];
+			if (b < ring) acc0 += rows[b][history[at]];
 			out[f] = acc0 + acc1;
 			pos = pos + 1 == ring ? 0 : pos + 1;
 		}
@@ -204,8 +210,8 @@ void DsdToPcm::run(const uint8_t* dsd, size_t frames, std::vector<float>& pcm) {
 	// Halving stages: put the new samples behind what is waiting, then produce an output for every
 	// second input position that has a full filter length of history.
 	for (size_t s = 0; s < halves_.size(); ++s) {
-		const std::vector<double>& h = taps_[s + 1];
-		const size_t n = h.size();
+		const double* h = taps_[s + 1].data();
+		const size_t n = taps_[s + 1].size();
 		for (unsigned c = 0; c < channels_; ++c) {
 			std::vector<double>& pending = halves_[s].pending[c];
 			pending.insert(pending.end(), work_[c].begin(), work_[c].end());

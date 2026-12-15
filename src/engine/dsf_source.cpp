@@ -6,6 +6,7 @@
 #include <filesystem>
 
 #include "engine/dsd_util.h"
+#include "engine/file_seek.h"
 
 namespace arietta {
 
@@ -29,7 +30,7 @@ DsfSource::DsfSource(const std::string& path) {
 	bool have_fmt = false;
 	for (int guard = 0; guard < 16; ++guard) {
 		uint8_t ch[12];
-		if (std::fseek(f_, (long)off, SEEK_SET) != 0 || std::fread(ch, 1, 12, f_) != 12) fail("truncated");
+		if (!seek_to(f_, off) || std::fread(ch, 1, 12, f_) != 12) fail("truncated");
 		uint64_t size = le64(ch + 4);
 		if (size < 12) fail("bad chunk size");
 		if (std::memcmp(ch, "fmt ", 4) == 0) {
@@ -85,7 +86,7 @@ double DsfSource::duration() const { return format_.rate ? (double)sample_count_
 bool DsfSource::load_group(uint64_t group) {
 	if (group == group_index_) return true;
 	const uint64_t gbytes = group_.size();
-	if (std::fseek(f_, (long)(data_offset_ + group * gbytes), SEEK_SET) != 0) return false;
+	if (!seek_to(f_, data_offset_ + group * gbytes)) return false;
 	if (std::fread(group_.data(), 1, gbytes, f_) != gbytes) return false;
 	if (lsb_first_)
 		for (auto& b : group_) b = kBitReverse[b];

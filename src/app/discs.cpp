@@ -180,6 +180,7 @@ void Discs::take(const Found& found) {
 		disc_ = found.disc;
 		lookup_->clear();
 		asked_ = false;
+		refused_ = false;
 		picture_.clear();
 		namesFromDisc();
 		if (!takeKeptNames() && ask_) lookUp();
@@ -196,6 +197,7 @@ void Discs::take(const Found& found) {
 		disc_ = {};
 		lookup_->clear();
 		asked_ = false;
+		refused_ = false;
 		title_.clear();
 		artist_.clear();
 		year_.clear();
@@ -216,6 +218,7 @@ void Discs::namesFromDisc() {
 	year_.clear();
 	genre_ = text(disc_.text.genre);
 	release_.clear();
+	set_place_ = set_size_ = 0;
 	track_names_.clear();
 	bool any = !title_.isEmpty();
 	for (size_t i = 0; i < disc_.tracks.size(); ++i) {
@@ -226,7 +229,11 @@ void Discs::namesFromDisc() {
 	names_from_ = any ? QStringLiteral("the disc") : QString();
 }
 
-void Discs::lookUp() {
+void Discs::lookUp() { lookUpFor(!refused_ && names_from_ != QStringLiteral("you")); }
+
+// `take`: an edition that has this very disc may be taken by itself (not after the listener said
+// that what MusicBrainz has is not this disc: it may have this disc's name under another album).
+void Discs::lookUpFor(bool take) {
 	if (!present()) return;
 	asked_ = true;
 	LookupAlbum mine;
@@ -239,12 +246,92 @@ void Discs::lookUp() {
 		if (i < disc_.track_text.size()) t.title = disc_.track_text[i].title;
 		mine.tracks.push_back(std::move(t));
 	}
-	lookup_->findDisc(text(disc_.id), text(disc_.toc), mine);
+	lookup_->findDisc(text(disc_.id), text(disc_.toc), mine, take);
 	emit changed();
 }
 
 void Discs::choose(const QString& edition) {
-	if (asked_) lookup_->choose(edition);
+	if (edition == QStringLiteral("none")) {
+		noneOfThese();
+		return;
+	}
+	if (!asked_) return;
+	refused_ = false;
+	lookup_->choose(edition);
+}
+
+QVariantMap Discs::names() const {
+	QVariantList tracks;
+	for (size_t i = 0; i < disc_.tracks.size(); ++i) {
+		const auto& names = i < track_names_.size() ? track_names_[i] : std::pair<QString, QString>{};
+		// The album's artist is no artist of the track's own.
+		tracks.push_back(QVariantMap{{"title", names.first}, {"artist", names.second == artist_ ? QString() : names.second}});
+	}
+	return {{"title", title_}, {"artist", artist_}, {"year", year_}, {"genre", genre_}, {"tracks", tracks}};
+}
+
+QString Discs::discId() const { return present() ? text(disc_.id) : QString(); }
+
+// `forDisc`: the disc the names were typed for (discId() when the page was filled): names typed
+// for a disc that has since been taken out are not another's.
+bool Discs::setNames(const QVariantMap& names, const QString& forDisc) {
+	const QVariantList tracks = names.value("tracks").toList();
+	if (!present() || ripping_ || forDisc != discId() || tracks.size() != (int)disc_.tracks.size()) return false;
+	asked_ = false;                 // before clear(): what the lookup says now is not to be taken
+	lookup_->clear();
+	if (names_from_ == QStringLiteral("MusicBrainz")) {
+		// Its picture belongs to the album it named.
+		forgetKeptNames();
+		picture_.clear();
+		playback_->setPictureOf(trackPath(), {});
+	}
+	refused_ = false;
+	title_ = names.value("title").toString().trimmed();
+	artist_ = names.value("artist").toString().trimmed();
+	year_ = names.value("year").toString().trimmed();
+	genre_ = names.value("genre").toString().trimmed();
+	release_.clear();
+	set_place_ = set_size_ = 0;
+	track_names_.clear();
+	for (const QVariant& v : tracks) {
+		const QVariantMap t = v.toMap();
+		const QString artist = t.value("artist").toString().trimmed();
+		track_names_.emplace_back(t.value("title").toString().trimmed(), artist.isEmpty() ? artist_ : artist);
+	}
+	names_from_ = QStringLiteral("you");
+	keepNames();
+	rename();
+	emit changed();
+	return true;
+}
+
+void Discs::otherNames() {
+	if (!present() || !ask_ || ripping_) return;
+	forgetKeptNames();
+	refused_ = false;
+	namesFromDisc();
+	picture_.clear();
+	playback_->setPictureOf(trackPath(), {});
+	rename();
+	lookUpFor(false);
+}
+
+void Discs::noneOfThese() {
+	if (!present() || ripping_) return;
+	asked_ = false;                 // before clear(): what the lookup says now is not this disc's
+	lookup_->clear();
+	forgetKeptNames();
+	namesFromDisc();
+	picture_.clear();
+	playback_->setPictureOf(trackPath(), {});
+	refused_ = true;
+	if (!kept_.isEmpty() && !disc_.id.empty()) {
+		QDir().mkpath(kept_);
+		QFile file(kept_ + QLatin1Char('/') + text(disc_.id) + QStringLiteral(".json"));
+		if (file.open(QIODevice::WriteOnly)) file.write(QJsonDocument(QJsonObject{{"none", true}}).toJson());
+	}
+	rename();
+	emit changed();
 }
 
 // What the lookup settled on, once it has the disc's tracks; its picture when it comes.
@@ -258,12 +345,15 @@ void Discs::namesFromLookup() {
 		const QVariantMap t = v.toMap();
 		names.emplace_back(t.value("found").toBool() ? t.value("title").toString() : QString(), t.value("artist").toString());
 	}
-	const bool renamed = title != title_ || artist != artist_ || year != year_ || names != track_names_ || names_from_ != QStringLiteral("MusicBrainz");
+	const bool renamed = title != title_ || artist != artist_ || year != year_ || names != track_names_ || names_from_ != QStringLiteral("MusicBrainz") ||
+	                     chosen.value("disc").toInt() != set_place_ || chosen.value("discs").toInt() != set_size_;
 	title_ = title;
 	artist_ = artist;
 	year_ = year;
 	genre_ = chosen.value("genre").toString();
 	release_ = chosen.value("id").toString();
+	set_place_ = chosen.value("disc").toInt();
+	set_size_ = chosen.value("discs").toInt();
 	track_names_ = std::move(names);
 	names_from_ = QStringLiteral("MusicBrainz");
 	// The picture, copied to where this disc's names are kept (the lookup's own copy is passing).
@@ -289,7 +379,7 @@ void Discs::namesFromLookup() {
 
 void Discs::rename() {
 	const std::string path = cd_path(disc_.device, disc_.id);
-	const std::string album = title_.toStdString();
+	const std::string album = title_.isEmpty() ? std::string("Audio CD") : title_.toStdString();
 	std::vector<std::pair<std::string, std::string>> names;
 	for (size_t i = 0; i < track_names_.size(); ++i)
 		names.emplace_back(track_names_[i].first.isEmpty() ? "Track " + std::to_string(i + 1) : track_names_[i].first.toStdString(), track_names_[i].second.toStdString());
@@ -304,14 +394,15 @@ void Discs::rename() {
 	});
 }
 
-// Names found for a disc are kept, so that the same disc put in again shows them at once and
-// asks nobody. Only what the catalogue said (the disc's own texts are on the disc).
+// Names found or typed for a disc are kept, so that the same disc put in again shows them at
+// once and asks nobody. Not the disc's own texts: they are on the disc.
 bool Discs::keepNames() const {
-	if (kept_.isEmpty() || disc_.id.empty() || names_from_ != QStringLiteral("MusicBrainz")) return false;
+	if (kept_.isEmpty() || disc_.id.empty() || (names_from_ != QStringLiteral("MusicBrainz") && names_from_ != QStringLiteral("you"))) return false;
 	QJsonArray tracks;
 	for (const auto& [title, artist] : track_names_) tracks.push_back(QJsonObject{{"title", title}, {"artist", artist}});
 	const QJsonObject kept{{"title", title_}, {"artist", artist_}, {"year", year_}, {"genre", genre_}, {"tracks", tracks},
-	                       {"picture", picture_.isEmpty() ? QString() : QFileInfo(picture_).fileName()}, {"edition", release_}};
+	                       {"picture", picture_.isEmpty() ? QString() : QFileInfo(picture_).fileName()}, {"edition", release_},
+	                       {"from", names_from_ == QStringLiteral("you") ? QStringLiteral("you") : QString()}, {"disc", set_place_}, {"discs", set_size_}};
 	QDir().mkpath(kept_);
 	QFile file(kept_ + QLatin1Char('/') + text(disc_.id) + QStringLiteral(".json"));
 	return file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(kept).toJson()) > 0;
@@ -322,6 +413,10 @@ bool Discs::takeKeptNames() {
 	QFile file(kept_ + QLatin1Char('/') + text(disc_.id) + QStringLiteral(".json"));
 	if (!file.open(QIODevice::ReadOnly)) return false;
 	const QJsonObject kept = QJsonDocument::fromJson(file.readAll()).object();
+	if (kept.value("none").toBool()) {
+		refused_ = true;             // the disc's own names stay, and nobody is asked
+		return true;
+	}
 	const QJsonArray tracks = kept.value("tracks").toArray();
 	if (tracks.size() != (int)disc_.tracks.size()) return false;
 	title_ = kept.value("title").toString();
@@ -329,14 +424,23 @@ bool Discs::takeKeptNames() {
 	year_ = kept.value("year").toString();
 	genre_ = kept.value("genre").toString();
 	release_ = kept.value("edition").toString();
+	set_place_ = kept.value("disc").toInt();
+	set_size_ = kept.value("discs").toInt();
 	track_names_.clear();
 	for (const QJsonValue& t : tracks) track_names_.emplace_back(t.toObject().value("title").toString(), t.toObject().value("artist").toString());
-	names_from_ = QStringLiteral("MusicBrainz");
+	names_from_ = kept.value("from").toString() == QStringLiteral("you") ? QStringLiteral("you") : QStringLiteral("MusicBrainz");
 	const QString picture = kept.value("picture").toString();
 	picture_ = !picture.isEmpty() && QFile::exists(kept_ + QLatin1Char('/') + picture) ? kept_ + QLatin1Char('/') + picture : QString();
 	playback_->setPictureOf(trackPath(), picture_);
 	rename();
 	return true;
+}
+
+// What was kept for this disc: its names and picture, or that none of MusicBrainz's albums is it.
+void Discs::forgetKeptNames() {
+	if (kept_.isEmpty() || disc_.id.empty()) return;
+	const QDir dir(kept_);
+	for (const QString& name : dir.entryList({text(disc_.id) + QStringLiteral(".*")}, QDir::Files)) QFile::remove(dir.filePath(name));
 }
 
 QString Discs::picture() const { return picture_.isEmpty() ? QString() : QUrl::fromLocalFile(picture_).toString(); }
@@ -357,6 +461,8 @@ QVariantList Discs::tracks() const {
 QString Discs::said() const {
 	if (!present()) return {};
 	if (asked_) return lookup_->said();
+	if (refused_) return Discs::tr("You said that none of the albums MusicBrainz has is this disc.");
+	if (names_from_ == QStringLiteral("you")) return Discs::tr("Kept for this disc, and given to a rip of it.");
 	if (names_from_ == QStringLiteral("MusicBrainz")) return Discs::tr("Names found on MusicBrainz when this disc was in the drive before.");
 	return {};
 }
@@ -442,6 +548,10 @@ arietta::RipNames Discs::ripNames() const {
 	n.genre = genre_.toStdString();
 	n.musicbrainz_release = release_.toStdString();
 	if (names_from_ == QStringLiteral("MusicBrainz")) n.musicbrainz_disc = disc_.id;
+	if (set_size_ > 1 && set_place_ >= 1 && set_place_ <= set_size_) {
+		n.disc = set_place_;          // so that the discs of a set lie side by side ("1-01 ...", "2-01 ...")
+		n.discs = set_size_;
+	}
 	for (size_t i = 0; i < disc_.tracks.size(); ++i) {
 		const auto& names = i < track_names_.size() ? track_names_[i] : std::pair<QString, QString>{};
 		const CdText& t = i < disc_.track_text.size() ? disc_.track_text[i] : CdText{};

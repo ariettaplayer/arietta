@@ -76,6 +76,7 @@ using RubberBand::RubberBandStretcher;
 
 class SpeedStage final : public Processor {
 public:
+	const char* kind() const override { return "speed"; }
 	SpeedStage(const AudioFormat& pcm, const SpeedSetting& setting) : in_(pcm), out_(pcm), setting_(setting), ratio_(1.0 / setting.speed) {
 		out_.pcm = PcmFormat::F32;
 		out_.bits = 32;

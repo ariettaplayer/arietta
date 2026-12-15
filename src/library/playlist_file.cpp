@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "library/playlist_file.h"
+#include "library/walk.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <set>
 #include <unordered_set>
 
 #include "engine/m3u.h"
+#include "engine/path_text.h"
 #include "engine/radio.h"
 #include "library/probe.h"
 
@@ -16,9 +19,15 @@ namespace arietta {
 
 namespace {
 
-// What the entries of a playlist file come to in the library: a file named whole is what the
-// player would make of it (one track, or the tracks of a disc image or of an album in one file).
-std::vector<PlaylistAddition> additions_of(const PlaylistFile& list, int& passed_over) {
+// What the entries of a playlist file come to in the library. A file the library holds is the
+// library's tracks of it (of a disc image, those of the area the entry names, else the other).
+// A file it does not hold: for a list the listener hands over, what the player would make of it
+// (one track, or the tracks of a disc image or of an album in one file); for a list found in the
+// music folders, which anybody may have put there, the line as it is: such a list makes the scan
+// open nothing (it runs in the program's own process, and a damaged file could take it down).
+// A name of another computer than the list's is never looked up (on Windows that signs in to it):
+// a found list's is passed over, a list handed over keeps it as it is.
+std::vector<PlaylistAddition> additions_of(Library& library, const PlaylistFile& list, const std::string& list_file, bool found, int& passed_over) {
 	std::vector<PlaylistAddition> additions;
 	for (const PlaylistFileEntry& e : list.entries) {
 		// A station is no entry of a playlist of the library (those are tracks of files).
@@ -26,6 +35,7 @@ std::vector<PlaylistAddition> additions_of(const PlaylistFile& list, int& passed
 			++passed_over;
 			continue;
 		}
+		if (is_playlist_file(e.ref.path)) continue;
 		PlaylistAddition a;
 		a.ref = e.ref;
 		a.title = e.title;
@@ -33,24 +43,41 @@ std::vector<PlaylistAddition> additions_of(const PlaylistFile& list, int& passed
 		a.album = e.album;
 		a.seconds = e.seconds;
 		const bool whole = e.ref.subtrack < 0 && e.ref.from == 0 && e.ref.to == 0;
-		std::error_code ec;
-		if (!whole || is_playlist_file(e.ref.path) || !fs::exists(e.ref.path, ec)) {
-			if (!is_playlist_file(e.ref.path)) additions.push_back(std::move(a));
-			continue;
-		}
-		// A file named whole: what the player would make of it (one track, or the tracks of a
-		// disc image or of an album in one file).
-		const std::vector<TrackRef> parts = expand_path(e.ref.path, e.ref.area == TrackRef::Area::Multichannel);
-		if (parts.size() <= 1) {
-			if (!parts.empty()) a.ref = parts[0];
-			additions.push_back(std::move(a));
-		} else {
+		const auto add_all = [&](const std::vector<TrackRef>& parts) {
+			if (parts.size() <= 1) {
+				if (!parts.empty()) a.ref = parts[0];
+				additions.push_back(std::move(a));
+				return;
+			}
 			for (const TrackRef& part : parts) {
 				PlaylistAddition one;
 				one.ref = part;
 				additions.push_back(std::move(one));
 			}
+		};
+		if (whole) {
+			std::vector<TrackRow> rows = library.file_tracks(e.ref.path);
+			if (!rows.empty()) {
+				const int area = e.ref.area == TrackRef::Area::Multichannel ? 1 : 0;
+				if (std::any_of(rows.begin(), rows.end(), [&](const TrackRow& t) { return t.area == area; }))
+					std::erase_if(rows, [&](const TrackRow& t) { return t.area != area; });
+				std::vector<TrackRef> parts;
+				for (const TrackRow& t : rows) parts.push_back(t.ref());
+				add_all(parts);
+				continue;
+			}
 		}
+		if (names_another_computer(e.ref.path, list_file)) {
+			if (found) ++passed_over;
+			else additions.push_back(std::move(a));
+			continue;
+		}
+		std::error_code ec;
+		if (found || !whole || !fs::exists(e.ref.path, ec)) {
+			additions.push_back(std::move(a));
+			continue;
+		}
+		add_all(expand_path(e.ref.path, e.ref.area == TrackRef::Area::Multichannel));
 	}
 	return additions;
 }
@@ -94,15 +121,15 @@ bool import_playlist(Library& library, const std::string& file, const std::strin
 	PlaylistFile list;
 	if (!read_playlist(file, list, error)) return false;
 	out.passed_over = list.passed_over;
-	const std::vector<PlaylistAddition> additions = additions_of(list, out.passed_over);
+	const std::vector<PlaylistAddition> additions = additions_of(library, list, file, false, out.passed_over);
 	if (additions.empty()) {
 		if (error) *error = "the playlist names no files: " + file;
 		return false;
 	}
-	library.begin();
+	Library::Together change(library);
 	out.playlist = library.add_playlist(!name.empty() ? name : !list.name.empty() ? list.name : fs::path(file).stem().generic_string());
 	library.add_to_playlist(out.playlist, additions);
-	library.commit();
+	change.done();
 	PlaylistRow row;
 	if (library.playlist(out.playlist, row)) out.name = row.name;
 	for (const PlaylistEntry& e : library.playlist_entries(out.playlist)) {
@@ -133,10 +160,11 @@ bool export_playlist(Library& library, int64_t playlist, const std::string& file
 	return write_playlist(file, list, error);   // M3U, PLS or XSPF by the file's ending
 }
 
-void keep_found_playlists(Library& library, int64_t root, const std::string& root_path, const std::vector<FoundPlaylistFile>& files) {
+void keep_found_playlists(Library& library, int64_t root, const std::string& root_path, const std::vector<FoundPlaylistFile>& files,
+                          const std::vector<std::string>& unlisted) {
 	std::unordered_map<std::string, Library::FoundPlaylist> known = library.found_playlists(root);
 	const std::string base = root_path == "/" ? std::string() : root_path;
-	library.begin();
+	Library::Together change(library);
 	for (const FoundPlaylistFile& f : files) {
 		const int64_t mark = (int64_t)((uint64_t)f.size * 1000003u + (uint64_t)f.mtime + 1);
 		if (const auto it = known.find(f.path); it != known.end()) {
@@ -148,7 +176,7 @@ void keep_found_playlists(Library& library, int64_t root, const std::string& roo
 		PlaylistFile list;
 		int passed_over = 0;
 		std::vector<PlaylistAddition> entries;
-		if (read_playlist(full, list)) entries = additions_of(list, passed_over);
+		if (read_playlist(full, list)) entries = additions_of(library, list, full, true, passed_over);
 		// Only what names music: a list of anything else is no playlist (an import keeps a line
 		// for a file that is not there; here it must at least be a kind Arietta plays).
 		std::erase_if(entries, [](const PlaylistAddition& a) {
@@ -159,8 +187,10 @@ void keep_found_playlists(Library& library, int64_t root, const std::string& roo
 		if (entries.empty() || an_albums_list(folder, entries)) library.pass_over_list(root, f.path, mark);
 		else library.keep_found_playlist(root, f.path, mark, !list.name.empty() ? list.name : fs::path(f.path).stem().generic_string(), entries);
 	}
-	for (const auto& [path, gone] : known) library.forget_found_list(root, path);
-	library.commit();
+	for (const auto& [path, gone] : known)
+		if (std::none_of(unlisted.begin(), unlisted.end(), [&](const std::string& folder) { return lies_within(path, folder); }))
+			library.forget_found_list(root, path);
+	change.done();
 }
 
 }  // namespace arietta

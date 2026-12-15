@@ -15,6 +15,8 @@
 #define ARIETTA_RC_DESCRIPTION "Arietta's library from the command line"
 #elif defined(ARIETTA_RC_PROBE)
 #define ARIETTA_RC_DESCRIPTION "Arietta's reader of files"
+#elif defined(ARIETTA_RC_ENDPOINT)
+#define ARIETTA_RC_DESCRIPTION "Arietta's endpoint"
 #else
 #define ARIETTA_RC_DESCRIPTION "Arietta"
 #endif

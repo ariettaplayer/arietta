@@ -79,6 +79,7 @@ struct ConvertPlan {
 	size_t outdated = 0;               // made here before from music or names or choices since changed: made anew
 	size_t current = 0;                // made here before as they would be made now: left
 	size_t foreign = 0;                // there, not made here (or changed since): left, unless `replace`
+	size_t library = 0;                // there, and a file of the library's own music: left, always
 	size_t removed = 0;                // made here before for these owners alone and no longer part of it (in step)
 };
 
@@ -112,6 +113,7 @@ struct ConvertProgress {
 
 struct ConvertReport {
 	size_t made = 0, kept = 0;         // files written; files there already and left
+	size_t library = 0;                // of those kept, files of the library's own music
 	size_t removed = 0;                // made here before and no longer part of it (in step)
 	std::vector<std::pair<std::string, std::string>> problems;   // track, what went wrong
 	std::vector<std::string> notes;    // track: what a stage said

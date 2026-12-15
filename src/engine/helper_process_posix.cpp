@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -78,13 +79,27 @@ long HelperProcess::take(char* to, size_t n) {
 	return got <= 0 ? 0 : (long)got;
 }
 
+size_t HelperProcess::waiting() const {
+	int n = 0;
+	return impl_->fd >= 0 && ioctl(impl_->fd, FIONREAD, &n) == 0 && n > 0 ? (size_t)n : 0;
+}
+
 void HelperProcess::stop(bool kill_it) {
 	if (impl_->fd >= 0) close(impl_->fd);
 	impl_->fd = -1;
 	if (impl_->pid > 0) {
-		if (kill_it) kill(impl_->pid, SIGKILL);
 		int status = 0;
-		while (waitpid(impl_->pid, &status, 0) < 0 && errno == EINTR) {
+		bool ended = false;
+		// A helper at rest ends when its input does; one that has not within two seconds is ended.
+		for (int i = 0; !kill_it && i < 200 && !ended; ++i) {
+			const pid_t r = waitpid(impl_->pid, &status, WNOHANG);
+			if (r == impl_->pid || (r < 0 && errno != EINTR)) ended = true;
+			else usleep(10000);
+		}
+		if (!ended) {
+			kill(impl_->pid, SIGKILL);
+			while (waitpid(impl_->pid, &status, 0) < 0 && errno == EINTR) {
+			}
 		}
 	}
 	impl_->pid = -1;

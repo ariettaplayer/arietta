@@ -431,6 +431,7 @@ struct Made {
 	std::set<std::string> owners;
 };
 using Record = std::map<std::string, Made>;     // by the file's path inside the folder
+constexpr const char* kPlaylistKey = "playlist";  // the key of a playlist the converter wrote
 
 std::string escaped(const std::string& text) {
 	std::string out;
@@ -554,7 +555,7 @@ std::string key_of(const std::string& question, const std::string& music, const 
 	return text;
 }
 
-enum class State { Fresh, Outdated, Current, Foreign };
+enum class State { Fresh, Outdated, Current, Foreign, Library };
 
 struct Item {
 	const TrackRow* row = nullptr;
@@ -668,11 +669,21 @@ Planned plan_job(Library& library, const ConvertJob& job) {
 		if (!there) item.state = State::Fresh;
 		else if (made == p.record.end() || fs::file_size(item.out, e) != made->second.size) item.state = State::Foreign;  // not made here, or changed since
 		else item.state = made->second.key == item.key ? State::Current : State::Outdated;
+		// A file of the library's own music is never written over, whatever is asked: the place
+		// chosen may be the music folder, laid out as the converter lays its files out, and then
+		// the file a track is made into is the very file it is made from, or another copy of it.
+		if (item.state == State::Foreign) {
+			std::error_code same;
+			const fs::path real = fs::weakly_canonical(item.out, same);
+			if (fs::equivalent(item.out, t.path, same) || library.holds_file(item.out) || (!real.empty() && library.holds_file(real.generic_string())))
+				item.state = State::Library;
+		}
 		switch (item.state) {
 		case State::Fresh: ++p.plan.fresh; break;
 		case State::Outdated: ++p.plan.outdated; break;
 		case State::Current: ++p.plan.current; break;
 		case State::Foreign: ++p.plan.foreign; break;
+		case State::Library: ++p.plan.library; break;
 		}
 		item_of.emplace(t.id, p.items.size());
 		p.order.push_back(p.items.size());
@@ -694,7 +705,7 @@ Planned plan_job(Library& library, const ConvertJob& job) {
 }
 
 bool makes(State state, bool replace) {
-	return state == State::Fresh || state == State::Outdated || replace;
+	return state == State::Fresh || state == State::Outdated || (replace && state != State::Library);
 }
 
 }  // namespace
@@ -718,6 +729,7 @@ ConvertReport convert_tracks(Library& library, const ConvertJob& job, const std:
 		const Item& item = items[i];
 		if (!makes(item.state, job.replace)) {
 			++report.kept;
+			if (item.state == State::Library) ++report.library;
 			++said.done;
 			continue;
 		}
@@ -756,6 +768,7 @@ ConvertReport convert_tracks(Library& library, const ConvertJob& job, const std:
 		ProbePool::Options pool_options;
 		pool_options.helper = job.helper;
 		pool_options.workers = job.workers != 0 ? job.workers : std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u);
+		pool_options.write_in = {job.folder};   // the files it makes, and nowhere else
 		ProbePool pool(pool_options);
 		if (pool.isolated()) {
 			complete = pool.ask_all(
@@ -804,7 +817,7 @@ ConvertReport convert_tracks(Library& library, const ConvertJob& job, const std:
 			record[item.rel] = std::move(m);
 		} else if (item.state == State::Current) {
 			record[item.rel].owners.insert(item.owners.begin(), item.owners.end());
-		} else if (item.state == State::Foreign) {
+		} else if (item.state == State::Foreign || item.state == State::Library) {
 			record.erase(item.rel);            // not made here, or changed since: not the converter's
 		}
 	}
@@ -839,14 +852,8 @@ ConvertReport convert_tracks(Library& library, const ConvertJob& job, const std:
 			it = record.erase(it);
 		}
 	}
-	for (auto it = record.begin(); it != record.end();) {
-		std::error_code e;
-		it = fs::exists(fs::path(job.folder) / it->first, e) ? std::next(it) : record.erase(it);
-	}
 	std::string error;
 	std::error_code e;
-	if (fs::is_directory(job.folder, e) && !write_record(job.folder, record, error)) report.problems.emplace_back(job.folder, error);
-
 	if (!job.playlist.empty() && complete) {
 		PlaylistFile list;
 		list.name = job.playlist;
@@ -860,10 +867,29 @@ ConvertReport convert_tracks(Library& library, const ConvertJob& job, const std:
 			entry.seconds = item.row->seconds;
 			list.entries.push_back(std::move(entry));
 		}
-		const std::string file = (fs::path(job.folder) / (safe_file_name(job.playlist) + ".m3u8")).generic_string();
-		if (write_m3u(file, list, &error)) report.playlist_file = file;
-		else report.problems.emplace_back(job.playlist, "the playlist could not be written (" + error + ")");
+		// Its name, or "Name (2)" and so on where a file of that name is there that was not made here
+		// as it is now (the listener's own playlist on a phone or a card): that is never written over.
+		const std::string stem = safe_file_name(job.playlist);
+		std::string rel;
+		for (int n = 1;; ++n) {
+			rel = n == 1 ? stem + ".m3u8" : stem + " (" + std::to_string(n) + ").m3u8";
+			const fs::path at = fs::path(job.folder) / rel;
+			if (!fs::exists(at, e)) break;
+			const auto made = record.find(rel);
+			if (made != record.end() && made->second.key == kPlaylistKey && fs::file_size(at, e) == made->second.size && !e) break;
+		}
+		const std::string file = (fs::path(job.folder) / rel).generic_string();
+		if (write_m3u(file, list, &error)) {
+			report.playlist_file = file;
+			record[rel] = Made{kPlaylistKey, fs::file_size(file, e), {}};   // no owners: nothing in step removes it
+		} else {
+			report.problems.emplace_back(job.playlist, "the playlist could not be written (" + error + ")");
+		}
 	}
+	for (auto it = record.begin(); it != record.end();) {
+		it = fs::exists(fs::path(job.folder) / it->first, e) ? std::next(it) : record.erase(it);
+	}
+	if (fs::is_directory(job.folder, e) && !write_record(job.folder, record, error)) report.problems.emplace_back(job.folder, error);
 	return report;
 }
 

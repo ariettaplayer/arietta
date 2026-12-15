@@ -3,7 +3,9 @@
 // The playlists of the library (see library.h).
 #include <algorithm>
 #include <filesystem>
+#include <set>
 
+#include "engine/path_text.h"
 #include "library/library.h"
 #include "library/text.h"
 
@@ -29,7 +31,7 @@ int64_t Library::find_playlist(const std::string& name, bool own_only) {
 }
 
 int64_t Library::add_playlist(const std::string& wanted) {
-	begin();
+	Together change(*this);
 	std::string base = one_line(wanted);
 	if (base.empty()) base = "Playlist";
 	std::string name = base;
@@ -37,17 +39,17 @@ int64_t Library::add_playlist(const std::string& wanted) {
 	for (int n = 2; find_playlist(name, true) != 0; ++n) name = base + " " + std::to_string(n);
 	db_.prepare("INSERT INTO playlists (name, folded, created, changed) VALUES (?, ?, ?, ?)").bind(1, name).bind(2, fold(name)).bind(3, now()).bind(4, now()).run();
 	const int64_t id = db_.last_id();
-	commit();
+	change.done();
 	return id;
 }
 
 int64_t Library::add_smart_playlist(const std::string& name, const std::string& rule, QueryError* error) {
 	TrackQuery query;
 	if (!parse_rule(rule, query, error)) return 0;
-	begin();
+	Together change(*this);
 	const int64_t id = add_playlist(name);
 	db_.prepare("UPDATE playlists SET rule = ? WHERE id = ?").bind(1, rule).bind(2, id).run();
-	commit();
+	change.done();
 	return id;
 }
 
@@ -83,10 +85,10 @@ int64_t Library::copy_playlist(int64_t id, const std::string& name) {
 		a.seconds = e.track.seconds;
 		what.push_back(std::move(a));
 	}
-	begin();
+	Together change(*this);
 	const int64_t copy = add_playlist(!name.empty() ? name : row.name);
 	put_into_playlist(copy, what, -1);
-	commit();
+	change.done();
 	return copy;
 }
 
@@ -99,23 +101,23 @@ std::unordered_map<std::string, Library::FoundPlaylist> Library::found_playlists
 }
 
 void Library::pass_over_list(int64_t root, const std::string& path, int64_t mark) {
-	begin();
+	Together change(*this);
 	db_.prepare("DELETE FROM playlists WHERE found_root = ? AND found_path = ?").bind(1, root).bind(2, path).run();
 	db_.prepare("INSERT OR REPLACE INTO passed_lists (root, path, mark) VALUES (?, ?, ?)").bind(1, root).bind(2, path).bind(3, mark).run();
-	commit();
+	change.done();
 }
 
 void Library::forget_found_list(int64_t root, const std::string& path) {
-	begin();
+	Together change(*this);
 	db_.prepare("DELETE FROM playlists WHERE found_root = ? AND found_path = ?").bind(1, root).bind(2, path).run();
 	db_.prepare("DELETE FROM passed_lists WHERE root = ? AND path = ?").bind(1, root).bind(2, path).run();
-	commit();
+	change.done();
 }
 
 int64_t Library::keep_found_playlist(int64_t root, const std::string& path, int64_t mark, const std::string& wanted, const std::vector<PlaylistAddition>& entries) {
 	std::string name = one_line(wanted);
 	if (name.empty()) name = "Playlist";
-	begin();
+	Together change(*this);
 	Statement there = db_.prepare("SELECT id FROM playlists WHERE found_root = ? AND found_path = ?");
 	there.bind(1, root).bind(2, path);
 	int64_t id = there.step() ? there.integer(0) : 0;
@@ -130,7 +132,7 @@ int64_t Library::keep_found_playlist(int64_t root, const std::string& path, int6
 	}
 	db_.prepare("DELETE FROM passed_lists WHERE root = ? AND path = ?").bind(1, root).bind(2, path).run();
 	put_into_playlist(id, entries, -1);
-	commit();
+	change.done();
 	return id;
 }
 
@@ -219,6 +221,12 @@ std::vector<PlaylistEntry> Library::playlist_entries(int64_t id) {
 		e.track.seconds = s.real(10);
 		out.push_back(std::move(e));
 	}
+	// A file on another computer's share on which no library folder lies is not looked for: on
+	// Windows looking signs in to that computer with the listener's name, and the list may be
+	// anybody's (found in a music folder, or imported).
+	std::set<std::string> shares;
+	for (const Root& r : roots())
+		if (const std::string host = share_host(r.path); !host.empty()) shares.insert(host);
 	for (PlaylistEntry& e : out) {
 		TrackRow row;
 		if (e.track.id != 0 && track(e.track.id, row)) {
@@ -228,7 +236,8 @@ std::vector<PlaylistEntry> Library::playlist_entries(int64_t id) {
 		} else {
 			e.track.id = 0;
 			std::error_code ec;
-			e.there = std::filesystem::exists(e.track.path, ec);
+			const std::string host = share_host(e.track.path);
+			e.there = (host.empty() || shares.count(host)) && std::filesystem::exists(e.track.path, ec);
 			// A file that was never in the library has no title but its name.
 			if (e.track.title.empty()) e.track.title = std::filesystem::path(e.track.path).stem().generic_string();
 		}
@@ -255,7 +264,7 @@ void Library::add_to_playlist(int64_t id, const std::vector<PlaylistAddition>& w
 
 void Library::put_into_playlist(int64_t id, const std::vector<PlaylistAddition>& what, int at) {
 	if (what.empty()) return;
-	begin();
+	Together change(*this);
 	Statement count = db_.prepare("SELECT COUNT(*) FROM playlist_items WHERE playlist = ?");
 	count.bind(1, id);
 	count.step();
@@ -291,24 +300,24 @@ void Library::put_into_playlist(int64_t id, const std::vector<PlaylistAddition>&
 	if (added != (int)what.size())
 		db_.prepare("UPDATE playlist_items SET position = position - ? WHERE playlist = ? AND position >= ?").bind(1, (int64_t)what.size() - added).bind(2, id).bind(3, at + (int)what.size()).run();
 	playlist_changed(id);
-	commit();
+	change.done();
 }
 
 void Library::remove_from_playlist(int64_t id, int at, int count) {
 	if (at < 0 || count <= 0 || !changed_by_hand(id)) return;
-	begin();
+	Together change(*this);
 	db_.prepare("DELETE FROM playlist_items WHERE playlist = ? AND position >= ? AND position < ?").bind(1, id).bind(2, at).bind(3, at + count).run();
 	const int64_t gone = db_.changes();
 	if (gone > 0) {
 		db_.prepare("UPDATE playlist_items SET position = position - ? WHERE playlist = ? AND position >= ?").bind(1, gone).bind(2, id).bind(3, at + count).run();
 		playlist_changed(id);
 	}
-	commit();
+	change.done();
 }
 
 void Library::move_in_playlist(int64_t id, int from, int to) {
 	if (!changed_by_hand(id)) return;
-	begin();
+	Together change(*this);
 	Statement count = db_.prepare("SELECT COUNT(*) FROM playlist_items WHERE playlist = ?");
 	count.bind(1, id);
 	count.step();
@@ -327,29 +336,45 @@ void Library::move_in_playlist(int64_t id, int from, int to) {
 			playlist_changed(id);
 		}
 	}
-	commit();
+	change.done();
 }
 
 // Entries whose track the library lost and has again (a drive that was away for long, a folder
 // taken out of the library and put back) point at it again.
+// Only when a track came or came back since the last time (entries the library does not hold,
+// from another computer, stay unlinked for good and would be looked for at every step of a scan),
+// and with no question for an entry under none of the library's folders: as find_track, with
+// the folders read once and one statement.
 void Library::relink_playlists() {
+	if (!relink_due_) return;
+	relink_due_ = false;
 	struct Loose {
 		int64_t id;
-		TrackRef ref;
+		int64_t root;
+		std::string inside;
+		int subtrack;
+		int area;
 	};
+	std::vector<Root> folders = roots();
 	std::vector<Loose> loose;
 	Statement s = db_.prepare("SELECT id, path, subtrack, area FROM playlist_items WHERE track IS NULL");
 	while (s.step()) {
-		Loose l;
-		l.id = s.integer(0);
-		l.ref.path = s.text(1);
-		l.ref.subtrack = (int)s.integer(2);
-		l.ref.area = s.integer(3) == 1 ? TrackRef::Area::Multichannel : TrackRef::Area::Stereo;
-		loose.push_back(std::move(l));
+		const std::string text = s.text(1);
+		const std::string_view path = text;
+		for (const Root& root : folders) {
+			const std::string_view base = root.path == "/" ? std::string_view() : std::string_view(root.path);
+			if (path.size() <= base.size() + 1 || path.compare(0, base.size(), base) != 0 || path[base.size()] != '/') continue;
+			loose.push_back({s.integer(0), root.id, std::string(path.substr(base.size() + 1)), (int)s.integer(2), s.integer(3) == 1 ? 1 : 0});
+		}
 	}
-	Statement link = db_.prepare("UPDATE playlist_items SET track = ? WHERE id = ?");
-	for (const Loose& l : loose)
-		if (const int64_t track = find_track(l.ref); track != 0) link.bind(1, track).bind(2, l.id).run();
+	Statement find = db_.prepare("SELECT t.id FROM files f JOIN tracks t ON t.file = f.id WHERE f.root = ?1 AND f.path = ?2 AND t.subtrack = ?3 AND t.area = ?4 LIMIT 1");
+	Statement link = db_.prepare("UPDATE playlist_items SET track = ? WHERE id = ? AND track IS NULL");
+	for (const Loose& l : loose) {
+		find.bind(1, l.root).bind(2, l.inside).bind(3, (int64_t)l.subtrack).bind(4, (int64_t)l.area);
+		const int64_t track = find.step() ? find.integer(0) : 0;
+		find.reset();
+		if (track != 0) link.bind(1, track).bind(2, l.id).run();
+	}
 }
 
 }  // namespace arietta

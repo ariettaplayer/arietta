@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/output_report.h"
 
+#include <cctype>
 #include <cstdio>
+#include <cstring>
 
 extern "C" {
 #include <libavutil/avutil.h>
@@ -87,6 +89,34 @@ std::string report_head() {
 	return out;
 }
 
+std::string shell_word(const std::string& id) {
+	if (!id.empty() && id.find_first_of(" \t'\"$&;()<>|*?{}[]`") == std::string::npos) return id;
+	return "\"" + id + "\"";
+}
+
+const DeviceCaps* output_named(const std::vector<DeviceCaps>& outputs, const std::string& given, std::vector<std::string>* several) {
+	if (given.empty()) return nullptr;
+	for (const DeviceCaps& o : outputs)
+		if (o.id == given) return &o;
+	const auto lower = [](std::string text) {
+		for (char& c : text) c = (char)std::tolower((unsigned char)c);
+		return text;
+	};
+	const std::string words = lower(given);
+	const DeviceCaps* found = nullptr;
+	std::vector<std::string> names;
+	for (const DeviceCaps& o : outputs)
+		if (lower(o.name).find(words) != std::string::npos) {
+			found = &o;
+			names.push_back(o.name);
+		}
+	if (names.size() > 1) {
+		if (several) *several = names;
+		return nullptr;
+	}
+	return found;
+}
+
 std::string output_report(Route route, const std::string& id) {
 	std::string out = report_head() + "\n";
 
@@ -105,7 +135,7 @@ std::string output_report(Route route, const std::string& id) {
 		out += "\n";
 	} else {
 		out += "  " + found->name + (found->is_default ? "  (default)" : "") + (found->hardware ? "" : "  (not a sound device: a filter or virtual output)") + "\n";
-		out += "    " + route_option(route) + " " + found->id + "\n";
+		out += "    " + route_option(route) + " " + shell_word(found->id) + "\n";
 		for (const std::string& line : ability_lines(*found)) out += "    " + line + "\n";
 		if (!found->formats.empty()) {
 			out += "    Sample formats ";
@@ -115,7 +145,64 @@ std::string output_report(Route route, const std::string& id) {
 	}
 	out += "\n";
 	out += output_details(route, found ? found->id : id);
-	return out;
+	return without_ids(std::move(out));
+}
+
+std::string without_ids(std::string text) {
+	const auto is_hex = [](char c) { return std::isxdigit((unsigned char)c) != 0; };
+	const auto ends_token = [](char c) { return std::isspace((unsigned char)c) || c == '"' || c == '\'' || c == ',' || c == ';' || c == ')' || c == '('; };
+	// (1) A USB card's name: what stands between "usb-" and the "-NN" of its interface, which is
+	// followed by a dot or the end and by nothing with an underscore in it (the profile behind it,
+	// "analog-surround-51", has none; maker, model and serial are joined by them). Makers' names
+	// have dots ("Apple Inc."): cut at the first dot, the serial behind it stayed. Where no such
+	// number is found, all of the rest is left out.
+	for (const char* prefix : {"alsa_output.usb-", "alsa_input.usb-", "alsa_card.usb-"}) {
+		for (size_t at = text.find(prefix); at != std::string::npos; at = text.find(prefix, at + 1)) {
+			const size_t from = at + std::strlen(prefix);
+			size_t end = from;
+			while (end < text.size() && !ends_token(text[end])) ++end;
+			size_t cut = end;
+			for (size_t i = from; i + 3 <= end; ++i)
+				if (text[i] == '-' && std::isdigit((unsigned char)text[i + 1]) && std::isdigit((unsigned char)text[i + 2]) && (i + 3 == end || text[i + 3] == '.') &&
+				    text.find('_', i) >= end) {
+					cut = i;
+					break;
+				}
+			if (cut > from) text.replace(from, cut - from, "(left out)");
+		}
+	}
+	// (2) Six two-digit hex numbers joined by ':', '_' or '-': a Bluetooth or network address.
+	std::string out;
+	out.reserve(text.size());
+	for (size_t i = 0; i < text.size();) {
+		const char joiner = i + 2 < text.size() ? text[i + 2] : '\0';
+		bool address = (i == 0 || !(is_hex(text[i - 1]) || text[i - 1] == joiner)) && (joiner == ':' || joiner == '_' || joiner == '-') && i + 17 <= text.size();
+		for (size_t k = 0; address && k < 6; ++k) {
+			const size_t p = i + 3 * k;
+			address = is_hex(text[p]) && is_hex(text[p + 1]) && (k == 5 || text[p + 2] == joiner);
+		}
+		if (address && i + 17 < text.size() && (is_hex(text[i + 17]) || (text[i + 17] == joiner && i + 18 < text.size() && is_hex(text[i + 18])))) address = false;
+		if (address) {
+			out += "(address left out)";
+			i += 17;
+		} else {
+			out += text[i++];
+		}
+	}
+	text = std::move(out);
+	// (3) A GUID in braces: {8-4-4-4-12}.
+	for (size_t at = text.find('{'); at != std::string::npos; at = text.find('{', at + 1)) {
+		static const int parts[] = {8, 4, 4, 4, 12};
+		size_t p = at + 1;
+		bool guid = true;
+		for (int k = 0; guid && k < 5; ++k) {
+			for (int n = 0; guid && n < parts[k]; ++n, ++p) guid = p < text.size() && is_hex(text[p]);
+			if (guid) guid = p < text.size() && text[p] == (k == 4 ? '}' : '-');
+			++p;
+		}
+		if (guid) text.replace(at, p - at, "{left out}");
+	}
+	return text;
 }
 
 }  // namespace arietta

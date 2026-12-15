@@ -8,16 +8,18 @@
 A music player for Linux and Windows that plays your music untouched, from MP3 to hi-res and
 DSD, and shows you what happens to the sound on its way to your speakers.
 
-**Status:** 0.3.0 (December 2026): early, for those who want to try it.
+**Status:** 0.4.0 (December 2026): early, for those who want to try it.
 
 ![Now playing: an album of a made-up collection, bit-perfect to a USB DAC](docs/screenshots/now.png)
 
 More pictures: [the albums](docs/screenshots/albums.png), [every track as a table](docs/screenshots/tracks.png).
+[Measurements](docs/measurements/README.md) of the resampler and of the conversions of DSD, beside SoX.
 
 ## What it does
 
 - **Plays your music untouched.** With the volume at full and nothing switched on, your DAC or
-  sound card gets the file's own samples, bit for bit: through PipeWire, or straight to the device.
+  sound card gets the file's own samples, bit for bit: through PipeWire, or straight to the device
+  (on Windows through WASAPI, or the device's own ASIO® driver).
 - **Shows the proof.** The line under the seek bar says "bit-perfect" only when Arietta has
   checked that nothing changes the sound on its way. Otherwise it names what does: a volume, a
   resampler, another program on the same device. A self-test plays a quiet pattern through the
@@ -42,10 +44,12 @@ More pictures: [the albums](docs/screenshots/albums.png), [every track as a tabl
   or folder kept in step with a playlist.
 - **More when you want it:** equal loudness, an equaliser that reads AutoEq profiles, crossfeed for
   headphones, room correction, upsampling, PCM converted to DSD, another speed or pitch,
-  crossfades between tracks, karaoke (the words lit as they are sung, the voice made quieter).
-  All are experimental, off by default, and named on the line under the seek bar when at work.
+  crossfades between tracks. All are experimental, off by default, and named on the line under
+  the seek bar when at work.
 - **To the rest of the house:** a network player (UPnP/DLNA), a Chromecast or anything with
-  Google Cast built in, an AirPlay receiver: Arietta plays, the device sounds.
+  Google Cast built in, an AirPlay receiver: Arietta plays, the device sounds. Or an endpoint of
+  Arietta's own (`arietta-endpoint`) on a computer beside a DAC: bit-perfect over the network,
+  every piece checked on arrival, with the way to that DAC on the line under the seek bar.
 - **At home on your desktop:** media keys, notifications, a remote page for your phone's browser,
   the keyboard alone and screen readers; in English and German.
 
@@ -55,8 +59,9 @@ No account, no telemetry. Arietta goes online only for something you do: looking
 (MusicBrainz), putting in a CD (to find its names), ripping a CD (AccurateRip and the CUETools
 database are asked by its table of contents), playing or searching for a radio station, looking
 up the words of a song (LRCLIB, by its title, artist, album and length), playing from a server of
-your own once you add it, and sending what you listen to your own ListenBrainz account once you
-connect it.
+your own once you add it, sending what you listen to your own ListenBrainz account once you
+connect it, and asking GitHub whether a newer Arietta is out once you switch that on (Settings,
+General) or press "Look now".
 
 ## Install
 
@@ -65,6 +70,9 @@ Flatpaks; it runs on Flathub's KDE runtime):
 ```bash
 flatpak install --user https://ariettaplayer.github.io/flatpak/io.github.ariettaplayer.Arietta.flatpakref
 ```
+The Flatpak is given wide access, as a player of this kind needs it: every device (native DSD to
+a DAC, Dolby and DTS to a receiver, the CD drive), your files wherever they are, and the network.
+It is no sandbox for Arietta.
 
 Each release's page also has packages for Debian 13 and Ubuntu 26.04 (`sudo apt install
 ./FILE.deb`; no updates). Arch Linux packages for the AUR are on their way.
@@ -73,6 +81,15 @@ On Windows 10 (version 1903 or later) and 11, 64-bit: the installer from the lat
 page (`arietta-VERSION-windows-setup.exe`), for you alone, no administrator needed. It is not
 signed yet, so Windows says it does not know it: "More info", then "Run anyway". The release's
 page also has the same as a folder that runs where it is unpacked (`...-windows.zip`).
+
+To check a download: a release's page lists the SHA-256 sums of its files in `SHA256SUMS`, signed
+(`SHA256SUMS.asc`) with the key of Arietta's Flatpak repository,
+[arietta.gpg](https://ariettaplayer.github.io/flatpak/arietta.gpg) (its fingerprint is
+`6F62 029E 4590 5F65 BC7A  F1DA CDE1 42DA 4206 CAFA`):
+```bash
+gpg --import arietta.gpg && gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
 
 Elsewhere, build it (a few minutes). It needs CMake, Ninja, GCC with C++23, PipeWire, ALSA,
 FFmpeg 5.1+, TagLib 2+, SQLite 3.35+ and, for the window, Qt 6.8+; uchardet (old text encodings),
@@ -112,6 +129,9 @@ arietta --seek +10 | --volume down | --rate 4 | --speed faster | --what | --list
 arietta --move 3,1 | --remove 2 | --what --json             # the queue changed; answers as JSON for scripts
 arietta-play FILE...                     # play in the terminal (arietta-play --help for more)
 arietta-library --help                   # the library from the command line
+arietta-endpoint --direct usb            # beside a DAC: an endpoint for Arietta elsewhere
+arietta-play --endpoint HOST --pair 123456 FILE...   # play to it (its figures, the first time)
+arietta-play --asio DRIVER FILE...       # Windows: through an ASIO driver (--outputs lists them)
 ```
 For scripts and other programs, [docs/control.md](docs/control.md) has every command and its
 answers.
@@ -120,9 +140,8 @@ Keys in the window: Space plays and pauses, Ctrl+Left/Right previous and next, S
 ten seconds back and on, Ctrl+Up/Down louder and quieter, Ctrl+Shift+Down silent and back,
 [ and ] slower and faster (the pitch kept), = as recorded and back,
 Ctrl+S shuffle, Ctrl+R repeat, Ctrl+1 to Ctrl+5 rate what plays (Ctrl+0 takes the rating away),
-Ctrl+F search, Ctrl+M the mini player in place of the window and back, Ctrl+K karaoke (the
-song's words over the whole window, F11 there for the whole screen) and back, Escape back. In a
-list of tracks, Ctrl+click, Shift+click, Shift with the arrows and Ctrl+A choose several (Escape:
+Ctrl+F search, Ctrl+M the mini player in place of the window and back, Escape back. In a list of
+tracks, Ctrl+click, Shift+click, Shift with the arrows and Ctrl+A choose several (Escape:
 none). Everything can be reached with Tab; Settings lists the keys too.
 
 Good to know:
@@ -134,6 +153,13 @@ Good to know:
   (TCP and UDP): let it in from your local network in your firewall (for example `sudo ufw allow
   from 192.168.1.0/24 to any port 19870`). Every such device keeps its own volume: turn it down
   first.
+- An endpoint of Arietta's own waits at port 19871 (TCP) of its computer: let the local network
+  in there. It lets in only the Ariettas paired with it by the six figures it shows. Arietta's
+  volume works there as on a device of its own computer: turn it down before the first try.
+- On Windows, an ASIO driver installed for your device is among the outputs (Settings, Output). It
+  plays two channels, on the driver's first two outputs, and native DSD where the driver takes it.
+  Choose the device's own driver: ASIO4ALL, FlexASIO and the like hand the sound on to Windows,
+  and the signal path says so. Not fully tested yet.
 - Something wrong with your sound device? Settings, Output, "report about the one in use" gives a
   report to put into your bug report. It names your system and your sound devices, never your
   music or your computer. Below it are a silent check of the device and the bit-perfect
@@ -148,6 +174,14 @@ Every file carries its licence in an SPDX header or in `REUSE.toml`; the texts a
 the fonts under the SIL Open Font License 1.1, the logo and icons under CC BY-SA 4.0. The table
 that folds letters for searching (`src/library/fold_table.inc`) is drawn from the Unicode
 Character Database and carries Unicode's licence as well.
+
+The ASIO output of the Windows programs is built with Steinberg's ASIO SDK, which Arietta uses
+under the GNU General Public License, version 3 (`third_party/asiosdk/`). The Windows programs as
+a whole are therefore under GPL-3.0-only; Arietta's own code stays GPL-3.0-or-later.
+
+<img src="third_party/asiosdk/logo/asio-compatible-logo.png" alt="ASIO compatible" width="96">
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
 
 Audio CDs are read with libcdio (GPL-3.0-or-later), the music of game consoles is played with
 Game Music Emu (LGPL-2.1-or-later), speed and pitch are changed with Rubber Band
@@ -169,8 +203,10 @@ them, and uses the names only to say which formats it reads.
 |---|---|---|---|
 | `third_party/sacd/` | SACD ISO and DSDIFF readers | The SACD decoder in Maxim Anisiutkin's MPD fork (commit in `UPSTREAM-COMMIT.txt`), built on SACD Ripper | `sacd_dsdiff.*`, `sacd_dsd.h`, `sacd_reader.h`: LGPL-2.1-or-later; `sacd_disc.*`: LGPL-2.1-or-later with GPL-2.0-or-later parts from SACD Ripper; `scarletbook.*`, `endianess.h`: GPL-2.0-or-later |
 | `third_party/dstdec/` | DST frame decoder | FFmpeg `libavcodec/dstdec.c`, n9.1 (commit 74e4393595cf2b5857f0da925c4e0dd74ea306e5) | LGPL-2.1-or-later |
+| `third_party/asiosdk/` | The interface of ASIO drivers (`asio.h`, `asiosys.h`, `iasiodrv.h`) and the ASIO Compatible logo | Steinberg's ASIO SDK 2.3.5 (`UPSTREAM.txt`) | The headers: GPL-3.0-only (the SDK's own choice of licence, `LICENSE.txt`); the logo: Steinberg's, used as its guidelines allow |
 
-All are compatible with GPL-3.0-or-later.
+All can be combined with Arietta's GPL-3.0-or-later code. The ASIO SDK's GPL-3.0-only makes the
+Windows programs GPL-3.0-only (above); its files are as Steinberg made them, unchanged.
 
 Local changes in `third_party/sacd/` (each marked in the source with a comment starting
 "Arietta:"):
@@ -181,13 +217,14 @@ Local changes in `third_party/sacd/` (each marked in the source with a comment s
   fixed track layout (a track runs to the start of the next); upstream chose by an uninitialised
   flag. `get_duration()` follows it; `select_whole_area()` is new. Every member initialised; the
   text converter is closed after use (it leaked); parsing stays inside the area's TOC data; genre
-  index checked; both track lists required; no division by zero in `seek()`. Text conversion to
-  UTF-8 rewritten (upstream's encoding names for Korean and Chinese were font names; ISO 646 was
-  read as its Japanese variant); invalid text is read as ISO 8859-1, so the result is always valid
-  UTF-8. `get_handle()` is public. `seek()` finds the frame that holds the time by the time
-  codes in the sectors and passes over the frames before it (upstream went by the position in
-  the track, which is up to a second off with DST); an area read as one stream keeps its length
-  across a seek.
+  index checked; both track lists required, each area judged by its own table alone (a slot used
+  again after a refused area kept that area's pointers into freed memory); no division by zero in
+  `seek()`. Text conversion to UTF-8 rewritten (upstream's encoding names for Korean and Chinese
+  were font names; ISO 646 was read as its Japanese variant); invalid text is read as ISO 8859-1,
+  so the result is always valid UTF-8. `get_handle()` is public. `seek()` finds the frame that
+  holds the time by the time codes in the sectors and passes over the frames before it (upstream
+  went by the position in the track, which is up to a second off with DST); an area read as one
+  stream keeps its length across a seek.
 - `scarletbook.h`: structures holding `std::string` or pointers moved out of the packed region,
   with defaults and a name; `area_data_size` is new.
 - `sacd_dsdiff.cpp`: every member initialised; a file without usable properties before its audio

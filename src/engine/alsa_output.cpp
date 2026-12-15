@@ -862,7 +862,7 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 	// Two seconds of audio wait in our buffer, but never so much that what was handed to the device
 	// last is overwritten: a pause or a seek takes that back out of the device (see soft_stop).
 	const size_t behind = (size_t)(buffer + 2 * period) * stride_;
-	fill_limit_ = std::min(ring_.size() > 2 * behind ? ring_.size() - behind : ring_.size() / 2, (size_t)(bytes_per_second() * 2.0));
+	fill_limit_ = std::min(ring_.size() > 2 * behind ? ring_.size() - behind : ring_.size() / 2, (size_t)(ring_per_second() * 2.0));
 	fill_limit_ -= fill_limit_ % stride_;
 
 	quit_ = failed_ = paused_ = discard_req_ = false;
@@ -998,6 +998,7 @@ void AlsaOutput::convert(const uint8_t* in, size_t bytes) {
 			}
 		}
 		break;
+	case PcmFormat::F64: break;   // never given to an output: only between two of Arietta's own stages
 	}
 }
 
@@ -1075,6 +1076,7 @@ void AlsaOutput::discard() {
 	if (!pcm_) return;
 	started_ = false;
 	volume_.settle();
+	discard_to_ = wpos_.load();
 	discard_req_ = true;
 	// (Behind a device that is no card the fade is heard only after what the device holds: a
 	// fifth of a second and more.)
@@ -1099,11 +1101,11 @@ uint64_t AlsaOutput::played_bytes() const {
 	// What the feeder has handed over, less what the device has not played yet.
 	const uint64_t handed = rpos_.load();
 	const int64_t pending = std::max<int64_t>(delay_frames_.load(), 0) * (int64_t)stride_;
-	return pending >= (int64_t)handed ? 0 : handed - (uint64_t)pending;
+	return given(pending >= (int64_t)handed ? 0 : handed - (uint64_t)pending);
 }
 
 double AlsaOutput::starved_seconds() const {
-	const double per_second = bytes_per_second();
+	const double per_second = ring_per_second();
 	return per_second > 0 ? (double)starved_bytes_.load() / per_second : 0.0;
 }
 
@@ -1220,7 +1222,10 @@ void AlsaOutput::run() {
 	const bool fade_behind = !is_hardware_;
 	const size_t tail_frames = (size_t)(device_rate_ * 0.06);
 	size_t end_pad = 0;        // frames of silence written behind the end of the stream (a device that is no card)
+	snd_pcm_sframes_t drain_held = -1;   // while the end plays out: what the device held when it last took some
+	int64_t drain_moved_ms = 0;          // ... and when that was
 	uint64_t unstarted = 0;    // audio frames handed over since the device was last made ready, before it ran
+	int failed_starts = 0;     // starts that failed since the device last ran
 	std::vector<uint8_t> quiet(fade_behind ? tail_frames * stride_ : 0);
 	// A coded stream is cut between two bursts: where the pause bursts begin, the burst before
 	// them must be whole (the first pause burst comes where the next burst would have; a burst cut
@@ -1263,12 +1268,19 @@ void AlsaOutput::run() {
 			std::memcpy(rest.data(), ring_.data() + at, first);
 			std::memcpy(rest.data() + first, ring_.data(), bytes - first);
 			size_t put = 0;
+			int64_t took_at = now_ms();
 			while (put < n && !quit_.load()) {
 				const snd_pcm_sframes_t got = snd_pcm_writei(pcm_, rest.data() + put * stride_, n - put);
 				if (got == -EAGAIN) {
+					// A device that takes nothing for half a second takes no more of this burst.
+					if (now_ms() - took_at > 500) {
+						dry = true;
+						break;
+					}
 					snd_pcm_wait(pcm_, 20);
 					continue;
 				}
+				took_at = now_ms();
 				if (got < 0) {
 					dry = true;   // the device ran dry meanwhile: there is nothing left to finish
 					break;
@@ -1375,8 +1387,21 @@ void AlsaOutput::run() {
 				// The fade is given the time to be heard: on a card a few milliseconds, behind
 				// what a device that is no card holds, as long as that lasts.
 				if (!kept) fade_heard("jump");
-			} else if (hold_signal && paused_.load() && !device_paused) {
-				kept = snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING;
+			} else if (hold_signal && !device_paused && snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING &&
+			           (paused_.load() || real_run < fade_frames || snd_pcm_rewindable(pcm_) < (snd_pcm_sframes_t)(fade_frames + device_rate_ / 200))) {
+				// Nothing of the music there to fade: the device holds silence of ours (a jump's
+				// a moment before, the lead), or the first milliseconds of music behind it, or is
+				// about to run dry. It runs on all the same, so that the receiver keeps the
+				// signal: until 2026-12-13 it was stopped, and a jump asked for in such a moment
+				// (another click on a song a moment after the first) began behind the whole lead
+				// again, the receiver finding the signal anew and the beginning of the song lost.
+				// The few milliseconds of music that came last, not yet heard, are taken back.
+				kept = true;
+				if (real_run > 0 && !paused_.load()) {
+					const snd_pcm_sframes_t can = snd_pcm_rewindable(pcm_);
+					const snd_pcm_sframes_t take = std::min<snd_pcm_sframes_t>(can - (snd_pcm_sframes_t)(device_rate_ / 200), (snd_pcm_sframes_t)real_run);
+					if (take > 0 && snd_pcm_rewind(pcm_, (snd_pcm_uframes_t)take) > 0) real_run = 0;
+				}
 			}
 			snd_pcm_sframes_t held = 0;
 			if (kept && (snd_pcm_delay(pcm_, &held) < 0 || held < 0)) held = 0;
@@ -1386,7 +1411,10 @@ void AlsaOutput::run() {
 				lead_left = lead_frames_;   // the device starts again
 			}
 			if (debug) std::fprintf(stderr, "[alsa] jump: %s\n", kept ? "the device runs on with silence" : "the device is stopped");
-			rpos_.store(wpos_.load());
+			// The new place begins where the ring stood when the jump was asked for: discard() waits
+			// a second for this, a fade behind what a device holds may take longer, and what the
+			// player wrote of the new place meanwhile is kept.
+			rpos_.store(discard_to_.load());
 			delay_frames_ = 0;
 			end_pad = 0;
 			unstarted = 0;
@@ -1539,6 +1567,16 @@ void AlsaOutput::run() {
 					drained_ = true;
 				} else {
 					delay_frames_.store(std::max<int64_t>(0, (int64_t)delay - (int64_t)idle_run));
+					// A device that says it runs and takes nothing for eight seconds hangs, as push()
+					// says of a full ring; at the end of a stream nothing else would notice.
+					const int64_t now = now_ms();
+					if (drain_held < 0 || delay < drain_held || paused_.load()) {
+						drain_held = delay;
+						drain_moved_ms = now;
+					} else if (now - drain_moved_ms > 8000) {
+						fail("the device stopped taking audio (was it unplugged or switched off?)");
+						break;
+					}
 				}
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
 				continue;
@@ -1602,13 +1640,20 @@ void AlsaOutput::run() {
 					else rpos_.store(rpos_.load(std::memory_order_relaxed) - unstarted * stride_, std::memory_order_release);
 					unstarted = 0;
 					real_run = idle_run = 0;
+					// A device that never starts is not tried at real-time priority as fast as it
+					// refuses: a moment between tries, and the fifth refusal fails the output.
+					if (++failed_starts >= 5) {
+						fail(std::string("the device does not start (") + snd_strerror(code) + ")");
+						break;
+					}
+					std::this_thread::sleep_for(std::chrono::milliseconds(20));
 					restart = true;
 					break;
 				}
 				continue;   // an underrun in the device: it is ready again, go on
 			}
 			done += (size_t)n;
-			if (snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING) unstarted = 0, chunk_unstarted = 0;
+			if (snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING) unstarted = 0, chunk_unstarted = 0, failed_starts = 0;
 			else chunk_unstarted += (size_t)n;
 		}
 		if (failed_.load()) break;
@@ -1623,6 +1668,7 @@ void AlsaOutput::run() {
 			if (done) real_run = 0;
 		} else if (done) {
 			idle_run = 0;
+			drain_held = -1;   // audio again: the end of a stream, when it comes, is watched afresh
 			real_run = std::min<uint64_t>(real_run + done, buffer_frames_);
 			rpos_.store(r + done * stride_, std::memory_order_release);
 		}

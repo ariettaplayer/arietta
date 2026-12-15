@@ -122,8 +122,10 @@ bool reportable(const char* key) {
 	static const char* const left_out[] = {"object.id", "object.serial", "client.id", "factory.id", "device.id", "alsa.sync.id", "node.loop.name", "library.name"};
 	for (const char* l : left_out)
 		if (std::strcmp(key, l) == 0) return false;
-	for (const char* part : {"serial", "host", "user", "process", ".pid", "application."})
+	for (const char* part : {"serial", "host", "user", "process", ".pid", "application.", "address", ".ip."})
 		if (std::strstr(key, part)) return false;
+	const size_t length = std::strlen(key);
+	if (length >= 3 && std::strcmp(key + length - 3, ".ip") == 0) return false;   // raop.ip and the like
 	return true;
 }
 

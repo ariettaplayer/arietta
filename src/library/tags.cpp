@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "library/tags.h"
 
+#include "engine/level.h"
 #include "engine/numbers.h"
 #include "library/lyrics.h"
 
@@ -95,7 +96,11 @@ std::vector<std::string> writers_apart(const std::vector<std::string>& names) {
 			start = at + 1;
 		}
 		const bool apart = parts.size() > 1 && std::all_of(parts.begin(), parts.end(), [&](const std::string& p) { return words(p) >= 2; });
-		for (const std::string& one : apart ? parts : std::vector<std::string>{name})
+		if (!apart) {
+			parts.clear();
+			parts.push_back(name);
+		}
+		for (const std::string& one : parts)
 			if (std::find(out.begin(), out.end(), one) == out.end()) out.push_back(one);
 	}
 	return out;
@@ -140,13 +145,13 @@ Tags::Gain gain_of(const TagLib::PropertyMap& map, const char* gain_key, const c
 	if (!gain.empty()) {
 		size_t used = 0;
 		const double db = parse_number(gain, 0, &used);          // "-6.48 dB": with a point, whatever the computer's own way with numbers
-		if (used > 0) {
+		if (used > 0 && believable_gain(db)) {
 			g.known = true;
 			g.db = db;
 		}
 	}
 	const std::string peak = first_of(map, peak_key);
-	if (!peak.empty()) g.peak = parse_number(peak);
+	if (g.known && !peak.empty()) g.peak = believable_peak(parse_number(peak), g.db);
 	return g;
 }
 
@@ -370,8 +375,10 @@ static int rating_in(TagLib::File* file, const TagLib::PropertyMap& map) {
 		if (tag->contains("rate")) {
 			const MP4::Item item = tag->item("rate");
 			const StringList v = item.toStringList();
-			// Written as text by most, as a number by some.
-			const int percent = !v.isEmpty() ? (int)parse_number(text(v.front())) : item.toInt();
+			// Written as text by most, as a number by some. Looked at before it is made an int: a
+			// number no int holds ("1e30", "nan") made into one is undefined.
+			const double given = !v.isEmpty() ? parse_number(text(v.front())) : item.toInt();
+			const int percent = given > -1 && given < 101 ? (int)given : 0;
 			if (percent > 0 && percent <= 100) return std::clamp((percent + 5) / 10, 1, 10);
 		}
 	}
@@ -512,6 +519,8 @@ bool read_tags(const std::string& path, Tags& t, FileAudio* audio, std::vector<P
 		// ID3's frame for plain words may have a description, and then comes under a name with that behind it.
 		for (const auto& [key, values] : map)
 			if (text(key).rfind("LYRICS:", 0) == 0 && !values.isEmpty()) found.push_back(trimmed(text(values.front())));
+		// (More than a megabyte is not the words of a song, as for a file beside the music.)
+		std::erase_if(found, [](const std::string& words) { return words.size() > (1u << 20); });
 		for (const std::string& words : found)
 			if (t.lyrics.empty() && !words.empty() && parse_lyrics(words).timed) t.lyrics = words;
 		for (const std::string& words : found)
@@ -530,7 +539,7 @@ bool read_tags(const std::string& path, Tags& t, FileAudio* audio, std::vector<P
 		const std::string q = first_of(map, key);
 		size_t used = 0;
 		const double v = q.empty() ? 0 : parse_number(q, 0, &used);
-		if (!gain->known && used > 0 && used == q.size()) {
+		if (!gain->known && used > 0 && used == q.size() && believable_gain(v / 256.0 + 5.0)) {
 			gain->known = true;
 			gain->db = v / 256.0 + 5.0;
 		}

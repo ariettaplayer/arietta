@@ -3,6 +3,7 @@
 #include "engine/pcm_to_dsd.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <functional>
@@ -55,11 +56,20 @@ void PcmToDsd::Doubler::feed(const double* in, size_t count, std::vector<double>
 	for (size_t i = 0; i < count; ++i) {
 		// The samples this one and its `reach_ - 1` forerunners: x[0] the oldest, x[reach_ - 1] the new one.
 		const double* x = past_.data() + i;
-		double a = 0, b = 0;
-		for (size_t k = 0; k < n_even; ++k) a += even[k] * x[k];
-		for (size_t k = 0; k < n_odd; ++k) b += odd[k] * x[k + 1];
-		to[2 * i] = a;
-		to[2 * i + 1] = b;
+		// Two sums side by side for each of the two samples made, four in one loop, so that each
+		// addition need not wait for the one before (as in the resampler and DsdToPcm).
+		double a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+		size_t k = 0;
+		for (const size_t both = std::min(n_even, n_odd); k + 2 <= both; k += 2) {
+			a0 += even[k] * x[k];
+			b0 += odd[k] * x[k + 1];
+			a1 += even[k + 1] * x[k + 1];
+			b1 += odd[k + 1] * x[k + 2];
+		}
+		for (size_t j = k; j < n_even; ++j) a0 += even[j] * x[j];
+		for (size_t j = k; j < n_odd; ++j) b0 += odd[j] * x[j + 1];
+		to[2 * i] = a0 + a1;
+		to[2 * i + 1] = b0 + b1;
 	}
 	// The filter's delay is left out at the start.
 	const size_t made = 2 * count;
@@ -157,6 +167,37 @@ private:
 
 // --- The converter ---
 
+double PcmToDsd::look_ahead_ns() {
+	// A quiet tone through the modulator that looks ahead, three times; the quickest counts (the
+	// first may meet a processor still at its slowest clock).
+	static const double measured = [] {
+		const double rate = 2822400;
+		const ModulatorDesign design = ModulatorDesign::make(8, rate, 20000, 1.4);
+		const size_t n = 1 << 15;
+		std::vector<double> in(n);
+		for (size_t i = 0; i < n; ++i) in[i] = 0.25 * std::sin(2 * 3.14159265358979323846 * 1000.0 * (double)i / rate);
+		std::vector<uint8_t> out(n / 8);
+		double best = 1e9;
+		for (int round = 0; round < 3; ++round) {
+			DsdModulator m(design, true);
+			const auto start = std::chrono::steady_clock::now();
+			m.process(in.data(), n, out.data());
+			best = std::min(best, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / (double)n);
+		}
+		return best;
+	}();
+	return measured;
+}
+
+bool PcmToDsd::look_ahead_keeps_up(uint32_t dsd_rate, unsigned channels) {
+	if (dsd_rate > 2 * 2822400 || channels == 0) return false;
+	// The channels are worked on side by side, as many at once as there are cores (eight at most).
+	const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+	const unsigned at_once = std::min({channels, cores, 8u});
+	const unsigned each = (channels + at_once - 1) / at_once;
+	return look_ahead_ns() * 1e-9 * dsd_rate * each <= 0.5;
+}
+
 PcmToDsd::PcmToDsd(unsigned channels, uint32_t pcm_rate, uint32_t dsd_rate, const Options& options) : channels_(channels), pcm_rate_(pcm_rate), dsd_rate_(dsd_rate), level_(options.level) {
 	if (channels == 0 || pcm_rate == 0 || dsd_rate % 2822400 != 0) return;
 	const uint32_t multiple = dsd_rate / 2822400;
@@ -168,14 +209,25 @@ PcmToDsd::PcmToDsd(unsigned channels, uint32_t pcm_rate, uint32_t dsd_rate, cons
 	first_ = std::make_unique<Resampler>(channels, pcm_rate, base, Resampler::options_for(options.filter, true));
 	if (!first_->valid()) return;
 	pass_hz_ = first_->pass_hz();
-	const double band = options.band_hz > 0 ? options.band_hz : std::min(20000.0 * multiple, 50000.0);
-	design_ = ModulatorDesign::make(options.order, dsd_rate, band, options.peak_gain);
+	looks_ahead_ = options.look_ahead == LookAhead::Always || (options.look_ahead == LookAhead::WhereItKeepsUp && look_ahead_keeps_up(dsd_rate, channels));
+	// The band the noise is kept out of. The plain modulator: DSD64's 20 kHz; at DSD128 30 kHz, not
+	// 40, so that its room goes into the music's band (to 30 kHz at -146 dB, where 40 kHz left -130
+	// dB everywhere below it, little more than DSD64's -125: measured with the modulator's dither, a
+	// tone of 0.25), at the price of -108 dB from 30 to 40 kHz (DSD64 has -55 there), the ceiling at
+	// 0.72; from DSD256 on 50 kHz (-161 dB below 20 kHz). The one that looks ahead: 20 kHz at DSD64
+	// (-149 dB), 40 at DSD128 (-154 dB below 20 kHz, -149 to 40 kHz; 30 kHz would leave -165 to 20
+	// kHz and -130 from 30 to 40), on the same scale.
+	const double band = options.band_hz > 0 ? options.band_hz
+	                    : multiple == 1    ? 20000.0
+	                    : multiple == 2    ? (looks_ahead_ ? 40000.0 : 30000.0)
+	                                       : 50000.0;
+	design_ = looks_ahead_ ? ModulatorDesign::make(8, dsd_rate, band, kLookAheadGain) : ModulatorDesign::make(options.order, dsd_rate, band, options.peak_gain);
 	if (!design_.valid()) return;
 	// What the first stage lets through ends at half the PCM rate (a gentle filter: a little
 	// above); the copy a doubling leaves begins at the rate doubled from minus that.
 	const double top = std::max(pcm_rate / 2.0, first_->stop_hz());
 	for (unsigned c = 0; c < channels; ++c) {
-		lanes_.emplace_back(design_);
+		lanes_.emplace_back(design_, looks_ahead_);
 		for (uint64_t rate = base; rate < dsd_rate; rate *= 2) lanes_.back().doublers.emplace_back((double)rate * 2, top, (double)rate - top);
 	}
 	const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
@@ -190,6 +242,7 @@ void PcmToDsd::reset() {
 		for (Doubler& d : lane.doublers) d.reset();
 		lane.modulator.reset();
 		lane.ready.clear();
+		lane.fed = 0;
 	}
 	taken_ = given_bytes_ = 0;
 }
@@ -230,7 +283,7 @@ void PcmToDsd::lane_work(unsigned channel, const std::vector<double>& base, bool
 	std::vector<double>& r = lane.ready;
 	r.insert(r.end(), from->begin(), from->end());
 	if (to_the_end) {
-		const uint64_t made = given_bytes_ * 8 + r.size();
+		const uint64_t made = lane.fed + r.size();
 		if (made > whole) r.resize(r.size() - (size_t)std::min<uint64_t>(made - whole, r.size()));
 		if (r.size() % 8 != 0) r.resize(r.size() + 8 - r.size() % 8, 0.0);
 	}
@@ -245,8 +298,12 @@ void PcmToDsd::lane_work(unsigned channel, const std::vector<double>& base, bool
 			++lane.rounded;
 		}
 	}
-	lane.bytes.resize(bytes);
-	lane.modulator.process(r.data(), bytes * 8, lane.bytes.data());
+	// (The modulator that looks ahead holds its last 8 bytes back until the end.)
+	lane.bytes.resize(bytes + DsdModulator::kLookAhead / 8);
+	size_t given = lane.modulator.process(r.data(), bytes * 8, lane.bytes.data());
+	if (to_the_end) given += lane.modulator.finish(lane.bytes.data() + given);
+	lane.bytes.resize(given);
+	lane.fed += bytes * 8;
 	r.erase(r.begin(), r.begin() + (ptrdiff_t)(bytes * 8));
 }
 

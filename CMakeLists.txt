@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(arietta VERSION 0.3.0 LANGUAGES C CXX)
+project(arietta VERSION 0.4.0 LANGUAGES C CXX)
 # The project's public address, once there is one (docs/releasing.md): the services Arietta asks
 # want a way to reach whoever makes a program, and it goes into what Arietta calls itself there.
 set(ARIETTA_ADDRESS "" CACHE STRING "The project's public address, told to the services Arietta asks (empty: Arietta's own)")
@@ -18,6 +18,44 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+# Hardening of the build's own, where the compiler and linker take it: packages made by makepkg,
+# rpmbuild or dpkg-buildflags have their distribution's flags, the Flatpak and a plain
+# `cmake --install` had none. What the given flags already say (a distribution's own
+# _FORTIFY_SOURCE or _GLIBCXX_ASSERTIONS) is left as it is. Off for Debug (fortified calls need
+# optimisation), for the sanitizers and the fuzzer (checks of their own), and for Windows (its
+# programs have ASLR and DEP from the linker; MinGW's stack protector needs a library of its own).
+# tests/test_hardening.cpp reads the programs for it.
+set(ARIETTA_HARDEN_DEFAULT ON)
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR ARIETTA_FUZZ OR CMAKE_CXX_FLAGS MATCHES "-fsanitize" OR WIN32 OR APPLE)
+  set(ARIETTA_HARDEN_DEFAULT OFF)
+endif()
+option(ARIETTA_HARDEN "Build with fortified calls, the stack protector, stack clash and control flow protection, full RELRO" ${ARIETTA_HARDEN_DEFAULT})
+if(ARIETTA_HARDEN)
+  include(CheckCXXCompilerFlag)
+  include(CheckLinkerFlag)
+  string(TOUPPER "${CMAKE_BUILD_TYPE}" arietta_type)
+  set(arietta_given "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${arietta_type}} ${CMAKE_CPP_FLAGS}")
+  if(NOT arietta_given MATCHES "_FORTIFY_SOURCE")
+    add_compile_definitions(_FORTIFY_SOURCE=3)
+  endif()
+  if(NOT arietta_given MATCHES "_GLIBCXX_ASSERTIONS")
+    add_compile_definitions(_GLIBCXX_ASSERTIONS)
+  endif()
+  foreach(flag -fstack-protector-strong -fstack-clash-protection -fcf-protection=full -mbranch-protection=standard)
+    string(MAKE_C_IDENTIFIER "ARIETTA_TAKES${flag}" taken)
+    check_cxx_compiler_flag(${flag} ${taken})
+    if(${taken})
+      add_compile_options(${flag})
+    endif()
+  endforeach()
+  foreach(option relro now noexecstack)
+    check_linker_flag(CXX "LINKER:-z,${option}" ARIETTA_LINKS_z_${option})
+    if(ARIETTA_LINKS_z_${option})
+      add_link_options("LINKER:-z,${option}")
+    endif()
+  endforeach()
 endif()
 
 find_package(PkgConfig REQUIRED)
@@ -71,6 +109,7 @@ target_compile_options(dstdec PRIVATE -Wall -Wextra)
 # --- Playback engine ---
 add_library(arietta_engine STATIC
   src/engine/audio_format.cpp
+  src/engine/confine.cpp
   src/engine/source.cpp
   src/engine/dsf_source.cpp
   src/engine/cue.cpp
@@ -87,22 +126,27 @@ add_library(arietta_engine STATIC
   src/engine/level.cpp
   src/engine/eq.cpp
   src/engine/deemphasis.cpp
+  src/engine/dot.cpp
   src/engine/fft.cpp
   src/engine/convolver.cpp
   src/engine/correction.cpp
   src/engine/crossfade.cpp
   src/engine/crossfeed.cpp
-  src/engine/voice.cpp
   src/engine/null_output.cpp
   src/engine/http_lite.cpp
   src/engine/xml_lite.cpp
   src/engine/upnp.cpp
   src/engine/upnp_output.cpp
+  src/engine/sha256.cpp
+  src/engine/endpoint_protocol.cpp
+  src/engine/endpoint_server.cpp
+  src/engine/endpoint_output.cpp
   src/engine/json_lite.cpp
   src/engine/mdns.cpp
   src/engine/tls_stream.cpp
   src/engine/cast.cpp
   src/engine/airplay.cpp
+  src/engine/asio_samples.cpp
   src/engine/player_place.cpp
   src/engine/dsd_stream.cpp
   src/engine/bitstream.cpp
@@ -137,6 +181,7 @@ add_library(arietta_engine STATIC
   src/engine/device_check.cpp
   src/engine/self_test.cpp
   src/engine/version.cpp
+  src/engine/parts.cpp
   src/engine/player.cpp)
 target_include_directories(arietta_engine PUBLIC src)
 # Which commit a build is made from, for reports about faults (src/engine/version.h): written at
@@ -150,6 +195,8 @@ add_custom_target(arietta_commit
   VERBATIM)
 add_dependencies(arietta_engine arietta_commit)
 target_include_directories(arietta_engine PRIVATE ${CMAKE_BINARY_DIR}/generated)
+# Steinberg's ASIO SDK: the interface of ASIO drivers (third_party/asiosdk, GPL version 3).
+target_include_directories(arietta_engine PRIVATE third_party/asiosdk)
 set_source_files_properties(src/engine/version.cpp PROPERTIES COMPILE_DEFINITIONS ARIETTA_ENGINE_VERSION="${PROJECT_VERSION}")
 target_link_libraries(arietta_engine PUBLIC sacd dstdec PkgConfig::FFMPEG Threads::Threads)
 # What belongs to one system: its sound outputs, its network.
@@ -161,6 +208,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/engine/alsa_report.cpp
     src/engine/alsa_reserve.cpp
     src/engine/realtime.cpp
+    src/engine/confine_linux.cpp
     src/engine/pw_devices.cpp
     src/engine/pw_graph.cpp
     src/engine/pw_capture.cpp
@@ -174,10 +222,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(STATUS "sd-bus not found: --alsa will not ask the sound system to release a device")
   endif()
 elseif(WIN32)
-  target_sources(arietta_engine PRIVATE src/engine/system_audio_windows.cpp src/engine/wasapi_output.cpp)
+  target_sources(arietta_engine PRIVATE src/engine/system_audio_windows.cpp src/engine/wasapi_output.cpp src/engine/asio_output.cpp src/engine/confine_none.cpp)
   target_link_libraries(arietta_engine PUBLIC ole32 avrt)
 else()
-  target_sources(arietta_engine PRIVATE src/engine/system_audio_none.cpp)
+  target_sources(arietta_engine PRIVATE src/engine/system_audio_none.cpp src/engine/confine_none.cpp)
 endif()
 if(WIN32)
   target_sources(arietta_engine PRIVATE src/engine/net_windows.cpp src/engine/helper_process_windows.cpp)
@@ -306,7 +354,7 @@ arietta_describe(arietta-probe PROBE)
 target_link_libraries(arietta-probe PRIVATE arietta_library)
 target_compile_options(arietta-probe PRIVATE -Wall -Wextra)
 
-add_executable(arietta-library src/cli/library_main.cpp ${ARIETTA_PROGRAM_EXTRAS})
+add_executable(arietta-library src/cli/library_main.cpp src/cli/terminal.cpp ${ARIETTA_PROGRAM_EXTRAS})
 arietta_describe(arietta-library LIBRARY)
 target_link_libraries(arietta-library PRIVATE arietta_library)
 target_compile_options(arietta-library PRIVATE -Wall -Wextra)
@@ -314,6 +362,12 @@ target_compile_options(arietta-library PRIVATE -Wall -Wextra)
 add_executable(arietta-play src/cli/main.cpp src/cli/terminal.cpp ${ARIETTA_PROGRAM_EXTRAS})
 arietta_describe(arietta-play PLAY)
 target_link_libraries(arietta-play PRIVATE arietta_engine arietta_library)
+
+# The endpoint of Arietta's own, for a computer beside a DAC (engine/endpoint_server.h).
+add_executable(arietta-endpoint src/cli/endpoint_main.cpp src/cli/terminal.cpp ${ARIETTA_PROGRAM_EXTRAS})
+arietta_describe(arietta-endpoint ENDPOINT)
+target_link_libraries(arietta-endpoint PRIVATE arietta_engine)
+target_compile_options(arietta-endpoint PRIVATE -Wall -Wextra)
 
 # --- The desktop app (Qt 6 / QML) ---
 option(ARIETTA_APP "Build the desktop app (needs Qt 6)" ON)
@@ -325,7 +379,7 @@ if(ARIETTA_APP)
     qt_policy(SET QTP0004 NEW)
     # What the window is made of, apart from the window: also what the app's tests are built on.
     qt_add_library(arietta_app STATIC
-      src/app/library_store.cpp src/app/playback.cpp src/app/cover_provider.cpp src/app/instance.cpp src/app/lookup_client.cpp src/app/discs.cpp src/app/ripper.cpp src/app/remote.cpp src/app/listenbrainz.cpp src/app/station_finder.cpp src/app/lyrics_lookup.cpp src/app/tools.cpp src/app/servers.cpp src/app/system_media.cpp src/app/system_media.h src/app/app_folders.cpp src/app/app_folders.h src/app/window_place.cpp src/app/window_place.h
+      src/app/library_store.cpp src/app/playback.cpp src/app/cover_provider.cpp src/app/instance.cpp src/app/lookup_client.cpp src/app/discs.cpp src/app/ripper.cpp src/app/remote.cpp src/app/listenbrainz.cpp src/app/station_finder.cpp src/app/lyrics_lookup.cpp src/app/release_watch.cpp src/app/about.cpp src/app/about.h src/app/tools.cpp src/app/servers.cpp src/app/system_media.cpp src/app/system_media.h src/app/app_folders.cpp src/app/app_folders.h src/app/window_place.cpp src/app/window_place.h
       src/app/desktop.cpp src/app/desktop.h src/app/languages.cpp src/app/languages.h src/app/file_manager.cpp src/app/file_manager.h
       src/app/library_store.h src/app/playback.h src/app/cover_provider.h src/app/row_model.h src/app/instance.h src/app/lookup_client.h src/app/remote.h)
     # The page a phone's browser is given (remote.h), built in.
@@ -356,15 +410,23 @@ if(ARIETTA_APP)
         src/app/qml/SearchPage.qml src/app/qml/QueuePage.qml src/app/qml/SettingsPage.qml
         src/app/qml/EditMenu.qml src/app/qml/Field.qml src/app/qml/PlaylistChooser.qml src/app/qml/PlaylistsPage.qml src/app/qml/PlaylistPage.qml src/app/qml/RadioPage.qml src/app/qml/ServerPage.qml
         src/app/qml/FoldersPage.qml src/app/qml/NowPage.qml src/app/qml/Rating.qml src/app/qml/EqPage.qml src/app/qml/ReportPage.qml src/app/qml/RulePage.qml src/app/qml/NamesPage.qml src/app/qml/ConvertPage.qml src/app/qml/RipPage.qml
-        src/app/qml/ListeningPage.qml src/app/qml/KaraokePage.qml
-        src/app/qml/Chevron.qml src/app/qml/Choice.qml src/app/qml/BrowseBar.qml src/app/qml/SortHeading.qml src/app/qml/AlbumList.qml src/app/qml/TracksPage.qml src/app/qml/DiscPage.qml
+        src/app/qml/ListeningPage.qml
+        src/app/qml/Chevron.qml src/app/qml/Choice.qml src/app/qml/BrowseBar.qml src/app/qml/SortHeading.qml src/app/qml/AlbumList.qml src/app/qml/TracksPage.qml src/app/qml/DiscPage.qml src/app/qml/DiscNamesPage.qml
         src/app/qml/Press.qml src/app/qml/RowMenu.qml src/app/qml/Ring.qml src/app/qml/KeyedList.qml src/app/qml/ViewKeys.js
-        src/app/qml/MiniPlayer.qml src/app/qml/PlayerKeys.qml)
+        src/app/qml/MiniPlayer.qml src/app/qml/PlayerKeys.qml src/app/qml/AboutPart.qml src/app/qml/HomePage.qml src/app/qml/Sign.qml)
     # The typeface and the logo, from branding/ (made by the scripts there; see its README).
     qt_add_resources(arietta_ui "branding" PREFIX "/arietta/branding" BASE "branding"
       FILES branding/font/AriettaSans-Light.ttf branding/font/AriettaSans-Regular.ttf branding/font/AriettaSans-Bold.ttf
             branding/logo/arietta-logotype-on-dark.svg branding/logo/arietta-mark-on-dark.svg
+            branding/logo/arietta-logotype.svg branding/logo/arietta-mark.svg
             branding/icons/hicolor/scalable/apps/arietta.svg)
+    # The licence, shown in Settings' About part (about.h).
+    qt_add_resources(arietta_ui "licence" PREFIX "/arietta/licence" BASE "LICENSES"
+      FILES LICENSES/GPL-3.0-or-later.txt)
+    # Steinberg's logo, shown beside the ASIO® drivers among the outputs, as its licence asks
+    # (third_party/asiosdk/UPSTREAM.txt).
+    qt_add_resources(arietta_ui "asio" PREFIX "/arietta/asio" BASE "third_party/asiosdk/logo"
+      FILES third_party/asiosdk/logo/asio-compatible-logo-white.svg)
     target_link_libraries(arietta_ui PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
     # The window's words in other languages (src/app/languages.h). translations/arietta_<code>.ts
     # are made and brought up to date from the QML and the app's C++ by `ninja update_translations`
@@ -385,7 +447,7 @@ if(ARIETTA_APP)
       PLURALS_TS_FILE translations/arietta_en.ts
       RESOURCE_PREFIX /i18n
       LUPDATE_OPTIONS -no-obsolete -locations none)
-    qt_add_executable(arietta src/app/main.cpp ${ARIETTA_PROGRAM_EXTRAS})
+    qt_add_executable(arietta src/app/main.cpp src/cli/terminal.cpp ${ARIETTA_PROGRAM_EXTRAS})
     # A program with a window, not one of the console (no black window opens beside it on Windows).
     set_target_properties(arietta PROPERTIES WIN32_EXECUTABLE ON)
     set_target_properties(arietta PROPERTIES AUTOMOC ON)
@@ -445,7 +507,7 @@ endif()
 
 # The programs for the command line, and the scanner's helper beside them (it is looked for there).
 include(GNUInstallDirs)
-install(TARGETS arietta-play arietta-library arietta-probe RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS arietta-play arietta-library arietta-probe arietta-endpoint RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # --- Tests (where the sources have them) ---
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/CMakeLists.txt")
@@ -455,7 +517,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/CMakeLists.txt")
   endif()
 endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/tests.cmake")
-  option(ARIETTA_TESTS "Build tests" ON)
+  # On where GoogleTest is there; a package that does not run them says -DARIETTA_TESTS=OFF.
+  find_package(GTest QUIET)
+  option(ARIETTA_TESTS "Build the tests (GoogleTest)" ${GTest_FOUND})
   if(ARIETTA_TESTS)
     include(tests/tests.cmake)
   endif()

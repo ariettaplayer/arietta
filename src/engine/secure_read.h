@@ -110,6 +110,7 @@ struct Suspect {
 	bool clean = false;               // came at least once without error pointers
 	int muted = 0;                    // reads in which the drive gave silence for part of it (not counted)
 	int misplaced = 0;                // reads in which the drive gave another place's audio (not counted)
+	bool dead = false;                // the music broke off into silence in it, so it was read again (one way: at every read)
 	int unsure = 0;                   // its samples (one channel's) that never settled
 };
 
@@ -124,6 +125,15 @@ public:
 	// keep_to)`, the frames something else has proved right) and compares: a sector that differs
 	// is a suspect. False if stopped.
 	bool test(int64_t keep_from = 0, int64_t keep_to = 0);
+	// After copy() (and test(), if it ran): every sector that came one way so far in which the music
+	// breaks off into digital silence and comes back out of it (four frames to half a second, loud
+	// on both sides, within the stretch: what a drive gives in place of what it cannot read, which
+	// music practically never is)
+	// is taken as unsettled, to be read again until it comes one way `agree` times; two readings
+	// alike prove nothing there, since a drive gives its silence the same way at every read. Not
+	// the sectors test() was told are proved. How many. A sector that keeps that silence stays a
+	// suspect (Suspect::dead with one way) and its silence goes into doubtful_words().
+	int doubt_dead_silence();
 	// Reads the suspects again until each has come the same way often enough. False if stopped.
 	bool settle();
 
@@ -137,8 +147,9 @@ public:
 	int64_t silent_frames() const { return silent_frames_; }  // outside what the drive reads, given as silence
 	// The samples of the stretch that no reading vouches for, as words (disc frame * 2 + channel,
 	// in order): in each sector that never settled, those its readings disagree on, those the
-	// drive's pointers flagged at any read, or all of it where it never came, each with how
-	// little it is to be trusted. A repair may take them for places known to be doubtful.
+	// drive's pointers flagged at any read, or all of it where it never came; and the silence of a
+	// sector in which the music broke off into it at every read. Each with how little it is to be
+	// trusted. A repair may take them for places known to be doubtful.
 	std::vector<CtdbDoubt> doubtful_words() const;
 	int64_t reads() const { return reads_; }                  // sectors read from the drive in all
 
@@ -160,6 +171,8 @@ private:
 		bool flagged = false, failed = false, differs = false;
 		int misplaced = 0;            // reads that gave another place's audio, by the Q that came with it
 		bool settled = true;
+		bool dead = false;            // the music broke off into silence in it, as read (doubt_dead_silence)
+		bool proven = false;          // in the stretch test() was told is proved
 		bool readable = true;         // a place the drive reads at all
 		std::vector<uint8_t> blend;   // put together sample by sample (sectors that came more than one way)
 		std::vector<uint8_t> unsure;  // per sample: 1 where it never settled (empty: all settled)

@@ -109,13 +109,17 @@ void Desktop::watch(Watched& w, QQuickWindow* window, bool placed) {
 	connect(window, &QWindow::heightChanged, this, moved);
 	connect(window, &QWindow::visibilityChanged, this, [&w](QWindow::Visibility v) {
 		if (v == QWindow::Windowed || v == QWindow::Maximized || v == QWindow::FullScreen) w.shown_as = v;
+		if (v == QWindow::Windowed || v == QWindow::Maximized) w.maximized = v == QWindow::Maximized;
 		w.note.start();
 	});
 }
 
 void Desktop::setWindow(QQuickWindow* window, bool placed, bool maximized) {
 	watch(full_, window, placed);
-	if (maximized) full_.shown_as = QWindow::Maximized;
+	if (maximized) {
+		full_.shown_as = QWindow::Maximized;
+		full_.maximized = true;
+	}
 }
 
 void Desktop::setMiniWindow(QQuickWindow* window, bool placed) {
@@ -123,7 +127,8 @@ void Desktop::setMiniWindow(QQuickWindow* window, bool placed) {
 	applyAbove();
 }
 
-QVariantMap Desktop::windowKept() const { return window_kept(full_.normal, full_.placed, full_.shown_as == QWindow::Maximized); }
+// Left from the whole screen, the way it was shown before that is kept.
+QVariantMap Desktop::windowKept() const { return window_kept(full_.normal, full_.placed, full_.maximized); }
 QVariantMap Desktop::miniKept() const { return window_kept(mini_.normal, mini_.placed, false); }
 
 QQuickWindow* Desktop::shownWindow() const { return mini_on_ && mini_.window ? mini_.window.data() : full_.window.data(); }
@@ -204,7 +209,10 @@ void Desktop::applyTray() {
 		setMini(on);
 		mini_action_->setChecked(mini_on_);
 	});
-	menu_->addAction(tr("Quit"), qApp, [] { QCoreApplication::quit(); });
+	// As from the window: asked first where a rip or writing files would end (Main.qml's quitAsked).
+	menu_->addAction(tr("Quit"), qApp, [this] {
+		if (!full_.window || !QMetaObject::invokeMethod(full_.window, "quitAsked")) QCoreApplication::quit();
+	});
 	// The mark in one colour where the desktop's icons have it (it then follows light and
 	// dark panels), the app's own icon otherwise.
 	QIcon picture = QIcon::fromTheme(QStringLiteral(ARIETTA_APP_ID "-symbolic"));

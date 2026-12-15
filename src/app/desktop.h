@@ -105,6 +105,7 @@ private:
 	struct Watched {
 		QPointer<QQuickWindow> window;
 		QWindow::Visibility shown_as = QWindow::Windowed;   // the last way it was shown
+		bool maximized = false;            // whether it was maximized when last windowed or maximized (what is kept, also from the whole screen)
 		QRect normal;                      // its place and size when last neither maximized nor minimized
 		bool placed = false;               // whether normal's place is known (Wayland never says it)
 		QTimer note;                       // notes that a moment after a change: Windows says the size of a maximized window before it says that it is maximized

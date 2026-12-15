@@ -49,6 +49,10 @@ class Playback : public QObject {
 	Q_PROPERTY(QString outputId READ outputId NOTIFY outputChanged)
 	Q_PROPERTY(bool dop READ dop NOTIFY outputChanged)
 	Q_PROPERTY(double airplayDelay READ airplayDelay NOTIFY outputChanged)
+	Q_PROPERTY(bool pairing READ pairing NOTIFY pairingChanged)
+	// An endpoint of Arietta's own that is not paired with this Arietta yet ("id", "name"): the one
+	// just added by its address, or chosen; empty where none is waiting for its figures.
+	Q_PROPERTY(QVariantMap toPair READ toPair NOTIFY pairingChanged)
 	Q_PROPERTY(bool listingOutputs READ listingOutputs NOTIFY outputsListed)
 	Q_PROPERTY(QString report READ report NOTIFY reportChanged)
 	Q_PROPERTY(bool reporting READ reporting NOTIFY reportChanged)
@@ -80,6 +84,9 @@ class Playback : public QObject {
 	// The way to the device in its parts: what Arietta does to the samples, one entry per stage
 	// (none: nothing), and what becomes of them from there.
 	Q_PROPERTY(QStringList pathStages READ pathStages NOTIFY progressChanged)
+	// Each stage's kind at the same place (NowPlaying::stage_kinds): what the page "now playing"
+	// leads to from a step ("eq", "resample", "level" ...; "" for none).
+	Q_PROPERTY(QStringList pathKinds READ pathKinds NOTIFY progressChanged)
 	Q_PROPERTY(QString devicePath READ devicePath NOTIFY progressChanged)
 	Q_PROPERTY(double volumeDb READ volumeDb NOTIFY progressChanged)
 	Q_PROPERTY(int repeat READ repeat NOTIFY progressChanged)
@@ -90,9 +97,6 @@ class Playback : public QObject {
 	Q_PROPERTY(double levelTarget READ levelTarget NOTIFY progressChanged)   // how loud, in LUFS: -23, -18 or -14
 	// Pre-emphasis undone where a disc or its sheet says the music was mastered with it (on by default).
 	Q_PROPERTY(bool deemphasis READ deemphasis NOTIFY progressChanged)
-	// The middle of the stereo picture taken out where the voice is, for singing along (voice.h;
-	// off unless asked for, kept in the state file; about the music, not the output).
-	Q_PROPERTY(bool voiceQuieter READ voiceQuieter NOTIFY progressChanged)
 	// The end of a track laid over the beginning of the next (0: off), and whether also between
 	// tracks of one album; kept in the state file, not per output (it is about the music).
 	Q_PROPERTY(double crossfade READ crossfade NOTIFY progressChanged)
@@ -130,18 +134,20 @@ class Playback : public QObject {
 	// 2 wide; and whether 6 dB up (the SACD reference level at full scale).
 	Q_PROPERTY(int dsdFilter READ dsdFilter NOTIFY progressChanged)
 	Q_PROPERTY(bool dsdUp READ dsdUp NOTIFY progressChanged)
-	Q_PROPERTY(int toDsd READ toDsd NOTIFY progressChanged)                 // 0 off, or 64, 128, 256
+	Q_PROPERTY(int toDsd READ toDsd NOTIFY progressChanged)                 // 0 off, or 64, 128, 256, 512
 	Q_PROPERTY(QString toDsdNow READ toDsdNow NOTIFY progressChanged)
 	// What the settings of the Sound part do to what plays now, where they do nothing to it or it
 	// would not be plain (a station plays at its own level and speed and fades into nothing):
-	// a sentence under "level", "speed", "crossfade", "voice" and "noiseShaping", for each that is set.
+	// a sentence under "level", "speed", "crossfade" and "noiseShaping", for each that is set.
 	Q_PROPERTY(QVariantMap soundNow READ soundNow NOTIFY progressChanged)
 	Q_PROPERTY(bool upsampling READ upsampling NOTIFY progressChanged)
+	Q_PROPERTY(QString upsampleTo READ upsampleTo NOTIFY progressChanged)    // upsample_to_text(): "highest", "2x" .. "16x", "192k", "192k,any", "=192k"
+	Q_PROPERTY(int modulator READ modulator NOTIFY progressChanged)         // for everything as DSD: 0 the one that looks ahead (where the computer keeps up), 7 or 5 the plain one of that order
 	// Dolby and DTS streams to a receiver as the file has them (where the output says its receiver
 	// decodes them), or decoded here; and what that means for what plays now.
 	Q_PROPERTY(bool streams READ streams NOTIFY progressChanged)
 	Q_PROPERTY(QString streamsNow READ streamsNow NOTIFY progressChanged)
-	Q_PROPERTY(int filter READ filter NOTIFY progressChanged)               // 0 sharp, 1 sharp with its ringing behind, 2 gentle, 3 gentle with its ringing behind
+	Q_PROPERTY(int filter READ filter NOTIFY progressChanged)               // 0 sharp, 1 sharp with its ringing behind, 2 gentle, 3 gentle with its ringing behind, 4 sharp halfway between, 5 apodizing (ResampleFilter)
 	Q_PROPERTY(QStringList corrections READ corrections NOTIFY correctionChanged)
 	Q_PROPERTY(QString correctionName READ correctionName NOTIFY correctionChanged)
 	Q_PROPERTY(RowModel* queue READ queue CONSTANT)
@@ -150,13 +156,9 @@ class Playback : public QObject {
 	Q_PROPERTY(bool opening READ opening NOTIFY openingChanged)
 	// The words of the song that is shown (library/lyrics.h), a moment after the track: each
 	// line with `text` and `at`, the second it is sung at (below 0: nobody says). `lyricLine`
-	// is the line being sung, -1 for none. A line with a time also has `words`, the pieces of
-	// its first line (what is sung, not a translation below it) each with `text`, `from` and
-	// `to` in seconds, and `own`: whether those are the file's own times of single words or
-	// spread over the line by their letters. `lyricsWordTimes`: some line has the file's own.
+	// is the line being sung, -1 for none.
 	Q_PROPERTY(QVariantList lyrics READ lyrics NOTIFY lyricsChanged)
 	Q_PROPERTY(bool lyricsTimed READ lyricsTimed NOTIFY lyricsChanged)
-	Q_PROPERTY(bool lyricsWordTimes READ lyricsWordTimes NOTIFY lyricsChanged)
 	Q_PROPERTY(QString lyricsFrom READ lyricsFrom NOTIFY lyricsChanged)
 	Q_PROPERTY(int lyricLine READ lyricLine NOTIFY lyricLineChanged)
 	// How much later (or, below 0, sooner) than its file says the lines of this song are taken to
@@ -199,6 +201,7 @@ public:
 	QString pathText() const { return QString::fromStdString(state_.now.output_path); }
 	QString notLevelled() const { return state_.playing ? QString::fromStdString(state_.now.not_levelled) : QString(); }
 	QStringList pathStages() const;
+	QStringList pathKinds() const;
 	QString devicePath() const { return QString::fromStdString(state_.now.device_path); }
 	// What reaches the device is what is in the file (the engine says so, see NowPlaying::exact):
 	// bit-perfect PCM, and DSD that goes out as DSD. The mark's two bars are lit for it.
@@ -214,8 +217,6 @@ public:
 	double levelTarget() const { return state_.level_target; }
 	bool deemphasis() const { return state_.deemphasis; }
 	Q_INVOKABLE void setDeemphasis(bool on);
-	bool voiceQuieter() const { return state_.voice_quieter; }
-	Q_INVOKABLE void setVoiceQuieter(bool on);
 	double crossfade() const { return state_.crossfade.seconds; }
 	bool crossfadeWithinAlbums() const { return state_.crossfade.within_albums; }
 	Q_INVOKABLE void setCrossfade(double seconds, bool withinAlbums);
@@ -313,6 +314,13 @@ public:
 	Q_INVOKABLE void setUpsampling(bool on);
 	int filter() const { return (int)filter_; }
 	Q_INVOKABLE void setFilter(int filter);
+	// Which rate upsampling goes to (engine/device_caps.h, UpsampleTo), in its words; words that
+	// say nothing it knows are "highest". Kept with each output.
+	QString upsampleTo() const { return upsample_to_; }
+	Q_INVOKABLE void setUpsampleTo(const QString& words);
+	// The modulator of everything as DSD (Session::set_dsd_output). Kept with each output.
+	int modulator() const { return modulator_; }
+	Q_INVOKABLE void setModulator(int order);
 	// Correction filters (see engine/correction.h): each is a folder of the files it came as,
 	// beside the library; one of them is in use, or none.
 	QStringList corrections() const;
@@ -371,6 +379,12 @@ public:
 	// Looked for in a thread of its own; then it is in the list of outputs, and kept there.
 	Q_INVOKABLE void addPlayer(const QString& where);
 	Q_INVOKABLE void forgetPlayer(const QString& description);
+	// Pairs this Arietta with the endpoint of its own that waits for its figures (`toPair`), else
+	// the one in use, by the six figures the endpoint shows (engine/endpoint_output.h); once,
+	// after which it plays there.
+	Q_INVOKABLE void pairEndpoint(const QString& figures);
+	bool pairing() const { return pairing_; }
+	QVariantMap toPair() const { return to_pair_; }
 	// Whether listing the outputs asks the network who is there. Off unless the app switches it
 	// on: a test or a picture of the app sends nothing out.
 	void setLookForPlayers(bool on) { look_for_players_ = on; }
@@ -429,16 +443,11 @@ public:
 	bool opening() const { return opening_; }
 	QVariantList lyrics() const { return lyrics_list_; }
 	bool lyricsTimed() const { return lyrics_.timed; }
-	bool lyricsWordTimes() const { return lyrics_.word_times; }
 	QString lyricsFrom() const { return QString::fromStdString(lyrics_.from); }
 	int lyricLine() const { return lyric_line_; }
 	double lyricsShift() const { return lyrics_shift_; }
 	// The lines a little later (`by` above 0) or sooner; 0: as the file has them.
 	Q_INVOKABLE void shiftLyrics(double by);
-	// Where the music is now, in seconds of the track (as the lines' times count): the session's
-	// last word on it and the clock since, at the speed set. For what follows the music more
-	// finely than the session's four reports a second (the words being sung).
-	Q_INVOKABLE double placeNow() const;
 	// The song whose words are shown (false: none, or a station); and where words looked up
 	// online are kept (lyrics_lookup.h). `lookForLyricsAgain` reads its words anew.
 	bool lyricsRef(arietta::TrackRef& out) const;
@@ -511,6 +520,7 @@ public:
 	void setNoteTime(int ms) { note_time_ = ms; }
 
 signals:
+	void pairingChanged();
 	void trackChanged();
 	void progressChanged();
 	void queueChanged();
@@ -563,6 +573,12 @@ private:
 	std::atomic<bool> queue_unwritten_{false};   // a write failed: hand the queue over again
 	QJsonArray players_;               // network players the listener added by address: "name", "description"
 	std::thread adder_;
+	std::thread pairer_;
+	std::thread endpoint_look_;   // whether an endpoint chosen is paired with this Arietta
+	bool pairing_ = false;
+	QVariantMap to_pair_;
+	void lookAtEndpoint(const QString& id, const QString& name);
+	QString endpoint_keys_;      // this Arietta's id and the keys of the endpoints paired with, beside the library
 	// A name the listener typed, as a name for a file: none if it would not do.
 	QString nameForKeeping(const QString& typed);
 	void wake();                       // from any thread: have the window's thread look at the session
@@ -571,6 +587,7 @@ private:
 	// until it is acknowledged or something newer is said; what is only worth knowing (`note`)
 	// goes by itself after the time it takes to read it.
 	void say(const QString& text);
+	bool busyChecking(bool changing = false);   // says why and is true while the output is checked
 	void note(const QString& text);
 	QTimer message_timer_;
 	QTimer together_timer_;
@@ -613,6 +630,7 @@ private:
 	bool live_ = false;
 	qint64 album_id_ = 0, track_id_ = 0, shown_entry_ = 0;
 	bool state_dirty_ = false;
+	bool keep_nothing_ = false;                  // a state file that could not be read nor set aside: never written over
 	QString eq_dir_, eq_name_;
 	std::shared_ptr<const arietta::EqProfile> eq_;
 	arietta::EqProfile eq_edit_;       // the profile in use as it is being changed
@@ -626,7 +644,9 @@ private:
 	arietta::MixLevels mix_levels_;
 	arietta::DsdConversion dsd_to_pcm_;
 	int to_dsd_ = 0;
+	int modulator_ = 0;
 	bool upsampling_ = false;
+	QString upsample_to_ = QStringLiteral("highest");
 	bool streams_ = true;
 	arietta::ResampleFilter filter_ = arietta::ResampleFilter::Sharp;
 	std::atomic<bool> waking_{false};

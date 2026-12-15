@@ -33,7 +33,7 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 		}
 		{
 			std::lock_guard lock(mutex_);
-			if (np.id != current_id_ || !playing_) position_ = 0;
+			if (np.id != current_id_ || !playing_) position_ = std::max(0.0, np.from);   // the place is said with it
 			// Another entry: heard from its beginning (if it begins further in, as when the queue of
 			// last time is taken up again, the first report is a jump and not counted). The same
 			// entry in a new stream: on from wherever the next report says it is.
@@ -131,11 +131,12 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 		}
 		if (events_.on_progress) events_.on_progress();
 	};
-	on.on_stopped_after = [this](uint64_t next) {
-		// Stopped at the end of a track, as asked: "play" goes on with what would have come.
+	on.on_stopped_after = [this](uint64_t next, double seconds) {
+		// Stopped at the end of a track, as asked: "play" goes on with what would have come. Or at
+		// an entry the output failed in: "play" goes on where it was heard.
 		std::lock_guard lock(mutex_);
 		resume_id_ = next;
-		resume_seconds_ = 0;
+		resume_seconds_ = std::max(0.0, seconds);
 	};
 	on.on_idle = [this] {
 		{
@@ -196,7 +197,6 @@ SessionState Session::state(uint64_t have_queue) const {
 	s.level = level_;
 	s.level_target = level_target_;
 	s.deemphasis = deemphasis_;
-	s.voice_quieter = voice_quieter_;
 	s.crossfade = crossfade_;
 	if (equaliser_) s.equaliser = equaliser_->name.empty() ? "unnamed" : equaliser_->name;
 	if (correction_) s.correction = correction_->name.empty() ? "unnamed" : correction_->name;
@@ -204,7 +204,9 @@ SessionState Session::state(uint64_t have_queue) const {
 	s.speed = speed_;
 	s.talk_speed = talk_speed_;
 	s.to_dsd = to_dsd_;
+	s.to_dsd_order = to_dsd_order_;
 	s.upsampling = upsampling_;
+	s.upsample_to = upsample_to_;
 	s.streams = streams_;
 	s.filter = filter_;
 	if (!playing_ && !entries_.empty()) {
@@ -597,20 +599,10 @@ void Session::set_deemphasis(bool on) {
 	if (events_.on_progress) events_.on_progress();
 }
 
-void Session::set_voice_quieter(bool on) {
-	{
-		std::lock_guard lock(mutex_);
-		if (on == voice_quieter_) return;
-		voice_quieter_ = on;
-	}
-	player_.set_voice_quieter(on);
-	if (events_.on_progress) events_.on_progress();
-}
-
 std::function<void(Player&)> Session::configuration() const {
 	std::lock_guard lock(mutex_);
 	return [equaliser = equaliser_, correction = correction_, crossfeed = crossfeed_, levels = downmix_levels_, dsd_to_pcm = dsd_to_pcm_,
-	        deemphasis = deemphasis_, voice = voice_quieter_, crossfade = crossfade_, speed = speed_, talk_speed = talk_speed_, to_dsd = to_dsd_, upsampling = upsampling_,
+	        deemphasis = deemphasis_, crossfade = crossfade_, speed = speed_, talk_speed = talk_speed_, to_dsd = to_dsd_, order = to_dsd_order_, upsampling = upsampling_, upsample_to = upsample_to_,
 	        filter = filter_, streams = streams_, level = level_, target = level_target_, volume = volume_db_](Player& player) {
 		if (equaliser) player.set_equaliser(equaliser);
 		if (correction) player.set_correction(correction);
@@ -618,12 +610,12 @@ std::function<void(Player&)> Session::configuration() const {
 		if (!levels.usual()) player.set_downmix_levels(levels);
 		if (!dsd_to_pcm.usual()) player.set_dsd_to_pcm(dsd_to_pcm);
 		if (!deemphasis) player.set_deemphasis(false);
-		if (voice) player.set_voice_quieter(true);
 		if (crossfade.on()) player.set_crossfade(crossfade);
 		if (speed.on()) player.set_speed(speed);
 		if (talk_speed.on()) player.set_speed(talk_speed, true);
-		if (to_dsd != 0) player.set_dsd_output(to_dsd);
+		if (to_dsd != 0) player.set_dsd_output(to_dsd, order);
 		if (upsampling) player.set_upsampling(true);
+		if (!upsample_to.usual()) player.set_upsample_to(upsample_to);
 		if (filter != ResampleFilter::Sharp) player.set_resample_filter(filter);
 		if (!streams) player.set_stream_mode(Player::StreamMode::Off);
 		if (level != LevelMode::Off) player.set_level(level, target);
@@ -655,13 +647,15 @@ void Session::set_speed(const SpeedSetting& setting, bool talk) {
 	if (events_.on_progress) events_.on_progress();
 }
 
-void Session::set_dsd_output(uint32_t dsd_rate) {
+void Session::set_dsd_output(uint32_t dsd_rate, unsigned order) {
+	if (order != 7 && order != 5) order = 0;
 	{
 		std::lock_guard lock(mutex_);
-		if (dsd_rate == to_dsd_) return;
+		if (dsd_rate == to_dsd_ && order == to_dsd_order_) return;
 		to_dsd_ = dsd_rate;
+		to_dsd_order_ = order;
 	}
-	player_.set_dsd_output(dsd_rate);
+	player_.set_dsd_output(dsd_rate, order);
 	if (events_.on_progress) events_.on_progress();
 }
 
@@ -682,6 +676,16 @@ void Session::set_upsampling(bool on) {
 		upsampling_ = on;
 	}
 	player_.set_upsampling(on);
+	if (events_.on_progress) events_.on_progress();
+}
+
+void Session::set_upsample_to(const UpsampleTo& to) {
+	{
+		std::lock_guard lock(mutex_);
+		if (to == upsample_to_) return;
+		upsample_to_ = to;
+	}
+	player_.set_upsample_to(to);
 	if (events_.on_progress) events_.on_progress();
 }
 

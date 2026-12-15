@@ -10,6 +10,7 @@
 #include <filesystem>
 
 #include "engine/cue.h"
+#include "library/cover.h"
 #include "engine/ffmpeg_source.h"
 #include "engine/game_music.h"
 #include "engine/sacd_text.h"
@@ -488,6 +489,43 @@ bool unpack(std::string_view bytes, LoudnessResult& r) {
 	return true;
 }
 
+// --- The picture inside a file -------------------------------------------------------------------
+
+namespace {
+
+constexpr char kPictureQuestion[2] = {'\x05', 'P'};
+constexpr char kPictureMagic[4] = {'A', 'R', 'p', '1'};
+
+}  // namespace
+
+std::string picture_question(const std::string& path) { return std::string(kPictureQuestion, 2) + path; }
+
+std::string pack(const Picture& picture) {
+	Writer w;
+	w.out.append(kPictureMagic, 4);
+	w.text(picture.mime);
+	w.text(picture.kind);
+	w.text(picture.description);
+	w.text(std::string(picture.data.begin(), picture.data.end()));
+	return w.out;
+}
+
+bool unpack(std::string_view bytes, Picture& picture) {
+	picture = Picture{};
+	if (bytes.size() < 4 || std::memcmp(bytes.data(), kPictureMagic, 4) != 0) return false;
+	Reader in{bytes.substr(4)};
+	picture.mime = in.text();
+	picture.kind = in.text();
+	picture.description = in.text();
+	const std::string data = in.text();
+	if (!in.ok || in.at != in.in.size()) {
+		picture = Picture{};
+		return false;
+	}
+	picture.data.assign(data.begin(), data.end());
+	return true;
+}
+
 // --- Lyrics --------------------------------------------------------------------------------------
 
 namespace {
@@ -708,6 +746,11 @@ std::string answer_question(const std::string& question) {
 			return pack(none);
 		}
 		return pack(prepare_names(path, changes));
+	}
+	if (question.size() >= 2 && std::memcmp(question.data(), kPictureQuestion, 2) == 0) {
+		Picture picture;
+		if (!load_embedded_picture(question.substr(2), picture)) picture = Picture{};
+		return pack(picture);
 	}
 	if (question.size() >= 2 && std::memcmp(question.data(), kLyricsQuestion, 2) == 0) {
 		TrackRef ref;

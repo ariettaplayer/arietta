@@ -55,6 +55,7 @@ public:
 		size_t points = 0;              // the length of a response at the audio's rate
 		double lowered_db = 0;          // 0 or below: what they are played lower by
 		double top_hz = 0;              // not 0: nothing above this comes through (a set made for a lower rate)
+		double edge_hz = 0;             // not 0: what lies above this is lowered (a set made for a higher rate)
 	};
 	// Made once per rate and kept. Null if there is nothing to make them from.
 	std::shared_ptr<const Ready> ready(uint32_t rate) const;

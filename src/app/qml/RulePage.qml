@@ -25,18 +25,41 @@ Item {
     ]
     property var result: ({ ok: true, tracks: 0, duration: "" })
     signal kept(var playlistId)
+    // What is written and not kept is asked about before the page is left (Main.qml's leaving):
+    // a rule changed, or for a new playlist anything typed. (`done`: kept, and the page goes.)
+    property bool done: false
+    readonly property bool unkept: !done && (page.playlistId ? rule.text.trim() !== page.startRule.trim()
+                                                             : rule.text.trim().length > 0 || name.text.trim().length > 0)
+    readonly property string unkeptWhat: page.playlistId ? qsTr("The rule was changed.") : qsTr("The playlist has not been made yet.")
 
     function look() { result = library.tryRule(rule.text, true, page.playlistId) }
+    // False where it cannot be kept (what is written is no rule, or a new playlist has no name):
+    // the page says why, and stays.
     function keep() {
-        if (!result.ok) return
-        if (page.playlistId) {
-            if (library.setPlaylistRule(page.playlistId, rule.text)) page.kept(page.playlistId)
-        } else if (name.text.trim().length > 0) {
-            const made = library.newSmartPlaylist(name.text, rule.text)
-            if (made) page.kept(made)
-        } else {
-            name.take()
+        if (!result.ok) {
+            rule.forceActiveFocus()
+            return false
         }
+        if (page.playlistId) {
+            if (!library.setPlaylistRule(page.playlistId, rule.text)) return false
+            page.done = true
+            page.kept(page.playlistId)
+            return true
+        }
+        if (name.text.trim().length === 0) {
+            name.take()
+            return false
+        }
+        const made = library.newSmartPlaylist(name.text, rule.text)
+        if (!made) return false
+        page.done = true
+        page.kept(made)
+        return true
+    }
+    function asItWas() {
+        rule.text = page.startRule
+        name.text = ""
+        look()
     }
     Component.onCompleted: {
         rule.text = startRule
@@ -137,6 +160,7 @@ Item {
             Repeater {
                 model: page.examples
                 TextButton {
+                    choice: true
                     required property var modelData
                     text: modelData.word
                     lit: rule.text === modelData.rule

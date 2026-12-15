@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
+import QtQuick.Controls.Basic
 
 // What makes a thing pressable by everybody: by the pointer (a click), by the keyboard (Tab
 // reaches it, Space or Enter presses it) and by a screen reader (it says what the thing is
@@ -21,6 +22,8 @@ MouseArea {
     property bool keyed: true
     property real ring: 0                  // how far the outline stands inside the area (negative: outside)
     property bool offersMenu: false        // a right click, the menu key and Shift+F10 ask for `menuAsked`
+    // Words shown beside it while the pointer rests on it: for a sign, which says nothing by itself.
+    property string tip
     signal activated()
     signal menuAsked()
 
@@ -60,5 +63,18 @@ MouseArea {
     Ring {
         anchors.margins: press.ring
         shown: press.activeFocus
+    }
+    ToolTip {
+        visible: press.tip.length > 0 && press.containsMouse
+        delay: 500
+        text: press.tip
+        contentItem: Text {
+            textFormat: Text.PlainText
+            text: press.tip
+            color: Theme.paper
+            font.family: Theme.face
+            font.pixelSize: Theme.small
+        }
+        background: Rectangle { color: Theme.raised; border.color: Theme.line }
     }
 }

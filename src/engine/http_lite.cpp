@@ -164,6 +164,14 @@ bool http_ask(const std::string& method, const std::string& url, const HttpHeade
 	};
 	const Url to = parse_url(url);
 	if (!to.ok) return no("\"" + url + "\" is no address of a device on the network");
+	// Nothing of what is asked may end the line it stands in (a device's description could
+	// otherwise make a request of its own shape out of a header).
+	const auto plain = [](std::string_view text) { return text.find_first_of(std::string_view("\r\n\0", 3)) == std::string_view::npos; };
+	if (method.empty() || method.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ-") != std::string::npos || !plain(to.path))
+		return no("\"" + method + " " + url + "\" is no request that can be sent");
+	for (const auto& [name, value] : headers)
+		if (name.empty() || name.find_first_of(" :") != std::string::npos || !plain(name) || !plain(value))
+			return no("a header of the request to " + to.host + " is not one line");
 	const Deadline until(timeout_ms);
 	std::string why;
 	net::Stream connection = net::connect_to(to.host, to.port, timeout_ms, &why);

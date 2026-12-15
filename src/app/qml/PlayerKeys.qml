@@ -11,8 +11,10 @@ Item {
     property bool typing: false
     // Ctrl+M: the mini player in place of the full window, or back.
     signal miniAsked()
+    // Ctrl+Q: Arietta is to quit (the full window asks first where there is something to lose).
+    signal quitAsked()
 
-    Shortcut { sequences: [StandardKey.Quit, "Ctrl+Q"]; onActivated: Qt.quit() }   // (Windows has no standard key for it)
+    Shortcut { sequences: [StandardKey.Quit, "Ctrl+Q"]; onActivated: keys.quitAsked() }   // (Windows has no standard key for it)
     Shortcut { sequence: "Space"; enabled: !keys.typing; onActivated: playback.togglePause() }
     Shortcut { sequence: "Ctrl+Right"; onActivated: playback.next() }
     Shortcut { sequence: "Ctrl+Left"; onActivated: playback.previous() }

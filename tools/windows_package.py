@@ -8,9 +8,9 @@
 BUILD is a build folder made with cmake/windows-cross.cmake, ROOT the folder of the libraries
 (tools/msys2_fetch.py), OUT the folder to make (it must not exist yet). Into it go:
 
-- the programs (arietta.exe, arietta-play.exe, arietta-library.exe, and arietta-probe.exe, the
-  helper that reads files for the library, which must lie beside them), without their debug
-  information;
+- the programs (arietta.exe, arietta-play.exe, arietta-library.exe, arietta-endpoint.exe, and
+  arietta-probe.exe, the helper that reads files for the library, which must lie beside them),
+  without their debug information;
 - every DLL they need, and the DLLs those need, from ROOT or the cross compiler's own; what is
   found in neither is taken to be part of Windows, and listed in OUT/windows-dlls.txt to be
   looked over;
@@ -42,7 +42,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import source_archive  # noqa: E402
 
-PROGRAMS = ['arietta.exe', 'arietta-play.exe', 'arietta-library.exe', 'arietta-probe.exe']
+PROGRAMS = ['arietta.exe', 'arietta-play.exe', 'arietta-library.exe', 'arietta-endpoint.exe', 'arietta-probe.exe']
 TRIPLE = 'x86_64-w64-mingw32'
 # Qt's plugins: (folder, files). Only what a window, pictures, HTTPS and the network's state need.
 PLUGINS = [
@@ -104,6 +104,11 @@ The media keys of the keyboard work also while another window is in front, and W
 what plays where it shows media (above the volume, in the quick settings, on the lock screen).
 Not there yet on Windows: notifications.
 
+A sound device with an ASIO\u00ae driver of its own is among the outputs (Settings, Output; on
+the command line "arietta-play --asio DRIVER"): two channels on the driver's first two outputs,
+and native DSD where the driver takes it. ASIO is a registered trademark of Steinberg Media
+Technologies GmbH.
+
 arietta-play.exe and arietta-library.exe are the programs for the command line
 (arietta-play --help). "arietta-play --outputs" lists the sound devices, and
 "arietta-play --report" tells what Arietta sees of one, for reports of faults.
@@ -112,8 +117,17 @@ a log beside the files ("arietta-library --help" says more). If its second line 
 reads only", Windows did not let Arietta send the drive commands: start it from a command
 prompt opened as administrator to have the drive's error pointers and sub-channel.
 
+arietta-endpoint.exe makes this computer an endpoint for Arietta on another one: it plays what
+that Arietta sends it through one of its outputs ("arietta-endpoint --outputs" lists them) and
+shows six figures to pair it with that Arietta, once. An output is named by a word of its name
+that only it has ("arietta-endpoint --direct usb", or "--asio usb" through an ASIO driver), or
+by its id in quotes as the list has it. Windows asks whether to let it reach the network: the
+private network is enough.
+
 Arietta is free software under the GNU General Public License, version 3 or later
-(licences). The sources of this very build are in the folder source; the project is at
+(licences). These programs are built with Steinberg's ASIO SDK, which Arietta uses under
+version 3 of that licence, and so are under version 3 (GPL-3.0-only). The sources of this very
+build are in the folder source; the project is at
 https://github.com/ariettaplayer/arietta
 The libraries beside the programs were built by MSYS2 (https://www.msys2.org){ffmpeg}.
 libraries.txt names each with its version, their licences are in licences\\libraries, and
@@ -274,7 +288,7 @@ def main(build, root, out, make_zip, ffmpeg=None):
                   'was configured are in the folder source; its licence: licences\\libraries\\ffmpeg.']
     with open(os.path.join(out, 'libraries.txt'), 'w', newline='\r\n') as f:
         f.write('\n'.join(lines) + '\n')
-    with open(os.path.join(out, 'README.txt'), 'w', newline='\r\n') as f:
+    with open(os.path.join(out, 'README.txt'), 'w', newline='\r\n', encoding='utf-8') as f:
         f.write(README.format(version=version, ffmpeg=', FFmpeg for Arietta' if ours else ''))
     if make_zip:
         with zipfile.ZipFile(out + '.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:

@@ -37,6 +37,7 @@ spa_audio_format raw_format(PcmFormat f) {
 	case PcmFormat::S16: return SPA_AUDIO_FORMAT_S16_LE;
 	case PcmFormat::S32: return SPA_AUDIO_FORMAT_S32_LE;
 	case PcmFormat::F32: return SPA_AUDIO_FORMAT_F32_LE;
+	case PcmFormat::F64: break;   // never given to an output: only between two of Arietta's own stages
 	}
 	return SPA_AUDIO_FORMAT_S16_LE;
 }
@@ -107,8 +108,12 @@ void PwOutput::set_error(const std::string& text) {
 	error_ = text;
 }
 
-// In the units of written_bytes(): what goes into the ring per second.
 double PwOutput::bytes_per_second() const {
+	if (transport_ == Transport::Pcm) return (double)fmt_.rate * fmt_.frame_bytes();
+	return ring_per_second();
+}
+
+double PwOutput::ring_per_second() const {
 	if (transport_ == Transport::Dop) return (double)carrier_.rate * 4.0 * carrier_.channels;
 	if (fmt_.kind == SampleKind::DSD) return fmt_.rate / 8.0 * fmt_.channels;
 	return (double)carrier_.rate * carrier_.frame_bytes();
@@ -154,7 +159,8 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 		                  fmt.bits);
 	volume_.set_gain(transport == Transport::Pcm ? gain_.load() : 1.0);
 	volume_.settle();                     // a stream starts at the volume that is set, without a glide
-	volume_.set_device_bits(24);          // until the device's format is known: what the sound system carries exactly
+	volume_.set_carry_bits(24);           // PipeWire's float mixer carries 24 bits exactly
+	volume_.set_device_bits(0);           // the device's own: not known until its format is
 	if (transport == Transport::Dop) {
 		// 16 DSD bits per channel in each 24-bit sample: the PCM rate is the DSD rate / 16.
 		carrier_ = AudioFormat{};
@@ -169,6 +175,9 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 	hold_ = false;
 	stream_active_ = true;
 	dop_ok_ = dop_armed_ = dop_lost_ = false;
+	relayout_ = false;
+	layout_interleave_ = 0;
+	layout_lsb_ = false;
 	closing_ = false;
 	dop_frames_ = 0;
 	discard_req_ = false;
@@ -249,7 +258,7 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 	}
 	pw_thread_loop_unlock(loop_);
 
-	fill_limit_ = std::min(ring_.size(), (size_t)(bytes_per_second() * 2.0));
+	fill_limit_ = std::min(ring_.size(), (size_t)(ring_per_second() * 2.0));
 	if (stride_) fill_limit_ -= fill_limit_ % stride_;
 
 	if (!failed_ && transport == Transport::Pcm) {
@@ -385,7 +394,8 @@ void PwOutput::graph_changed() {
 	// carries 24 exactly, so more than that is of no use here.
 	if (transport_ == Transport::Pcm) {
 		const PathFacts f = facts();
-		volume_.set_device_bits(f.have_device_format && !f.device_is_dsd && f.device_bits ? std::min(f.device_bits, 24u) : 24u);
+		// A device that takes float makes nothing to reduce (its grid while the stage works is the carry).
+		volume_.set_device_bits(f.have_device_format && !f.device_is_dsd && !f.device_format.starts_with("F") && f.device_bits ? f.device_bits : 0u);
 	}
 	check_dop();
 }
@@ -457,6 +467,20 @@ void PwOutput::param_changed(uint32_t id, const spa_pod* param) {
 		spa_audio_info_dsd info{};
 		spa_format_audio_dsd_parse(param, &info);
 		const bool lsb = info.bitorder == SPA_PARAM_BITORDER_lsb;
+		if (negotiated_.load() && dsd_layout_differs(layout_interleave_, layout_lsb_, info.interleave, lsb)) {
+			// Linked anew to a device that takes DSD another way (the default output moved to
+			// another DAC): what waits in the buffer was packed for the one before and would be
+			// noise there. Silence goes out, and the player opens the stream again at the place
+			// heard.
+			set_error("the output now takes DSD another way (" + dsd_layout_name(layout_interleave_ ? layout_interleave_ : 1, layout_lsb_) + " before, " +
+			          dsd_layout_name(info.interleave ? info.interleave : 1, lsb) + " now)");
+			relayout_ = true;
+			failed_ = true;
+			pw_thread_loop_signal(loop_, false);
+			return;
+		}
+		layout_interleave_ = info.interleave;
+		layout_lsb_ = lsb;
 		packer_.configure(fmt_.channels, info.interleave, lsb);
 		stride_ = packer_.stride();
 		silence_ = lsb ? kBitReverse[0x69] : 0x69;
@@ -503,7 +527,7 @@ void PwOutput::process() {
 		graph_rate = t.rate.denom;
 		graph_rate_.store(graph_rate, std::memory_order_relaxed);
 		// How far the device is behind us: the delay of the path, plus what waits in the stream.
-		const double per_second = bytes_per_second() > 0 ? (double)carrier_rate_for_delay() * (double)stride_ : 0.0;
+		const double per_second = ring_per_second() > 0 ? (double)carrier_rate_for_delay() * (double)stride_ : 0.0;
 		double delay = (double)std::max<int64_t>(t.delay, 0) * t.rate.num / t.rate.denom;
 		if (per_second > 0) delay += (double)t.queued / per_second;
 		device_delay_us_.store((int64_t)(delay * 1e6), std::memory_order_relaxed);
@@ -529,7 +553,7 @@ void PwOutput::process() {
 	const uint64_t w = wpos_.load(std::memory_order_acquire);
 	// DoP that may not be sent leaves the queue alone as well: the player then carries on, in
 	// another form, exactly where the DoP words stopped.
-	size_t take = hold || (dop && !dop_ok) ? 0 : std::min<size_t>((size_t)(w - r), want - lead);
+	size_t take = hold || (dop && !dop_ok) || relayout_.load(std::memory_order_acquire) ? 0 : std::min<size_t>((size_t)(w - r), want - lead);
 	take -= take % stride_;
 	if (take > 0) {
 		const size_t at = (size_t)(r % ring_.size());
@@ -715,12 +739,27 @@ void PwOutput::finish() {
 	}
 	draining_ = true;
 	empty_seen_ = false;
+	out_seen_ms_ = 0;
 }
 
 bool PwOutput::finished() const {
 	if (!stream_ || failed_.load()) return true;
-	if (rpos_.load() < wpos_.load()) {
+	const uint64_t r = rpos_.load();
+	if (r < wpos_.load()) {
 		empty_seen_ = false;
+		// What is left plays out, and the sound system takes nothing of it for eight seconds while
+		// nothing is paused: the device is gone or the stream was unlinked, as push() says of a
+		// full buffer. At the end of a stream nothing else would notice.
+		const int64_t now = now_ms();
+		if (paused_.load() || r != out_seen_r_ || out_seen_ms_ == 0) {
+			out_seen_r_ = r;
+			out_seen_ms_ = now;
+		} else if (now - out_seen_ms_ > 8000) {
+			auto* self = const_cast<PwOutput*>(this);
+			self->set_error("the output stopped taking audio (was the device unplugged or switched off?)");
+			self->failed_ = true;
+			return true;
+		}
 		return false;
 	}
 	// Our buffer is empty: the last sample has left. The device plays it after the delay the sound
@@ -740,18 +779,24 @@ bool PwOutput::finished() const {
 OutputPath PwOutput::path() const { return describe_path(facts()); }
 
 DeviceCaps PwOutput::capabilities() const {
+	// Asked at every stream the player opens, and more than once for one. Each asking is a
+	// PipeWire client of its own (a few hundredths of a second, three seconds where the sound
+	// system does not answer); what an output takes does not change within two seconds.
+	const auto now = std::chrono::steady_clock::now();
+	if (caps_asked_ != std::chrono::steady_clock::time_point{} && now - caps_asked_ < std::chrono::seconds(2)) return last_caps_;
 	last_caps_ = find_pipewire_output(target_);
+	caps_asked_ = now;
 	return last_caps_;
 }
 
 uint32_t PwOutput::carrier_rate_for_delay() const {
 	if (transport_ != Transport::NativeDsd) return carrier_.rate;
-	return stride_ ? (uint32_t)(bytes_per_second() / (double)stride_) : 0;
+	return stride_ ? (uint32_t)(ring_per_second() / (double)stride_) : 0;
 }
 
 double PwOutput::starved_seconds() const {
 	// Counted in what the device gets: stride_ bytes per frame.
-	const double per_second = transport_ == Transport::NativeDsd ? bytes_per_second() : (double)carrier_.rate * (double)stride_;
+	const double per_second = transport_ == Transport::NativeDsd ? ring_per_second() : (double)carrier_.rate * (double)stride_;
 	return per_second > 0 ? (double)starved_bytes_.load() / per_second : 0.0;
 }
 

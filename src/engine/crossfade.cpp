@@ -32,6 +32,7 @@ void read_samples(const AudioFormat& f, const uint8_t* p, size_t count, double* 
 			x[i] = v;
 		}
 		break;
+	case PcmFormat::F64: std::memcpy(x, p, count * 8); break;
 	}
 }
 

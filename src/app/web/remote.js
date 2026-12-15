@@ -186,7 +186,7 @@ function drawPair() {
   field.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
   main.appendChild(el("div", "pair", null, [
     el("h1", "", "This phone, as Arietta's remote"),
-    el("p", "", "In Arietta on the computer, open Settings and look under “From a phone”. Type the six figures shown there, or point the phone's camera at the code beside them."),
+    el("p", "", "In Arietta on the computer, open Settings and look under “Remote control”. Type the six figures shown there, or point the phone's camera at the code beside them."),
     field, wrong, el("p"), word("Let me in", go, "strong")]));
   // Opened from the code on the computer's screen: the figures came with the address.
   const given = /^#pair=(\d{6})$/.exec(location.hash);
@@ -415,6 +415,9 @@ async function drawAlbums() {
     for (const album of a.albums) grid.appendChild(tile(album));
     more.textContent = total === 0 ? "The library is empty." : from < total ? "…" : "";
     if (a.albums.length === 0) from = total;
+    // The watcher says so only when the line comes into reach: where a stretch does not push it
+    // out (a large screen), the next one is asked for here, or the grid stopped at sixty.
+    if (from < total && more.getBoundingClientRect().top < main.getBoundingClientRect().bottom + 400) fetchMore();
   };
   new IntersectionObserver(entries => { if (entries[0].isIntersecting) fetchMore(); }, { root: main, rootMargin: "400px" }).observe(more);
   fetchMore();

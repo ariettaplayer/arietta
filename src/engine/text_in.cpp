@@ -150,14 +150,27 @@ bool detected(std::string_view s, std::string& out) {
 
 }  // namespace
 
+size_t utf8_length(std::string_view s, size_t i) {
+	if (i >= s.size()) return 0;
+	const auto c = (unsigned char)s[i];
+	const size_t n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+	if (n == 0 || i + n > s.size()) return 0;
+	uint32_t code = n == 1 ? c : c & (0xFF >> (n + 1));
+	for (size_t k = 1; k < n; ++k) {
+		const auto next = (unsigned char)s[i + k];
+		if ((next & 0xC0) != 0x80) return 0;
+		code = (code << 6) | (next & 0x3F);
+	}
+	static const uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000};
+	if (code < least[n] || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return 0;
+	return n;
+}
+
 bool valid_utf8(std::string_view s) {
 	for (size_t i = 0; i < s.size();) {
-		const unsigned char c = (unsigned char)s[i];
-		const int more = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
-		if (more < 0 || i + (size_t)more >= s.size() + (more == 0)) return false;      // not a first byte, or cut off
-		for (int k = 1; k <= more; ++k)
-			if (((unsigned char)s[i + (size_t)k] >> 6) != 2) return false;
-		i += (size_t)more + 1;
+		const size_t n = utf8_length(s, i);
+		if (n == 0) return false;
+		i += n;
 	}
 	return true;
 }

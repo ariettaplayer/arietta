@@ -49,7 +49,11 @@ bool means_default(const std::string& id) { return id.empty() || id == "default"
 
 }  // namespace
 
-std::string route_kind(Route route) { return route == Route::Shared ? "pipewire" : "alsa"; }
+std::string route_kind(Route route) { return route == Route::Shared ? "pipewire" : route == Route::Direct ? "alsa" : "asio"; }
+
+namespace {
+const char* const kNoAsio = "ASIO® drivers are Windows' (there are none on Linux)";
+}
 
 bool route_of(const std::string& kind, Route& route) {
 	if (kind == "pipewire") route = Route::Shared;
@@ -60,6 +64,7 @@ bool route_of(const std::string& kind, Route& route) {
 
 std::string route_words(Route route) {
 	if (route == Route::Direct) return "Directly (ALSA), exclusive: nothing else can play on the device meanwhile";
+	if (route == Route::Asio) return "Through an ASIO® driver (Windows only)";
 	const Layer layer = shared_layer();
 	if (layer.pipewire) return "Through the sound system (PipeWire), shared with other programs";
 	return "Through ALSA's default device" + (layer.outputs.empty() ? std::string() : ", which leads to " + layer.outputs.front().name) + ", shared with other programs";
@@ -67,10 +72,14 @@ std::string route_words(Route route) {
 
 std::string sound_system_name() { return "PipeWire"; }
 
-std::string route_option(Route route) { return route == Route::Shared ? "--target" : "--alsa"; }
+std::string route_option(Route route) { return route == Route::Shared ? "--target" : route == Route::Direct ? "--alsa" : "--asio"; }
 
 std::vector<DeviceCaps> list_outputs(Route route, std::string* why) {
 	if (route == Route::Direct) return list_alsa_outputs();
+	if (route == Route::Asio) {
+		if (why) *why = kNoAsio;
+		return {};
+	}
 	Layer layer = shared_layer();
 	if (why && layer.outputs.empty()) *why = layer.why;
 	return std::move(layer.outputs);
@@ -80,7 +89,11 @@ std::string output_id_now(Route route, const std::string& id, const std::string&
 	return route == Route::Direct ? alsa_output_id_now(id, name) : id;
 }
 
-std::unique_ptr<Output> open_output(Route route, const std::string& id, const OutputOptions& options, std::string*) {
+std::unique_ptr<Output> open_output(Route route, const std::string& id, const OutputOptions& options, std::string* why) {
+	if (route == Route::Asio) {
+		if (why) *why = kNoAsio;
+		return nullptr;
+	}
 	if (route == Route::Direct) {
 		auto direct = std::make_unique<AlsaOutput>(id);
 		direct->set_allow_dop(options.allow_dop);
@@ -109,6 +122,10 @@ std::unique_ptr<Output> open_output(Route route, const std::string& id, const Ou
 }
 
 std::unique_ptr<Capture> open_capture(Route route, const std::string& output_id, const std::string& device, std::string* why) {
+	if (route == Route::Asio) {
+		if (why) *why = kNoAsio;
+		return nullptr;
+	}
 	if (!device.empty()) {
 		std::string name = device;
 		for (const DeviceCaps& c : list_alsa_inputs())
@@ -161,6 +178,7 @@ std::vector<std::string> system_lines() {
 
 std::string output_details(Route route, const std::string& id) {
 	if (route == Route::Direct) return alsa_report(id);
+	if (route == Route::Asio) return std::string(kNoAsio) + ".\n";
 	if (means_default(id)) {
 		const Layer layer = shared_layer();
 		if (!layer.pipewire) return layer.why + ".\n" + alsa_report("default");
@@ -175,6 +193,7 @@ std::string output_details(Route route, const std::string& id) {
 
 std::string kernel_device_of(Route route, const std::string& id) {
 	if (route == Route::Direct) return alsa_kernel_device(id);
+	if (route == Route::Asio) return {};
 	if (means_default(id) && !shared_layer().pipewire) return alsa_kernel_device("default");
 	return pipewire_alsa_device(id == "default" ? std::string() : id);
 }

@@ -10,7 +10,7 @@
 //     --files0-from F    read NUL-separated file paths from F (for very long lists)
 //     --outputs          list the outputs with what each can do, play nothing
 //     --report           a report about one output for whoever looks into a fault on it (the one
-//                        --target or --direct names, else the default): what Arietta, the sound
+//                        --target, --direct or --asio names, else the default): what Arietta, the sound
 //                        system and the driver say of the device. Plays nothing; names no music
 //     --device-check     a silent check of that output: digital silence in every format and at
 //                        every rate it says it takes, then what really happened (did it open,
@@ -29,6 +29,11 @@
 //                        a PipeWire node name; --outputs lists them; default: the system's default)
 //     --direct DEVICE    play straight to a device instead, exclusive, with no sound layer in
 //                        between (on Linux an ALSA device, e.g. hw:CARD=Name,DEV=0, also --alsa)
+//     --asio DRIVER      on Windows: play through an ASIO® driver, the device maker's own way to it
+//                        alone, by the name --outputs lists it under (ASIO is a registered
+//                        trademark of Steinberg Media Technologies GmbH). Two channels on its
+//                        first two outputs; native DSD where the driver takes it, DSD over PCM
+//                        with --dop
 //     --lead-in SECONDS  silence before the music whenever the direct output starts the device, so
 //                        that a receiver or a screen has found the signal (default: 1 on an HDMI or
 //                        DisplayPort output with something connected, 0 elsewhere; such an output
@@ -48,6 +53,10 @@
 //                        --players prints it. It is sent Apple Lossless at 44.1 kHz and 16 bits
 //                        (other rates resampled, more bits dithered, DSD as PCM), heard half a
 //                        second after it is sent (--airplay-delay); it keeps its own volume (turn it down first)
+//     --endpoint WHERE   play to an endpoint of Arietta's own (arietta-endpoint, on a computer beside a
+//                        DAC): its address, with its port where that is not 19871. It plays what it is
+//                        sent through its own output, bit-perfect where that is, and says what happens
+//     --pair FIGURES     the six figures the endpoint shows, the first time this Arietta plays to it
 //     --airplay-delay SECONDS  how long after it is sent the receiver plays it, so also how long
 //                        a jump or a resume takes to be heard: 0.25 to 4 (default 0.5; more where the
 //                        receiver says it needs more). Shorter needs a network that delays and loses less
@@ -88,10 +97,6 @@
 //     --crossfeed HOW    for headphones: light, medium or strong, or "HZ,DB" (below which
 //                        frequency sound crosses to the other ear, and how much softer). Only for
 //                        audio that is left and right. DSD is treated as with --eq.
-//     --voice-quieter    for singing along: what is the same in both channels taken out between
-//                        150 Hz and 8 kHz, frequency by frequency, where the voice mostly is
-//                        (what is placed to one side stays; whatever else is in the middle goes
-//                        too). Only for audio that is left and right. DSD as with --eq.
 //     --speed X          another speed with the pitch as it is: 1.5 is half as fast again, 0.75
 //                        slower (0.25 to 4). Not for stations. DSD is treated as with --eq.
 //     --pitch N          another pitch at the same speed, in semitones (-12 to 12; 0.5 is a
@@ -100,20 +105,29 @@
 //                        seconds (up to 12), where the next comes by itself in the same stream;
 //                        not between tracks of one album unless --crossfade-albums is given, nor
 //                        for discs in a drive, stations, talk, DSD as DSD and coded streams.
-//     --to-dsd N         everything as DSD: PCM is made into DSD64, DSD128 or DSD256 (N is 64, 128 or
-//                        256) with Arietta's own modulator. DSD that nothing is done to still goes
+//     --to-dsd N         everything as DSD: PCM is made into DSD64, DSD128, DSD256 or DSD512 (N is
+//                        64, 128, 256 or 512) with Arietta's own modulator. DSD that nothing is done to still goes
 //                        out as it is; DSD that an equaliser or the like turned into PCM is made
 //                        into DSD again. Where the output takes no such DSD, and while the volume
 //                        is turned down, PCM is played. With --dop the DSD travels inside PCM.
-//     --modulator N      its order: 7 (default) or 5 (more noise in the audio band, far below
+//     --modulator M      ahead (default): at DSD64 and DSD128 the modulator that looks 64 samples
+//                        ahead (order 8, some 25 dB less noise in the audio band at DSD64), where
+//                        this computer keeps up with it, else the plain one of order 7; 7 or 5:
+//                        the plain one of that order (5: more noise in the audio band, far below
 //                        what is heard, and a gentler rise of the noise above it)
 //     --upsample         PCM goes out at the highest rate the output has that is 2, 4, 8 or 16 times
 //                        the file's own, through Arietta's resampler
+//     --upsample-to TO   upsampling, to another rate than that: 2x, 4x, 8x or 16x (at most so many
+//                        times the file's rate), a rate (at most that: 192000 or 192k), either with
+//                        ",any" for rates of the other family too (44.1 kHz to 192 kHz), or =RATE
+//                        for that rate whatever the file's (=192k); highest is --upsample's own
 //     --filter NAME      the filter wherever Arietta changes the sample rate (resampling, --upsample,
 //                        the first stage of --to-dsd): sharp (default), sharp-minimum (the same
 //                        with all of its ringing behind a sound and none before), gentle (lets go
 //                        from 16 kHz on for 44.1 kHz audio and rings a sixth as long),
-//                        gentle-minimum
+//                        gentle-minimum, sharp-intermediate (sharp, with little ringing before a
+//                        sound and less behind it than sharp-minimum), apodizing (lets go from
+//                        0.86 of the lower half rate on: takes away a recording's own ringing)
 //     --loudness MODE    play everything equally loud: track (every track), album (every album, its
 //                        tracks as they are against each other), auto (album among its album, track
 //                        otherwise), off (default). Goes by what the library measured, else by the
@@ -148,6 +162,7 @@
 #include "engine/dither.h"
 #include "engine/radio.h"
 #include "engine/airplay.h"
+#include "engine/endpoint_output.h"
 #include "engine/cast.h"
 #include "engine/mdns.h"
 #include "engine/upnp.h"
@@ -227,7 +242,7 @@ int print_outputs() {
 	for (const DeviceCaps& o : outputs) {
 		std::printf("%s %s%s%s\n", o.is_default ? "*" : " ", o.name.c_str(), o.is_default ? "  (default)" : "",
 		            o.hardware ? "" : "  (not a sound device: a filter or virtual output)");
-		std::printf("    %s %s\n", route_option(Route::Shared).c_str(), o.id.c_str());
+		std::printf("    %s %s\n", route_option(Route::Shared).c_str(), shell_word(o.id).c_str());
 		print_abilities(o);
 	}
 	std::printf("  The PCM rates are those the sound system may switch the device to. Other rates are resampled.\n");
@@ -235,11 +250,28 @@ int print_outputs() {
 	if (devices.empty()) std::printf("  none\n");
 	for (const DeviceCaps& o : devices) {
 		std::printf("  %s\n", o.name.c_str());
-		// A name with a space in it (an output known by what is connected to it) needs its quotes.
-		const bool plain = o.id.find_first_of(" '\"$&;()<>|*?") == std::string::npos;
-		std::printf("    %s %s%s%s\n", route_option(Route::Direct).c_str(), plain ? "" : "\"", o.id.c_str(), plain ? "" : "\"");
+		// A name with a space in it (an output known by what is connected to it) needs its quotes,
+		// and so does a Windows id (its braces).
+		std::printf("    %s %s\n", route_option(Route::Direct).c_str(), shell_word(o.id).c_str());
 		print_abilities(o);
 	}
+#ifdef _WIN32
+	// ASIO's drivers, each loaded to be asked what it takes (asked for, so that is all right).
+	std::string asio_why;
+	const std::vector<DeviceCaps> drivers = list_outputs(Route::Asio, &asio_why);
+	std::printf("\n%s:\n", route_words(Route::Asio).c_str());
+	if (drivers.empty()) std::printf("  none%s%s\n", asio_why.empty() ? "" : ": ", asio_why.c_str());
+	for (const DeviceCaps& listed : drivers) {
+		DeviceCaps o = listed;
+		if (std::unique_ptr<Output> out = open_output(Route::Asio, listed.id, OutputOptions{})) o = out->capabilities();
+		if (o.name.empty()) o.name = listed.name;
+		std::printf("  %s%s\n", o.name.c_str(), listed.hardware ? "" : "  (no driver of the device's maker: it hands the sound on)");
+		std::printf("    %s %s\n", route_option(Route::Asio).c_str(), shell_word(listed.id).c_str());
+		if (o.rates.empty() && o.dsd_rates.empty()) std::printf("    it could not be asked what it takes now (in use by another program?)\n");
+		else print_abilities(o);
+	}
+	if (!drivers.empty()) std::printf("  ASIO is a registered trademark of Steinberg Media Technologies GmbH.\n");
+#endif
 	return 0;
 }
 
@@ -621,16 +653,16 @@ int main(int argc, char** argv) {
 	std::string target;
 	bool want_probe = false, want_decode = false, want_check = false, multichannel = false;
 	std::vector<std::string> paths;
-	const char* usage = "usage: arietta-play [--version] [--outputs] [--report] [--device-check] [--self-test [--capture DEVICE] [--self-test-level DB] [--self-test-rate HZ] [--self-test-bits 16|24]] [--players] [--probe|--decode-only|--check] [--files0-from F] [--target NODE | --direct DEVICE [--lead-in S] | --player WHERE | --cast WHERE | --airplay WHERE [--airplay-delay S]]\n"
+	const char* usage = "usage: arietta-play [--version] [--outputs] [--report] [--device-check] [--self-test [--capture DEVICE] [--self-test-level DB] [--self-test-rate HZ] [--self-test-bits 16|24]] [--players] [--probe|--decode-only|--check] [--files0-from F] [--target NODE | --direct DEVICE [--lead-in S] | --asio DRIVER | --player WHERE | --cast WHERE | --airplay WHERE [--airplay-delay S] | --endpoint WHERE [--pair FIGURES]]\n"
 	                    "                    [--multichannel] [--album WORDS|NUMBER] [--artist WORDS] [--find WORDS] [--playlist NAME] [--where RULE] [--library FILE]\n"
 	                    "                    [--dsd auto|native|pcm|dop] [--dop] [--resample auto|off]\n"
 	                    "                    [--bits auto|off|16|24] [--volume DB] [--downmix auto|off] [--mix-levels CENTRE,SURROUNDS[,lfe]]\n"
 	                    "                    [--deemphasis auto|off] [--noise-shaping on|off] [--crossfade S] [--crossfade-albums]\n"
 	                    "                    [--dsd-filter standard|steep|wide] [--dsd-gain 0|6]\n"
 	                    "                    [--loudness off|track|album|auto] [--loudness-target LUFS] [--loudness-dsd] [--eq FILE]\n"
-	                    "                    [--convolve FILE]... [--crossfeed light|medium|strong|HZ,DB] [--voice-quieter] [--speed X] [--pitch SEMITONES]\n"
-	                    "                    [--to-dsd 64|128|256] [--modulator 5|7]\n"
-	                    "                    [--upsample] [--filter sharp|sharp-minimum|gentle|gentle-minimum]\n"
+	                    "                    [--convolve FILE]... [--crossfeed light|medium|strong|HZ,DB] [--speed X] [--pitch SEMITONES]\n"
+	                    "                    [--to-dsd 64|128|256|512] [--modulator ahead|7|5]\n"
+	                    "                    [--upsample] [--upsample-to highest|Nx|RATE[,any]|=RATE] [--filter sharp|sharp-minimum|gentle|gentle-minimum|sharp-intermediate|apodizing]\n"
 	                    "                    [--] FILE|DIR...";
 	Player::DsdMode dsd_mode = Player::DsdMode::Auto;
 	Player::StreamMode stream_mode = Player::StreamMode::Auto;
@@ -640,9 +672,9 @@ int main(int argc, char** argv) {
 	double self_test_level = -40;
 	uint32_t self_test_rate = 0;
 	unsigned self_test_bits = 0;
-	std::string player_at, cast_at_where, airplay_at_where, player_as = "wav", player_dsd = "auto";
+	std::string player_at, cast_at_where, airplay_at_where, endpoint_at, pair_figures, player_as = "wav", player_dsd = "auto";
 	uint32_t player_rate = 0;
-	std::string alsa_device;
+	std::string alsa_device, asio_driver;
 	double lead_in = -1;   // as the output needs
 	double airplay_delay = 0.5;
 	Player::ResampleMode resample_mode = Player::ResampleMode::Auto;
@@ -660,11 +692,11 @@ int main(int argc, char** argv) {
 	std::vector<std::string> correction_files;
 	std::shared_ptr<Correction> correction;
 	CrossfeedSetting crossfeed;
-	bool voice_quieter = false;
 	SpeedSetting speed;
 	uint32_t to_dsd = 0;
-	unsigned to_dsd_order = 7;
+	unsigned to_dsd_order = 0;
 	bool upsampling = false;
+	UpsampleTo upsample_to;
 	ResampleFilter filter = ResampleFilter::Sharp;
 	std::string library_file, want_album, want_artist, want_find, want_playlist, want_where;
 	bool options_done = false;
@@ -684,10 +716,17 @@ int main(int argc, char** argv) {
 		else if (s == "--probe") want_probe = true;
 		else if (s == "--decode-only") want_decode = true;
 		else if (s == "--check") want_check = true;
-		else if ((s == "--files0-from" || s == "--target" || s == "--alsa" || s == "--direct" || s == "--lead-in" || s == "--player" || s == "--cast" || s == "--airplay" || s == "--airplay-delay" || s == "--player-as" || s == "--player-rate" || s == "--player-dsd" || s == "--dsd" || s == "--streams" || s == "--resample" || s == "--bits" || s == "--volume" || s == "--downmix" || s == "--deemphasis" || s == "--noise-shaping" || s == "--crossfade" || s == "--mix-levels" || s == "--dsd-filter" || s == "--dsd-gain" || s == "--loudness-target" || s == "--loudness" || s == "--eq" || s == "--convolve" || s == "--crossfeed" || s == "--speed" || s == "--pitch" || s == "--to-dsd" || s == "--modulator" || s == "--filter" ||
+		else if ((s == "--files0-from" || s == "--target" || s == "--alsa" || s == "--direct" || s == "--asio" || s == "--lead-in" || s == "--player" || s == "--cast" || s == "--airplay" || s == "--airplay-delay" || s == "--endpoint" || s == "--pair" || s == "--player-as" || s == "--player-rate" || s == "--player-dsd" || s == "--dsd" || s == "--streams" || s == "--resample" || s == "--bits" || s == "--volume" || s == "--downmix" || s == "--deemphasis" || s == "--noise-shaping" || s == "--crossfade" || s == "--mix-levels" || s == "--dsd-filter" || s == "--dsd-gain" || s == "--loudness-target" || s == "--loudness" || s == "--eq" || s == "--convolve" || s == "--crossfeed" || s == "--speed" || s == "--pitch" || s == "--to-dsd" || s == "--modulator" || s == "--filter" || s == "--upsample-to" ||
 		          s == "--album" || s == "--artist" || s == "--find" || s == "--playlist" || s == "--where" || s == "--library" || s == "--capture" ||
 		          s == "--self-test-level" || s == "--self-test-rate" || s == "--self-test-bits") && a + 1 >= argc) {
 			std::fprintf(stderr, "arietta-play: %s needs a value\n%s\n", s.c_str(), usage);
+			return 2;
+		}
+		// An output named after its option is never another option: a Windows id typed in
+		// PowerShell without quotes is left out by it, and the option after it was taken for the id.
+		else if ((s == "--target" || s == "--alsa" || s == "--direct" || s == "--asio" || s == "--player" || s == "--cast" || s == "--airplay" || s == "--endpoint" || s == "--capture") &&
+		         std::string(argv[a + 1]).rfind("--", 0) == 0) {
+			std::fprintf(stderr, "arietta-play: %s needs the output after it, as --outputs lists it (an id in braces in quotes: PowerShell leaves it out without them)\n", s.c_str());
 			return 2;
 		}
 		else if (s == "--files0-from") {
@@ -737,10 +776,13 @@ int main(int argc, char** argv) {
 		else if (s == "--dop") allow_dop = true;
 		else if (s == "--target") target = argv[++a];
 		else if (s == "--alsa" || s == "--direct") alsa_device = argv[++a];
+		else if (s == "--asio") asio_driver = argv[++a];
 		else if (s == "--players") want_players = true;
 		else if (s == "--player") player_at = argv[++a];
 		else if (s == "--cast") cast_at_where = argv[++a];
 		else if (s == "--airplay") airplay_at_where = argv[++a];
+		else if (s == "--endpoint") endpoint_at = argv[++a];
+		else if (s == "--pair") pair_figures = argv[++a];
 		else if (s == "--player-as") player_as = argv[++a];
 		else if (s == "--player-rate") player_rate = (uint32_t)std::atol(argv[++a]);
 		else if (s == "--player-dsd") player_dsd = argv[++a];
@@ -773,24 +815,31 @@ int main(int argc, char** argv) {
 		}
 		else if (s == "--to-dsd") {
 			const std::string n = argv[++a];
-			to_dsd = n == "64" ? 2822400 : n == "128" ? 5644800 : n == "256" ? 11289600 : 0;
+			to_dsd = n == "64" ? 2822400 : n == "128" ? 5644800 : n == "256" ? 11289600 : n == "512" ? 22579200 : 0;
 			if (to_dsd == 0 && n != "off") {
-				std::fprintf(stderr, "arietta-play: --to-dsd takes 64, 128 or 256\n");
+				std::fprintf(stderr, "arietta-play: --to-dsd takes 64, 128, 256 or 512\n");
 				return 2;
 			}
 		}
 		else if (s == "--modulator") {
 			const std::string n = argv[++a];
-			if (n != "5" && n != "7") {
-				std::fprintf(stderr, "arietta-play: --modulator takes 5 or 7\n");
+			if (n != "ahead" && n != "5" && n != "7") {
+				std::fprintf(stderr, "arietta-play: --modulator takes ahead, 7 or 5\n");
 				return 2;
 			}
-			to_dsd_order = n == "5" ? 5 : 7;
+			to_dsd_order = n == "5" ? 5 : n == "7" ? 7 : 0;
 		}
 		else if (s == "--upsample") upsampling = true;
+		else if (s == "--upsample-to") {
+			if (!parse_upsample_to(argv[++a], upsample_to)) {
+				std::fprintf(stderr, "arietta-play: --upsample-to takes highest, 2x, 4x, 8x, 16x, a rate (192000 or 192k) with or without \",any\", or =RATE\n");
+				return 2;
+			}
+			upsampling = true;
+		}
 		else if (s == "--filter") {
 			if (!parse_resample_filter(argv[++a], filter)) {
-				std::fprintf(stderr, "arietta-play: --filter takes sharp, sharp-minimum, gentle or gentle-minimum\n");
+				std::fprintf(stderr, "arietta-play: --filter takes sharp, sharp-minimum, gentle, gentle-minimum, sharp-intermediate or apodizing\n");
 				return 2;
 			}
 		}
@@ -850,7 +899,6 @@ int main(int argc, char** argv) {
 			}
 		}
 		else if (s == "--crossfade-albums") crossfade.within_albums = true;
-		else if (s == "--voice-quieter") voice_quieter = true;
 		else if (s == "--deemphasis") {
 			const std::string mode = argv[++a];
 			if (mode == "auto") deemphasis = true;
@@ -993,12 +1041,15 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (want_outputs) return print_outputs();
+	// The device chosen: by its way and its id (none named: the system's default).
+	const Route route_chosen = !asio_driver.empty() ? Route::Asio : !alsa_device.empty() ? Route::Direct : Route::Shared;
+	const std::string device_chosen = !asio_driver.empty() ? asio_driver : !alsa_device.empty() ? alsa_device : target;
 	if (want_report) {
-		std::fputs(output_report(alsa_device.empty() ? Route::Shared : Route::Direct, alsa_device.empty() ? target : alsa_device).c_str(), stdout);
+		std::fputs(output_report(route_chosen, device_chosen).c_str(), stdout);
 		return 0;
 	}
 	if (want_device_check) {
-		const Route route = alsa_device.empty() ? Route::Shared : Route::Direct;
+		const Route route = route_chosen;
 		CheckOptions how;
 		how.dsd = dsd_mode == Player::DsdMode::Native;
 		how.dop = allow_dop;
@@ -1024,7 +1075,7 @@ int main(int argc, char** argv) {
 		}
 		std::signal(SIGINT, [](int) { g_interrupted = true; });
 		std::signal(SIGTERM, [](int) { g_interrupted = true; });
-		const std::vector<CheckResult> results = check_device(route, alsa_device.empty() ? target : alsa_device, how, [](const std::string& line) {
+		const std::vector<CheckResult> results = check_device(route, device_chosen, how, [](const std::string& line) {
 			std::printf("%s\n", line.c_str());
 			std::fflush(stdout);
 		}, g_interrupted);
@@ -1082,7 +1133,6 @@ int main(int argc, char** argv) {
 		if (equaliser) player.set_equaliser(equaliser);
 		if (correction) player.set_correction(correction);
 		if (crossfeed.on()) player.set_crossfeed(crossfeed);
-		if (voice_quieter) player.set_voice_quieter(true);
 		if (speed.on()) {
 			player.set_speed(speed);                  // music and talk alike
 			player.set_speed(speed, true);
@@ -1090,6 +1140,7 @@ int main(int argc, char** argv) {
 		if (to_dsd != 0) player.set_dsd_output(to_dsd, to_dsd_order);
 		if (filter != ResampleFilter::Sharp) player.set_resample_filter(filter);
 		if (upsampling) player.set_upsampling(true);
+		if (!upsample_to.usual()) player.set_upsample_to(upsample_to);
 		if (volume_db < 0.0) player.set_volume_db(volume_db);
 	};
 	if (want_self_test) {
@@ -1097,7 +1148,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "arietta-play: the self-test is for a sound device of this computer, not for a player on the network\n");
 			return 2;
 		}
-		const Route route = alsa_device.empty() ? Route::Shared : Route::Direct;
+		const Route route = route_chosen;
 		SelfTestOptions how;
 		how.level_db = self_test_level;
 		how.rate = self_test_rate;
@@ -1123,7 +1174,7 @@ int main(int argc, char** argv) {
 		}
 		std::signal(SIGINT, [](int) { g_interrupted = true; });
 		std::signal(SIGTERM, [](int) { g_interrupted = true; });
-		const std::vector<SelfTestResult> results = self_test(route, alsa_device.empty() ? target : alsa_device, how, configure_player, [](const std::string& line) {
+		const std::vector<SelfTestResult> results = self_test(route, device_chosen, how, configure_player, [](const std::string& line) {
 			std::printf("%s\n", line.c_str());
 			std::fflush(stdout);
 		}, g_interrupted);
@@ -1182,7 +1233,30 @@ int main(int argc, char** argv) {
 	const char* clock_text = std::getenv("ARIETTA_ALSA_TRUST_CLOCK");
 	const bool trust_clock = clock_text && *clock_text == '1';
 	std::unique_ptr<Output> output;
-	if (!airplay_at_where.empty()) {
+	if (!endpoint_at.empty()) {
+		EndpointOutput::Options to;
+		to.host = endpoint_at;
+		if (const size_t colon = endpoint_at.rfind(':'); colon != std::string::npos) {
+			const int port = std::atoi(endpoint_at.c_str() + colon + 1);
+			if (port <= 0 || port > 65535) {
+				std::fprintf(stderr, "arietta-play: --endpoint takes an address, with :PORT where the port is not %u\n", (unsigned)endpoint::kPort);
+				return 2;
+			}
+			to.host = endpoint_at.substr(0, colon);
+			to.port = (uint16_t)port;
+		}
+		to.keys_file = endpoint_keys_path();
+		to.name = "arietta-play";
+		to.figures = pair_figures;
+		auto out = std::make_unique<EndpointOutput>(to);
+		std::string why;
+		if (!out->reach(&why)) {
+			std::fprintf(stderr, "arietta-play: %s\n", why.c_str());
+			return 1;
+		}
+		std::printf("playing to Arietta's endpoint \"%s\" at %s\n", out->endpoint_name().c_str(), endpoint_at.c_str());
+		output = std::move(out);
+	} else if (!airplay_at_where.empty()) {
 		AirPlayOutput::Options to;
 		std::string why;
 		if (!airplay_at(airplay_at_where, to.device, &why)) {
@@ -1234,7 +1308,7 @@ int main(int argc, char** argv) {
 		how.lead_in = lead_in;
 		how.trust_clock = trust_clock;
 		std::string why;
-		output = alsa_device.empty() ? open_output(Route::Shared, target, how, &why) : open_output(Route::Direct, alsa_device, how, &why);
+		output = open_output(route_chosen, device_chosen, how, &why);
 		if (!output) {
 			std::fprintf(stderr, "arietta-play: %s\n", why.c_str());
 			return 1;

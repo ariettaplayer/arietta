@@ -65,18 +65,18 @@ public:
 	void discard() override;
 	void set_paused(bool paused) override;
 
-	double bytes_per_second() const override;          // in the source layout (== device layout size)
+	double bytes_per_second() const override;          // of the format given to open()
 	bool set_gain(double linear) override;
 	void begin_softly() override;
-	uint64_t written_bytes() const override { return wpos_.load(); }
-	uint64_t played_bytes() const override { return rpos_.load(); }
+	uint64_t written_bytes() const override { return given(wpos_.load()); }
+	uint64_t played_bytes() const override { return given(rpos_.load()); }
 	uint32_t graph_rate() const { return graph_rate_.load(); }      // frames/s the PipeWire graph runs at
 	uint64_t underruns() const { return underruns_.load(); }
 	double starved_seconds() const override;
 	DeviceCaps capabilities() const override;
 	bool failed() const override { return failed_.load(); }
 	std::string last_error() const override;
-	bool can_retry() const override { return dop_lost_.load(); }
+	bool can_retry() const override { return dop_lost_.load() || relayout_.load(); }
 	OutputPath path() const override;
 
 private:
@@ -99,6 +99,7 @@ private:
 
 	std::string target_;
 	mutable DeviceCaps last_caps_;      // what capabilities() last found: the output a stream goes to, and what it takes
+	mutable std::chrono::steady_clock::time_point caps_asked_{};   // ... and when it asked
 	pw_thread_loop* loop_ = nullptr;
 	pw_stream* stream_ = nullptr;
 	AudioFormat fmt_;                   // what the player hands us
@@ -109,6 +110,14 @@ private:
 	DsdPacker packer_;
 	DopPacker dop_packer_;
 	size_t stride_ = 0;                 // bytes per output frame (device layout)
+	// The counts the player sees are bytes of the format it gave to open() (16-bit audio goes into
+	// the ring as S32); DSD and DoP keep the ring's, since the player neither fades nor holds those.
+	// Both count whole frames, so the conversion is exact.
+	uint64_t given(uint64_t ring) const {
+		if (transport_ != Transport::Pcm || stride_ == 0 || fmt_.frame_bytes() == stride_) return ring;
+		return ring / stride_ * fmt_.frame_bytes();
+	}
+	double ring_per_second() const;     // what goes into the ring per second
 	uint8_t silence_ = 0;               // silence byte in device layout
 	std::vector<uint8_t> carry_;        // canonical DSD bytes waiting to complete a packed group
 	VolumeKernel volume_;                 // the listener's volume, applied by the real-time thread
@@ -145,6 +154,8 @@ private:
 	std::atomic<bool> started_{false}, draining_{false};
 	// finished(): when the buffer was first seen empty after finish()
 	mutable bool empty_seen_ = false;
+	mutable uint64_t out_seen_r_ = 0;   // finished(), with audio left: where the read position was last seen to move
+	mutable int64_t out_seen_ms_ = 0;   // ... and when
 	mutable std::chrono::steady_clock::time_point empty_since_{};
 	// DoP: words are only sent while dop_ok_; before the path is verified, while it is in doubt and
 	// after it is lost the stream carries plain PCM silence and the queue is left alone.
@@ -153,6 +164,11 @@ private:
 	// stood for half a second (three seconds while checks are still open), and never during a pause:
 	// a paused stream decides when it is resumed. If the path is clean again first, the words resume.
 	std::atomic<bool> dop_ok_{false}, dop_armed_{false}, dop_lost_{false};
+	// Native DSD: the way the device takes it as negotiated (DsdPacker), and whether a later link
+	// asked for another way (the stream is then given up, as for DoP).
+	int32_t layout_interleave_ = 0;
+	bool layout_lsb_ = false;
+	std::atomic<bool> relayout_{false};
 	int64_t dop_blocked_since_ms_ = 0;  // guarded by the loop lock; 0 = nothing in the way
 	spa_source* dop_timer_ = nullptr;
 	uint64_t dop_frames_ = 0;           // real-time thread: frames sent, for the alternating marker

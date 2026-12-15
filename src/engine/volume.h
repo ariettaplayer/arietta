@@ -30,7 +30,12 @@ public:
 	// channels, rate: of the stream. audio_bits: the bits the audio really has (24 for float).
 	void configure(unsigned channels, uint32_t rate, Container container, unsigned audio_bits);
 	// The bits the device takes (16, 24, 32). May change while playing (the device is reopened). 0: not known, taken as 24.
+	// What the device's own format takes (0: not known yet, and then nothing is reduced on a guess).
 	void set_device_bits(unsigned bits) { device_bits_.store(bits, std::memory_order_relaxed); }
+	// The most the way to the device carries exactly (PipeWire's float mixer: 24). Only the grid the
+	// samples are brought to while the stage is at work; it never sets the stage to work by itself:
+	// at full volume audio the device takes as it is is left alone.
+	void set_carry_bits(unsigned bits) { carry_bits_.store(bits, std::memory_order_relaxed); }
 	// 1.0 is full volume. Any thread.
 	void set_gain(double linear) {
 		linear = linear < 0 ? 0 : linear > 1 ? 1 : linear;
@@ -47,7 +52,7 @@ public:
 		return bits != 0 && noise_shaping() && Dither::can_shape(bits, rate_.load(std::memory_order_relaxed));
 	}
 	// True if the audio has more bits than the device takes, so that the stage is at work at full volume too.
-	bool reducing() const { return audio_bits_ > out_bits(); }
+	bool reducing() const { return audio_bits_ > taken_bits(); }
 
 	// Fades, for the moments the listener cuts the sound: a pause, a seek, a skip, a stop. A wave cut
 	// in mid-swing is a click; over a hundredth of a second it is not. They are part of the same
@@ -65,13 +70,14 @@ public:
 
 private:
 	unsigned out_bits() const;
+	unsigned taken_bits() const;
 
 	unsigned channels_ = 2, audio_bits_ = 16;
 	Container container_ = Container::S32;
 	double step_ = 0;                        // how much of the way to the target one frame goes
 	double current_ = 1.0;
 	std::atomic<double> target_{1.0};
-	std::atomic<unsigned> device_bits_{0}, working_bits_{0};
+	std::atomic<unsigned> device_bits_{0}, working_bits_{0}, carry_bits_{32};
 	std::atomic<uint32_t> rate_{0};
 	std::atomic<bool> settle_{false};
 	std::atomic<int> fade_cmd_{0};

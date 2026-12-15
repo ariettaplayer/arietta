@@ -5,7 +5,6 @@
 
 #include "engine/correction.h"
 #include "engine/crossfeed.h"
-#include "engine/voice.h"
 #include "engine/eq.h"
 #include "engine/processing.h"
 
@@ -20,6 +19,7 @@
 #include "engine/pcm_to_dsd.h"
 #include "engine/resampler.h"
 #include "engine/speed.h"
+#include "engine/tiny_numbers.h"
 
 namespace arietta {
 
@@ -51,14 +51,67 @@ size_t pcm_to_doubles(const AudioFormat& f, const uint8_t* in, size_t bytes, std
 			out[i] = v;
 		}
 		break;
+	case PcmFormat::F64: std::memcpy(out.data(), in, count * 8); break;
 	}
 	return count;
 }
 
 namespace {
 
+// Counts what a stage gives out above full scale and says it once per track: where a stage
+// raises anything it also plays lower to make room, but that is worked out for steady tones, and
+// music can do more.
+class OverWatch {
+public:
+	void look(double v) {
+		if (v > 1.0 || v < -1.0) ++over_;
+	}
+	std::string report(const char* behind) {
+		if (over_ == reported_) return {};
+		const uint64_t fresh = over_ - reported_;
+		reported_ = over_;
+		return std::to_string(fresh) + " sample(s) went above full scale behind " + behind + ": at full volume they are cut off at the device";
+	}
+
+private:
+	uint64_t over_ = 0, reported_ = 0;
+};
+
+// What a stage that works in doubles hands on: 32-bit float, or where the stage after it is one
+// of ours that takes them, the doubles as they are (Processor::hand_on_doubles). Each value is
+// looked at for going over full scale, as it is handed on.
+void hand_on(const AudioFormat& f, const double* v, size_t count, std::vector<uint8_t>& out, OverWatch* over = nullptr) {
+	const size_t base = out.size();
+	if (f.pcm == PcmFormat::F64) {
+		out.resize(base + count * 8);
+		std::memcpy(out.data() + base, v, count * 8);
+		if (over)
+			for (size_t i = 0; i < count; ++i) over->look(v[i]);
+		return;
+	}
+	out.resize(base + count * 4);
+	for (size_t i = 0; i < count; ++i) {
+		const auto x = (float)v[i];
+		if (over) over->look(x);
+		std::memcpy(out.data() + base + i * 4, &x, 4);
+	}
+}
+
+void as_doubles(AudioFormat& f) {
+	f.pcm = PcmFormat::F64;
+	f.bits = 64;
+}
+
+// The four lines of a stage that hands on and takes doubles (in_ and out_ its formats).
+#define ARIETTA_DOUBLES_IN_AND_OUT                                       \
+	bool can_hand_on_doubles() const override { return true; }       \
+	void hand_on_doubles() override { as_doubles(out_); }             \
+	bool can_take_doubles() const override { return true; }          \
+	void take_doubles() override { as_doubles(in_); }
+
 class DsdToPcmProcessor final : public Processor {
 public:
+	const char* kind() const override { return "dsd-to-pcm"; }
 	DsdToPcmProcessor(const AudioFormat& dsd, uint32_t out_rate, const DsdConversion& choice)
 		: in_(dsd), choice_(choice), converter_(dsd.channels, dsd.rate, DsdToPcm::Options::of(choice, out_rate)) {
 		out_.kind = SampleKind::PCM;
@@ -129,6 +182,7 @@ private:
 
 class BitReducer final : public Processor {
 public:
+	const char* kind() const override { return "dither"; }
 	BitReducer(const AudioFormat& pcm, unsigned bits) : in_(pcm), dither_(pcm.channels, bits, pcm.rate) {
 		out_ = pcm;
 		out_.pcm = dither_.bits() <= 16 ? PcmFormat::S16 : PcmFormat::S32;
@@ -137,10 +191,12 @@ public:
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
 	std::string description() const override {
-		const std::string source = in_.pcm == PcmFormat::F32 ? "float audio" : std::to_string(significant_bits(in_)) + "-bit audio";
+		const std::string source = in_.pcm == PcmFormat::F32 || in_.pcm == PcmFormat::F64 ? "float audio" : std::to_string(significant_bits(in_)) + "-bit audio";
 		return source + " reduced to " + std::to_string(out_.bits) + (dither_.shaped() ? " bits with noise-shaped dither by Arietta" : " bits with dither by Arietta");
 	}
 	bool shapes() const override { return dither_.shaped(); }
+	bool can_take_doubles() const override { return true; }
+	void take_doubles() override { as_doubles(in_); }
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
 		if (count == 0) return;
@@ -183,6 +239,7 @@ private:
 
 class ResamplerProcessor final : public Processor {
 public:
+	const char* kind() const override { return "resample"; }
 	ResamplerProcessor(const AudioFormat& pcm, uint32_t out_rate, ResampleFilter filter)
 		: in_(pcm), resampler_(pcm.channels, pcm.rate, out_rate, Resampler::options_for(filter, out_rate > pcm.rate)) {
 		out_ = pcm;
@@ -198,20 +255,33 @@ public:
 		char buf[160];
 		std::snprintf(buf, sizeof buf, "%.1f kHz resampled to %.1f kHz by Arietta (flat to %.1f kHz, nothing above %.1f kHz%s)",
 		              in_.rate / 1000.0, out_.rate / 1000.0, resampler_.pass_hz() / 1000.0, resampler_.stop_hz() / 1000.0,
-		              resampler_.minimum_phase() ? ", no ringing before a sound" : "");
+		              resampler_.minimum_phase() ? ", no ringing before a sound" : resampler_.intermediate_phase() ? ", little ringing before a sound" : "");
 		return buf;
 	}
+	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
 		if (count == 0) return;
+		if (out_.pcm == PcmFormat::F64) {
+			doubles_.clear();
+			resampler_.process(work_.data(), count / in_.channels, doubles_);
+			hand_on(out_, doubles_.data(), doubles_.size(), out);
+			return;
+		}
 		samples_.clear();
 		resampler_.process(work_.data(), count / in_.channels, samples_);
 		append(out);
 	}
 	void finish(std::vector<uint8_t>& out) override {
-		samples_.clear();
-		resampler_.finish(samples_);
-		append(out);
+		if (out_.pcm == PcmFormat::F64) {
+			doubles_.clear();
+			resampler_.finish(doubles_);
+			hand_on(out_, doubles_.data(), doubles_.size(), out);
+		} else {
+			samples_.clear();
+			resampler_.finish(samples_);
+			append(out);
+		}
 		over_ += resampler_.over_full_scale();
 		resampler_.reset();
 	}
@@ -235,7 +305,7 @@ private:
 	}
 	AudioFormat in_, out_;
 	Resampler resampler_;
-	std::vector<double> work_;
+	std::vector<double> work_, doubles_;
 	std::vector<float> samples_;
 	uint64_t over_ = 0, reported_ = 0;
 };
@@ -249,11 +319,15 @@ public:
 		const std::string a = first_->description(), b = second_->description();
 		return a.empty() ? b : b.empty() ? a : a + "; " + b;
 	}
-	void describe(std::vector<std::string>& stages) const override {
-		first_->describe(stages);
-		second_->describe(stages);
+	void describe(std::vector<std::string>& stages, std::vector<std::string>& kinds) const override {
+		first_->describe(stages, kinds);
+		second_->describe(stages, kinds);
 	}
 	bool shapes() const override { return first_->shapes() || second_->shapes(); }
+	bool can_hand_on_doubles() const override { return second_->can_hand_on_doubles(); }
+	void hand_on_doubles() override { second_->hand_on_doubles(); }
+	bool can_take_doubles() const override { return first_->can_take_doubles(); }
+	void take_doubles() override { first_->take_doubles(); }
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		between_.clear();
 		first_->process(in, bytes, between_);
@@ -307,7 +381,7 @@ std::unique_ptr<Processor> make_resampler(const AudioFormat& pcm, uint32_t out_r
 }
 
 unsigned significant_bits(const AudioFormat& pcm) {
-	return pcm.pcm == PcmFormat::S16 ? 16 : pcm.pcm == PcmFormat::F32 ? 24 : pcm.bits;
+	return pcm.pcm == PcmFormat::S16 ? 16 : pcm.pcm == PcmFormat::F32 || pcm.pcm == PcmFormat::F64 ? 24 : pcm.bits;
 }
 
 std::unique_ptr<Processor> make_bit_reducer(const AudioFormat& pcm, unsigned bits) {
@@ -326,6 +400,7 @@ namespace {
 
 class Arranger final : public Processor {
 public:
+	const char* kind() const override { return "arrange"; }
 	Arranger(const AudioFormat& in, const LayoutPlan& plan) : in_(in), plan_(plan) {
 		out_ = in;
 		out_.channels = plan.channels;
@@ -373,6 +448,7 @@ namespace {
 
 class Downmixer final : public Processor {
 public:
+	const char* kind() const override { return "downmix"; }
 	Downmixer(const AudioFormat& pcm, const DeviceLayout& target, MixMatrix matrix, const MixLevels& levels)
 		: in_(pcm), matrix_(std::move(matrix)), levels_(levels) {
 		out_ = pcm;
@@ -413,20 +489,20 @@ public:
 		return layout_name(in_.speakers(), in_.channels) + " mixed down to " + layout_name(out_.layout, out_.channels) + " by Arietta" +
 		       (notes.empty() ? "" : " (" + notes + ")");
 	}
+	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
 		const size_t frames = count / in_.channels;
-		const size_t base = out.size();
-		out.resize(base + frames * out_.channels * 4);
+		mixed_.resize(frames * out_.channels);
 		for (size_t f = 0; f < frames; ++f) {
 			const double* x = work_.data() + f * in_.channels;
 			for (uint32_t o = 0; o < out_.channels; ++o) {
 				double sum = 0;
 				for (uint32_t i = 0; i < in_.channels; ++i) sum += matrix_.at(o, i) * x[i];
-				const auto v = (float)sum;
-				std::memcpy(out.data() + base + (f * out_.channels + o) * 4, &v, 4);
+				mixed_[f * out_.channels + o] = sum;
 			}
 		}
+		hand_on(out_, mixed_.data(), mixed_.size(), out);
 	}
 	void finish(std::vector<uint8_t>&) override {}
 	void reset() override {}
@@ -435,7 +511,7 @@ private:
 	AudioFormat in_, out_;
 	MixMatrix matrix_;
 	MixLevels levels_;
-	std::vector<double> work_;
+	std::vector<double> work_, mixed_;
 };
 
 }  // namespace
@@ -453,7 +529,10 @@ public:
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
 	std::string description() const override { return {}; }
-	void describe(std::vector<std::string>& stages) const override { stages.push_back(kLevelStage); }
+	void describe(std::vector<std::string>& stages, std::vector<std::string>& kinds) const override {
+		stages.push_back(kLevelStage);
+		kinds.push_back("level");
+	}
 	void set_level(double factor, bool glide, size_t after) override {
 		if (frames_ == 0 && changes_.empty()) {
 			// Nothing has gone through yet: this is the level from the first sample on.
@@ -463,11 +542,10 @@ public:
 		}
 		changes_.push_back({after, factor, glide});
 	}
+	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
 		const size_t frames = count / in_.channels;
-		const size_t base = out.size();
-		out.resize(base + count * 4);
 		for (size_t f = 0; f < frames; ++f) {
 			while (!changes_.empty() && changes_.front().after == 0) {
 				const Change& c = changes_.front();
@@ -482,15 +560,13 @@ public:
 				changes_.erase(changes_.begin());
 			}
 			for (Change& c : changes_) --c.after;
-			for (uint32_t c = 0; c < in_.channels; ++c) {
-				const auto v = (float)(work_[f * in_.channels + c] * gain_);
-				std::memcpy(out.data() + base + (f * in_.channels + c) * 4, &v, 4);
-			}
+			for (uint32_t c = 0; c < in_.channels; ++c) work_[f * in_.channels + c] *= gain_;
 			if (gliding_ > 0) {
 				gain_ += step_;
 				if (--gliding_ == 0) gain_ = target_;
 			}
 		}
+		hand_on(out_, work_.data(), count, out);
 		frames_ += frames;
 	}
 	void finish(std::vector<uint8_t>&) override { settle(); }
@@ -524,27 +600,9 @@ private:
 
 namespace {
 
-// Counts what a stage gives out above full scale and says it once per track: where a stage
-// raises anything it also plays lower to make room, but that is worked out for steady tones, and
-// music can do more.
-class OverWatch {
-public:
-	void look(float v) {
-		if (v > 1.0f || v < -1.0f) ++over_;
-	}
-	std::string report(const char* behind) {
-		if (over_ == reported_) return {};
-		const uint64_t fresh = over_ - reported_;
-		reported_ = over_;
-		return std::to_string(fresh) + " sample(s) went above full scale behind " + behind + ": at full volume they are cut off at the device";
-	}
-
-private:
-	uint64_t over_ = 0, reported_ = 0;
-};
-
 class EqualiserStage final : public Processor {
 public:
+	const char* kind() const override { return "eq"; }
 	EqualiserStage(const AudioFormat& pcm, std::shared_ptr<const EqProfile> profile) : in_(pcm), out_(pcm), profile_(std::move(profile)), eq_(*profile_, pcm.rate, pcm.channels) {
 		out_.pcm = PcmFormat::F32;
 		out_.bits = 32;
@@ -560,16 +618,12 @@ public:
 		else std::snprintf(said, sizeof said, "equalised by Arietta (%s%zu filter%s)", name.c_str(), eq_.bands(), eq_.bands() == 1 ? "" : "s");
 		return said;
 	}
+	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
+		const TinyAsZero tiny;   // to the float the stage hands on (tiny_numbers.h)
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
 		eq_.process(work_.data(), count / in_.channels);
-		const size_t base = out.size();
-		out.resize(base + count * 4);
-		for (size_t i = 0; i < count; ++i) {
-			const auto v = (float)work_[i];
-			over_.look(v);
-			std::memcpy(out.data() + base + i * 4, &v, 4);
-		}
+		hand_on(out_, work_.data(), count, out, &over_);
 	}
 	// A filter rings on after its input ends; what is left of that at the end of a stream is far
 	// below anything heard and is not played out.
@@ -596,6 +650,7 @@ namespace {
 
 class CorrectionStage final : public Processor {
 public:
+	const char* kind() const override { return "correction"; }
 	CorrectionStage(const AudioFormat& pcm, std::shared_ptr<const Correction> correction, std::shared_ptr<const Correction::Ready> ready)
 		: in_(pcm), out_(pcm), correction_(std::move(correction)), ready_(std::move(ready)), convolver_(ready_->plan, pcm.channels) {
 		out_.pcm = PcmFormat::F32;
@@ -616,6 +671,10 @@ public:
 				std::snprintf(part, sizeof part, " so that nothing above %.1f kHz comes through", ready_->top_hz / 1000.0);
 				said += part;
 			}
+			if (ready_->edge_hz > 0) {
+				std::snprintf(part, sizeof part, ", which lowers what lies above %.1f kHz", ready_->edge_hz / 1000.0);
+				said += part;
+			}
 		}
 		if (ready_->lowered_db < -0.05) {
 			std::snprintf(part, sizeof part, ", %.1f dB lower so that what it raises cannot clip", -ready_->lowered_db);
@@ -624,6 +683,7 @@ public:
 		return said + ")";
 	}
 	size_t held_frames() const override { return convolver_.held(); }
+	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
 		done_.clear();
@@ -639,15 +699,7 @@ public:
 	std::string report() override { return over_.report("the correction filter"); }
 
 private:
-	void append(std::vector<uint8_t>& out) {
-		const size_t base = out.size();
-		out.resize(base + done_.size() * 4);
-		for (size_t i = 0; i < done_.size(); ++i) {
-			const auto v = (float)done_[i];
-			over_.look(v);
-			std::memcpy(out.data() + base + i * 4, &v, 4);
-		}
-	}
+	void append(std::vector<uint8_t>& out) { hand_on(out_, done_.data(), done_.size(), out, &over_); }
 	AudioFormat in_, out_;
 	std::shared_ptr<const Correction> correction_;
 	std::shared_ptr<const Correction::Ready> ready_;
@@ -658,6 +710,7 @@ private:
 
 class CrossfeedStage final : public Processor {
 public:
+	const char* kind() const override { return "crossfeed"; }
 	CrossfeedStage(const AudioFormat& pcm, const CrossfeedSetting& setting) : in_(pcm), out_(pcm), setting_(setting), feed_(setting, pcm.rate) {
 		out_.pcm = PcmFormat::F32;
 		out_.bits = 32;
@@ -670,16 +723,11 @@ public:
 		              setting_.db, -feed_.lowered_db());
 		return said;
 	}
+	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
 		feed_.process(work_.data(), count / 2);
-		const size_t base = out.size();
-		out.resize(base + count * 4);
-		for (size_t i = 0; i < count; ++i) {
-			const auto v = (float)work_[i];
-			over_.look(v);
-			std::memcpy(out.data() + base + i * 4, &v, 4);
-		}
+		hand_on(out_, work_.data(), count, out, &over_);
 	}
 	void finish(std::vector<uint8_t>&) override { feed_.reset(); }
 	void reset() override { feed_.reset(); }
@@ -693,59 +741,13 @@ private:
 	OverWatch over_;
 };
 
-class VoiceStage final : public Processor {
-public:
-	explicit VoiceStage(const AudioFormat& pcm) : in_(pcm), out_(pcm), voice_(pcm.rate) {
-		out_.pcm = PcmFormat::F32;
-		out_.bits = 32;
-	}
-	const AudioFormat& input_format() const override { return in_; }
-	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
-		char said[300];
-		std::snprintf(said, sizeof said,
-		              "the voice made quieter by Arietta (what is the same in both channels taken out between %.0f Hz and %.0f kHz, frequency by frequency; "
-		              "what is placed to one side stays, whatever else is in the middle there goes too)",
-		              VoiceQuieter::kLowHz, VoiceQuieter::kHighHz / 1000);
-		return said;
-	}
-	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
-		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
-		made_.clear();
-		voice_.process(work_.data(), count / 2, made_);
-		put(out);
-	}
-	void finish(std::vector<uint8_t>& out) override {
-		made_.clear();
-		voice_.finish(made_);
-		put(out);
-	}
-	void reset() override { voice_.reset(); }
-	size_t held_frames() const override { return voice_.held(); }
-	std::string report() override { return over_.report("making the voice quieter"); }
-
-private:
-	void put(std::vector<uint8_t>& out) {
-		const size_t base = out.size();
-		out.resize(base + made_.size() * 4);
-		for (size_t i = 0; i < made_.size(); ++i) {
-			const auto v = (float)made_[i];
-			over_.look(v);
-			std::memcpy(out.data() + base + i * 4, &v, 4);
-		}
-	}
-	AudioFormat in_, out_;
-	VoiceQuieter voice_;
-	std::vector<double> work_, made_;
-	OverWatch over_;
-};
-
 }  // namespace
 
 namespace {
 
 class PcmToDsdStage final : public Processor {
 public:
+	const char* kind() const override { return "to-dsd"; }
 	PcmToDsdStage(const AudioFormat& pcm, uint32_t dsd_rate, unsigned order, ResampleFilter filter) : in_(pcm), converter_(pcm.channels, pcm.rate, dsd_rate, options_for(order, filter)) {
 		out_.kind = SampleKind::DSD;
 		out_.rate = dsd_rate;
@@ -753,9 +755,14 @@ public:
 		out_.layout = pcm.layout;
 		out_.bits = 1;
 	}
+	// `order` 0: the modulator that looks ahead where this computer keeps up with it (else the
+	// plain one of order 7); 5 or 7: the plain one of that order.
 	static PcmToDsd::Options options_for(unsigned order, ResampleFilter filter) {
 		PcmToDsd::Options o;
-		o.order = order;
+		if (order != 0) {
+			o.order = order;
+			o.look_ahead = PcmToDsd::LookAhead::Never;
+		}
 		o.filter = filter;
 		return o;
 	}
@@ -763,13 +770,15 @@ public:
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
 	std::string description() const override {
-		char said[320];
-		std::snprintf(said, sizeof said, "%.1f kHz PCM made into DSD%u by Arietta (full scale at the DSD reference level, flat to %.1f kHz%s, a modulator of order %u that keeps its noise out of the band below %.0f kHz)",
-		              in_.rate / 1000.0, dsd_multiple(out_.rate), converter_.pass_hz() / 1000.0, converter_.minimum_phase() ? " with no ringing before a sound" : "", converter_.design().order,
-		              converter_.band_hz() / 1000.0);
+		char said[360];
+		std::snprintf(said, sizeof said, "%.1f kHz PCM made into DSD%u by Arietta (full scale at the DSD reference level, flat to %.1f kHz%s, a modulator of order %u that %skeeps its noise out of the band below %.0f kHz)",
+		              in_.rate / 1000.0, dsd_multiple(out_.rate), converter_.pass_hz() / 1000.0, converter_.minimum_phase() ? " with no ringing before a sound" : converter_.intermediate_phase() ? " with little ringing before a sound" : "", converter_.design().order,
+		              converter_.looks_ahead() ? "looks 64 samples ahead and " : "", converter_.band_hz() / 1000.0);
 		return said;
 	}
 	size_t held_frames() const override { return converter_.held(); }
+	bool can_take_doubles() const override { return true; }
+	void take_doubles() override { as_doubles(in_); }
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
 		converter_.process(work_.data(), count / in_.channels, out);
@@ -825,14 +834,8 @@ std::unique_ptr<Processor> make_crossfeed(const AudioFormat& pcm, const Crossfee
 	return std::make_unique<CrossfeedStage>(pcm, setting);
 }
 
-std::unique_ptr<Processor> make_voice_quieter(const AudioFormat& pcm, bool on) {
-	if (!on || pcm.kind != SampleKind::PCM || pcm.rate == 0 || !crossfeed_suits(pcm)) return nullptr;
-	return std::make_unique<VoiceStage>(pcm);
-}
-
 std::vector<std::string> Processing::at_work_on(const AudioFormat& audio, bool talk) const {
 	std::vector<std::string> names;
-	if (voice_quieter && crossfeed_suits(audio)) names.push_back("making the voice quieter");
 	if (equaliser && !equaliser->idle()) names.push_back("the equaliser");
 	if (correction && correction->fits(audio.channels)) names.push_back("the correction filter");
 	if (crossfeed.on() && crossfeed_suits(audio)) names.push_back("the crossfeed");
@@ -855,6 +858,7 @@ namespace {
 
 class DeemphasisStage final : public Processor {
 public:
+	const char* kind() const override { return "deemphasis"; }
 	DeemphasisStage(const AudioFormat& pcm, const Biquad& filter) : in_(pcm), out_(pcm), f_(filter), state_(pcm.channels) {
 		out_.pcm = PcmFormat::F32;
 		out_.bits = 32;
@@ -862,11 +866,10 @@ public:
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
 	std::string description() const override { return "de-emphasis by Arietta (the disc was mastered with pre-emphasis, a treble boost)"; }
+	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
+		const TinyAsZero tiny;
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
-		const size_t base = out.size();
-		out.resize(base + count * 4);
-		float* y = reinterpret_cast<float*>(out.data() + base);
 		const unsigned n = in_.channels;
 		for (size_t i = 0; i < count; ++i) {
 			State& s = state_[i % n];
@@ -876,9 +879,9 @@ public:
 			s.x1 = x;
 			s.y2 = s.y1;
 			s.y1 = v;
-			y[i] = (float)v;
-			over_.look(y[i]);
+			work_[i] = v;
 		}
+		hand_on(out_, work_.data(), count, out, &over_);
 	}
 	void finish(std::vector<uint8_t>&) override {}
 	void reset() override { std::fill(state_.begin(), state_.end(), State{}); }
@@ -921,6 +924,10 @@ std::unique_ptr<Processor> make_chain(std::unique_ptr<Processor> first, std::uni
 	if (!first) return second;
 	if (!second) return first;
 	if (!first->output_format().same_stream_format(second->input_format())) return nullptr;
+	if (first->can_hand_on_doubles() && second->can_take_doubles()) {
+		first->hand_on_doubles();
+		second->take_doubles();
+	}
 	return std::make_unique<ChainProcessor>(std::move(first), std::move(second));
 }
 

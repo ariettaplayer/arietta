@@ -12,6 +12,7 @@
 #include <QUrlQuery>
 
 #include <cmath>
+#include <memory>
 
 #include "library/text.h"
 #include "playback.h"
@@ -145,12 +146,31 @@ void LyricsLookup::ask(const QString& path, const QList<std::pair<QString, QStri
 	QNetworkReply* reply = net_.get(request);
 	reply_ = reply;
 	say(tr("Asking LRCLIB…"), false);
-	connect(reply, &QNetworkReply::downloadProgress, this, [reply](qint64 got, qint64) {
-		if (got > kLargest) reply->abort();
-	});
-	connect(reply, &QNetworkReply::finished, this, [this, reply, then = std::move(then)] {
+	// The answer is read as it comes and let go of once it is longer than words can be (or at once,
+	// where it says it will be). Qt reads on a thread of its own, faster than this one hears of it,
+	// so its buffer is small: it stops reading while that is full. Cut off, the answer was said to
+	// be one "Arietta does not understand"; held to the end, it was all in memory first.
+	reply->setReadBufferSize(256 << 10);
+	auto body = std::make_shared<QByteArray>();
+	const auto take = [reply, body] {
+		if (reply->property("cut").toBool()) return;
+		const qint64 told = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+		if (told <= kLargest) body->append(reply->readAll());
+		if (told > kLargest || body->size() > kLargest) {
+			reply->setProperty("cut", true);
+			body->clear();
+			reply->abort();
+		}
+	};
+	connect(reply, &QNetworkReply::readyRead, this, take);
+	connect(reply, &QNetworkReply::finished, this, [this, reply, body, take, then = std::move(then)] {
 		reply->deleteLater();
 		reply_ = nullptr;
+		take();
+		if (reply->property("cut").toBool()) {
+			say(tr("LRCLIB's answer was too long to be words of a song."), true);
+			return;
+		}
 		const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (status == 429) {
 			// Its rule: nothing more before the time it names (a minute where it names none).
@@ -165,11 +185,7 @@ void LyricsLookup::ask(const QString& path, const QList<std::pair<QString, QStri
 			say(tr("LRCLIB could not be reached: %1").arg(reply->errorString()), true);
 			return;
 		}
-		if (reply->bytesAvailable() > kLargest) {
-			say(tr("LRCLIB's answer was too long to be words of a song."), true);
-			return;
-		}
-		then(status, reply->readAll());
+		then(status, *body);
 	});
 }
 

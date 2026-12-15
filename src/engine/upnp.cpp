@@ -7,7 +7,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <map>
+#include <mutex>
+#include <thread>
 
 #include "engine/http_lite.h"
 #include "engine/net.h"
@@ -108,13 +111,27 @@ bool upnp_description_of(const std::string& xml, const std::string& description,
 	player.model = xml_value(xml, "modelName");
 	player.maker = xml_value(xml, "manufacturer");
 	player.id = xml_value(playing, "UDN");
-	// Addresses in the document are to be read from where the document says, or from where it came.
+	// Addresses in the document are to be read from where the document says, or from where it came:
+	// but only at the device's own host. A description is anybody's to write, and one that names
+	// another host (127.0.0.1, the router) would have this computer send orders of its shape there.
+	const auto host_of = [](const std::string& address) {
+		const Url url = parse_url(address);
+		std::string host = url.ok ? url.host : std::string();
+		for (char& c : host) c = (char)std::tolower((unsigned char)c);
+		return host;
+	};
+	const std::string own_host = host_of(description);
+	const auto own = [&](const std::string& address) { return !own_host.empty() && host_of(address) == own_host; };
 	std::string base = xml_value(xml, "URLBase");
-	if (base.empty()) base = description;
+	if (base.empty() || !own(base)) base = description;
+	// A kind goes into a header of every order: a URN and nothing else.
+	const auto a_kind = [](const std::string& kind) {
+		return kind.starts_with("urn:") && kind.size() <= 256 && kind.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:._-") == std::string::npos;
+	};
 	for (const std::string& service : xml_elements(playing, "service")) {
 		const std::string kind = xml_value(service, "serviceType");
 		const std::string address = join_url(base, xml_value(service, "controlURL"));
-		if (address.empty()) continue;
+		if (address.empty() || !own(address) || !a_kind(kind)) continue;
 		if (kind.find("AVTransport") != std::string::npos) {
 			player.transport = address;
 			player.transport_kind = kind;
@@ -151,10 +168,51 @@ std::vector<std::string> upnp_kinds_in(const std::string& sink) {
 	return kinds;
 }
 
+namespace {
+std::mutex g_remembered_mutex;
+std::vector<std::string> g_remembered;           // descriptions of players a search found, newest last
+}  // namespace
+
+void upnp_remember(const std::string& description) {
+	if (description.empty()) return;
+	std::lock_guard lock(g_remembered_mutex);
+	g_remembered.erase(std::remove(g_remembered.begin(), g_remembered.end(), description), g_remembered.end());
+	g_remembered.push_back(description);
+	if (g_remembered.size() > kMostAnswers) g_remembered.erase(g_remembered.begin());
+}
+
+std::vector<UpnpPlayer> upnp_remembered(int timeout_ms) {
+	std::vector<std::string> known;
+	{
+		std::lock_guard lock(g_remembered_mutex);
+		known = g_remembered;
+	}
+	std::vector<std::future<std::pair<bool, UpnpPlayer>>> asked;
+	for (const std::string& description : known)
+		asked.push_back(std::async(std::launch::async, [description, timeout_ms] {
+			UpnpPlayer player;
+			const bool ok = upnp_describe(description, player, nullptr, true, timeout_ms) && player.usable();
+			return std::pair{ok, std::move(player)};
+		}));
+	std::vector<UpnpPlayer> out;
+	for (auto& a : asked) {
+		auto [ok, player] = a.get();
+		if (ok && std::none_of(out.begin(), out.end(), [&](const UpnpPlayer& p) { return p.id == player.id && !p.id.empty(); })) out.push_back(std::move(player));
+	}
+	return out;
+}
+
 std::vector<UpnpPlayer> upnp_find(int wait_ms, uint16_t from_port) {
 	std::vector<UpnpPlayer> out;
 	net::Packets packets;
 	if (!packets.open(from_port) && !packets.open(0)) return out;
+	// Those found before, asked directly while the search waits for answers.
+	std::vector<UpnpPlayer> before;
+	std::thread directly([&before, wait_ms] { before = upnp_remembered(std::min(wait_ms, 2500)); });
+	struct Join {
+		std::thread& t;
+		~Join() { if (t.joinable()) t.join(); }
+	} join{directly};
 	// From every network this computer is on; twice, since such packets get lost.
 	const std::vector<std::string> mine = net::own_addresses();
 	for (int round = 0; round < 2; ++round) {
@@ -173,11 +231,19 @@ std::vector<UpnpPlayer> upnp_find(int wait_ms, uint16_t from_port) {
 		seen.push_back(where);
 		if (seen.size() >= kMostAnswers) break;
 	}
+	directly.join();
+	const auto have = [&out](const UpnpPlayer& player) {
+		return std::any_of(out.begin(), out.end(), [&](const UpnpPlayer& p) { return (p.id == player.id && !p.id.empty()) || p.description == player.description; });
+	};
+	for (UpnpPlayer& player : before)
+		if (!have(player)) out.push_back(std::move(player));
 	for (const std::string& where : seen) {
+		if (std::any_of(out.begin(), out.end(), [&](const UpnpPlayer& p) { return p.description == where; })) continue;
 		UpnpPlayer player;
 		if (!upnp_describe(where, player, nullptr, true, 3000)) continue;
-		if (std::none_of(out.begin(), out.end(), [&](const UpnpPlayer& p) { return p.id == player.id && !p.id.empty(); })) out.push_back(std::move(player));
+		if (!have(player)) out.push_back(std::move(player));
 	}
+	for (const UpnpPlayer& player : out) upnp_remember(player.description);
 	std::sort(out.begin(), out.end(), [](const UpnpPlayer& a, const UpnpPlayer& b) { return a.name < b.name; });
 	return out;
 }

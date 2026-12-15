@@ -61,6 +61,12 @@ struct RipOptions {
 	bool one_file = false;                   // the whole disc in one file, its tracks in the cue sheet
 	bool hidden_track = true;                // music before track 1 kept, as a track 0 of its own
 	bool always_test = false;                // read twice even what the databases prove
+	// Asked after each track's first reading: true, a track the databases do not prove is not read
+	// a second time; only its sectors the drive flagged, could not give, gave from elsewhere, or in
+	// which the music broke off into silence are read again until they agree. For a damaged disc
+	// the drive reads slowly (it may be switched on while the rip runs). What goes unseen then: a
+	// sector the drive gives wrongly without saying so, as long as no database can tell.
+	std::function<bool()> read_once;
 	ReadOptions reading;
 	RipFetch fetch;
 };
@@ -72,7 +78,8 @@ enum class RipVerdict {
 	Doubtful,          // sectors that never came the same way three times, or not at all
 	Stopped,           // not finished
 	Repaired,          // put right with the CUETools database's parity, then proven (the disc's CRC, or the track's sums)
-	Mended             // put right as far as the parity reaches, which is not all of it: not proven
+	Mended,            // put right as far as the parity reaches, which is not all of it: not proven
+	ReadOnce           // not in the databases; read once (RipOptions::read_once), every doubt settled
 };
 
 struct RipTrack {
@@ -87,6 +94,7 @@ struct RipTrack {
 	int64_t sectors = 0, sectors_tested = 0; // read, and read again
 	AccurateRipCrc ar;                       // what this rip's AccurateRip checksums are
 	AccurateRipMatch ar_match;
+	bool ar_pressing = false;                // AccurateRip has this pressing: the track's sector 450 as read is among its rips' sums
 	int ctdb_confidence = 0;                 // rips in the CUETools database with this track's CRC
 	std::vector<Suspect> suspects;
 	int64_t silent_frames = 0;
@@ -111,6 +119,7 @@ struct RipReport {
 	bool ok = false;                         // every file written (whatever the verdicts)
 	std::string problem;
 	std::string folder;                      // the album's
+	std::string folder_meant;                // where the names said, where files of the same names were: `folder` was taken instead
 	std::vector<std::string> files;          // music, cue sheet, log
 	DriveTraits traits;                      // as used (the offset as found)
 	AccurateRipId ar_id;
@@ -124,6 +133,7 @@ struct RipReport {
 	std::array<double, 9> seconds{};         // how long each stage took (RipStage's order), by the drive's clock
 	double seconds_in_all = 0;
 	RipDrive::Speeds speed_was, speed;      // the drive's speed as the rip found it, and as set for it
+	int read_once_from = -1;                 // the first track read once (RipOptions::read_once), -1 none
 };
 
 // What a rip is doing, for a window to say in its own words.
@@ -134,7 +144,25 @@ struct RipProgress {
 	std::string doing;                       // "Reading track 3", in words
 	int track = 0, tracks = 0;
 	double part = 0;                         // of the whole rip, 0 to 1
+	double pace = 0;                         // of the first readings so far, in times the music's pace (0: not known yet)
+	double seconds_left = -1;                // worked out from what the rip has taken so far (-1: not known yet)
 };
+
+// What a rip has taken so far, for working out what is left (rip_time_left). Sectors are of the
+// disc's tracks being ripped; seconds by the drive's clock.
+struct RipTiming {
+	int64_t sectors = 0;                     // of all the tracks
+	int64_t finished = 0;                    // of the tracks done with
+	int64_t copied = 0;                      // read the first time (the tracks done with, and of the one being read)
+	double copying = 0;                      // the seconds that took
+	double again = 0, settling = 0;          // the seconds of the tracks done with past their first reading
+	double now_after = 0;                    // the seconds the track being read has spent past its first reading
+	bool once = false;                       // the tracks to come are read once (RipOptions::read_once)
+};
+// The seconds a rip has left: its first readings at their pace so far, and as much past them for
+// each track as the tracks done with took (before one is done: as long as its first reading, which
+// is what reading it again takes). -1 before anything has been read.
+double rip_time_left(const RipTiming& timing);
 
 // Rips the disc in the drive. `traits` is what is known of the drive (offset_known false: found
 // from the disc where it can be; examine_drive() should have been run on it once). Stops when

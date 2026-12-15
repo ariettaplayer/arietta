@@ -1,0 +1,7 @@
+The ASIO Compatible Logo (third_party/asiosdk/logo/) is Steinberg Media Technologies GmbH's, and
+ASIO is a registered trademark of Steinberg Media Technologies GmbH. The logo comes with
+Steinberg's ASIO SDK for use with products made with that SDK, as the Steinberg ASIO Usage
+Guidelines that come with the SDK allow: unaltered, and only in connection with what is
+compatible with ASIO. It is not under Arietta's licence, and nothing here grants any right to it.
+Whoever uses Arietta's sources for something of their own must observe those guidelines where
+they show it or name ASIO, or leave both out.

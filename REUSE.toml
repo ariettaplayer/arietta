@@ -48,3 +48,27 @@ SPDX-License-Identifier = "CC-BY-SA-4.0"
 path = ["docs/screenshots/**"]
 SPDX-FileCopyrightText = "2026 Arietta contributors"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
+
+# Graphs drawn by tools/measure.py.
+[[annotations]]
+path = ["docs/measurements/*.png"]
+SPDX-FileCopyrightText = "2026 Arietta contributors"
+SPDX-License-Identifier = "CC-BY-SA-4.0"
+
+# Steinberg's ASIO SDK, under the GPL version 3 (its licence's alternative to Steinberg's own):
+# the three headers a host needs and the licence, unchanged.
+[[annotations]]
+path = ["third_party/asiosdk/asio.h", "third_party/asiosdk/asiosys.h", "third_party/asiosdk/iasiodrv.h", "third_party/asiosdk/LICENSE.txt"]
+SPDX-FileCopyrightText = "1997-2026 Steinberg Media Technologies GmbH"
+SPDX-License-Identifier = "GPL-3.0-only"
+
+# Steinberg's ASIO Compatible Logo: a trademark, shown where Steinberg's guidelines ask for it.
+[[annotations]]
+path = ["third_party/asiosdk/logo/**"]
+SPDX-FileCopyrightText = "Steinberg Media Technologies GmbH"
+SPDX-License-Identifier = "LicenseRef-Steinberg-ASIO-Logo"
+
+[[annotations]]
+path = ["third_party/asiosdk/UPSTREAM.txt"]
+SPDX-FileCopyrightText = "2026 Arietta contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"

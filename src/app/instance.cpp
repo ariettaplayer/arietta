@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/instance.h"
 
+#include "engine/radio.h"   // is_stream_url
+
 #include <algorithm>
 #include <cmath>
 
@@ -12,6 +14,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QUrl>
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -338,6 +341,12 @@ QJsonObject carry_out(Playback& playback, const QJsonObject& request, const Remo
 	}
 	answer["version"] = kInterfaceVersion;
 	return answer;
+}
+
+QString path_given(const QString& name) {
+	if (arietta::is_stream_url(name.toStdString())) return name;   // a station, as Playback::pathsOf has it
+	const QString path = name.startsWith(QLatin1String("file:")) ? QUrl(name).toLocalFile() : name;
+	return path.isEmpty() ? QString() : QFileInfo(path).absoluteFilePath();
 }
 
 bool place_asked(const QString& text, double now, double* seconds) {

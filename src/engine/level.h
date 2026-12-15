@@ -13,9 +13,22 @@
 //   stands alone.
 // A track is never turned up further than its highest sample allows: nothing clips because of
 // this. Where that highest sample is not known, it is not turned up at all.
+#include <cmath>
 #include <string>
 
 namespace arietta {
+
+// What a file's tags say of its loudness is believed only where it can be so: a gain from -30 to
+// +20 dB (ReplayGain's scanners give about -15 for the loudest masters and +15 for quiet classical
+// music), and a peak up to 4 (a loud master's true peak lies a little above 1) that is not more than
+// 10 dB below the loudness the gain says (music peaks above its loudness). "+60 dB" with a peak of
+// 0.001 raised a file of ordinary loudness 60 dB, clipped at full scale. A peak not believed is 0:
+// nothing is raised then. Arietta's own measurements are made of the samples and are not held to it.
+inline bool believable_gain(double db) { return std::isfinite(db) && db >= -30.0 && db <= 20.0; }
+inline double believable_peak(double peak, double gain_db) {
+	if (!std::isfinite(peak) || peak <= 0 || peak > 4.0) return 0;
+	return 20.0 * std::log10(peak) >= -18.0 - gain_db - 10.0 ? peak : 0.0;
+}
 
 struct LoudnessValues {
 	bool has_track = false, has_album = false;
@@ -37,6 +50,7 @@ struct LevelChoice {
 	double wanted_db = 0;              // what would make it as loud as the rest; more than `db` if that would clip
 	bool by_album = false;
 	bool limited = false;
+	bool for_peaks = false;            // lowered for its peaks between samples alone (with_room_for_peaks)
 	double linear() const;
 	// For the signal path: "6.5 dB lower by Arietta (the album's loudness)".
 	std::string text() const;
@@ -45,5 +59,12 @@ struct LevelChoice {
 // `among_its_album`: other tracks of its album come before or after it in the queue.
 // `target_lufs`: how loud everything is to be (-18 is ReplayGain's own reference).
 LevelChoice choose_level(LevelMode mode, const LoudnessValues& values, bool among_its_album, double target_lufs = -18.0);
+
+// Where Arietta changes the rate, the peaks between a loud master's samples become samples above
+// full scale, which the device cuts off. A track played at its own level whose peak is known (the
+// meter's true peak) is lowered by as much as that lies above full scale and 0.1 dB; one played at a level
+// of its loudness is within its peak already (choose_level), and one whose peak is not known is
+// left as it is (its samples over full scale are counted and said).
+LevelChoice with_room_for_peaks(LevelChoice level, const LoudnessValues& values);
 
 }  // namespace arietta

@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <csignal>
 #include <chrono>
 #include <atomic>
@@ -16,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "cli/terminal.h"
 #include "engine/radio.h"
 #include "engine/version.h"
 #include "library/library.h"
@@ -93,17 +95,25 @@ const char* const kUsage =
 	"                       what is new or changed is made (all of it with --again), and with\n"
 	"                       --in-step what was made for these albums and playlists and is no\n"
 	"                       longer part of them is removed (never a file Arietta did not make)\n"
-	"  rip --to FOLDER [--drive DEVICE] [--as KIND] [--kbps N] [--one-file] [--test-all]\n"
+	"  rip --to FOLDER [--drive DEVICE] [--as KIND] [--kbps N] [--one-file] [--test-all | --once]\n"
 	"          [--offset N] [--no-hidden-track] [--offline] [--album TITLE] [--artist NAME]\n"
+	"          [--disc N --discs M]\n"
 	"                       the audio CD in the drive, read securely into FOLDER/Artist/Album/ with\n"
 	"                       a cue sheet and a log: each track is read once where AccurateRip or the\n"
 	"                       CUETools database prove it, and read again with the drive's cache\n"
 	"                       emptied where they do not (every track with --test-all), a sector that\n"
-	"                       came two ways until one way comes three times. Both databases are asked\n"
+	"                       came two ways until one way comes three times. --once, for a damaged\n"
+	"                       disc a drive reads slowly: no track is read a second time, only the\n"
+	"                       sectors the drive flagged or could not give, or in which the music broke\n"
+	"                       off into silence (a sector it reads wrongly without saying so goes\n"
+	"                       unseen, unless a database tells). Both databases are asked\n"
 	"                       by the disc's table of contents (not with --offline). --offset N sets\n"
 	"                       the drive's read offset; otherwise it is found on the disc, or taken\n"
 	"                       from what the drive was found to do before (kept beside the library).\n"
-	"                       The names are the disc's own (CD-Text) unless given. Ctrl+C stops it.\n"
+	"                       The names are the disc's own (CD-Text) unless given; --disc N --discs M\n"
+	"                       for a disc of a set (its files are then \"N-01 ...\"). A rip never\n"
+	"                       replaces a file: where one of its names is there, it goes into\n"
+	"                       \"Album (2)\" and so on. Ctrl+C stops it.\n"
 	"  listened [DAYS]      what was listened to, in all or in the last so many days: how long,\n"
 	"                       what most, and the latest\n"
 	"  lyrics FILE          the words of a song as Arietta finds them, beside the file (.lrc, .txt)\n"
@@ -192,6 +202,7 @@ int scan_and_report(Library& library, int64_t only_root) {
 	std::printf("%zu audio files in the folders: %zu new, %zu changed, %zu moved or renamed, %zu back, %zu gone, %zu as before  (%.1f s)\n", r.found, r.added, r.changed,
 	            r.moved, r.back, r.missing, r.unchanged, r.seconds);
 	for (const auto& [folder, why] : r.skipped_roots) std::printf("left alone: %s (%s)\n", folder.c_str(), why.c_str());
+	for (const std::string& folder : r.unlisted) std::printf("could not be read: %s (the files the library knows there are left as they were)\n", folder.c_str());
 	if (!r.unreadable.empty()) std::printf("%zu of the files read could not be made sense of ('arietta-library unreadable' lists them)\n", r.unreadable.size());
 	if (!r.isolated) std::printf("note: the helper program arietta-probe was not found; the files were read without it\n");
 	if (r.cancelled) std::printf("the scan was stopped before it was done\n");
@@ -201,6 +212,7 @@ int scan_and_report(Library& library, int64_t only_root) {
 }  // namespace
 
 int main(int argc, char** argv) {
+	arietta::cli::prepare_console();
 	std::string db_path;
 	int at = 1;
 	if (at + 1 < argc && std::strcmp(argv[at], "--db") == 0) {
@@ -242,12 +254,13 @@ int main(int argc, char** argv) {
 		RipOptions options;
 		std::string device, album, artist;
 		bool offline = false, offset_given = false;
-		int offset = 0;
+		int offset = 0, disc = 0, discs = 0;
 		for (int i = 0; i < count; ++i) {
 			const std::string a = rest[i];
 			const bool has_value = i + 1 < count;
 			if (a == "--one-file") options.one_file = true;
 			else if (a == "--test-all") options.always_test = true;
+			else if (a == "--once") options.read_once = [] { return true; };
 			else if (a == "--no-hidden-track") options.hidden_track = false;
 			else if (a == "--offline") offline = true;
 			else if (!has_value) {
@@ -257,6 +270,8 @@ int main(int argc, char** argv) {
 			else if (a == "--drive") device = rest[++i];
 			else if (a == "--album") album = rest[++i];
 			else if (a == "--artist") artist = rest[++i];
+			else if (a == "--disc") disc = (int)std::clamp(std::atol(rest[++i]), 0L, 99L);
+			else if (a == "--discs") discs = (int)std::clamp(std::atol(rest[++i]), 0L, 99L);
 			else if (a == "--kbps") options.kbps = (unsigned)std::clamp(std::atol(rest[++i]), 0L, 1000L);
 			else if (a == "--offset") {
 				offset = (int)std::clamp(std::atol(rest[++i]), -5000L, 5000L);
@@ -306,6 +321,14 @@ int main(int argc, char** argv) {
 		}
 		if (!album.empty()) names.album = album;
 		if (!artist.empty()) names.album_artist = artist;
+		if (disc > 0 || discs > 0) {
+			if (disc < 1 || discs < 2 || disc > discs) {
+				std::fputs("--disc N --discs M: the disc's place in its set, from 1 to M, of 2 or more\n", stderr);
+				return 2;
+			}
+			names.disc = disc;
+			names.discs = discs;
+		}
 		if (!offline) options.fetch = plain_fetch();
 		const std::string memory = drive_memory_path(db_path.empty() ? default_library_path() : db_path);
 		std::string how;
@@ -328,8 +351,14 @@ int main(int argc, char** argv) {
 		std::string last, last_doing;
 		const bool console = isatty(fileno(stdout));
 		const RipReport report = rip_disc(*drive, traits, names, options, [&](const RipProgress& p) {
-			char line[200];
-			std::snprintf(line, sizeof line, "\r%-60s %3d %%", p.doing.c_str(), (int)(p.part * 100 + 0.5));
+			char line[200], left[64] = "";
+			if (p.seconds_left >= 0) {
+				// Whole minutes: a console line that changes every second is hard to read.
+				const long minutes = std::lround(p.seconds_left / 60);
+				if (minutes >= 60) std::snprintf(left, sizeof left, "  about %ld h %02ld min left", minutes / 60, minutes % 60);
+				else std::snprintf(left, sizeof left, "  about %ld min left", std::max(1L, minutes));
+			}
+			std::snprintf(line, sizeof line, "\r%-50s %3d %%%-26s", p.doing.c_str(), (int)(p.part * 100 + 0.5), left);
 			if (console && line != last) {
 				std::fputs(line, stdout);
 				std::fflush(stdout);
@@ -348,6 +377,7 @@ int main(int argc, char** argv) {
 			                      : t.verdict == RipVerdict::Repaired ? "repaired with the CUETools database"
 			                      : t.verdict == RipVerdict::Mended   ? "MENDED as far as the parity reaches, not proven"
 			                      : t.verdict == RipVerdict::Agreed   ? "read twice alike"
+			                      : t.verdict == RipVerdict::ReadOnce ? "read once (not proven)"
 			                      : t.verdict == RipVerdict::Doubtful ? "DOUBTFUL"
 			                                                          : "not finished";
 			std::string proof;
@@ -507,15 +537,23 @@ int main(int argc, char** argv) {
 					std::fprintf(stderr, "arietta-library: correct what? (for example: title=\"The Right Title\")\n");
 					return 2;
 				}
+				// Every one is looked at before any is kept: one it does not know after others kept those
+				// and said that it had failed.
+				std::vector<std::pair<std::string, std::string>> fields;
 				for (int i = next; i < count; ++i) {
 					const std::string said = rest[i];
 					const size_t equals = said.find('=');
-					const std::string field = said.substr(0, equals), value = equals == std::string::npos ? std::string() : said.substr(equals + 1);
-					if (equals == std::string::npos || !(track ? library.correct(track, field, value) : library.correct_album(album, field, value))) {
-						std::fprintf(stderr, "arietta-library: \"%s\" is not something that can be put right here (title, artist, album, albumartist, composer, genre, date, track, disc)\n", rest[i]);
+					if (equals == std::string::npos || !Library::can_correct(said.substr(0, equals))) {
+						std::fprintf(stderr, "arietta-library: \"%s\" is not something that can be put right here (title, artist, album, albumartist, composer, genre, date, track, disc); nothing was kept\n", rest[i]);
 						return 2;
 					}
+					fields.emplace_back(said.substr(0, equals), said.substr(equals + 1));
 				}
+				for (const auto& [field, value] : fields)
+					if (!(track ? library.correct(track, field, value) : library.correct_album(album, field, value))) {
+						std::fprintf(stderr, "arietta-library: %s could not be put right\n", field.c_str());
+						return 1;
+					}
 			}
 			// The files are read again, which is when corrections take effect.
 			const int scanned = scan_and_report(library, 0);
@@ -787,7 +825,8 @@ int main(int argc, char** argv) {
 			});
 			if (terminal) std::fprintf(stderr, "\r\033[K");
 			std::printf("%zu file(s) made as %s in %s (%s of music)", r.made, encode_kind(job.options.as).name, job.folder.c_str(), length_text(r.music_seconds).c_str());
-			if (r.kept > 0) std::printf("; %zu there already and left (--again makes them anew)", r.kept);
+			if (r.kept > r.library) std::printf("; %zu there already and left (--again makes them anew)", r.kept - r.library);
+			if (r.library > 0) std::printf("; %zu there that are music of the library itself, never written over", r.library);
 			if (r.removed > 0) std::printf("; %zu made before and no longer part of it removed", r.removed);
 			std::printf("\n");
 			for (const std::string& n : r.notes) std::printf("note: %s\n", n.c_str());

@@ -26,4 +26,8 @@ std::string default_library_path(bool make_folder) {
 	return (data / "library.db").generic_string();
 }
 
+std::string endpoint_keys_path() {
+	return (std::filesystem::path(default_library_path()).parent_path() / "endpoints").generic_string();
+}
+
 }  // namespace arietta

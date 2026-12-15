@@ -150,7 +150,7 @@ AirPlayDevice airplay_device_of(const MdnsService& s) {
 	d.address = s.address;
 	d.port = s.port;
 	d.txt = s.txt;
-	// "000678A65A1A@Living room": its own number, then its name.
+	// "0011AABBCCDD@Living room": its own number, then its name.
 	const size_t at = s.instance.find('@');
 	d.id = at == std::string::npos ? std::string() : s.instance.substr(0, at);
 	d.name = at == std::string::npos ? s.instance : s.instance.substr(at + 1);
@@ -791,6 +791,56 @@ bool AirPlayOutput::keep_alive(std::unique_lock<std::mutex>& lock) {
 	return false;
 }
 
+void AirPlayOutput::now_heard(const Heard& heard) {
+	std::lock_guard lock(mutex_);
+	if (!open_) return;
+	shown_ = heard;
+	shown_when_ = Clock::now();
+	to_show_ = true;
+	changed_.notify_all();
+}
+
+namespace {
+void put_dmap(std::string& to, const char* tag, const std::string& value) {
+	to.append(tag, 4);
+	const uint32_t n = (uint32_t)value.size();
+	for (int shift = 24; shift >= 0; shift -= 8) to.push_back((char)(n >> shift & 0xFF));
+	to += value;
+}
+}  // namespace
+
+void AirPlayOutput::show(std::unique_lock<std::mutex>& lock) {
+	// The mutex is held, and the run is live: its RTP times say where the receiver is. Its frame 0
+	// is heard `latency` after it began; until then nothing of it has been heard.
+	to_show_ = false;
+	const Heard heard = shown_;
+	const Clock::time_point now = Clock::now();
+	const int64_t into = std::llround(std::chrono::duration<double>(now - run_began_).count() * kRate) - (int64_t)latency_;
+	const uint32_t rtp = run_rtp_ + (uint32_t)std::max<int64_t>(0, into);
+	const double at = heard.at + (into > 0 ? std::min(std::chrono::duration<double>(now - shown_when_).count(), (double)into / kRate) : 0.0);
+	const std::string md = txt_value(options_.device.txt, "md");
+	const bool names = md.empty() || has_item(md, "0"), place = md.empty() || has_item(md, "2");
+	lock.unlock();
+	const std::vector<std::pair<std::string, std::string>> when = {{"RTP-Info", "rtptime=" + std::to_string(rtp)}};
+	if (names && !(heard.title.empty() && heard.artist.empty() && heard.album.empty())) {
+		// DMAP, as iTunes sends it: a list item with the name, the artist and the album.
+		std::string item;
+		put_dmap(item, "minm", heard.title);
+		put_dmap(item, "asar", heard.artist);
+		put_dmap(item, "asal", heard.album);
+		std::string body;
+		put_dmap(body, "mlit", item);
+		order("SET_PARAMETER", url_, when, body, "application/x-dmap-tagged");
+	}
+	if (place && heard.length > 0) {
+		// Where the track began, where it is, where it ends, in the stream's RTP times.
+		const uint32_t start = rtp - (uint32_t)std::llround(at * kRate);
+		const uint32_t end = start + (uint32_t)std::llround(heard.length * kRate);
+		order("SET_PARAMETER", url_, when, "progress: " + std::to_string(start) + "/" + std::to_string(rtp) + "/" + std::to_string(end) + "\r\n", "text/parameters");
+	}
+	lock.lock();
+}
+
 void AirPlayOutput::run() {
 	std::unique_lock lock(mutex_);
 	// Sent this far ahead of the receiver's clock: what it holds is `latency` and this.
@@ -804,6 +854,10 @@ void AirPlayOutput::run() {
 		answer_packets();
 		if (!keep_alive(lock)) continue;
 		if (!open_ || failed_) continue;
+		if (to_show_ && run_live_ && !paused_) {
+			show(lock);
+			if (!open_ || failed_) continue;
+		}
 		// A run begins once it has its lead to send (or the music has ended): begun on less, its first
 		// packets would be due before the music for them came.
 		if (paused_ || (!run_live_ && written_frames_ - sent_frames_ < (uint64_t)lead + kFramesPerPacket && !(finishing_ && written_frames_ > sent_frames_))) {
@@ -814,8 +868,9 @@ void AirPlayOutput::run() {
 		if (!run_live_) {
 			// A run begins: its frame 0 is heard `latency` from now.
 			run_live_ = true;
-			run_began_ = now;
-			run_rtp_ = rtp_;
+			run_began_ = now - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>((double)options_.run_aged / kRate));
+			run_rtp_ = rtp_ - (uint32_t)options_.run_aged;
+			run_sent_ = options_.run_aged;
 			first_packet_ = true;
 			runs_.clear();
 			send_sync(true);
@@ -835,7 +890,7 @@ void AirPlayOutput::run() {
 		}
 		const int64_t due = (int64_t)(std::chrono::duration<double>(now - run_began_).count() * kRate) + lead;
 		for (int n = 0; n < 32; ++n) {
-			const int64_t at = (int64_t)(uint32_t)(rtp_ - run_rtp_);
+			const int64_t at = (int64_t)run_sent_;
 			if (due - at < (int64_t)kFramesPerPacket) break;
 			const uint64_t left = written_frames_ - sent_frames_;
 			const bool late = due - at > (int64_t)(2 * kFramesPerPacket);
@@ -858,6 +913,7 @@ void AirPlayOutput::run() {
 			add({(uint64_t)at + frames, sent_frames_ + frames, kFramesPerPacket - frames, false});
 			if (!finishing_ && frames < kFramesPerPacket) starved_ += (double)(kFramesPerPacket - frames) / kRate;
 			send_packet(samples.data(), frames);
+			run_sent_ += kFramesPerPacket;
 			sent_frames_ += frames;
 		}
 		if (now - synced_ >= std::chrono::seconds(1)) send_sync(false);

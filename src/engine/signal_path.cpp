@@ -92,9 +92,23 @@ PathFindings examine_path(const PathFacts& f) {
 			} else if (f.device_channels != 0 && f.device_channels <= kMaxChannels) {
 				// The same number of channels, but for other loudspeakers: the sound system has to
 				// mix. (A device that names none of its channels takes them one by one.)
+				// A channel of the audio that names no loudspeaker (one the player leaves silent
+				// beside the music, as on a card of line outputs) is not compared: of the others,
+				// each must be among the device's.
 				bool named = true;
 				for (uint32_t i = 0; i < f.device_channels; ++i) named = named && f.device_layout[i] != Channel::Unknown;
-				if (named && !same_speakers(f.stream.speakers(), f.device_layout, f.device_channels))
+				const ChannelLayout ours = f.stream.speakers();
+				bool silent_ones = false, elsewhere = false;
+				for (uint32_t i = 0; i < f.stream.channels; ++i) {
+					if (ours[i] == Channel::Unknown) {
+						silent_ones = true;
+						continue;
+					}
+					bool there = false;
+					for (uint32_t d = 0; d < f.device_channels; ++d) there = there || f.device_layout[d] == ours[i];
+					elsewhere = elsewhere || !there;
+				}
+				if (named && (silent_ones ? elsewhere : !same_speakers(ours, f.device_layout, f.device_channels)))
 					r.changes.push_back("the audio is for " + layout_name(f.stream.speakers(), f.stream.channels) + ", the device has " +
 					                    layout_name(f.device_layout, f.device_channels) + ": the sound system mixes the channels");
 			}
@@ -155,7 +169,10 @@ OutputPath describe_path(const PathFacts& f, const std::string& way) {
 	p.device = f.have_target ? f.target : std::string();
 	p.resampled = r.resampled;
 	p.system_rate = f.transport == PathFacts::Transport::NativeDsd ? 0 : f.graph_rate;
-	p.device_bits = f.transport == PathFacts::Transport::Pcm && f.have_device_format && !f.device_is_dsd ? f.device_bits : 0;
+	// A device that takes float names no integer bits to bring the audio to: float keeps what it
+	// keeps of any audio, and a reduction in front of it would only put noise where it keeps detail.
+	const bool takes_float = f.device_format.starts_with("F");
+	p.device_bits = f.transport == PathFacts::Transport::Pcm && f.have_device_format && !f.device_is_dsd && !takes_float ? f.device_bits : 0;
 	p.unchanged = r.changes.empty();
 	p.verified = r.changes.empty() && r.unknown.empty();
 	p.exact = p.verified && !(f.transport == PathFacts::Transport::Pcm && f.stream.pcm == PcmFormat::F32);

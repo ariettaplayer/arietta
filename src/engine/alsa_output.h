@@ -79,10 +79,10 @@ public:
 	bool finished() const override;
 	void discard() override;
 	void set_paused(bool paused) override;
-	double bytes_per_second() const override { return (double)device_rate_ * (double)stride_; }
+	double bytes_per_second() const override { return (double)device_rate_ * (double)given_frame(); }
 	bool set_gain(double linear) override;
 	void begin_softly() override;
-	uint64_t written_bytes() const override { return wpos_.load(); }
+	uint64_t written_bytes() const override { return given(wpos_.load()); }
 	uint64_t played_bytes() const override;
 	double starved_seconds() const override;
 	DeviceCaps capabilities() const override;
@@ -119,6 +119,14 @@ private:
 	snd_pcm_t* pcm_ = nullptr;
 	AudioFormat fmt_;                    // what the player hands us
 	Transport transport_ = Transport::Pcm;
+	// The counts the player sees are bytes of the format it gave to open() (16-bit audio goes into
+	// the ring as S32, 24-bit perhaps as three bytes); DSD and DoP keep the ring's, since the player
+	// neither fades nor holds those. Both count whole frames, so the conversion is exact.
+	size_t given_frame() const {
+		return transport_ == Transport::Pcm || transport_ == Transport::Coded ? fmt_.frame_bytes() : stride_;
+	}
+	uint64_t given(uint64_t ring) const { return stride_ == 0 || given_frame() == stride_ ? ring : ring / stride_ * given_frame(); }
+	double ring_per_second() const { return (double)device_rate_ * (double)stride_; }
 	int device_format_ = -1;             // snd_pcm_format_t
 	int ring_format_ = -1;               // the same in little-endian order: what our ring holds
 	bool dop_low_ = false;               // DoP in S24_LE: the word in the low three bytes of four
@@ -154,6 +162,7 @@ private:
 
 	std::thread feeder_;
 	std::atomic<bool> quit_{false}, failed_{false}, paused_{false}, discard_req_{false};
+	std::atomic<uint64_t> discard_to_{0};   // where the ring stood when the jump was asked for: the new place begins there
 	std::atomic<bool> started_{false}, draining_{false}, drained_{false};
 	std::atomic<int64_t> delay_frames_{0};          // what the device still holds, as last measured
 	std::atomic<uint64_t> starved_bytes_{0};

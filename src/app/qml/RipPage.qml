@@ -14,11 +14,15 @@ Item {
     id: page
     readonly property string heading: qsTr("Rip the CD")
     readonly property var kinds: library.convertKinds()
-    property var chosen: Object.assign({ kind: "flac", kbps: 0, folder: "", oneFile: false, testAll: false, hiddenTrack: true, check: true }, playback.setting("rip", {}))
+    property var chosen: Object.assign({ kind: "flac", kbps: 0, folder: "", oneFile: false, testAll: false, once: false, hiddenTrack: true, check: true }, playback.setting("rip", {}))
     readonly property var kind: kinds.find(k => k.id === chosen.kind) ?? kinds[0]
     readonly property var job: ripper.state
     readonly property bool working: job.state === "working"
     readonly property string folder: (chosen.folder ?? "") !== "" ? chosen.folder : ripper.usualFolder()
+    // Read once: as chosen, or while a rip runs as switched for it (which is not kept for the next).
+    readonly property bool once: working ? job.once === true : chosen.once === true
+    // The drive reads this disc slower than the music plays: most likely it is damaged.
+    readonly property bool slow: working && (job.pace ?? 0) > 0 && job.pace < 1
 
     function choose(key, value) {
         const c = Object.assign({}, chosen)
@@ -30,6 +34,17 @@ Item {
     function folderText(url) {
         const s = String(url)
         return s.startsWith("file://") ? decodeURIComponent(s.slice(7)) : s
+    }
+    function chooseReading(how) {
+        if (working) {
+            ripper.readOnce(how === "once")
+            return
+        }
+        const c = Object.assign({}, chosen)
+        c.once = how === "once"
+        if (how !== "once") c.testAll = how === "twice"
+        chosen = c
+        playback.setSetting("rip", c)
     }
     // What the rip is doing, in words.
     function doing() {
@@ -43,7 +58,7 @@ Item {
         case "reading": return qsTr("Reading %1").arg(name)
         case "checking": return qsTr("Reading the ends of %1 again (the databases prove the rest)").arg(name)
         case "again": return qsTr("Reading %1 again, to compare").arg(name)
-        case "settling": return qsTr("Reading what differed in %1").arg(name)
+        case "settling": return job.once ? qsTr("Reading what the drive doubted in %1").arg(name) : qsTr("Reading what differed in %1").arg(name)
         case "repairing": return qsTr("Putting the rip right with the CUETools database's parity")
         }
         return ""
@@ -57,6 +72,7 @@ Item {
         }
         if (r.verdict === "repaired") return qsTr("Repaired with the CUETools database (%n sample(s) put right), and then accurate", "", r.repaired)
         if (r.verdict === "agreed") return qsTr("Read twice, alike; no database knows it")
+        if (r.verdict === "once") return qsTr("Read once, every doubt settled; no database knows it")
         if (r.verdict === "unproven") return qsTr("Mended with the CUETools database (%n sample(s) put right) as far as its parity reaches, but not proven: the log says where", "", r.repaired)
         if (r.verdict === "doubtful") return qsTr("Doubtful: the log says where")
         return qsTr("Not finished")
@@ -83,12 +99,18 @@ Item {
             width: flick.width - 14
             spacing: 10
 
-            Label2 {
+            RowLayout {
                 Layout.fillWidth: true
-                text: (discs.title !== "" ? discs.title : qsTr("Audio CD")) + (discs.artist !== "" ? "  ·  " + discs.artist : "") + "  ·  " + qsTr("%n track(s)", "", discs.tracks.length)
-                color: Theme.paper
-                font.pixelSize: Theme.normal
-                elide: Text.ElideRight
+                spacing: 14
+                Label2 {
+                    Layout.fillWidth: true
+                    text: (discs.title !== "" ? discs.title : qsTr("Audio CD")) + (discs.artist !== "" ? "  ·  " + discs.artist : "") + "  ·  " + qsTr("%n track(s)", "", discs.tracks.length)
+                    color: Theme.paper
+                    font.pixelSize: Theme.normal
+                    elide: Text.ElideRight
+                }
+                // The names the files will have: wrong or none, they are typed first.
+                TextButton { visible: !page.working; text: qsTr("Change the names"); onClicked: ApplicationWindow.window.openDiscNames() }
             }
             Label2 {
                 Layout.fillWidth: true
@@ -104,6 +126,7 @@ Item {
                 Repeater {
                     model: page.kinds
                     TextButton {
+                        choice: true
                         required property var modelData
                         text: modelData.name
                         lit: page.kind.id === modelData.id
@@ -123,26 +146,36 @@ Item {
             RowLayout {
                 spacing: 8
                 Label2 { text: qsTr("Files"); Layout.preferredWidth: 200 }
-                TextButton { text: qsTr("One for each track"); lit: page.chosen.oneFile !== true; enabledNow: !page.working; onClicked: page.choose("oneFile", false) }
-                TextButton { text: qsTr("The whole disc in one, with a cue sheet"); lit: page.chosen.oneFile === true; enabledNow: !page.working; onClicked: page.choose("oneFile", true) }
+                TextButton { choice: true; text: qsTr("One for each track"); lit: page.chosen.oneFile !== true; enabledNow: !page.working; onClicked: page.choose("oneFile", false) }
+                TextButton { choice: true; text: qsTr("The whole disc in one, with a cue sheet"); lit: page.chosen.oneFile === true; enabledNow: !page.working; onClicked: page.choose("oneFile", true) }
             }
             RowLayout {
                 spacing: 8
                 Label2 { text: qsTr("Reading"); Layout.preferredWidth: 200 }
-                TextButton { text: qsTr("Again where unproved"); lit: page.chosen.testAll !== true; enabledNow: !page.working; onClicked: page.choose("testAll", false) }
-                TextButton { text: qsTr("Every track twice"); lit: page.chosen.testAll === true; enabledNow: !page.working; onClicked: page.choose("testAll", true) }
+                // While a rip runs, only "once" and the way it began with can be switched to.
+                TextButton { choice: true; text: qsTr("Again where unproved"); lit: !page.once && page.chosen.testAll !== true; enabledNow: !page.working || page.chosen.testAll !== true; onClicked: page.chooseReading("unproved") }
+                TextButton { choice: true; text: qsTr("Every track twice"); lit: !page.once && page.chosen.testAll === true; enabledNow: !page.working || page.chosen.testAll === true; onClicked: page.chooseReading("twice") }
+                TextButton { choice: true; text: qsTr("Once"); lit: page.once; onClicked: page.chooseReading("once") }
+            }
+            Label2 {
+                visible: page.once
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.WordWrap
+                color: Theme.dim
+                text: qsTr("For a damaged disc the drive reads slowly: no track is read a second time. The sectors the drive flags or cannot give, and those in which the music breaks off into silence, are read again until they agree; a sector the drive reads wrongly without saying so goes unseen, unless a database knows the track.")
             }
             RowLayout {
                 spacing: 8
                 Label2 { text: qsTr("Music hidden before track 1"); Layout.preferredWidth: 200; wrapMode: Text.WordWrap }
-                TextButton { text: qsTr("Is ripped as track 0"); lit: page.chosen.hiddenTrack !== false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", true) }
-                TextButton { text: qsTr("Is left out"); lit: page.chosen.hiddenTrack === false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", false) }
+                TextButton { choice: true; text: qsTr("Is ripped as track 0"); lit: page.chosen.hiddenTrack !== false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", true) }
+                TextButton { choice: true; text: qsTr("Is left out"); lit: page.chosen.hiddenTrack === false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", false) }
             }
             RowLayout {
                 spacing: 8
                 Label2 { text: qsTr("The databases"); Layout.preferredWidth: 200 }
-                TextButton { text: qsTr("Are asked"); lit: page.chosen.check !== false; enabledNow: !page.working; onClicked: page.choose("check", true) }
-                TextButton { text: qsTr("Are not asked"); lit: page.chosen.check === false; enabledNow: !page.working; onClicked: page.choose("check", false) }
+                TextButton { choice: true; text: qsTr("Are asked"); lit: page.chosen.check !== false; enabledNow: !page.working; onClicked: page.choose("check", true) }
+                TextButton { choice: true; text: qsTr("Are not asked"); lit: page.chosen.check === false; enabledNow: !page.working; onClicked: page.choose("check", false) }
             }
             Label2 {
                 Layout.fillWidth: true
@@ -204,6 +237,25 @@ Item {
                     Accessible.name: qsTr("How far the rip is")
                     Rectangle { width: parent.width * (page.job.part ?? 0); height: parent.height; color: Theme.signal }
                 }
+                Label2 {
+                    visible: (page.job.left ?? -1) >= 0 || (page.job.pace ?? 0) > 0
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: Theme.dim
+                    text: [(page.job.left ?? -1) >= 0 ? qsTr("About %1 left").arg(library.lengthText(page.job.left)) : "",
+                           (page.job.pace ?? 0) > 0 ? qsTr("the drive reads this disc at %1 times the music's pace").arg(Number(page.job.pace).toLocaleString(Qt.locale(), "f", page.job.pace < 10 ? 1 : 0)) : ""]
+                          .filter(s => s !== "").join("  ·  ")
+                }
+                // A drive slower than the music: the second reading is most of what is left.
+                Label2 {
+                    visible: page.slow && !page.once
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    wrapMode: Text.WordWrap
+                    color: Theme.paper
+                    text: qsTr("The drive reads this disc slowly, most likely because it is damaged. Reading once from now on leaves out the second reading of every track the databases do not prove: the sectors the drive doubts are still read until they agree, but a sector it reads wrongly without saying so goes unseen.")
+                }
+                TextButton { visible: page.slow && !page.once; text: qsTr("Read once from now on"); onClicked: ripper.readOnce(true) }
             }
 
             // Over: each track, then the log.
@@ -224,9 +276,16 @@ Item {
                 visible: page.job.state === "done"
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: ((page.job.doubtful ?? 0) > 0 ? qsTr("%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.", "", page.job.doubtful ?? 0)
-                                                     : qsTr("No errors."))
+                // (Ripper's words: "No errors" only where every track was proved accurate.)
+                text: (page.job.summary ?? "")
                       + ((page.job.discInCtdb ?? 0) > 0 ? " " + qsTr("The whole disc is as %n other rip(s) in the CUETools database have it.", "", page.job.discInCtdb ?? 0) : "")
+                color: Theme.paper
+            }
+            Label2 {
+                visible: (page.job.state === "done" || page.job.state === "stopped") && (page.job.folderMeant ?? "") !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("Ripped into %1, since %2 holds files of the same names, which a rip never replaces.").arg(page.job.folder ?? "").arg(page.job.folderMeant ?? "")
                 color: Theme.paper
             }
             Repeater {

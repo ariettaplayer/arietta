@@ -30,7 +30,7 @@ struct Found {
 // Every audio file under a folder (walk.h says which folders are gone into), and the images and
 // playlist files beside them.
 void list_files(const fs::path& root, const std::set<std::string>& other_roots, std::vector<Found>& out, std::vector<Library::FolderImage>& images,
-                std::vector<FoundPlaylistFile>& playlists, const std::function<bool(const std::string&)>& tick) {
+                std::vector<FoundPlaylistFile>& playlists, std::vector<std::string>& unlisted, const std::function<bool(const std::string&)>& tick) {
 	walk_folders(root, other_roots, [&](const WalkedFolder& folder) {
 		if (!tick(folder.inside)) return false;
 		const size_t first_here = out.size();
@@ -63,7 +63,9 @@ void list_files(const fs::path& root, const std::set<std::string>& other_roots, 
 			} else if (is_image_file(name)) {
 				// Pictures that lie beside the music: an album's cover is chosen among them.
 				const int64_t size = (int64_t)entry.file_size(e);
-				if (!e) images.push_back({folder.inside, name, size});
+				if (e) continue;
+				const int64_t time = (int64_t)entry.last_write_time(e).time_since_epoch().count();
+				if (!e) images.push_back({folder.inside, name, size, time});
 			}
 		}
 		// A cue sheet says which tracks an audio file beside it holds: when a sheet comes, goes or
@@ -92,7 +94,7 @@ void list_files(const fs::path& root, const std::set<std::string>& other_roots, 
 				                playlists.end());
 		}
 		return true;
-	});
+	}, &unlisted);
 }
 
 std::string name_of(const std::string& path) {
@@ -100,10 +102,17 @@ std::string name_of(const std::string& path) {
 	return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+std::string folder_of(const std::string& path) {
+	const size_t slash = path.rfind('/');
+	return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
 // A file the library knows and that is not where it was.
 struct Lost {
 	int64_t id = 0, size = 0, mtime = 0;
 	std::string name, fingerprint;
+	int64_t root = 0;
+	std::string folder;                // inside its root
 	bool was_missing = false;          // before this scan already
 	bool claimed = false;
 };
@@ -133,7 +142,12 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 	std::vector<ToRead> to_read;
 	std::vector<Lost> lost;
 	std::vector<int64_t> scanned_roots;
-	std::map<int64_t, std::pair<std::string, std::vector<FoundPlaylistFile>>> found_lists;   // by root: its path and the playlist files in it
+	struct FoundLists {
+		std::string root_path;
+		std::vector<FoundPlaylistFile> files;
+		std::vector<std::string> unlisted;   // folders that could not be listed: the lists in them are kept as they are
+	};
+	std::map<int64_t, FoundLists> found_lists;   // by root
 	struct NewFile {
 		int64_t root;
 		Found file;
@@ -155,7 +169,8 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		std::set<std::string> others = root_paths;
 		others.erase(root.path);
 		bool go_on = true;
-		list_files(root.path, others, found, images, lists, [&](const std::string& folder) {
+		std::vector<std::string> unlisted;
+		list_files(root.path, others, found, images, lists, unlisted, [&](const std::string& folder) {
 			progress.current = folder;
 			progress.found = result.found + found.size();
 			report();
@@ -178,7 +193,7 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		result.found += found.size();
 		scanned_roots.push_back(root.id);
 		library.set_folder_images(root.id, images);
-		found_lists[root.id] = {root.path, std::move(lists)};
+		found_lists[root.id] = {root.path, std::move(lists), unlisted};
 		const std::string base = root.path == "/" ? std::string() : root.path;
 		for (Found& f : found) {
 			const auto it = known.find(f.path);
@@ -199,13 +214,28 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 			}
 			known.erase(it);
 		}
-		// What is left was not found.
+		// What is left was not found. In a folder that could not be listed it may still be there: left
+		// as it is, and the folder named (one in which the library knows nothing, such as a disk's
+		// lost+found, is no news).
+		std::set<std::string> holding;
+		for (auto it = known.begin(); it != known.end();) {
+			const auto in = std::find_if(unlisted.begin(), unlisted.end(), [&](const std::string& folder) { return lies_within(it->first, folder); });
+			if (in == unlisted.end()) {
+				++it;
+				continue;
+			}
+			holding.insert(*in);
+			it = known.erase(it);
+		}
+		for (const std::string& folder : holding) result.unlisted.push_back(folder.empty() ? root.path : base + "/" + folder);
 		for (const auto& [path, k] : known) {
 			Lost l;
 			l.id = k.id;
 			l.size = k.size;
 			l.mtime = k.mtime;
 			l.name = name_of(path);
+			l.root = root.id;
+			l.folder = folder_of(path);
 			l.fingerprint = k.fingerprint;
 			l.was_missing = k.missing;
 			lost.push_back(std::move(l));
@@ -216,26 +246,32 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		std::set<int64_t> have;
 		for (const Lost& l : lost) have.insert(l.id);
 		for (const Library::MissingFile& m : library.missing_files())
-			if (!have.count(m.id)) lost.push_back({m.id, m.size, m.mtime, m.name, m.fingerprint, true, false});
+			if (!have.count(m.id)) lost.push_back({m.id, m.size, m.mtime, m.name, m.fingerprint, m.root, m.folder, true, false});
 	}
 
 	// --- Moved and renamed files: by size and time ----------------------------------------------------
+	// Size and time alone take a file for one that went away only where its name or its folder is
+	// the same: two different files can agree in both (tracks of silence cut alike, files copied in
+	// one second to a drive that keeps times to the second), and a file taken for another keeps that
+	// one's names, rating and counts and is not read. A file moved and renamed at once is read, and
+	// found again by what it says about its music (below).
 	if (!result.cancelled) {
 		std::map<std::pair<int64_t, int64_t>, std::vector<Lost*>> by_stat;
 		for (Lost& l : lost) by_stat[{l.size, l.mtime}].push_back(&l);
-		library.begin();
+		Library::Together change(library);
 		for (NewFile& n : fresh) {
 			const auto candidates = by_stat.find({n.file.size, n.file.mtime});
 			Lost* match = nullptr;
 			if (candidates != by_stat.end()) {
 				// One candidate, or among several the one of the same name.
 				std::vector<Lost*> open;
+				const std::string name = name_of(n.file.path), folder = folder_of(n.file.path);
 				for (Lost* l : candidates->second)
-					if (!l->claimed) open.push_back(l);
+					if (!l->claimed && (l->name == name || (l->root == n.root && l->folder == folder))) open.push_back(l);
 				if (open.size() == 1) match = open[0];
 				else
 					for (Lost* l : open)
-						if (l->name == name_of(n.file.path)) {
+						if (l->name == name) {
 							match = match ? nullptr : l;
 							if (!match) break;
 						}
@@ -248,7 +284,7 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 				to_read.push_back({n.root, n.file.path, n.full, n.file.size, n.file.mtime, true});
 			}
 		}
-		library.commit();
+		change.done();
 	}
 
 	// --- Reading ------------------------------------------------------------------------------------
@@ -272,53 +308,73 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 			if (!l.fingerprint.empty()) by_print[l.fingerprint].push_back(&l);
 		size_t in_step = 0;
 		auto step_began = std::chrono::steady_clock::now();
-		library.begin();
+		// What the helpers have read waits here and goes into the library a hundred files at a time,
+		// or a quarter of a second after the first of them came: the library is never held for
+		// writing while a helper is waited for (a file can keep one busy for seconds_per_file), so
+		// what the window writes meanwhile (a rating, a play) goes in at once.
+		std::vector<std::pair<size_t, FileRecord>> waiting;
+		auto first_waiting = std::chrono::steady_clock::now();
+		const auto store_waiting = [&] {
+			if (waiting.empty()) return;
+			Library::Together change(library);
+			for (auto& [index, record] : waiting) {
+				const ToRead& t = to_read[index];
+				bool moved = false;
+				if (t.is_new && record.problem.empty()) {
+					// Tagged anew and renamed in one go: the same music as a file that is gone.
+					const auto same = by_print.find(Library::fingerprint(record));
+					if (same != by_print.end()) {
+						std::vector<Lost*> open;
+						for (Lost* l : same->second)
+							if (!l->claimed) open.push_back(l);
+						if (open.size() == 1) {
+							open[0]->claimed = true;
+							library.move_file(open[0]->id, t.root, t.path);
+							moved = true;
+						}
+					}
+				}
+				library.store(t.root, t.path, record);
+				if (!record.problem.empty()) result.unreadable.emplace_back(t.full, record.problem);
+				if (moved) ++result.moved;
+				else if (t.is_new) ++result.added;
+				else ++result.changed;
+			}
+			in_step += waiting.size();
+			waiting.clear();
+			// In steps, so that an interrupted scan keeps what it has and a long one has something to show.
+			const bool step = in_step >= 500 || std::chrono::duration<double>(std::chrono::steady_clock::now() - step_began).count() >= options.step_seconds;
+			if (step) {
+				const std::vector<int64_t> albums = library.finish_changes(-1);
+				if (!albums.empty()) library.refresh_covers(&albums);
+			}
+			change.done();
+			if (step) {
+				if (options.step) options.step();
+				in_step = 0;
+				step_began = std::chrono::steady_clock::now();
+			}
+		};
 		const bool complete = pool.run(paths, [&](size_t index, FileRecord&& record) {
 			const ToRead& t = to_read[index];
 			record.size = t.size;
 			record.mtime = t.mtime;
-			bool moved = false;
-			if (t.is_new && record.problem.empty()) {
-				// Tagged anew and renamed in one go: the same music as a file that is gone.
-				const auto same = by_print.find(Library::fingerprint(record));
-				if (same != by_print.end()) {
-					std::vector<Lost*> open;
-					for (Lost* l : same->second)
-						if (!l->claimed) open.push_back(l);
-					if (open.size() == 1) {
-						open[0]->claimed = true;
-						library.move_file(open[0]->id, t.root, t.path);
-						moved = true;
-					}
-				}
-			}
-			library.store(t.root, t.path, record);
-			if (!record.problem.empty()) result.unreadable.emplace_back(t.full, record.problem);
-			if (moved) ++result.moved;
-			else if (t.is_new) ++result.added;
-			else ++result.changed;
 			++progress.read;
 			progress.current = t.full;
 			report();
-			// In steps, so that an interrupted scan keeps what it has and a long one has something to show.
-			if (++in_step >= 500 || std::chrono::duration<double>(std::chrono::steady_clock::now() - step_began).count() >= options.step_seconds) {
-				const std::vector<int64_t> albums = library.finish_changes(-1);
-				if (!albums.empty()) library.refresh_covers(&albums);
-				library.commit();
-				if (options.step) options.step();
-				library.begin();
-				in_step = 0;
-				step_began = std::chrono::steady_clock::now();
-			}
+			const auto now = std::chrono::steady_clock::now();
+			if (waiting.empty()) first_waiting = now;
+			waiting.emplace_back(index, std::move(record));
+			if (waiting.size() >= 100 || options.step_seconds <= 0 || std::chrono::duration<double>(now - first_waiting).count() >= 0.25) store_waiting();
 		}, options.cancelled);
-		library.commit();
+		store_waiting();
 		if (!complete) result.cancelled = true;
 	}
 
 	// --- What is gone --------------------------------------------------------------------------------
 	progress.stage = ScanProgress::Stage::Finishing;
 	report();
-	library.begin();
+	Library::Together change(library);
 	if (!result.cancelled) {
 		// Only now: a file that was found elsewhere is not missing.
 		for (const Lost& l : lost)
@@ -328,11 +384,13 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 			}
 		for (const int64_t root : scanned_roots) library.scanned(root);
 		// Playlists in the folders, now that the tracks they name are known.
-		for (const auto& [root, lists] : found_lists) keep_found_playlists(library, root, lists.first, lists.second);
+		for (const auto& [root, lists] : found_lists) keep_found_playlists(library, root, lists.root_path, lists.files, lists.unlisted);
 	}
-	library.finish_changes();
+	// A scan that has not looked everywhere forgets nothing, also what has been missing for long.
+	if (result.cancelled || !result.unlisted.empty()) library.finish_changes(-1);
+	else library.finish_changes();
 	if (!scanned_roots.empty()) library.refresh_covers();
-	library.commit();
+	change.done();
 	result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 	return result;
 }

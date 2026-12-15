@@ -5,12 +5,17 @@
 #include <cstdio>
 #include <vector>
 
+#include "library/probe.h"
+#include "library/probe_pool.h"
+
 namespace arietta {
 
 namespace {
 
-// Pictures larger than this are somebody's scan of a poster, or not pictures.
+// Pictures larger than this are somebody's scan of a poster, or not pictures. One inside a file
+// comes from a helper, whose answers stop at 64 MiB.
 constexpr long kLargestPicture = 64L << 20;
+constexpr size_t kLargestInside = 32u << 20;
 
 std::string mime_of(const std::string& path, const std::vector<uint8_t>& data) {
 	if (data.size() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) return "image/jpeg";
@@ -34,9 +39,34 @@ bool load_embedded_picture(const std::string& audio_file, Picture& out) {
 			chosen = &p;
 			break;
 		}
+	if (chosen->data.empty() || chosen->data.size() > kLargestInside) return false;
 	out = *chosen;
 	if (out.mime.empty() || out.mime.find('/') == std::string::npos) out.mime = mime_of(audio_file, out.data);
 	return true;
+}
+
+bool load_cover(const AlbumRow& album, Picture& out, const std::string& helper) {
+	if (album.cover.empty() || !album.cover_embedded) return load_cover(album, out);
+	// The whole tag reader on a file nobody has looked at: in a helper, as everything else of a
+	// file's content is read (probe.h). Where none can be started, here.
+	ProbePool::Options options;
+	options.helper = helper;
+	options.workers = 1;
+	options.seconds_per_file = 20;
+	ProbePool pool(options);
+	if (!pool.isolated()) return load_embedded_picture(album.cover, out);
+	bool found = false;
+	pool.ask_all({picture_question(album.cover)}, [&](size_t, std::string&& answer, const std::string& problem) {
+		Picture picture;
+		if (problem.empty() && unpack(answer, picture) && !picture.data.empty()) {
+			out = std::move(picture);
+			found = true;
+		}
+	}, {}, [](std::string_view answer) {
+		Picture unused;
+		return unpack(answer, unused);
+	});
+	return found;
 }
 
 bool load_cover(const AlbumRow& album, Picture& out) {

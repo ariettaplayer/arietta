@@ -1,0 +1,7 @@
+; SPDX-FileCopyrightText: 2026 Arietta contributors
+; SPDX-License-Identifier: GPL-3.0-or-later
+; What the stand-in ASIO driver (fake_asio_driver.cpp) offers COM: a COM library's two entry points.
+LIBRARY fake_asio_driver
+EXPORTS
+	DllGetClassObject PRIVATE
+	DllCanUnloadNow PRIVATE

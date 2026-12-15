@@ -145,8 +145,8 @@ Column {
         spacing: 8
         Row {
             visible: bar.offersList
-            TextButton { text: qsTr("Tiles"); lit: !(bar.view.list ?? false); onClicked: bar.set({ list: false }) }
-            TextButton { text: qsTr("List"); lit: bar.view.list ?? false; onClicked: bar.set({ list: true }) }
+            TextButton { choice: true; text: qsTr("Tiles"); lit: !(bar.view.list ?? false); onClicked: bar.set({ list: false }) }
+            TextButton { choice: true; text: qsTr("List"); lit: bar.view.list ?? false; onClicked: bar.set({ list: true }) }
         }
         Item { width: 8; height: 34; visible: bar.offersList }
         Repeater {

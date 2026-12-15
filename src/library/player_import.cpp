@@ -670,7 +670,7 @@ PlayerRecord parse_rhythmdb(std::string_view songs_xml, std::string_view playlis
 			else if (field == "title") t.title = value;
 			else if (field == "artist") t.artist = value;
 			else if (field == "album") t.album = value;
-			else if (field == "rating") t.rating = clamp_rating((long)number(value) * 2);
+			else if (field == "rating") t.rating = clamp_rating((long)std::clamp<int64_t>(number(value), 0, 5) * 2);
 			else if (field == "play-count") t.plays = clamp_count(number(value));
 			else if (field == "last-played") t.last_played = clamp_time(number(value));
 		}

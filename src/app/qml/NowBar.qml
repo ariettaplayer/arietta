@@ -98,53 +98,71 @@ Rectangle {
                 Layout.alignment: Qt.AlignHCenter
                 spacing: 26
                 // Stop when this track has ended (for one stop).
-                Label2 {
-                    Accessible.ignored: true
-                    text: qsTr("stop after this")
-                    caps: true
+                Sign {
+                    shape: "stopAfter"
                     visible: playback.playing
-                    color: playback.stopAfter ? Theme.signal : Theme.dim
-                    Press { anchors.margins: -8; ring: 4; checkable: true; checked: playback.stopAfter; onActivated: playback.toggleStopAfter() }
+                    color: playback.stopAfter ? Theme.signal : stopArea.containsMouse ? Theme.paper : Theme.dim
+                    Press {
+                        id: stopArea
+                        anchors.margins: -8
+                        ring: 4
+                        checkable: true
+                        checked: playback.stopAfter
+                        name: qsTr("Stop after this track")
+                        tip: playback.stopAfter ? qsTr("Stops after this track") : qsTr("Stop after this track")
+                        onActivated: playback.toggleStopAfter()
+                    }
                 }
-                // Off, single tracks, whole albums.
-                Label2 {
-                    Accessible.ignored: true
-                    // What is shuffled is said: the queue's tracks, or its albums, each kept whole.
-                    text: playback.shuffleMode === 2 ? qsTr("shuffle albums") : playback.shuffleMode === 1 ? qsTr("shuffle tracks") : qsTr("shuffle")
-                    caps: true
-                    color: playback.shuffle ? Theme.signal : Theme.dim
-                    Press { anchors.margins: -8; ring: 4; checkable: true; checked: playback.shuffle; onActivated: playback.cycleShuffle() }
+                // Off, single tracks, whole albums: what is shuffled is said by the sign (the albums'
+                // square among the ways) and by its words.
+                Sign {
+                    shape: playback.shuffleMode === 2 ? "shuffleAlbums" : "shuffle"
+                    color: playback.shuffle ? Theme.signal : shuffleArea.containsMouse ? Theme.paper : Theme.dim
+                    Press {
+                        id: shuffleArea
+                        anchors.margins: -8
+                        ring: 4
+                        checkable: true
+                        checked: playback.shuffle
+                        name: playback.shuffleMode === 2 ? qsTr("shuffle albums") : playback.shuffleMode === 1 ? qsTr("shuffle tracks") : qsTr("shuffle")
+                        tip: playback.shuffleMode === 2 ? qsTr("Shuffles albums, each kept whole") : playback.shuffleMode === 1 ? qsTr("Shuffles tracks") : qsTr("Shuffle")
+                        onActivated: playback.cycleShuffle()
+                    }
                 }
                 Repeater {
-                    model: [{ sign: "⏮", act: "previous" }, { sign: "", act: "pause" }, { sign: "⏭", act: "next" }]
-                    Text {
-                        textFormat: Text.PlainText
-                        Accessible.ignored: true
-                        required property var modelData
-                        text: modelData.act === "pause" ? (playback.playing && !playback.paused ? "⏸" : "▶") : modelData.sign
+                    model: ["previous", "pause", "next"]
+                    Sign {
+                        required property string modelData
+                        shape: modelData === "pause" ? (playback.playing && !playback.paused ? "pause" : "play") : modelData
                         color: key.containsMouse ? Theme.signal : Theme.paper
-                        font.family: Theme.face
-                        font.pixelSize: modelData.act === "pause" ? 30 : 20
+                        implicitWidth: modelData === "pause" ? 30 : 20
+                        implicitHeight: modelData === "pause" ? 30 : 20
                         Layout.preferredWidth: 34
-                        horizontalAlignment: Text.AlignHCenter
+                        Layout.alignment: Qt.AlignVCenter
                         Press {
                             id: key
                             anchors.margins: -6
                             ring: 2
-                            name: modelData.act === "pause" ? (playback.playing && !playback.paused ? qsTr("Pause") : qsTr("Play"))
-                                  : modelData.act === "next" ? qsTr("Next track") : qsTr("Previous track")
-                            onActivated: modelData.act === "pause" ? playback.togglePause() : modelData.act === "next" ? playback.next() : playback.previous()
+                            name: modelData === "pause" ? (playback.playing && !playback.paused ? qsTr("Pause") : qsTr("Play"))
+                                  : modelData === "next" ? qsTr("Next track") : qsTr("Previous track")
+                            onActivated: modelData === "pause" ? playback.togglePause() : modelData === "next" ? playback.next() : playback.previous()
                         }
                     }
                 }
-                Label2 {
-                    Accessible.ignored: true
-                    // What is repeated is said: all that is in the queue, or the track being heard.
-                    // ("repeat", lit, said nothing of which; it was taken for the track.)
-                    text: playback.repeat === 2 ? qsTr("repeat track") : playback.repeat === 1 ? qsTr("repeat queue") : qsTr("repeat")
-                    caps: true
-                    color: playback.repeat > 0 ? Theme.signal : Theme.dim
-                    Press { anchors.margins: -8; ring: 4; checkable: true; checked: playback.repeat > 0; onActivated: playback.cycleRepeat() }
+                // What is repeated is said: all that is in the queue, or the track being heard (a 1 in the sign).
+                Sign {
+                    shape: playback.repeat === 2 ? "repeatTrack" : "repeat"
+                    color: playback.repeat > 0 ? Theme.signal : repeatArea.containsMouse ? Theme.paper : Theme.dim
+                    Press {
+                        id: repeatArea
+                        anchors.margins: -8
+                        ring: 4
+                        checkable: true
+                        checked: playback.repeat > 0
+                        name: playback.repeat === 2 ? qsTr("repeat track") : playback.repeat === 1 ? qsTr("repeat queue") : qsTr("repeat")
+                        tip: playback.repeat === 2 ? qsTr("Repeats this track") : playback.repeat === 1 ? qsTr("Repeats the queue") : qsTr("Repeat")
+                        onActivated: playback.cycleRepeat()
+                    }
                 }
                 // Another speed or pitch, lit while it is on; a click goes back to as recorded and
                 // again to what was set. Not there until a speed or pitch has been set.
@@ -264,7 +282,21 @@ Rectangle {
             spacing: 6
             RowLayout {
                 spacing: 8
-                Label2 { text: qsTr("volume"); caps: true; Accessible.ignored: true }
+                // A click silences, and brings the level back (Ctrl+Shift+Down).
+                Sign {
+                    shape: playback.volumeDb <= -100 ? "muted" : "volume"
+                    implicitWidth: 18
+                    implicitHeight: 18
+                    color: muteArea.containsMouse ? Theme.signal : playback.volumeDb < 0 ? Theme.signal : Theme.dim
+                    Press {
+                        id: muteArea
+                        anchors.margins: -6
+                        ring: 3
+                        name: playback.volumeDb <= -100 ? qsTr("Sound again") : qsTr("Silence")
+                        tip: playback.volumeDb <= -100 ? qsTr("Sound again (Ctrl+Shift+Down)") : qsTr("Silence (Ctrl+Shift+Down)")
+                        onActivated: playback.toggleMute()
+                    }
+                }
                 Item { Layout.fillWidth: true }
                 Label2 {
                     Accessible.ignored: true
@@ -285,22 +317,45 @@ Rectangle {
             }
             RowLayout {
                 spacing: 8
-                Label2 {
-                    Accessible.ignored: true
-                    text: playback.queue.count === 0 ? qsTr("queue")
-                          : playback.currentIndex >= 0 ? qsTr("queue · %1 of %2").arg(playback.currentIndex + 1).arg(playback.queue.count)
-                          : qsTr("queue · %1").arg(playback.queue.count)
-                    caps: true
-                    // Lit for a moment when something was added to it: the queue is not in view, this is.
-                    color: queueArea.containsMouse || bar.queueGrew ? Theme.signal : Theme.dim
-                    Press { id: queueArea; anchors.margins: -6; ring: 3; onActivated: bar.queueAsked() }
+                // The queue: its sign and where in it the music is.
+                Item {
+                    implicitWidth: queueRow.implicitWidth
+                    implicitHeight: queueRow.implicitHeight
+                    Row {
+                        id: queueRow
+                        spacing: 8
+                        Sign {
+                            shape: "queue"
+                            implicitWidth: 18
+                            implicitHeight: 18
+                            anchors.verticalCenter: parent.verticalCenter
+                            // Lit for a moment when something was added to it: the queue is not in view, this is.
+                            color: queueArea.containsMouse || bar.queueGrew ? Theme.signal : Theme.dim
+                        }
+                        Label2 {
+                            Accessible.ignored: true
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: playback.queue.count === 0 ? "" : playback.currentIndex >= 0 ? qsTr("%1 of %2").arg(playback.currentIndex + 1).arg(playback.queue.count) : qsTr("%n track(s)", "", playback.queue.count)
+                            color: queueArea.containsMouse || bar.queueGrew ? Theme.signal : Theme.dim
+                        }
+                    }
+                    Press {
+                        id: queueArea
+                        anchors.margins: -6
+                        ring: 3
+                        name: playback.queue.count === 0 ? qsTr("queue")
+                              : playback.currentIndex >= 0 ? qsTr("queue · %1 of %2").arg(playback.currentIndex + 1).arg(playback.queue.count)
+                              : qsTr("queue · %1").arg(playback.queue.count)
+                        tip: qsTr("The queue")
+                        onActivated: bar.queueAsked()
+                    }
                 }
                 Item { Layout.fillWidth: true }
                 // The mini player in this window's place (MiniPlayer.qml; also Ctrl+M).
-                Label2 {
-                    Accessible.ignored: true
-                    text: qsTr("mini")
-                    caps: true
+                Sign {
+                    shape: "mini"
+                    implicitWidth: 18
+                    implicitHeight: 18
                     color: miniArea.containsMouse ? Theme.signal : Theme.dim
                     Press {
                         id: miniArea
@@ -308,6 +363,7 @@ Rectangle {
                         ring: 3
                         name: qsTr("Mini player")
                         description: qsTr("A small window with what plays, in place of this one (Ctrl+M)")
+                        tip: qsTr("Mini player (Ctrl+M)")
                         onActivated: bar.miniAsked()
                     }
                 }

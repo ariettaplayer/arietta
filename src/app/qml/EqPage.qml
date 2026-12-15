@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 // The equaliser's profile in use: its curve, and its filters to change. A filter is moved by
@@ -41,12 +42,54 @@ Item {
     }
     Component.onCompleted: fit()
 
-    Label2 {
-        anchors.centerIn: parent
+    // No profile in use (switched off, or another output's settings came with it): the ways to
+    // one are here, not only under Settings. This page was a dead end that said so and nothing more.
+    FileDialog {
+        id: chooser
+        title: qsTr("An equaliser's profile")
+        nameFilters: [qsTr("Profiles (*.txt)"), qsTr("All files (*)")]
+        onAccepted: playback.importEq(selectedFile)
+    }
+    ColumnLayout {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 24
+        spacing: 12
         visible: playback.eqName.length === 0
-        text: qsTr("No profile is in use")
-        font.pixelSize: Theme.large
-        font.weight: Font.Light
+        Label2 {
+            text: qsTr("No profile is in use")
+            font.pixelSize: Theme.large
+            font.weight: Font.Light
+        }
+        Label2 {
+            Layout.fillWidth: true
+            Layout.maximumWidth: 860
+            wrapMode: Text.Wrap
+            text: playback.eqProfiles.length > 0
+                  ? qsTr("Choose one of yours, load one from a file, or make one of your own. A profile is a text file as Equalizer APO and the AutoEq project write them (for headphones: the file called ParametricEQ.txt).")
+                  : qsTr("Load one from a file, or make one of your own. A profile is a text file as Equalizer APO and the AutoEq project write them (for headphones: the file called ParametricEQ.txt).")
+        }
+        Flow {
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            spacing: 8
+            visible: playback.eqProfiles.length > 0
+            Repeater {
+                model: playback.eqProfiles
+                TextButton {
+                    required property string modelData
+                    text: modelData
+                    onClicked: playback.chooseEq(modelData)
+                }
+            }
+        }
+        RowLayout {
+            Layout.topMargin: 6
+            spacing: 8
+            TextButton { text: qsTr("Load a profile"); onClicked: chooser.open() }
+            TextButton { text: qsTr("Make a new one"); onClicked: playback.newEq(ApplicationWindow.window.freeEqName()) }
+        }
     }
 
     ColumnLayout {
@@ -111,6 +154,14 @@ Item {
                 Connections {
                     target: page
                     function onSpanChanged() { canvas.requestPaint() }
+                }
+                // Another profile (chosen, loaded or made on this page).
+                Connections {
+                    target: playback
+                    function onEqChanged() {
+                        page.fit()
+                        canvas.requestPaint()
+                    }
                 }
             }
             // The scales.
@@ -265,7 +316,10 @@ Item {
                     Layout.preferredWidth: 90
                     hint: "Hz"
                     Component.onCompleted: text = page.hzText(row.hz)
-                    onAccepted: {
+                    // (All three: at Enter or with the keys gone elsewhere. A number left in a field
+                    // without Enter stayed shown while the filter kept its old value. Nothing changed:
+                    // nothing is heard anew, Playback::hearEq.)
+                    onEditingFinished: {
                         const v = page.number(text)
                         if (!isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, v, row.gain, row.q)
                         text = page.hzText(row.hz)
@@ -279,7 +333,7 @@ Item {
                     enabled: row.hasGain
                     hint: "dB"
                     Component.onCompleted: text = page.dbText(row.gain)
-                    onAccepted: {
+                    onEditingFinished: {
                         const v = page.number(text)
                         if (!isNaN(v)) playback.setEqBand(row.index, row.kind, row.hz, v, row.q)
                         text = page.dbText(row.gain)
@@ -291,7 +345,7 @@ Item {
                     Layout.preferredWidth: 80
                     hint: "Q"
                     Component.onCompleted: text = page.qText(row.q)
-                    onAccepted: {
+                    onEditingFinished: {
                         const v = page.number(text)
                         if (!isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, row.hz, row.gain, v)
                         text = page.qText(row.q)

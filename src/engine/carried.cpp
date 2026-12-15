@@ -14,7 +14,9 @@ extern "C" {
 }
 
 #include "engine/bitstream.h"
+#include "engine/float_samples.h"
 #include "engine/ffmpeg_source.h"   // layout_of
+#include "engine/file_seek.h"
 
 namespace arietta {
 
@@ -24,6 +26,7 @@ constexpr double kLookSeconds = 2.0;         // how much of a source is looked a
 constexpr double kLookAtMost = 12.0;         // from the first sound on (digital silence may come first)
 constexpr size_t kFramesNeeded = 3;          // frames one after the other that make it certain
 constexpr size_t kChunk = 64 * 1024;         // bytes of PCM read at a time
+constexpr int64_t kLongestFrame = 16384;     // frames of the PCM the longest frame or burst may span
 constexpr double kRunUp = 0.1;               // seconds decoded before the place of a jump
 
 uint16_t turn(uint16_t w) { return (uint16_t)(w << 8 | w >> 8); }
@@ -251,6 +254,8 @@ public:
 		if (!pcm_->seek((double)start_ / rate)) return false;
 		aligning_ = true;
 		drop_ = 0;
+		read_ = 0;
+		silence_given_ = 0;
 		in_.forget();
 		un_.reset();
 		av_parser_close(parser_);
@@ -276,12 +281,28 @@ private:
 		if (raw_.empty()) {
 			decode(nullptr, 0);
 			ended_ = true;
+			give_silence(start_ + read_);   // no frame after a jump: silence to the end
 			return;
 		}
 		const std::vector<int16_t> s = samples_of(raw_);
 		coded_.clear();
 		un_.put(s.data(), s.size(), coded_);
+		read_ += (int64_t)(s.size() / 2);
 		decode(coded_.data(), coded_.size());
+		// While no frame has come since a jump, the silence before it is given as the PCM is read,
+		// less the length of the longest frame (one that began there is not whole yet): so a long
+		// stretch without frames is a piece at a time, not one read and one block of silence.
+		if (un_.first_frame() < 0) give_silence(start_ + read_ - kLongestFrame);
+	}
+
+	// Silence for the frames of the PCM from what was given so far up to `to`, while the first
+	// frame since a jump is still to come (from the start, the format is not known yet).
+	void give_silence(int64_t to) {
+		if (!aligning_ || !primed_) return;
+		const int64_t from = target_ + silence_given_;
+		if (to <= from) return;
+		pending_.resize(pending_.size() + (size_t)(to - from) * format_.channels * 4, 0);
+		silence_given_ += to - from;
 	}
 
 	void decode(const uint8_t* data, size_t size) {
@@ -340,8 +361,9 @@ private:
 			aligning_ = false;
 			if (const int64_t first = un_.first_frame(); first >= 0) {
 				const int64_t begins = start_ + first / 2;
-				if (begins > target_) pending_.resize(pending_.size() + (size_t)(begins - target_) * ch * 4, 0);
-				else drop_ = (uint64_t)(target_ - begins);
+				const int64_t at = target_ + silence_given_;   // what came out so far, as silence
+				if (begins > at) pending_.resize(pending_.size() + (size_t)(begins - at) * ch * 4, 0);
+				else drop_ = (uint64_t)(at - begins);
 			}
 		}
 		const auto fmt = (AVSampleFormat)f->format;
@@ -360,8 +382,8 @@ private:
 				switch (packed) {
 				case AV_SAMPLE_FMT_S16: { int16_t s; std::memcpy(&s, p, 2); v = s / 32768.0f; break; }
 				case AV_SAMPLE_FMT_S32: { int32_t s; std::memcpy(&s, p, 4); v = (float)(s / 2147483648.0); break; }
-				case AV_SAMPLE_FMT_FLT: std::memcpy(&v, p, 4); break;
-				case AV_SAMPLE_FMT_DBL: { double d; std::memcpy(&d, p, 8); v = (float)d; break; }
+				case AV_SAMPLE_FMT_FLT: std::memcpy(&v, p, 4); v = safe_sample(v); break;
+				case AV_SAMPLE_FMT_DBL: { double d; std::memcpy(&d, p, 8); v = safe_sample(d); break; }
 				default: break;
 				}
 				std::memcpy(out, &v, 4);
@@ -386,6 +408,8 @@ private:
 	size_t at_ = 0;
 	uint64_t bad_ = 0;
 	int64_t start_ = 0, target_ = 0;   // frames of the PCM: where it was read from, and the place wanted
+	int64_t read_ = 0;                 // frames of the PCM read since start_
+	int64_t silence_given_ = 0;        // frames of silence given from target_ on, before a first frame
 	bool aligning_ = true;
 	uint64_t drop_ = 0;                // frames of decoded audio before the place, still to be left out
 };
@@ -499,11 +523,7 @@ public:
 	}
 	bool seek(double seconds) override {
 		at_ = std::min<uint64_t>(frames_, (uint64_t)std::llround(std::max(0.0, seconds) * format_.rate));
-#ifdef _WIN32
-		return _fseeki64(f_, (long long)(data_ + at_ * 4), SEEK_SET) == 0;
-#else
-		return fseeko(f_, (off_t)(data_ + at_ * 4), SEEK_SET) == 0;
-#endif
+		return seek_to(f_, data_ + at_ * 4);
 	}
 
 private:
@@ -710,7 +730,7 @@ std::unique_ptr<Source> wav_samples(const std::string& path, const Source& descr
 				const uint64_t bytes = std::min(size, end > at ? end - at : 0);   // a length that says more than is there
 				return std::make_unique<WavSamples>(f, at, bytes, rate, described);
 			} else {
-				if (std::fseek(f, (long)(size + (size & 1)), SEEK_CUR) != 0) break;
+				if (!seek_on(f, size + (size & 1))) break;
 			}
 			at += size + (size & 1);
 			if (std::memcmp(head, "fmt ", 4) == 0 && (size & 1)) std::fseek(f, 1, SEEK_CUR);

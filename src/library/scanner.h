@@ -39,6 +39,8 @@ struct ScanOptions {
 	std::function<bool()> cancelled;
 	// A long scan writes what it has every `step_seconds` (and every 500 files), albums put
 	// together and all, and says so here: what was read so far can be shown while the rest is read.
+	// 0: after every file. (What a helper read goes into the library a hundred files or a quarter of
+	// a second at a time, never in a transaction that waits for a helper.)
 	std::function<void()> step;
 	double step_seconds = 2;
 };
@@ -51,6 +53,9 @@ struct ScanResult {
 	size_t missing = 0;                // known, and not found this time
 	std::vector<std::pair<std::string, std::string>> unreadable;   // file and why, of those read this time
 	std::vector<std::pair<std::string, std::string>> skipped_roots;   // folder and why it was left alone
+	// Folders that could not be listed (wholly or partly: permissions, a link that leads nowhere now,
+	// an error of the disk) with files of the library under them, which were left as they were.
+	std::vector<std::string> unlisted;
 	bool isolated = true;              // files were read by helper processes
 	bool cancelled = false;
 	double seconds = 0;

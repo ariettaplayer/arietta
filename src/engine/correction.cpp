@@ -163,6 +163,9 @@ std::shared_ptr<const Correction::Ready> Correction::ready(uint32_t rate) const 
 			resampler.finish(out);
 			for (double& v : out) v *= scale;
 			if (set->rate < rate) made->top_hz = resampler.stop_hz();
+			// Brought down, the response gets the edge of the resampler's filter (from its pass to
+			// the new half rate), which the music then gets too: the path line says so.
+			else made->edge_hz = resampler.pass_hz();
 			r = std::move(out);
 		}
 	}

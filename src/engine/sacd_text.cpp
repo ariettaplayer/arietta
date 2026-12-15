@@ -6,6 +6,7 @@
 #include <cstring>
 #include <utility>
 
+#include "engine/text_in.h"   // utf8_length
 #include "sacd_disc.h"
 #include "sacd_media.h"
 #include "scarletbook.h"
@@ -13,22 +14,6 @@
 namespace arietta {
 
 namespace {
-
-// How many bytes the UTF-8 character starting at s[i] has, or 0 if there is no valid one there.
-size_t utf8_length(const std::string& s, size_t i) {
-	const auto c = (unsigned char)s[i];
-	size_t n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
-	if (n == 0 || i + n > s.size()) return 0;
-	uint32_t code = n == 1 ? c : c & (0xFF >> (n + 1));
-	for (size_t k = 1; k < n; ++k) {
-		const auto next = (unsigned char)s[i + k];
-		if ((next & 0xC0) != 0x80) return 0;
-		code = (code << 6) | (next & 0x3F);
-	}
-	static const uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000};
-	if (code < least[n] || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return 0;
-	return n;
-}
 
 std::string fixed_field(const char* field, size_t size) {
 	return clean_disc_text(std::string(field, strnlen(field, size)));

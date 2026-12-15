@@ -34,6 +34,8 @@
 #include <QQuickAsyncImageProvider>
 #include <QString>
 #include <QThreadPool>
+#include <atomic>
+#include <memory>
 #include <QVector>
 #include <functional>
 #include <string>
@@ -159,6 +161,7 @@ private:
 	bool jellyfin_shown() const;
 	static QString jellyfin_address(const Server& s, const QString& path, const QList<std::pair<QString, QString>>& more = {});
 	static QNetworkRequest jellyfin_request(const Server& s, const QString& address);
+	void probe(Server s, const QString& password, bool plain_after);
 	void ping_subsonic(Server s, const QString& password);
 	void sign_in_jellyfin(Server s, const QString& password);
 	void sign_out(const Server& s);                         // a Jellyfin server's token given up
@@ -206,9 +209,11 @@ private:
 class ServerPictures : public QQuickAsyncImageProvider {
 public:
 	explicit ServerPictures(Servers* servers);
+	~ServerPictures() override;
 	QQuickImageResponse* requestImageResponse(const QString& id, const QSize& requested) override;
 
 private:
 	Servers* servers_;
-	QThreadPool pool_;
+	std::shared_ptr<std::atomic<bool>> closing_;   // the window goes: nothing more is fetched or waited for
+	QThreadPool pool_;                             // (last: its end waits for what runs)
 };

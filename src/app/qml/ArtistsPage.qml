@@ -28,12 +28,14 @@ Item {
         y: 12
         spacing: 8
         TextButton {
+            choice: true
             text: qsTr("Album artists")
             role: Accessible.PageTab
             lit: !page.composers
             onClicked: page.showComposers(false)
         }
         TextButton {
+            choice: true
             text: qsTr("Composers")
             role: Accessible.PageTab
             lit: page.composers
@@ -41,12 +43,14 @@ Item {
         }
         Item { width: 24; height: 1; visible: page.composers }
         TextButton {
+            choice: true
             visible: page.composers
             text: qsTr("Of classical music")
             lit: !library.everyComposer
             onClicked: page.showEveryComposer(false)
         }
         TextButton {
+            choice: true
             visible: page.composers
             text: qsTr("Every composer")
             lit: library.everyComposer

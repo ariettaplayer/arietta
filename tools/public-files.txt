@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# What the public repository (https://github.com/ariettaplayer/arietta) holds: only what building
-# and installing Arietta needs, its licences, and the README with its pictures (decided on
-# 2026-12-07; the roadmap and the other documents may follow later). tools/publish.sh copies
+# What the public repository (https://github.com/ariettaplayer/arietta) holds: what building and
+# installing Arietta needs, its licences, the README with its pictures (decided on 2026-12-07),
+# and what someone who reports a problem or helps needs (2026-12-12; the roadmap and the other
+# documents may follow later). tools/publish.sh copies
 # exactly these paths from a commit, and nothing else. A path ending in "/" is a whole folder.
 
 # The licences: the texts, and the licence of each file that cannot say it itself.
@@ -16,6 +17,16 @@ README.md
 docs/screenshots/
 # How other programs and scripts tell the running Arietta what to do (its interface, version 1).
 docs/control.md
+# What the resampler and the conversions of DSD do to a signal, beside SoX, and the script that
+# measures them again (with the program it runs, built with the tests).
+docs/measurements/
+tools/measure.py
+# What changed in each release, how to report a security problem, how to help, and the form of an
+# issue.
+CHANGELOG.md
+SECURITY.md
+CONTRIBUTING.md
+.github/ISSUE_TEMPLATE/
 
 # The sources and how they are built.
 CMakeLists.txt
@@ -25,6 +36,15 @@ third_party/
 translations/
 # The source of src/library/fold_table.inc, which it writes.
 tools/make_fold_table.py
+# The tests (GoogleTest; built where it is found, ARIETTA_TESTS) and the fuzzing targets with the
+# script that builds and runs them (2026-12-12).
+tests/
+fuzz/
+tools/fuzz.sh
+# Every change built and tested on the distributions Arietta builds on, failing on a warning (the
+# private repository's own workflow, private.yml, is not public).
+.github/workflows/build.yml
+tools/distro_check.sh
 
 # What the build puts into the program or installs beside it: the typeface and logo of the
 # window, the icons, the desktop entry, the software centres' text, and on Windows the manifest
@@ -34,6 +54,7 @@ branding/font/AriettaSans-Regular.ttf
 branding/font/AriettaSans-Bold.ttf
 branding/logo/arietta-logotype.svg
 branding/logo/arietta-logotype-on-dark.svg
+branding/logo/arietta-mark.svg
 branding/logo/arietta-mark-on-dark.svg
 branding/icons/
 packaging/io.github.ariettaplayer.Arietta.desktop.in

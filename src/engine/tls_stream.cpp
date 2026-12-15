@@ -12,6 +12,7 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #endif
 
 namespace arietta {
@@ -147,7 +148,7 @@ std::unique_ptr<TlsStream> TlsStream::accept(net::Stream connection, const std::
 	return t;
 }
 
-bool TlsStream::make_certificate(std::string& certificate, std::string& key) {
+bool TlsStream::make_certificate(std::string& certificate, std::string& key, const std::string& host) {
 	EVP_PKEY* p = EVP_EC_gen("P-256");
 	X509* x = X509_new();
 	bool ok = p && x;
@@ -157,11 +158,18 @@ bool TlsStream::make_certificate(std::string& certificate, std::string& key) {
 		X509_gmtime_adj(X509_getm_notAfter(x), 3600L * 24);
 		X509_set_pubkey(x, p);
 		X509_NAME* name = X509_NAME_new();
-		X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*)"Test Cast", -1, -1, 0);
+		X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*)(host.empty() ? "Test Cast" : host.c_str()), -1, -1, 0);
 		X509_set_subject_name(x, name);
 		X509_set_issuer_name(x, name);
 		X509_NAME_free(name);
-		ok = X509_sign(x, p, EVP_sha256()) > 0;
+		if (!host.empty()) {
+			// An address by number is named as one (a client compares it with an IP entry only).
+			const bool number = host.find_first_not_of("0123456789.") == std::string::npos || host.find(':') != std::string::npos;
+			X509_EXTENSION* also = X509V3_EXT_conf_nid(nullptr, nullptr, NID_subject_alt_name, ((number ? "IP:" : "DNS:") + host).c_str());
+			ok = also && X509_add_ext(x, also, -1) == 1;
+			if (also) X509_EXTENSION_free(also);
+		}
+		ok = ok && X509_sign(x, p, EVP_sha256()) > 0;
 	}
 	if (ok) {
 		BIO* c = BIO_new(BIO_s_mem());
@@ -231,7 +239,7 @@ std::unique_ptr<TlsStream> TlsStream::accept(net::Stream, const std::string&, co
 	return nullptr;
 }
 
-bool TlsStream::make_certificate(std::string&, std::string&) { return false; }
+bool TlsStream::make_certificate(std::string&, std::string&, const std::string&) { return false; }
 long TlsStream::read(void*, size_t, int) { return -1; }
 bool TlsStream::readable(int) const { return false; }
 bool TlsStream::write_all(const void*, size_t, int) { return false; }

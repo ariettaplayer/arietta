@@ -1045,9 +1045,11 @@ bool put_in_place(const NamesWrite& prepared, std::string* problem) {
 void give_up(const NamesWrite& prepared) {
 	// Only ever a file of the name working copies have: this is a removal.
 	if (prepared.file.empty() || prepared.copy.empty() || prepared.copy != working_copy_name(prepared.file)) return;
-	// And only the copy that was made: another program's, under the same name, is its own.
+	// And only the copy that was made: another program's, under the same name, is its own. Known
+	// by the whole mark, not its number alone: a file system may give a new file the number of
+	// one just removed (ext4 does, at once), and did so to another program's copy in a test.
 	FileMark now;
-	if (prepared.made.id != 0 && mark_of(prepared.copy, now) && now.id != prepared.made.id) return;
+	if (prepared.made.id != 0 && mark_of(prepared.copy, now) && !(now == prepared.made)) return;
 	std::error_code ec;
 	fs::remove(prepared.copy, ec);
 }

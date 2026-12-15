@@ -300,6 +300,12 @@ void BurstPacker::put(const uint8_t* data, size_t size, std::vector<uint8_t>& ou
 				unit_blocks_ += f.blocks;
 				audio_rate_ = f.rate;
 				unit_.insert(unit_.end(), data + at, data + at + f.bytes);
+			} else if (!unit_.empty() && unit_.size() + f.bytes > kEac3Burst - 8) {
+				// More than a burst holds (a stream whose first stream's next frame never comes): the
+				// unit is given up, so that a damaged file is not gathered whole.
+				++passed_over_;
+				unit_.clear();
+				unit_blocks_ = 0;
 			} else if (!unit_.empty()) {
 				unit_.insert(unit_.end(), data + at, data + at + f.bytes);
 			} else {
@@ -349,7 +355,9 @@ void BurstPacker::put_dts(const uint8_t* data, size_t size, std::vector<uint8_t>
 		const size_t extra = dts_substream_bytes(data + at, size - at);
 		if (extra > 0 && extra <= size - at) {
 			// What DTS-HD adds to the core before it.
-			if (!unit_.empty()) unit_.insert(unit_.end(), data + at, data + at + extra);
+			// (Not beyond a mebibyte: a core followed by nothing but substreams would be gathered to the
+			// end of the file. close_dts() sends the core alone where the frame is too big for its time.)
+			if (!unit_.empty() && unit_.size() + extra <= (1u << 20)) unit_.insert(unit_.end(), data + at, data + at + extra);
 			else ++passed_over_;           // one with no core before it (some streams begin so)
 			at += extra;
 			lost = false;

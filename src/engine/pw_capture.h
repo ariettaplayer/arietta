@@ -2,12 +2,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Recording the monitor of a PipeWire sink (capture.h).
+#include <functional>
 #include <memory>
 #include <string>
 
 #include "engine/capture.h"
 
+struct pw_thread_loop;
+
 namespace arietta {
+
+// Waits on `loop`, locked by the caller, until `done` or `seconds` have passed (whatever signals
+// the loop meanwhile); true if done.
+bool wait_on_loop(pw_thread_loop* loop, const std::function<bool()>& done, double seconds);
 
 class PwCapture final : public Capture {
 public:

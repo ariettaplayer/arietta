@@ -95,6 +95,7 @@ bool AlsaCapture::start(uint32_t rate, uint32_t channels, const ChannelLayout& l
 		std::lock_guard lock(mutex_);
 		recording_ = {};
 		recording_.rate = rate;
+		recording_.bits = format_ == SND_PCM_FORMAT_S16_LE ? 16 : format_ == SND_PCM_FORMAT_S32_LE ? 32 : 24;
 		recording_.channels = channels;
 		recording_.layout = layout;
 		most_ = size_t(longest * rate) * channels;

@@ -432,7 +432,9 @@ void Servers::say(const QString& words, bool failed) {
 void Servers::add(const QString& given, const QString& user, const QString& password) {
 	if (adding_) return;
 	QString address = given.trimmed();
-	if (!address.contains(QStringLiteral("://"))) address.prepend(QStringLiteral("http://"));
+	// Without a way named, HTTPS is tried first (see probe()).
+	const bool way_named = address.contains(QStringLiteral("://"));
+	if (!way_named) address.prepend(QStringLiteral("https://"));
 	QUrl url(address);
 	if (!url.isValid() || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https")) || url.host().isEmpty()) {
 		say(tr("That is not the address of a server: it is written like http://192.168.1.10:4533 or https://music.example.org."), true);
@@ -454,11 +456,40 @@ void Servers::add(const QString& given, const QString& user, const QString& pass
 	adding_ = true;
 	s.name = name_of(s);
 	say(tr("Asking %1.").arg(url.host()), false);
-	// Which kind of server: Jellyfin says so to anybody who asks, before a name or password goes to it.
-	QNetworkReply* info = net_.get(request_of(address + QStringLiteral("/System/Info/Public")));
-	connect(info, &QNetworkReply::finished, this, [this, info, s, password]() mutable {
+	probe(s, password, !way_named);
+}
+
+// Which kind of server: Jellyfin says so to anybody who asks, before a name or password goes to it.
+// The same question settles where the server is asked from then on: where the address was typed
+// without a way, by plain HTTP only if nothing answers by HTTPS (`plain_after`); and a server that
+// sends the question on to HTTPS is kept at the address where it ended. Nothing that names the
+// listener then goes to an address less safe than that.
+void Servers::probe(Server s, const QString& password, bool plain_after) {
+	static const QString kInfo = QStringLiteral("/System/Info/Public");
+	QNetworkReply* info = net_.get(request_of(s.address + kInfo));
+	connect(info, &QNetworkReply::finished, this, [this, info, s, password, plain_after]() mutable {
 		info->deleteLater();
 		const int status = info->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+		if (status == 0 && plain_after) {
+			// Nothing answered by HTTPS there (a server that speaks plain HTTP refuses the hello).
+			s.address.replace(0, 5, QStringLiteral("http"));
+			probe(s, password, false);
+			return;
+		}
+		const QUrl ended = info->url();
+		if (status != 0 && ended.scheme() == QStringLiteral("https") && s.address.startsWith(QStringLiteral("http://"))) {
+			// Sent on to HTTPS: asked there from now on, at the place the question was sent to.
+			QUrl there = ended;
+			QString path = there.path();
+			if (path.endsWith(kInfo)) path.chop(kInfo.size());
+			else path = QUrl(s.address).path();
+			there.setPath(path);
+			there.setQuery(QString());
+			there.setFragment(QString());
+			s.address = there.toString(QUrl::FullyEncoded);
+			while (s.address.endsWith(QLatin1Char('/'))) s.address.chop(1);
+			s.name = name_of(s);
+		}
 		const QJsonObject o = status == 200 ? QJsonDocument::fromJson(info->read(1 << 20)).object() : QJsonObject();
 		if (o.value(QStringLiteral("ProductName")).toString().contains(QStringLiteral("Jellyfin")) && !o.value(QStringLiteral("Id")).toString().isEmpty()) {
 			s.server_name = string_of(o.value(QStringLiteral("ServerName")), 60);
@@ -1072,17 +1103,32 @@ namespace {
 
 class PictureResponse : public QQuickImageResponse, public QRunnable {
 public:
-	PictureResponse(QString address, QString file, QSize want) : address_(std::move(address)), file_(std::move(file)), want_(want) { setAutoDelete(false); }
+	PictureResponse(QString address, QString file, QSize want, std::shared_ptr<const std::atomic<bool>> closing)
+	    : address_(std::move(address)), file_(std::move(file)), want_(want), closing_(std::move(closing)) {
+		setAutoDelete(false);
+	}
 	QQuickTextureFactory* textureFactory() const override { return QQuickTextureFactory::textureFactoryForImage(image_); }
+	// No longer wanted (a tile scrolled away): not fetched, or no longer waited for.
+	void cancel() override { cancelled_ = true; }
 	void run() override {
 		QImage image;
-		if (!file_.isEmpty()) image.load(file_);
-		if (image.isNull() && !address_.isEmpty()) {
-			// A thread of the pool with a loop of its own for the while.
+		const auto unwanted = [this] { return cancelled_.load() || closing_->load(); };
+		if (!file_.isEmpty() && !unwanted()) image.load(file_);
+		if (image.isNull() && !address_.isEmpty() && !unwanted()) {
+			// A thread of the pool with a loop of its own for the while. A picture is waited for eight
+			// seconds at most, and not at all once it is no longer wanted or the window goes: a quit
+			// waited for every picture asked for, each up to the thirty seconds of a server's answer.
 			QNetworkAccessManager net;
 			QEventLoop loop;
-			QNetworkReply* reply = net.get(request_of(address_));
+			QNetworkRequest asked = request_of(address_);
+			asked.setTransferTimeout(8000);
+			QNetworkReply* reply = net.get(asked);
 			QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+			QTimer look;
+			QObject::connect(&look, &QTimer::timeout, reply, [reply, &unwanted] {
+				if (unwanted()) reply->abort();
+			});
+			look.start(100);
 			loop.exec();
 			const QByteArray bytes = reply->read(16 << 20);
 			if (reply->error() == QNetworkReply::NoError && image.loadFromData(bytes) && !file_.isEmpty()) {
@@ -1101,11 +1147,20 @@ private:
 	QString address_, file_;
 	QSize want_;
 	QImage image_;
+	std::shared_ptr<const std::atomic<bool>> closing_;
+	std::atomic<bool> cancelled_{false};
 };
 
 }  // namespace
 
-ServerPictures::ServerPictures(Servers* servers) : servers_(servers) { pool_.setMaxThreadCount(4); }
+ServerPictures::ServerPictures(Servers* servers) : servers_(servers), closing_(std::make_shared<std::atomic<bool>>(false)) { pool_.setMaxThreadCount(4); }
+
+ServerPictures::~ServerPictures() {
+	// What waits ends at once and what is fetched is let go of; the pool's own end then waits
+	// only for that.
+	closing_->store(true);
+	pool_.waitForDone();
+}
 
 QQuickImageResponse* ServerPictures::requestImageResponse(const QString& id, const QSize& requested) {
 	// "<key>/<the picture's id>", at the next of three sizes up from what is asked for.
@@ -1114,7 +1169,7 @@ QQuickImageResponse* ServerPictures::requestImageResponse(const QString& id, con
 	const QString picture = slash > 0 ? QUrl::fromPercentEncoding(id.mid(slash + 1).toUtf8()) : QString();
 	const int want = std::max(requested.width(), requested.height());
 	const int size = want <= 0 || want > 320 ? 640 : want > 160 ? 320 : 160;
-	auto* response = new PictureResponse(servers_->picture_address(key, picture, size), servers_->picture_file(key, picture, size), requested);
+	auto* response = new PictureResponse(servers_->picture_address(key, picture, size), servers_->picture_file(key, picture, size), requested, closing_);
 	pool_.start(response);
 	return response;
 }

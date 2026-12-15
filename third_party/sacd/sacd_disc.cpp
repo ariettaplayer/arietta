@@ -886,6 +886,17 @@ bool sacd_disc_t::read_area_toc(int area_idx) {
 	scarletbook_area_t* area = &sb_handle.area[area_idx];
 	uint8_t             current_charset;
 
+	// Arietta: open() uses a slot again when the area read into it before was refused. Nothing of
+	// that area may stay: its track lists and texts point into the data that was freed for this one,
+	// and an area must be judged by its own table alone. Only the data just read is kept.
+	{
+		uint8_t* const data = area->area_data;
+		const size_t data_size = area->area_data_size;
+		*area = scarletbook_area_t{};
+		area->area_data = data;
+		area->area_data_size = data_size;
+	}
+
 	p = area_data = area->area_data;
 	area_toc = area->area_toc = (area_toc_t*)area_data;
 

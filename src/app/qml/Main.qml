@@ -16,6 +16,19 @@ ApplicationWindow {
     title: playback.playing ? playback.title + qsTr(" · Arietta") : "Arietta"
     color: Theme.night
 
+    // The ground: "system" follows the system's dark or light (Qt.styleHints.colorScheme, which
+    // changes while Arietta runs), "dark" and "light" are one of them always.
+    property string themeChosen: playback.setting("theme", "system")
+    function chooseTheme(which) {
+        playback.setSetting("theme", which)
+        themeChosen = which
+    }
+    Binding {
+        target: Theme
+        property: "light"
+        value: window.themeChosen === "light" || (window.themeChosen === "system" && Qt.styleHints.colorScheme === Qt.ColorScheme.Light)
+    }
+
     property string place: "albums"    // which of the rail's pages is shown underneath
     // Where the keys go when they are taken off a control (Escape, a click beside a field):
     // nothing that takes keys, so that the window's own keys (the space bar) have them. Given to
@@ -57,24 +70,6 @@ ApplicationWindow {
     // The heading of the page shown (for the tests of the window, and for a screen reader's title).
     readonly property string heading: !stack.currentItem ? "" : stack.currentItem.pageName !== undefined ? stack.currentItem.pageName : stack.currentItem.heading
 
-    // Only the page, on the whole screen: no rail, no bar (the karaoke page's "whole screen").
-    property bool bare: false
-    // The page alone in the window, no rail and no bar: on the whole screen, or a page that
-    // wants it (`alone`: the karaoke page).
-    readonly property bool alone: bare || (stack.currentItem !== null && stack.currentItem.alone === true)
-    property int visibilityBefore: Window.Windowed
-    function fullScreen(on) {
-        if (on === bare) return
-        if (on) {
-            visibilityBefore = visibility
-            bare = true
-            showFullScreen()
-        } else {
-            bare = false
-            if (visibilityBefore === Window.Maximized) showMaximized()
-            else showNormal()
-        }
-    }
 
     // Before a page is left: if it holds changes that are not kept (`unkept`), the listener
     // says what is to become of them, and only then is it left (or not).
@@ -102,7 +97,7 @@ ApplicationWindow {
                 stack.pop(null, StackView.Immediate)
                 return
             }
-            const pages = { now: nowPage, disc: discPage, playlists: playlistsPage, server: serverPage, radio: radioPage, folders: foldersPage, queue: queuePage, listening: listeningPage, settings: settingsPage }
+            const pages = { home: homePage, now: nowPage, disc: discPage, playlists: playlistsPage, server: serverPage, radio: radioPage, folders: foldersPage, queue: queuePage, listening: listeningPage, settings: settingsPage }
             stack.replace(null, kept ?? pages[name] ?? keptPage("albums"), StackView.Immediate)
         })
     }
@@ -124,16 +119,18 @@ ApplicationWindow {
         show("settings")
     }
     function openEq() { stack.push(eqPage, {}, StackView.Immediate) }
-    // The song's words over the whole window, for singing along (Ctrl+K, and again to go back).
-    function openKaraoke() {
-        if (stack.currentItem && stack.currentItem.alone === true) return
-        leaving(() => stack.push(karaokePage, {}, StackView.Immediate))
+    // A name for a new equaliser profile that none of the kept ones has.
+    function freeEqName() {
+        let name = qsTr("My profile")
+        for (let i = 2; playback.eqProfiles.indexOf(name) >= 0; ++i) name = qsTr("My profile %1").arg(i)
+        return name
     }
     function openReport() { stack.push(reportPage, {}, StackView.Immediate) }
     // What an album and its tracks are called, to be put right.
     // An album's or a playlist's tracks written as files of another kind: what = {albumId, otherForm} or {playlistId}.
     function openConvert(what) { stack.push(convertPage, { what: what }, StackView.Immediate) }
     function openRip() { stack.push(ripPage, {}, StackView.Immediate) }
+    function openDiscNames() { stack.push(discNamesPage, {}, StackView.Immediate) }
     function openNames(albumId, asked, lookedUp) { stack.push(namesPage, { albumId: albumId, askAtOnce: asked === true, lookUpAtOnce: lookedUp === true }, StackView.Immediate) }
     // The rule of a playlist that keeps itself: of a new one (no id), or of one that is there.
     function openRule(playlistId, name, rule) { stack.push(rulePage, { playlistId: playlistId, playlistName: name, startRule: rule }, StackView.Immediate) }
@@ -151,7 +148,10 @@ ApplicationWindow {
         stack.push(keptPage("albums"), {}, StackView.Immediate)
         // A page named when the app was started (for looking at it without a screen).
         const page = startPage
-        if (page === "now" || page === "disc" || page === "tracks" || page === "artists" || page === "playlists" || page === "server" || page === "radio" || page === "folders" || page === "queue" || page === "listening" || page === "settings") show(page)
+        // An ordinary start opens at home, once the library has music (an empty one shows the
+        // albums' page, which says where to add a folder).
+        if ((page ?? "") === "" && !library.empty) show("home")
+        else if (page === "home" || page === "now" || page === "disc" || page === "tracks" || page === "artists" || page === "playlists" || page === "server" || page === "radio" || page === "folders" || page === "queue" || page === "listening" || page === "settings") show(page)
         else if (page === "tracks:chosen") {
             // The tracks with several of them chosen (for a picture of the bar that offers what to do with them).
             show("tracks")
@@ -172,10 +172,6 @@ ApplicationWindow {
         else if (page.startsWith("folder:")) {
             library.openFolder(page.slice(7))
             show("folders")
-        }
-        else if (page === "karaoke") {
-            show("now")
-            openKaraoke()
         }
         else if (page === "lyrics") {
             // "Now playing" with the song's words chosen, whatever was chosen last.
@@ -205,7 +201,7 @@ ApplicationWindow {
             showSettings("library")
             library.planRatings()
         }
-        else if (["settings:general", "settings:library", "settings:output", "settings:sound"].indexOf(page) >= 0) showSettings(page.slice(9))
+        else if (["settings:general", "settings:library", "settings:output", "settings:sound", "settings:about"].indexOf(page) >= 0) showSettings(page.slice(9))
         else if (page.startsWith("names:")) {
             // "names:12", or "names:12:write" with the question about writing into the files asked.
             openAlbum(parseInt(page.slice(6)))
@@ -220,6 +216,10 @@ ApplicationWindow {
             show("disc")
             openRip()
         }
+        else if (page === "disc:names") {
+            show("disc")
+            openDiscNames()
+        }
         else if (page.startsWith("artist:")) openArtist(parseInt(page.slice(7)))
         else if (page === "composers") {
             keptPage("artists").showComposers(true)
@@ -231,12 +231,28 @@ ApplicationWindow {
 
     // Closing the window ends Arietta, unless the listener has it play on (Settings, "On the desktop").
     onClosing: close => {
-        if (desktop.keepRunning) {
-            close.accepted = false
-            window.hide()
-        } else {
+        close.accepted = false
+        if (desktop.keepRunning) window.hide()
+        else window.quitAsked()
+    }
+    // Quitting from the window (its close button, Ctrl+Q, the mini player, the tray's "Quit"): a
+    // CD being ripped and files being written are not ended without a question, nor changes on a
+    // page that are not kept. (The command line's --quit and a signal end Arietta at once: nobody
+    // is there to answer.)
+    function quitAsked() {
+        const ripping = typeof ripper !== "undefined" && ripper.state.state === "working"
+        const writing = library.converting.state === "working"
+        const page = stack.currentItem
+        if (!ripping && !writing && !(page && page.unkept === true)) {
             Qt.quit()
+            return
         }
+        // The question is asked in the full window.
+        if (desktop.mini) desktop.mini = false
+        else if (!window.visible) desktop.showWindow()
+        if (ripping) quitQuestion.ask(qsTr("A CD is being ripped: quitting ends the rip where it is, with the tracks that are done."))
+        else if (writing) quitQuestion.ask(qsTr("Files are being written: quitting ends the writing where it is, with the files that are done."))
+        else leaving(() => Qt.quit())
     }
 
     // Music dropped on the window (from a file manager): files, folders, playlists. It goes to
@@ -279,37 +295,29 @@ ApplicationWindow {
     PlayerKeys {
         typing: window.activeFocusItem instanceof TextInput || window.activeFocusItem instanceof TextEdit
         onMiniAsked: desktop.mini = !desktop.mini
+        onQuitAsked: window.quitAsked()
     }
     Shortcut { sequences: ["Ctrl+F", "/"]; onActivated: searchField.forceActiveFocus() }
-    // Escape: out of the whole screen; the search emptied; the keys taken off the control they are
+    // Escape: the search emptied; the keys taken off the control they are
     // on (so that the space bar plays and pauses again); back from a page.
     Shortcut {
         sequence: "Escape"
         onActivated: {
-            if (window.bare) window.fullScreen(false)
-            else if (searchField.text.length > 0) searchField.text = ""
+            if (searchField.text.length > 0) searchField.text = ""
             else if (window.keysOnAControl()) window.keysOff()
             else if (stack.depth > 1) window.leaving(() => stack.pop(StackView.Immediate))
             searchField.focus = false
         }
     }
     Shortcut { sequence: "Alt+Left"; enabled: stack.depth > 1; onActivated: window.leaving(() => stack.pop(StackView.Immediate)) }
-    Shortcut {
-        sequence: "Ctrl+K"
-        onActivated: {
-            if (stack.currentItem && stack.currentItem.alone === true) stack.pop(StackView.Immediate)
-            else window.openKaraoke()
-        }
-    }
 
     RowLayout {
         anchors.fill: parent
-        anchors.bottomMargin: window.alone ? 0 : nowBar.height
+        anchors.bottomMargin: nowBar.height
         spacing: 0
 
         // The rail.
         Rectangle {
-            visible: !window.alone
             Layout.preferredWidth: 200
             Layout.fillHeight: true
             color: Theme.panel
@@ -318,14 +326,14 @@ ApplicationWindow {
                 anchors.margins: 20
                 spacing: 4
                 Image {
-                    source: "qrc:/arietta/branding/logo/arietta-logotype-on-dark.svg"
+                    source: Theme.logotype
                     sourceSize.width: 150
                     Layout.bottomMargin: 26
                     Layout.topMargin: 4
                 }
                 Repeater {
                     // A CD in the drive (or one being read, or a drive that may not be opened) has a page of its own.
-                    model: [{ name: "now", word: qsTr("Now playing") }].concat(discs.present || discs.state !== "" ? [{ name: "disc", word: qsTr("CD") }] : []).concat([{ name: "albums", word: qsTr("Albums") }, { name: "tracks", word: qsTr("Tracks") }, { name: "artists", word: qsTr("Artists") }, { name: "playlists", word: qsTr("Playlists") }].concat(servers.kept.count > 0 ? [{ name: "server", word: qsTr("Server") }] : []).concat([
+                    model: [{ name: "home", word: qsTr("Home") }, { name: "now", word: qsTr("Now playing") }].concat(discs.present || discs.state !== "" ? [{ name: "disc", word: qsTr("CD") }] : []).concat([{ name: "albums", word: qsTr("Albums") }, { name: "tracks", word: qsTr("Tracks") }, { name: "artists", word: qsTr("Artists") }, { name: "playlists", word: qsTr("Playlists") }].concat(servers.kept.count > 0 ? [{ name: "server", word: qsTr("Server") }] : []).concat([
                             { name: "radio", word: qsTr("Radio") }, { name: "folders", word: qsTr("Folders") }, { name: "queue", word: qsTr("Queue") }, { name: "listening", word: qsTr("Listening") }]))
                     Text {
                         textFormat: Text.PlainText
@@ -385,7 +393,6 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
             RowLayout {
-                visible: !window.alone
                 Layout.fillWidth: true
                 Layout.preferredHeight: 60
                 Layout.leftMargin: 20
@@ -432,14 +439,22 @@ ApplicationWindow {
                         clip: true
                         Keys.onPressed: event => searchEdit.keys(event)
                         EditMenu { id: searchEdit }
-                        // The search goes on as one types; with nothing typed, the page from before is back.
+                        // The search goes on as one types, once the typing pauses for a quarter of a
+                        // second (a search of a large library takes a tenth of one in this thread);
+                        // with nothing typed, the page from before is back.
                         onTextChanged: {
                             if (text.trim().length > 0) {
-                                library.search(text)
+                                searchSoon.restart()
                                 if (!(stack.currentItem && stack.currentItem.isSearch === true)) window.leaving(() => stack.push(searchPage, {}, StackView.Immediate))
-                            } else if (stack.currentItem && stack.currentItem.isSearch === true) {
-                                stack.pop(StackView.Immediate)
+                            } else {
+                                searchSoon.stop()
+                                if (stack.currentItem && stack.currentItem.isSearch === true) stack.pop(StackView.Immediate)
                             }
+                        }
+                        Timer {
+                            id: searchSoon
+                            interval: 250
+                            onTriggered: if (searchField.text.trim().length > 0) library.search(searchField.text)
                         }
                         Label2 {
                             Accessible.ignored: true
@@ -452,14 +467,12 @@ ApplicationWindow {
                     }
                 }
             }
-            Rectangle { visible: !window.alone; Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
             StackView {
                 id: stack
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                // The whole screen belongs to the page that asked for it.
-                onCurrentItemChanged: if (window.bare && !(currentItem && currentItem.alone === true)) window.fullScreen(false)
             }
             // Something the player had to say (a file that could not be played, a conversion), or the library.
             Rectangle {
@@ -503,7 +516,6 @@ ApplicationWindow {
 
     NowBar {
         id: nowBar
-        visible: !window.alone
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -524,6 +536,7 @@ ApplicationWindow {
             if (page === "album") window.openAlbum(albumId)
             else if (page.length > 0) window.show(page)
         }
+        onQuitAsked: window.quitAsked()
     }
 
     Component { id: albumsPage; AlbumsPage { onAlbumOpened: albumId => window.openAlbum(albumId); onSettingsAsked: window.showSettings("library") } }
@@ -574,13 +587,15 @@ ApplicationWindow {
     }
     Component { id: convertPage; ConvertPage {} }
     Component { id: ripPage; RipPage {} }
-    Component { id: nowPage; NowPage { onAlbumOpened: albumId => window.openAlbum(albumId); onKaraokeAsked: window.openKaraoke() } }
-    Component { id: karaokePage; KaraokePage { onBackAsked: stack.pop(StackView.Immediate) } }
+    Component { id: discNamesPage; DiscNamesPage {} }
+    Component { id: nowPage; NowPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
+    Component { id: homePage; HomePage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
     Component { id: discPage; DiscPage {} }
-    PlaylistChooser { id: playlistChooser }
+    PlaylistChooser { id: playlistChooser; objectName: "playlistChooser" }
     // What is to become of changes that are not kept, asked when their page is about to be left.
     Popup {
         id: unkeptQuestion
+        objectName: "unkeptQuestion"
         property var page: null
         property var then: null
         function ask(aPage, andThen) {
@@ -589,7 +604,13 @@ ApplicationWindow {
             open()
         }
         function answer(keep) {
-            if (page) keep ? page.keep() : page.asItWas()
+            // A page that cannot keep what it holds says so (false), and is not left.
+            if (page && keep && page.keep() === false) {
+                then = null
+                close()
+                return
+            }
+            if (page && !keep) page.asItWas()
             const go = then
             then = null
             close()
@@ -619,6 +640,41 @@ ApplicationWindow {
                 TextButton { text: qsTr("Keep"); strong: true; onClicked: unkeptQuestion.answer(true) }
                 TextButton { text: qsTr("As it was"); onClicked: unkeptQuestion.answer(false) }
                 TextButton { text: qsTr("Stay here"); onClicked: unkeptQuestion.close() }
+            }
+        }
+    }
+    // Whether to quit while a CD is ripped or files are written.
+    Popup {
+        id: quitQuestion
+        objectName: "quitQuestion"
+        property string what: ""
+        function ask(words) {
+            what = words
+            open()
+        }
+        modal: true
+        focus: true
+        anchors.centerIn: Overlay.overlay
+        width: 440
+        padding: 18
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle { color: Theme.panel; border.color: Theme.line }
+        Overlay.modal: Rectangle { color: "#99000000" }
+        contentItem: Column {
+            spacing: 14
+            Label2 { text: qsTr("Quit Arietta?"); caps: true; color: Theme.signal }
+            Text {
+                textFormat: Text.PlainText
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: quitQuestion.what
+                color: Theme.paper
+                font.pixelSize: Theme.normal
+            }
+            Row {
+                spacing: 8
+                TextButton { text: qsTr("Stay"); strong: true; onClicked: quitQuestion.close() }
+                TextButton { text: qsTr("Quit"); onClicked: { quitQuestion.close(); Qt.quit() } }
             }
         }
     }

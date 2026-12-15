@@ -67,6 +67,8 @@ public:
 	Statement prepare(const std::string& sql) { return Statement(db_, sql.c_str()); }
 	int64_t last_id() const;
 	int64_t changes() const;
+	void wait_at_most(int ms);         // for another connection's change to end (5 s unless set)
+	std::string file() const;          // the file it is kept in; "" for one in memory
 	sqlite3* handle() { return db_; }
 
 private:

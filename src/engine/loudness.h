@@ -27,6 +27,10 @@ namespace arietta {
 
 // What -18 LUFS is to ReplayGain: the loudness everything is brought to unless told otherwise.
 constexpr double kReferenceLufs = -18.0;
+// The meter's version, kept with each measurement in the library (tracks.measured_by): what an older
+// one measured is measured again. 1: true peaks looked for wherever a crest may fall (2026-12-11).
+// Raise it when the meter comes to other numbers for the same music.
+constexpr int kLoudnessMeter = 1;
 // "No loudness": nothing was above the gate (silence, or less than 0.4 s of audio).
 constexpr double kSilentLufs = -200.0;
 
@@ -43,7 +47,7 @@ public:
 
 	double integrated() const;                     // LUFS, or kSilentLufs
 	double sample_peak() const { return sample_peak_; }
-	double true_peak() const { return true_peak_ > sample_peak_ ? true_peak_ : sample_peak_; }
+	double true_peak() const;                      // also between the last samples, as if silence followed
 	// The weighted power of every block of 0.4 s (one begins every 0.1 s), for measuring several
 	// pieces as one.
 	const std::vector<float>& blocks() const { return blocks_; }
@@ -68,6 +72,7 @@ private:
 	double sample_peak_ = 0, true_peak_ = 0;
 	std::vector<float> history_;                   // per channel: the last samples, for the values in between
 	size_t history_at_ = 0;
+	std::vector<float> last_place_;                // per channel: the value at the last place worked out, or NaN
 };
 
 // A whole track, measured.

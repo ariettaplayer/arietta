@@ -76,6 +76,7 @@ signals:
 private:
 	QNetworkRequest request(const QString& path) const;
 	void say(const QString& words, bool failed);
+	bool noteSent(const std::vector<int64_t>& ids);
 	void pump();                       // sends what waits, if it may now
 	void tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids);
 	void later(int ms);                // pump again after so long

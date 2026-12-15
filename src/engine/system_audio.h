@@ -11,6 +11,10 @@
 //   Direct: to the device alone, past the layer (ALSA's hardware devices on Linux, WASAPI in
 //           exclusive mode on Windows). Nothing else plays meanwhile, and nothing is changed
 //           on the way.
+// Windows has a third:
+//   Asio:   through an ASIO® driver, the device maker's own way to it alone (asio_output.h; ASIO
+//           is a registered trademark of Steinberg Media Technologies GmbH). Elsewhere there are
+//           no such outputs, and the name is no way.
 // One file per system implements this (system_audio_linux.cpp, system_audio_windows.cpp); a
 // system without one gets system_audio_none.cpp, which offers nothing.
 #include <memory>
@@ -22,16 +26,17 @@
 
 namespace arietta {
 
-enum class Route { Shared, Direct };
+enum class Route { Shared, Direct, Asio };
 
-// The name of a way as settings keep it ("pipewire" and "alsa" on Linux, "wasapi" and
-// "wasapi-exclusive" on Windows), and the way a name means; false for a name of no way here.
+// The name of a way as settings keep it ("pipewire" and "alsa" on Linux, "wasapi",
+// "wasapi-exclusive" and "asio" on Windows), and the way a name means; false for a name of no
+// way here.
 std::string route_kind(Route route);
 bool route_of(const std::string& kind, Route& route);
 // For people: "Through the sound system (PipeWire), shared with other programs".
 std::string route_words(Route route);
 // The sound layer's own name ("PipeWire"), and what the command line calls a device of each
-// way ("--target", "--alsa").
+// way ("--target", "--alsa", "--asio").
 std::string sound_system_name();
 std::string route_option(Route route);
 

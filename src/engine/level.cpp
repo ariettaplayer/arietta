@@ -13,6 +13,10 @@ double LevelChoice::linear() const { return applies ? std::pow(10.0, db / 20.0) 
 std::string LevelChoice::text() const {
 	if (!applies) return {};
 	char said[160];
+	if (for_peaks) {
+		std::snprintf(said, sizeof said, "%.1f dB lower by Arietta (room for the peaks between its samples, which its new rate brings out)", std::fabs(db));
+		return said;
+	}
 	const char* whose = by_album ? "the album's loudness" : "the track's loudness";
 	if (limited) std::snprintf(said, sizeof said, "%.1f dB %s by Arietta (%s; %.1f dB would clip)", std::fabs(db), db < 0 ? "lower" : "higher", whose, wanted_db);
 	else std::snprintf(said, sizeof said, "%.1f dB %s by Arietta (%s)", std::fabs(db), db < 0 ? "lower" : "higher", whose);
@@ -39,6 +43,18 @@ LevelChoice choose_level(LevelMode mode, const LoudnessValues& v, bool among_its
 	choice.limited = choice.db < choice.wanted_db - 0.005;
 	choice.applies = std::fabs(choice.db) >= 0.005;
 	return choice;
+}
+
+LevelChoice with_room_for_peaks(LevelChoice level, const LoudnessValues& v) {
+	if (level.applies) return level;
+	const double peak = v.track_peak > 0 ? v.track_peak : v.album_peak;
+	if (!(peak > 1.0)) return level;
+	// And a tenth of a dB more: the meter reads a peak between samples within 0.023 dB for music,
+	// a resampler of another ratio may find it a little higher (a tone at a quarter of the rate,
+	// begun out of silence, 0.008 dB at six times the rate).
+	level.db = -20.0 * std::log10(peak) - 0.1;
+	level.applies = level.for_peaks = level.db <= -0.005;
+	return level;
 }
 
 }  // namespace arietta

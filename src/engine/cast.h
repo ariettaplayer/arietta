@@ -50,6 +50,9 @@ std::string cast_frame(const CastMessage& m);
 // device's). Fields not known are passed over.
 bool read_cast_message(std::string_view bytes, CastMessage& out);
 constexpr size_t kLargestCastMessage = 1u << 20;
+// Notes that the device closed a connection of that name (a CLOSE it sent). The device chooses the
+// names and how many CLOSEs it sends, so the list stays short: a name once, the newest 64.
+void note_closed(std::vector<std::string>& closed, const std::string& name);
 
 // A Cast device as it is known: where, and what it calls itself.
 struct CastDevice {

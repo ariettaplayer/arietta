@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -63,6 +64,21 @@ struct CheckResult {
 // at every rate, 16-bit at 44.1 and 48 kHz, the most channels it names at one rate; native DSD
 // at its DSD rates and DSD over PCM where its rates carry it, if asked for.
 std::vector<CheckTry> check_tries(const DeviceCaps& caps, const CheckOptions& options);
+// The channels a check sends where it sends "two": two where the device takes two; a device that
+// takes fewer, or names only arrangements of more, as it is (the most it names). The self-test's
+// one rate goes by it too.
+struct CheckPair {
+	uint32_t channels = 2;
+	ChannelLayout layout{};
+};
+CheckPair check_pair(const DeviceCaps& caps);
+// The tries on `out` (opened for PCM), then on the output opened again by `open_dop` for DSD over
+// PCM where the tries have it, each said as it goes, and the summary. check_device is this on an
+// output of the system.
+using OpenForDop = std::function<std::unique_ptr<Output>(const OutputOptions&, std::string* why)>;
+std::vector<CheckResult> run_check_tries(std::unique_ptr<Output> out, const std::vector<CheckTry>& tries, const std::string& kernel, bool direct,
+                                         const CheckOptions& options, const OpenForDop& open_dop, const std::function<void(const std::string&)>& say,
+                                         const std::atomic<bool>& stop);
 // What is not as asked (pure logic): the rate, format family and channels the kernel set
 // against what the output was opened for, and the clock. `direct`: nothing between Arietta and
 // the card, so the kernel must show the stream's own rate and channels.

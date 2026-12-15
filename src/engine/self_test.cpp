@@ -7,10 +7,18 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cerrno>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <thread>
+
+#include <fcntl.h>
+#ifdef _WIN32
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "engine/channel_mask.h"
 #include "engine/fft.h"
@@ -190,9 +198,42 @@ bool write_pattern_wav(const Pattern& pattern, const std::string& path, std::str
 	put(data, 4);
 	out.reserve(out.size() + data);
 	for (int32_t s : pattern.samples) put(uint32_t(s), bytes);
-	std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
-	file.write(reinterpret_cast<const char*>(out.data()), (std::streamsize)out.size());
-	if (!file) {
+	// A new file only: the temporary folder is everybody's, and a file there under this name (or a
+	// link that leads elsewhere) is somebody else's. The system's own "create, or fail if there is
+	// one" (which refuses a link too): std::ios::noreplace failed for every file with MinGW.
+	const std::filesystem::path where(path);
+#ifdef _WIN32
+	const int fd = ::_wopen(where.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+#else
+	const int fd = ::open(where.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+#endif
+	if (fd < 0) {
+		if (error) *error = errno == EEXIST ? path + " is there already, and is left as it is" : "cannot write " + path;
+		return false;
+	}
+	bool written = true;
+	for (size_t at = 0; at < out.size();) {
+		const unsigned piece = (unsigned)std::min<size_t>(out.size() - at, 1u << 20);
+#ifdef _WIN32
+		const int n = ::_write(fd, out.data() + at, piece);
+#else
+		const ssize_t n = ::write(fd, out.data() + at, piece);
+		if (n < 0 && errno == EINTR) continue;
+#endif
+		if (n <= 0) {
+			written = false;
+			break;
+		}
+		at += (size_t)n;
+	}
+#ifdef _WIN32
+	if (::_close(fd) != 0) written = false;
+#else
+	if (::close(fd) != 0) written = false;
+#endif
+	if (!written) {
+		std::error_code e;
+		std::filesystem::remove(where, e);
 		if (error) *error = "cannot write " + path;
 		return false;
 	}
@@ -385,6 +426,10 @@ Verdict judge_recording(const Pattern& sent, const Recording& heard) {
 	// least squares, then what differs beyond it. A gain of less than a thousandth of a dB is
 	// none (what the least squares make of rounding or dither on the way).
 	const int shift = 32 - int(bits);
+	// A capture device that records fewer bits than the pattern has (a 16-bit digital input) tells
+	// nothing of the bits below its own: those are compared as far as it records them.
+	const bool narrow = heard.bits > 0 && heard.bits < bits;
+	const int below = narrow ? 32 - int(heard.bits) : 0;
 	std::vector<double> used(H, 1.0);
 	for (uint32_t ch = 0; ch < H; ++ch) {
 		if (source[ch] < 0) continue;
@@ -413,7 +458,7 @@ Verdict judge_recording(const Pattern& sent, const Recording& heard) {
 				const int32_t x = heard.samples[at * H + ch];
 				ored |= uint32_t(x);
 				++compared;
-				if (int64_t(x) != int64_t(sent.at(n, (uint32_t)source[ch])) * (int64_t(1) << shift)) ++differing;
+				if ((int64_t(x) >> below) != ((int64_t(sent.at(n, (uint32_t)source[ch])) * (int64_t(1) << shift)) >> below)) ++differing;
 				const double e = h[ch][at] - g * sc[n];
 				e_sum += e;
 				e2_sum += e * e;
@@ -578,11 +623,18 @@ Verdict judge_recording(const Pattern& sent, const Recording& heard) {
 		}
 	}
 
-	v.exact = v.found && differing == 0 && compared == uint64_t(frames) * C && channels_as_sent && !mixed && !turned && !gained && pieces.size() == 1 &&
-	          unmatched == 0 && missing_end == 0 && first == 0 && peak_outside == 0 && peak_stray == 0 && heard.gaps == 0 && heard.error.empty();
+	const bool as_sent = v.found && differing == 0 && compared == uint64_t(frames) * C && channels_as_sent && !mixed && !turned && !gained && pieces.size() == 1 &&
+	                     unmatched == 0 && missing_end == 0 && first == 0 && peak_outside == 0 && peak_stray == 0 && heard.gaps == 0 && heard.error.empty();
+	v.exact = as_sent && !narrow;
+	v.capture_narrower = narrow;
 	if (v.exact) {
 		v.findings.clear();
 		v.summary = "bit-perfect: every one of the " + std::to_string(compared) + " samples came back as it was sent";
+	} else if (as_sent) {
+		v.findings.clear();
+		say("the capture device records " + std::to_string(heard.bits) + " bits of a sample, and the pattern has " + std::to_string(bits) +
+		    ": what became of the bits below cannot be told from this recording");
+		v.summary = "as sent in the top " + std::to_string(heard.bits) + " bits of every sample, all the capture device records: cannot be told beyond that";
 	} else {
 		if (brief.empty() && v.findings.empty()) say("not every sample could be compared");
 		std::string text;
@@ -686,13 +738,17 @@ std::vector<AudioFormat> self_test_tries(const DeviceCaps& caps, const SelfTestO
 		// becomes of a rate the device does not take.
 		for (unsigned bits : {24u, 16u}) {
 			if (options.bits && options.bits != bits) continue;
-			if (!options.bits && bits == 16 && caps.max_bits && caps.max_bits < 24) continue;
+			// (A card of fewer bits: its own, as check_tries; the 24-bit pattern would be dithered.)
+			if (!options.bits && bits == 24 && caps.max_bits && caps.max_bits < 24) continue;
 			AudioFormat f;
 			f.kind = SampleKind::PCM;
 			f.bits = bits;
 			f.pcm = bits == 16 ? PcmFormat::S16 : PcmFormat::S32;
 			f.rate = options.rate;
-			f.channels = caps.channels && caps.channels < 2 ? caps.channels : 2;
+			// Two channels, or as the device check sends them (a device that names only more).
+			const CheckPair pair = check_pair(caps);
+			f.channels = pair.channels;
+			f.layout = pair.layout;
 			out.push_back(f);
 			if (!options.bits) break;   // 24 bits, or what the device takes
 		}
@@ -837,7 +893,7 @@ std::vector<SelfTestResult> self_test(Route route, const std::string& id, const 
 		for (const std::string& n : r.notices) say("    the player said: " + n);
 		if (!r.error.empty()) say("    ! " + r.error);
 		for (const std::string& f : r.verdict.findings) say("    ! " + f);
-		if (r.played && r.said_exact && r.verdict.found && !r.verdict.exact)
+		if (r.played && r.said_exact && r.verdict.found && !r.verdict.exact && !(r.verdict.capture_narrower && r.verdict.differing == 0))
 			say("    ! the player says nothing changes the samples on the way, and what came back says otherwise: worth a report");
 		results.push_back(std::move(r));
 	}

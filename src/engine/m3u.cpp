@@ -3,6 +3,7 @@
 #include "engine/m3u.h"
 
 #include "engine/game_music.h"
+#include "engine/path_text.h"
 #include "engine/radio.h"
 
 #include "engine/text_in.h"
@@ -230,7 +231,8 @@ PlaylistFile parse_xspf_utf8(std::string_view text, const std::string& folder);
 PlaylistFile parse_any(std::string_view text, const std::string& folder, PlaylistFile (*parse)(std::string_view, const std::string&)) {
 	return parse(text_to_utf8(text, [&](const std::string& reading) {
 		std::vector<std::string> files;
-		for (const PlaylistFileEntry& entry : parse(reading, folder).entries) files.push_back(entry.ref.path);
+		for (const PlaylistFileEntry& entry : parse(reading, folder).entries)
+			if (!names_another_computer(entry.ref.path, folder)) files.push_back(entry.ref.path);   // (on Windows looking one up signs in there)
 		return files;
 	}), folder);
 }
@@ -339,7 +341,7 @@ PlaylistFile parse_xspf_utf8(std::string_view text, const std::string& folder) {
 			std::error_code ec;
 			if (e.ref.path.empty()) e.ref.path = named;
 			if (locations.size() == 1) break;
-			if (!is_stream_url(named) && fs::exists(named, ec)) {
+			if (!is_stream_url(named) && !names_another_computer(named, folder) && fs::exists(named, ec)) {
 				e.ref.path = named;
 				break;
 			}

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/channel_mask.h"
 
+#include <cstdio>
+
 namespace arietta {
 
 namespace {
@@ -55,6 +57,14 @@ uint32_t usual_mask(uint32_t channels) {
 	case 8: return 0x63F;         // 7.1: back and side surrounds
 	default: return 0;
 	}
+}
+
+std::string mask_words(uint32_t channels, uint32_t given_mask) {
+	char text[96];
+	if (given_mask) std::snprintf(text, sizeof text, "%u channels (mask 0x%x)", channels, given_mask);
+	else if (const uint32_t usual = usual_mask(channels)) std::snprintf(text, sizeof text, "%u channels (no mask; taken as 0x%x)", channels, usual);
+	else std::snprintf(text, sizeof text, "%u channels (no mask)", channels);
+	return text;
 }
 
 }  // namespace arietta

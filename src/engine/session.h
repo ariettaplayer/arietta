@@ -61,15 +61,16 @@ struct SessionState {
 	LevelMode level = LevelMode::Off;  // everything played equally loud, and how (see level.h)
 	double level_target = -18.0;       // and how loud that is, in LUFS
 	bool deemphasis = true;            // pre-emphasis is undone where a disc or its sheet says so
-	bool voice_quieter = false;        // what is the same in both channels taken out where the voice is (voice.h)
 	CrossfadeSetting crossfade;        // the end of a track laid over the beginning of the next; off: none
 	std::string equaliser;             // the name of the equaliser's profile; empty: none
 	std::string correction;            // the name of the correction filter; empty: none
 	CrossfeedSetting crossfeed;        // crossfeed for headphones; off: none
 	SpeedSetting speed, talk_speed;    // another speed or pitch for music, and for talk; as recorded: off
 	uint32_t to_dsd = 0;               // everything as DSD at this rate (Player::set_dsd_output); 0: off
+	unsigned to_dsd_order = 0;         // and its modulator: 0 the one that looks ahead where it keeps up, or 7 or 5
 	bool streams = true;               // coded streams go to a receiver that takes them (Player::set_stream_mode)
 	bool upsampling = false;           // PCM goes out at the device's highest rate that suits it
+	UpsampleTo upsample_to;            // or the rate chosen (Player::set_upsample_to)
 	ResampleFilter filter = ResampleFilter::Sharp;   // the filter wherever the rate is changed here
 	// Where "play" continues while nothing plays: the queue of last time and the place in it
 	// (see restore()), or the queue's beginning. -1: there is nothing to continue.
@@ -169,16 +170,16 @@ public:
 	void set_dsd_to_pcm(const DsdConversion& choice);
 	// Whether pre-emphasis is undone (Player::set_deemphasis; on unless switched off).
 	void set_deemphasis(bool on);
-	// The voice made quieter (Player::set_voice_quieter; off unless asked for).
-	void set_voice_quieter(bool on);
 	// The end of a track laid over the beginning of the next (Player::set_crossfade).
 	void set_crossfade(const CrossfadeSetting& setting);
 	// Another speed or pitch for music, or for talk (Player::set_speed).
 	void set_speed(const SpeedSetting& setting, bool talk = false);
-	// Everything as DSD (Player::set_dsd_output); 0: off.
-	void set_dsd_output(uint32_t dsd_rate);
+	// Everything as DSD (Player::set_dsd_output); 0: off. `order`: 0 the modulator that looks
+	// ahead where this computer keeps up with it (else the plain one of order 7), or 7 or 5.
+	void set_dsd_output(uint32_t dsd_rate, unsigned order = 0);
 	// Upsampling and the filter that does it (Player::set_upsampling, set_resample_filter).
 	void set_upsampling(bool on);
+	void set_upsample_to(const UpsampleTo& to);
 	void set_resample_filter(ResampleFilter filter);
 	// Dolby and DTS streams handed to a receiver that decodes them (Player::StreamMode::Auto), or
 	// always decoded here.
@@ -218,10 +219,11 @@ private:
 	MixLevels downmix_levels_;
 	DsdConversion dsd_to_pcm_;
 	bool deemphasis_ = true;
-	bool voice_quieter_ = false;
 	CrossfadeSetting crossfade_;
 	uint32_t to_dsd_ = 0;
+	unsigned to_dsd_order_ = 0;
 	bool upsampling_ = false;
+	UpsampleTo upsample_to_;
 	bool streams_ = true;
 	ResampleFilter filter_ = ResampleFilter::Sharp;
 	double position_ = 0, duration_ = 0;

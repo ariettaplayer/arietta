@@ -114,7 +114,14 @@ void LanDoor::take(net::Stream connection) {
 		connection.write_all(head.data(), head.size(), 2000);
 		return;
 	}
-	entry->handler(connection, request);
+	// What a handler throws ends its request with "500", not the program (it would leave the
+	// door's thread), and its entry is let go of all the same.
+	try {
+		entry->handler(connection, request);
+	} catch (...) {
+		const std::string head = http_head(500, {{"Content-Length", "0"}, {"Connection", "close"}});
+		connection.write_all(head.data(), head.size(), 2000);
+	}
 	{
 		std::lock_guard lock(mutex_);
 		--entry->running;

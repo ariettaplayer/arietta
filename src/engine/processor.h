@@ -23,9 +23,17 @@ public:
 	virtual const AudioFormat& output_format() const = 0;
 	// For the signal path display, e.g. "DSD64 converted to 176.4 kHz PCM by Arietta".
 	virtual std::string description() const = 0;
-	// The same as a list: one entry for each stage at work (a chain has several).
-	virtual void describe(std::vector<std::string>& stages) const {
-		if (std::string said = description(); !said.empty()) stages.push_back(std::move(said));
+	// What kind of stage it is, for a window that leads from a step of the way to the setting
+	// behind it (never from the words): "dsd-to-pcm", "dither", "resample", "arrange",
+	// "downmix", "level", "eq", "correction", "crossfeed", "to-dsd", "deemphasis", "speed".
+	virtual const char* kind() const { return ""; }
+	// The same as a list: one entry for each stage at work (a chain has several), and its kind
+	// at the same place in `kinds`.
+	virtual void describe(std::vector<std::string>& stages, std::vector<std::string>& kinds) const {
+		if (std::string said = description(); !said.empty()) {
+			stages.push_back(std::move(said));
+			kinds.push_back(kind());
+		}
 	}
 	// Audio in the input format goes in, audio in the output format is appended to `out`.
 	virtual void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) = 0;
@@ -44,6 +52,15 @@ public:
 	// Whether a dither of this stage moves its hiss where the ear hears least (dither.h): the
 	// listener's noise shaping at work.
 	virtual bool shapes() const { return false; }
+	// Between two of Arietta's own stages a chain carries the doubles they work in as they are
+	// (PcmFormat::F64), so that it rounds to 32-bit float once, at its end, and not behind every
+	// stage. make_chain asks both before anything goes through: a stage that writes float from
+	// doubles may hand them on; one that reads what it takes as doubles (pcm_to_doubles) may take
+	// them. A stage on its own, and the last of a chain, hands on float as ever.
+	virtual bool can_hand_on_doubles() const { return false; }
+	virtual void hand_on_doubles() {}
+	virtual bool can_take_doubles() const { return false; }
+	virtual void take_doubles() {}
 	// The level for the audio that is put in from now on, as a factor (see make_leveller). `after`:
 	// so many frames of what this stage takes in next still belong to the audio from before.
 	// `glide`: go there over a few milliseconds instead of at once (music runs across the change).
@@ -105,15 +122,11 @@ struct CrossfeedSetting;
 std::unique_ptr<Processor> make_crossfeed(const AudioFormat& pcm, const CrossfeedSetting& setting);
 bool crossfeed_suits(const AudioFormat& audio);
 
-// Two-channel PCM with what is the same in both channels taken out where the voice is (see
-// voice.h); the output is float, and it holds back about a tenth of a second (held_frames). Null where it is not `on` and for audio that is not left and
-// right (crossfeed_suits).
-std::unique_ptr<Processor> make_voice_quieter(const AudioFormat& pcm, bool on);
-
-// PCM made into DSD at `dsd_rate` (2822400 for DSD64, twice and four times that for DSD128 and
-// DSD256) with a modulator of the given order (see pcm_to_dsd.h). Null if the rates do not go
-// together.
-std::unique_ptr<Processor> make_pcm_to_dsd(const AudioFormat& pcm, uint32_t dsd_rate, unsigned order = 7);
+// PCM made into DSD at `dsd_rate` (2822400 for DSD64, twice, four and eight times that for
+// DSD128, DSD256 and DSD512) with the modulator that looks ahead where this computer keeps up
+// with it (`order` 0), or the plain one of order 5 or 7 (see pcm_to_dsd.h). Null if the rates do
+// not go together.
+std::unique_ptr<Processor> make_pcm_to_dsd(const AudioFormat& pcm, uint32_t dsd_rate, unsigned order = 0);
 std::unique_ptr<Processor> make_pcm_to_dsd(const AudioFormat& pcm, uint32_t dsd_rate, unsigned order, ResampleFilter filter);
 
 // PCM at another speed or pitch (see speed.h); the output is float, at the same rate. Null for a
@@ -125,6 +138,7 @@ std::unique_ptr<Processor> make_speed(const AudioFormat& pcm, const SpeedSetting
 size_t pcm_to_doubles(const AudioFormat& f, const uint8_t* in, size_t bytes, std::vector<double>& out);
 
 // `first`, then `second` on what it puts out. Either may be null; the other one is then returned.
+// Where `first` can hand on doubles and `second` take them, it is so between them.
 std::unique_ptr<Processor> make_chain(std::unique_ptr<Processor> first, std::unique_ptr<Processor> second);
 
 }  // namespace arietta

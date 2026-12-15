@@ -18,16 +18,16 @@ namespace {
 
 class Response : public QQuickImageResponse, public QRunnable {
 public:
-	Response(CoverProvider* provider, qint64 album, const QSize& requested) : provider_(provider), album_(album), requested_(requested) { setAutoDelete(false); }
+	Response(CoverProvider* provider, QString id, const QSize& requested) : provider_(provider), id_(std::move(id)), requested_(requested) { setAutoDelete(false); }
 	QQuickTextureFactory* textureFactory() const override { return QQuickTextureFactory::textureFactoryForImage(image_); }
 	void run() override {
-		image_ = provider_->load(album_, requested_);
+		image_ = provider_->load(id_, requested_);
 		emit finished();
 	}
 
 private:
 	CoverProvider* provider_;
-	qint64 album_;
+	QString id_;
 	QSize requested_;
 	QImage image_;
 };
@@ -56,7 +56,7 @@ QString copy_name(const QString& copies, const arietta::AlbumRow& row, int side)
 // Reads an album's picture at that size and, if `copy` names one, keeps it as that file.
 QImage make_small(const arietta::AlbumRow& album, int side, const QString& copy) {
 	arietta::Picture picture;
-	if (!arietta::load_cover(album, picture)) return {};
+	if (!arietta::load_cover(album, picture, std::string())) return {};   // a picture inside a file: in a helper
 	QByteArray bytes = QByteArray::fromRawData((const char*)picture.data.data(), (qsizetype)picture.data.size());
 	QBuffer buffer(&bytes);
 	buffer.open(QIODevice::ReadOnly);
@@ -88,9 +88,14 @@ int CoverProvider::kept_side(int side) {
 	return 0;
 }
 
-QImage CoverProvider::load(qint64 album, const QSize& requested) {
+QImage CoverProvider::load(qint64 album, const QSize& requested) { return load(QString::number(album), requested); }
+
+QImage CoverProvider::load(const QString& id, const QSize& requested) {
+	// "<album>?<what tells the picture apart>": a picture is kept here by the whole of it, so a
+	// picture replaced under the same name (another mark) is read anew.
+	const qint64 album = id.section(QLatin1Char('?'), 0, 0).toLongLong();
 	const int side = kept_side(std::max(requested.width(), requested.height()));
-	const QString key = QStringLiteral("%1/%2").arg(album).arg(side);
+	const QString key = id + QLatin1Char('/') + QString::number(side);
 	{
 		QMutexLocker lock(&mutex_);
 		if (const QImage* kept = kept_.object(key)) return *kept;
@@ -162,9 +167,7 @@ void CoverProvider::tidy_copies(qint64 megabytes) {
 }
 
 QQuickImageResponse* CoverProvider::requestImageResponse(const QString& id, const QSize& requested) {
-	// "<album>?<anything>": what stands behind the question mark only tells one picture from its successor.
-	const qint64 album = id.section(QLatin1Char('?'), 0, 0).toLongLong();
-	auto* response = new Response(this, album, requested);
+	auto* response = new Response(this, id, requested);
 	pool_.start(response);
 	return response;
 }

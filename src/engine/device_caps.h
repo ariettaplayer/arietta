@@ -65,10 +65,34 @@ struct DeviceCaps {
 
 // The best rate on a device for audio at `source_rate`; 0 if `rates` is empty.
 uint32_t best_rate(uint32_t source_rate, const std::vector<uint32_t>& rates);
-// For upsampling: the highest rate the device has that is the source's own times two, four,
-// eight or sixteen (so that every sample of the file stays one of those that go out, in time
-// if not in value); 0 if it has none.
-uint32_t upsample_target(uint32_t source_rate, const std::vector<uint32_t>& rates);
+// Which rate upsampling goes to (Player::set_upsample_to), among the rates the device has. As
+// it is made: the highest that is the source's own times two, four, eight or sixteen (so that
+// every sample of the file stays one of those that go out, in time if not in value).
+struct UpsampleTo {
+	// At most so many times the source's rate (2, 4, 8 or 16; 0: sixteen), and at most
+	// `highest_hz` (0: no such limit). "2 times": 44.1 kHz to 88.2, 48 to 96.
+	unsigned times = 0;
+	uint32_t highest_hz = 0;
+	// Also to rates that are no power of two times the source's (44.1 kHz to 192 kHz, by a ratio
+	// of 640/147): the highest of all that are higher, within the limits above.
+	bool any_rate = false;
+	// One rate for everything, whatever the source's and whatever the above: where the device has
+	// it and it is higher than the source's (upsampling never lowers a rate); 0: none.
+	uint32_t exactly_hz = 0;
+	bool operator==(const UpsampleTo&) const = default;
+	bool usual() const { return *this == UpsampleTo{}; }
+};
+// For upsampling: the rate the device has that `to` asks for audio at `source_rate`; 0 if it has
+// none (the audio then goes out at its own rate, or as the plan says).
+uint32_t upsample_target(uint32_t source_rate, const std::vector<uint32_t>& rates, const UpsampleTo& to = {});
+// `to` from the command line's words: "highest", "2x" to "16x", a rate ("192000", "192k") for
+// at most that rate, either with ",any" for rates of the other family too, or "=RATE" for exactly
+// that rate. False where it is none of those.
+bool parse_upsample_to(const std::string& text, UpsampleTo& to);
+// The same words for `to` ("highest", "4x", "192k", "176.4k,any", "=192k"), for keeping it: what
+// parse_upsample_to() reads back as `to` (a limit by times and by a rate at once has no words: the
+// times are kept).
+std::string upsample_to_text(const UpsampleTo& to);
 
 struct PlaybackPlan {
 	bool native_dsd = false;           // DSD: the device takes this DSD rate

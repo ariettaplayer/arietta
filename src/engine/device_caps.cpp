@@ -3,8 +3,11 @@
 #include "engine/device_caps.h"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 
 #include "engine/bitstream.h"   // coded_format()
+#include "engine/numbers.h"
 #include "engine/processor.h"   // significant_bits()
 #include "engine/source.h"      // CodedStream
 
@@ -21,12 +24,61 @@ uint32_t best_rate(uint32_t source_rate, const std::vector<uint32_t>& rates) {
 	return above ? above : highest;
 }
 
-uint32_t upsample_target(uint32_t source_rate, const std::vector<uint32_t>& rates) {
+uint32_t upsample_target(uint32_t source_rate, const std::vector<uint32_t>& rates, const UpsampleTo& to) {
+	if (source_rate == 0) return 0;
+	if (to.exactly_hz != 0)
+		return to.exactly_hz > source_rate && std::find(rates.begin(), rates.end(), to.exactly_hz) != rates.end() ? to.exactly_hz : 0;
+	const uint64_t times = to.times >= 2 && to.times <= 16 ? to.times : 16;
 	uint32_t best = 0;
-	for (const uint32_t r : rates)
-		for (const uint32_t times : {2u, 4u, 8u, 16u})
-			if ((uint64_t)source_rate * times == r) best = std::max(best, r);
+	for (const uint32_t r : rates) {
+		if (r <= source_rate || (uint64_t)r > (uint64_t)source_rate * times || (to.highest_hz != 0 && r > to.highest_hz)) continue;
+		const bool doubled = r % source_rate == 0 && std::has_single_bit(r / source_rate);
+		if (doubled || to.any_rate) best = std::max(best, r);
+	}
 	return best;
+}
+
+bool parse_upsample_to(const std::string& text, UpsampleTo& to) {
+	UpsampleTo got;
+	std::string what = text;
+	const auto rate_of = [](std::string t, uint32_t& hz) {
+		double scale = 1;
+		if (!t.empty() && (t.back() == 'k' || t.back() == 'K')) {
+			t.pop_back();
+			scale = 1000;
+		}
+		size_t used = 0;
+		const double value = parse_number(t, 0, &used);
+		if (t.empty() || used != t.size() || value * scale < 8000 || value * scale > 10'000'000) return false;
+		hz = (uint32_t)std::lround(value * scale);
+		return true;
+	};
+	if (what.starts_with("=")) {
+		if (!rate_of(what.substr(1), got.exactly_hz)) return false;
+		to = got;
+		return true;
+	}
+	if (what.ends_with(",any")) {
+		got.any_rate = true;
+		what.resize(what.size() - 4);
+	}
+	if (what == "highest") {
+	} else if (what == "2x" || what == "4x" || what == "8x" || what == "16x") {
+		got.times = (unsigned)std::stoul(what);
+	} else if (!rate_of(what, got.highest_hz)) {
+		return false;
+	}
+	to = got;
+	return true;
+}
+
+std::string upsample_to_text(const UpsampleTo& to) {
+	const auto rate = [](uint32_t hz) { return plain_number(hz / 1000.0, 3) + "k"; };
+	if (to.exactly_hz != 0) return "=" + rate(to.exactly_hz);
+	const std::string limit = to.times >= 2 && to.times <= 16 && std::has_single_bit(to.times) ? std::to_string(to.times) + "x"
+	                          : to.highest_hz != 0                                             ? rate(to.highest_hz)
+	                                                                                          : "highest";
+	return to.any_rate ? limit + ",any" : limit;
 }
 
 PlaybackPlan plan_playback(const AudioFormat& source, const DeviceCaps& caps) {

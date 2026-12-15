@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Arietta contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Something does not work
+description: A fault, a crash, or sound that is not as it should be
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: Step by step, so that someone else can bring it about.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`arietta --version` (or `arietta-play --version`)"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution and its version, or Windows and its version
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report about the output (for anything about sound or a device)
+      description: >
+        In the app: Settings, then Output, then "report about the one in use", then "Copy". Or
+        `arietta-play --report --target NAME` (or `--direct DEVICE`; `arietta-play --outputs`
+        lists them). It names your system and sound devices, never your music or your computer.
+      render: text
+  - type: textarea
+    id: path
+    attributes:
+      label: The signal path line, if it is about sound
+      description: The line under the seek bar, or on the page "Now playing".
