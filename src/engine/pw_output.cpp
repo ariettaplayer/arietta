@@ -375,6 +375,23 @@ void PwOutput::close() {
 	pw_thread_loop_unlock(loop_);
 }
 
+// The converter PipeWire puts into a stream notes "my properties changed" when it starts (it has
+// set its volumes, to what they were) and says so only with the next thing it has to say. Left
+// alone, that is when the output goes: its clock changes, and the note goes out while the session
+// manager fits the stream's ports to the output that takes its place. WirePlumber takes any such
+// note in that moment for "the ports are there", links the ports of before, which are about to
+// go, and tries no more: a stream that moved to an output of another channel count was linked to
+// nothing, and "the output stopped taking audio" after eight seconds (seen with WirePlumber
+// 0.5.13, every time; pw-play sets its volume as it starts, which sends the note then). So the
+// note is sent at once, by properties with nothing in them: no volume is touched.
+void PwOutput::said_props_are_as_they_were() {
+	uint8_t pod_buf[64];
+	spa_pod_builder b = SPA_POD_BUILDER_INIT(pod_buf, sizeof pod_buf);
+	spa_pod_frame frame;
+	spa_pod_builder_push_object(&b, &frame, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props);
+	pw_stream_set_param(stream_, SPA_PARAM_Props, static_cast<const spa_pod*>(spa_pod_builder_pop(&b, &frame)));
+}
+
 void PwOutput::state_changed(int state, const char* error) {
 	if (state == PW_STREAM_STATE_ERROR) {
 		std::string text = error ? error : "stream error";
@@ -388,6 +405,7 @@ void PwOutput::state_changed(int state, const char* error) {
 		failed_ = true;
 	} else if ((state == PW_STREAM_STATE_PAUSED || state == PW_STREAM_STATE_STREAMING) && watch_ && stream_) {
 		watch_->set_own_node(pw_stream_get_node_id(stream_));
+		if (state == PW_STREAM_STATE_STREAMING && transport_ != Transport::NativeDsd) said_props_are_as_they_were();
 	}
 	pw_thread_loop_signal(loop_, false);
 }

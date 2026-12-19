@@ -92,6 +92,7 @@ private:
 	void process();                                  // PipeWire real-time thread
 	void param_changed(uint32_t id, const spa_pod* param);
 	void state_changed(int state, const char* error);
+	void said_props_are_as_they_were();              // loop thread: see pw_output.cpp
 	void graph_changed();                            // loop thread: the facts around our stream changed
 	void pause_timer_fired();                        // loop thread
 	void check_dop();                                // loop thread, or with the loop locked

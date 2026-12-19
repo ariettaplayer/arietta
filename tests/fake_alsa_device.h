@@ -25,7 +25,16 @@ struct FakeDevices {
 	std::string before, config_before;
 	bool had = false, had_config = false, set_config = false;
 
-	FakeDevices(const std::string& name, const std::string& definitions) : dir(test_files::temp_dir() / ("alsa-" + name)) {
+	// A folder of its own each time: ALSA reads its configuration anew only where a file's device,
+	// number or time changed, and ext4 gives a file made again at once the number of the one just
+	// removed, so a configuration written again in the same second at the same path was not read
+	// (GitHub's runners played a format of the time before).
+	static std::filesystem::path own_dir(const std::string& name) {
+		static int made = 0;
+		return test_files::temp_dir() / ("alsa-" + name + "-" + std::to_string(++made));
+	}
+
+	FakeDevices(const std::string& name, const std::string& definitions) : dir(own_dir(name)) {
 		std::filesystem::remove_all(dir);
 		std::filesystem::create_directories(dir);
 		const std::string conf = (dir / "devices.conf").generic_string();
