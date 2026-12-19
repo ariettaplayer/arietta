@@ -145,7 +145,8 @@ ListView {
         ignoreUnknownSignals: true
         function onModelReset() { Qt.callLater(view.prune) }
     }
-    RowMenu { id: menu }
+    readonly property bool menuFromKeyboard: menu.fromKeyboard
+    RowMenu { id: menu; origin: view }
 
     // While several are chosen: how many, and what can be done with them, under the rows.
     footerPositioning: ListView.OverlayFooter

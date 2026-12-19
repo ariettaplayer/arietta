@@ -21,7 +21,7 @@ namespace arietta {
 // Whether the library takes a file in, going by the ending of its name.
 bool is_audio_file(std::string_view name);
 // A film or a recording with pictures (Matroska, MP4, a Blu-ray's M2TS): its sound is played when
-// such a file is handed over by name, never found in folders or by the library's scan.
+// such a file is handed over by name. Only Blu-ray album clips are found by scans.
 bool is_video_file(std::string_view name);
 // Whether a file may be an album's picture, going by the ending of its name.
 bool is_image_file(std::string_view name);

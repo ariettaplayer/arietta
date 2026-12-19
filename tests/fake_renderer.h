@@ -365,6 +365,7 @@ private:
 		quit_fetch_ = false;
 		std::lock_guard lock(mutex_);
 		fetching_ = false;
+		busy_ = false;
 	}
 
 	// Fetches what it was told to play, as a player does: asks, reads what kind it is, and takes
@@ -401,7 +402,12 @@ private:
 				fetched_[index].body.clear();          // a second look begins at the beginning
 				audio_bytes_ = 0;
 				ended_under_it_ = false;
+				busy_ = false;
 			}
+			// Each GET starts at byte zero. A previous response's count would make
+			// the unsigned difference below wrap when the next response is shorter.
+			auto window_at = Clock::now();
+			size_t window_bytes = 0;
 			const bool only_looking = ways_.looks_first && round == 0;
 			std::vector<uint8_t> room(64 << 10);      // as much as one piece of the stream is
 			uint8_t* const buffer = room.data();
@@ -449,11 +455,11 @@ private:
 				// How fast it fetches, over the last quarter of a second.
 				{
 					std::lock_guard lock(mutex_);
-					const double since = std::chrono::duration<double>(Clock::now() - window_at_).count();
+					const double since = std::chrono::duration<double>(Clock::now() - window_at).count();
 					if (since >= 0.25) {
-						busy_ = rate > 0 && (double)(have - window_bytes_) / rate / since > 2.0;
-						window_at_ = Clock::now();
-						window_bytes_ = have;
+						busy_ = rate > 0 && (double)(have - window_bytes) / rate / since > 2.0;
+						window_at = Clock::now();
+						window_bytes = have;
 					}
 				}
 				const long n = connection.read(buffer, only_looking ? std::min<size_t>(room.size(), 300 - have) : room.size(), 50);
@@ -461,6 +467,7 @@ private:
 					// The end of what there is: played out, then it stops.
 					{
 						std::lock_guard lock(mutex_);
+						busy_ = false;                  // no more fetching while the last samples play
 						ended_under_it_ = true;
 						ended_at_ = Clock::now();
 					}
@@ -507,8 +514,6 @@ private:
 	int questions_ = 0;
 	int reads_ = 0;
 	bool busy_ = false;               // fetching faster than twice as fast as it plays
-	Clock::time_point window_at_ = Clock::now();
-	size_t window_bytes_ = 0;
 	bool filling_ = false;             // told to play, and no sound yet
 	Clock::time_point sound_from_ = Clock::now(), stale_until_ = Clock::now();
 	std::string old_address_;

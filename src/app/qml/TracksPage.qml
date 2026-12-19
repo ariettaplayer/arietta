@@ -8,8 +8,9 @@ import QtQuick.Layouts
 // its columns. A double click plays the list from that track; the album's name opens it. The
 // columns shown are the listener's (the headings' menu: a right click, the menu key or
 // Shift+F10 on a heading), kept in the view's choices as `columns`; the title is always there.
-Item {
+BrowsePage {
     id: page
+    navigationViews: [table]
     signal albumOpened(var albumId)
     readonly property string heading: qsTr("Tracks")
     readonly property var sorts: [{ value: "", text: qsTr("In album order") }, { value: "title", text: qsTr("By title") }, { value: "artist", text: qsTr("By artist") },
@@ -85,7 +86,9 @@ Item {
                                { text: qsTr("Add to the queue"), act: () => playback.queueTrack(id, false) },
                                { text: qsTr("Add to a playlist…"), act: () => ApplicationWindow.window.choosePlaylist([id], 0, false) }]
                 if (album > 0) deeds.push({ text: qsTr("Open the album"), act: () => page.albumOpened(album) })
-                offer(deeds, over)
+                const person = ApplicationWindow.window.artistId(over.artist)
+                if (person) deeds.push({ text: qsTr("Open the artist"), act: () => ApplicationWindow.window.openArtist(person) })
+                offer(deeds.concat(ApplicationWindow.window.trackLinks(id, false)), over)
             }
             onOtherKey: event => {
                 if (event.modifiers !== Qt.NoModifier || !currentItem) return
@@ -181,7 +184,7 @@ Item {
                 readonly property bool heard: playback.playing && line.trackId === playback.trackId
                 readonly property bool picked: table.isChosen(line.trackId)
                 width: table.width
-                height: 34
+                height: Theme.compact ? 34 : 42
                 color: line.picked ? Theme.chosen : over.hovered ? Theme.raised : "transparent"
                 Accessible.role: Accessible.ListItem
                 Accessible.name: [line.title].concat([line.artist, line.album].filter(s => s.length > 0)).concat(line.year > 0 ? [line.year] : [])
@@ -191,6 +194,7 @@ Item {
                 Accessible.selectable: true
                 Accessible.selected: line.picked
                 Accessible.onPressAction: playback.playShownTracks(line.index, 0)
+                Behavior on color { ColorAnimation { duration: 90 } }
                 Ring { shown: line.ListView.isCurrentItem && table.keysHere }
                 HoverHandler { id: over }
                 TapHandler { acceptedButtons: Qt.RightButton; onTapped: table.rightClickedAt(line.index, line) }
@@ -215,13 +219,13 @@ Item {
                         font.pixelSize: Theme.normal
                         elide: Text.ElideRight
                     }
-                    Text {
-                        textFormat: Text.PlainText
+                    ArtistLink {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: width > 0
                         width: table.artistWidth
                         text: line.artist
-                        color: Theme.dim
+                        track: line.trackId
+                        keyed: false
                         font.pixelSize: Theme.normal
                         elide: Text.ElideRight
                     }
@@ -252,6 +256,14 @@ Item {
                         width: table.yearWidth
                         horizontalAlignment: Text.AlignRight
                         text: line.year > 0 ? line.year : ""
+                        color: yearLink.containsMouse ? Theme.signal : Theme.dim
+                        font.underline: yearLink.containsMouse
+                        Press {
+                            id: yearLink
+                            keyed: false
+                            enabled: line.year > 0
+                            onActivated: ApplicationWindow.window.related("year", line.year)
+                        }
                         font.pixelSize: Theme.normal
                     }
                     Label2 {

@@ -4,7 +4,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // The album artists, or the composers (classical music: a composer's page lists the works).
-Item {
+BrowsePage {
+    navigationViews: [list]
     id: page
     signal artistOpened(var personId)
     signal composerOpened(var personId)

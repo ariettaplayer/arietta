@@ -322,6 +322,42 @@ TEST(Upnp, APlayerFoundBeforeIsAskedDirectly) {
 	EXPECT_TRUE(found[0].usable());
 }
 
+// A receiver found by AirPlay is asked directly whether it is a player on the network too: the
+// question goes to it, and it answers back to where the question came from (a stand-in for its
+// search port here). One that answers nothing, or names another place, is no player.
+TEST(Upnp, AReceiverAskedDirectlyAnswersAsAPlayer) {
+	fake::Renderer device;
+	net::Packets door;
+	ASSERT_TRUE(door.open(0));
+	const uint16_t port = door.port();
+	std::atomic<bool> lie{false};
+	std::thread answering([&] {
+		for (int asked = 0; asked < 4;) {
+			std::string packet, from;
+			uint16_t back = 0;
+			if (!door.receive(packet, from, 3000, &back)) return;
+			if (packet.rfind("M-SEARCH", 0) != 0) continue;
+			++asked;
+			const std::string where = lie ? "http://192.0.2.1/elsewhere.xml" : device.description();
+			door.send(from, back, "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: " + where +
+			                          "\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n");
+		}
+	});
+	UpnpPlayer player;
+	ASSERT_TRUE(upnp_asked("127.0.0.1", player, 1500, port));
+	EXPECT_EQ(player.description, device.description());
+	EXPECT_TRUE(player.usable());
+	lie = true;
+	UpnpPlayer other;
+	EXPECT_FALSE(upnp_asked("127.0.0.1", other, 800, port)) << "an answer that names another place";
+	answering.join();
+	net::Packets quiet;
+	ASSERT_TRUE(quiet.open(0));
+	const auto started = std::chrono::steady_clock::now();
+	EXPECT_FALSE(upnp_asked("127.0.0.1", other, 600, quiet.port())) << "nobody answers";
+	EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(1500));
+}
+
 TEST(Upnp, APlayerDescribesItselfAndTakesOrders) {
 	fake::Renderer device({.name = "Living Room <1>"});
 	UpnpPlayer player;

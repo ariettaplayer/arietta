@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/desktop.h"
+#include "app/app_folders.h"
 #include "app/window_place.h"
 
 #include <QAction>
@@ -8,6 +9,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QMenu>
+#include <QPlatformSurfaceEvent>
 #include <QQuickWindow>
 #include <QSystemTrayIcon>
 
@@ -93,6 +95,7 @@ void Desktop::applyAbove() {
 void Desktop::watch(Watched& w, QQuickWindow* window, bool placed) {
 	w.window = window;
 	if (!window) return;
+	window->installEventFilter(this);   // its frame's colours when it is made
 	w.normal = window->geometry();
 	w.placed = placed;
 	w.note.setSingleShot(true);
@@ -125,6 +128,23 @@ void Desktop::setWindow(QQuickWindow* window, bool placed, bool maximized) {
 void Desktop::setMiniWindow(QQuickWindow* window, bool placed) {
 	watch(mini_, window, placed);
 	applyAbove();
+}
+
+void Desktop::setFrameColours(const QColor& ground, const QColor& text, const QColor& quiet, const QColor& edge, bool light, bool system) {
+	const FrameColours now{ground, text, quiet, edge, light, system};
+	if (now == frame_) return;
+	frame_ = now;
+	if (!live_) return;
+	dress_program(frame_, cache_folder());
+	for (const Watched* w : {&full_, &mini_})
+		if (w->window) dress_window(w->window, frame_);
+}
+
+bool Desktop::eventFilter(QObject* watched, QEvent* event) {
+	if (live_ && event->type() == QEvent::PlatformSurface
+	    && static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated)
+		dress_window(qobject_cast<QWindow*>(watched), frame_);
+	return QObject::eventFilter(watched, event);
 }
 
 // Left from the whole screen, the way it was shown before that is kept.

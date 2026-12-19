@@ -19,11 +19,15 @@ GridView {
     onChosen: index => { if (currentItem) grid.opened(currentItem.albumId) }
     onMenuAsked: (index, over) => {
         const id = over.albumId
+        const person = grid.actions ? 0 : ApplicationWindow.window.artistId(over.artist)
         menu.offer([{ text: qsTr("Open"), act: () => grid.opened(id) },
                     { text: qsTr("Play"), act: () => grid.played(id) },
                     { text: qsTr("Play next"), act: () => grid.queued(id, true) },
                     { text: qsTr("Add to the queue"), act: () => grid.queued(id, false) },
-                    { text: qsTr("Show the folder"), act: () => library.showFolder(id) }].concat((playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, 0, id) }))), over)
+                    { text: qsTr("Show the folder"), act: () => library.showFolder(id) }].concat(
+                        over.year > 0 ? [{ text: qsTr("Year: %1").arg(over.year), act: () => ApplicationWindow.window.related("year", over.year) }] : [],
+                        person ? [{ text: qsTr("Open the artist"), act: () => ApplicationWindow.window.openArtist(person) }] : [],
+                        (playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, 0, id) }))), over)
     }
     activeFocusOnTab: count > 0
     keyNavigationEnabled: true
@@ -32,7 +36,8 @@ GridView {
     Accessible.name: qsTr("Albums")
     onActiveFocusChanged: if (activeFocus && count > 0 && (currentIndex < 0 || currentIndex >= count)) currentIndex = 0
     Keys.onPressed: event => { if (ViewKeys.press(grid, event)) event.accepted = true }
-    RowMenu { id: menu }
+    readonly property bool menuFromKeyboard: menu.fromKeyboard
+    RowMenu { id: menu; origin: grid }
     // Above the tiles, where the page asks for it: all the albums shown, one after the other
     // (0), with their tracks at random (1), or the albums at random, each whole (2).
     property bool actions: false
@@ -74,6 +79,7 @@ GridView {
         Accessible.onPressAction: grid.opened(tile.albumId)
 
         Column {
+            z: 1
             anchors.fill: parent
             anchors.margins: 8
             spacing: 6
@@ -122,14 +128,28 @@ GridView {
                 font.pixelSize: Theme.normal
                 elide: Text.ElideRight
             }
-            Text {
-                textFormat: Text.PlainText
-                Accessible.ignored: true
+            Row {
                 width: parent.width
-                text: tile.artist + (tile.year > 0 ? "  ·  " + tile.year : "")
-                color: Theme.dim
-                font.pixelSize: Theme.small
-                elide: Text.ElideRight
+                ArtistLink {
+                    text: tile.artist
+                    enabled: !grid.actions
+                    keyed: false
+                    width: Math.min(implicitWidth, Math.max(0, parent.width - yearLabel.width))
+                    font.pixelSize: Theme.small + 1
+                }
+                Label2 {
+                    id: yearLabel
+                    text: tile.year > 0 ? "  ·  " + tile.year : ""
+                    font.underline: yearLink.containsMouse
+                    color: yearLink.containsMouse ? Theme.signal : Theme.dim
+                    Press {
+                        id: yearLink
+                        keyed: false
+                        enabled: tile.year > 0
+                        onActivated: ApplicationWindow.window.related("year", tile.year)
+                    }
+                    font.pixelSize: Theme.small + 1
+                }
             }
         }
         // keys: the grid's (Enter, the menu key)

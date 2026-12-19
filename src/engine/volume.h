@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "engine/audio_format.h"
 #include "engine/dither.h"
 
 namespace arietta {
@@ -45,7 +46,7 @@ public:
 	}
 	double gain() const { return target_.load(std::memory_order_relaxed); }
 	// The bits the samples are brought to while the stage is at work; 0 while it leaves them alone.
-	unsigned working_bits() const { return working_bits_.load(std::memory_order_relaxed); }
+	unsigned working_bits() const { return reducing() ? out_bits() : working_bits_.load(std::memory_order_relaxed); }
 	// Whether its dither is noise-shaped while it is at work (dither.h).
 	bool working_shaped() const {
 		const unsigned bits = working_bits();
@@ -64,7 +65,9 @@ public:
 	bool silent() const { return silent_.load(std::memory_order_relaxed); }
 
 	// The thread that feeds the device. Returns false if the samples were left as they are.
-	bool process(uint8_t* data, size_t frames);
+	// With separate floating input, always write the final integer samples,
+	// including at unity. With in-place input, unity remains a byte-exact bypass.
+	bool process(uint8_t* data, size_t frames, const uint8_t* input = nullptr, PcmFormat format = PcmFormat::F32);
 	// After a pause or a seek: no glide from an old volume.
 	void settle() { settle_.store(true, std::memory_order_relaxed); }
 

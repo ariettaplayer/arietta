@@ -32,6 +32,7 @@ struct State {
 	std::vector<arietta::Output::Heard> shown;   // what the player said is heard now, in order
 	bool gone = false;                 // fail_for_good(): open() fails until come_back()
 	double starved = 0;                // what starved_seconds() reports
+	uint64_t recovered = 0;            // what recovered_underruns() reports
 	uint32_t system_rate = 0;          // if set: the "sound system" runs at this rate and resamples other PCM
 	unsigned device_bits = 0;          // if set: what path() reports as the device's bits per sample
 	bool exact = false;                // what path() says about whether the device gets the stream's own samples
@@ -43,6 +44,9 @@ struct State {
 	int opens = 0, dsd_open_attempts = 0, discards = 0;
 	bool refuse_coded = false;         // open() turns a coded stream away though capabilities() offered it
 	double gain = 1.0;                 // what set_gain() was last given
+	// Lowers DSD as a DAC's own volume control does (capabilities say so); `dsd_gain_fails` makes
+	// set_gain refuse all the same (the control gone).
+	bool dsd_volume = false, dsd_gain_fails = false;
 	int soft_starts = 0;               // how often begin_softly() was called
 
 	// Test side: play up to `bytes` of what is queued. Returns how much was played.
@@ -229,6 +233,7 @@ public:
 	bool set_gain(double linear) override {
 		std::lock_guard lock(s_->mutex);
 		s_->gain = linear;
+		if (fmt_.kind == arietta::SampleKind::DSD && s_->dsd_volume) return linear == 1.0 || !s_->open || !s_->dsd_gain_fails;
 		return linear == 1.0 || !s_->open || fmt_.kind == arietta::SampleKind::PCM;      // DSD and coded streams have no volume
 	}
 	void begin_softly() override {
@@ -259,6 +264,10 @@ public:
 		std::lock_guard lock(s_->mutex);
 		return s_->starved;
 	}
+	uint64_t recovered_underruns() const override {
+		std::lock_guard lock(s_->mutex);
+		return s_->recovered;
+	}
 	bool can_retry() const override {
 		std::lock_guard lock(s_->mutex);
 		return s_->retry;
@@ -273,6 +282,8 @@ public:
 		std::lock_guard lock(s_->mutex);
 		p.device_bits = s_->device_bits;
 		p.exact = p.verified = p.unchanged = s_->exact;
+		// Its volume, as a real output's own stage applies it to PCM.
+		if (!s_->streams.empty() && s_->streams.back().format.kind == arietta::SampleKind::PCM) p.own_gain = s_->gain;
 		if (s_->system_rate && !s_->streams.empty() && s_->streams.back().format.kind == arietta::SampleKind::PCM) {
 			p.system_rate = s_->system_rate;
 			p.resampled = s_->streams.back().format.rate != s_->system_rate;

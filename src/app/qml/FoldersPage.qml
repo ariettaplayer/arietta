@@ -14,6 +14,39 @@ Item {
     readonly property var here: library.folder
     Component.onCompleted: library.openFolder(here.key ?? "")
 
+    readonly property bool canGoUp: (here.crumbs ?? []).length > 1
+    function goUp(keyboard) { goToCrumb(here.crumbs.length - 2, keyboard) }
+    function goToCrumb(index, keyboard) {
+        const path = here.crumbs
+        visit(path[index].key, keyboard, path[index + 1].key)
+    }
+    function visit(key, keyboard, child) {
+        library.openFolder(key)
+        // The folder rows live in the header, so ListView does not scroll to them itself.
+        Qt.callLater(() => {
+            if (page.here.key !== key || !page.visible) return
+            tracks.positionViewAtBeginning()
+            let index = 0
+            if (child) {
+                for (let i = 0; i < library.folderFolders.count; ++i)
+                    if (library.folderFolders.value(i, "key") === child) { index = i; break }
+            }
+            const row = page.folderRows ? page.folderRows.itemAt(index) : null
+            if (row) {
+                page.reveal(row)
+                if (keyboard) row.press.forceActiveFocus(Qt.TabFocusReason)
+            } else if (keyboard && tracks.count > 0) {
+                tracks.currentIndex = 0
+                tracks.forceActiveFocus(Qt.TabFocusReason)
+            }
+        })
+    }
+    function reveal(row) {
+        const y = row.mapToItem(tracks, 0, 0).y
+        if (y < 0) tracks.contentY += y
+        else if (y + row.height > tracks.height) tracks.contentY += y + row.height - tracks.height
+    }
+
     // The way down to this folder; every part of it is a way back up.
     Flow {
         id: way
@@ -39,7 +72,7 @@ Item {
                         anchors.margins: -4
                         enabled: !crumb.last
                         name: qsTr("Up to %1").arg(crumb.modelData.name)
-                        onActivated: library.openFolder(crumb.modelData.key)
+                        onActivated: page.goToCrumb(crumb.index, activeFocus)
                     }
                 }
                 Text { textFormat: Text.PlainText; Accessible.ignored: true; visible: !crumb.last; text: "/"; color: Theme.faint; font.pixelSize: Theme.normal }
@@ -88,7 +121,7 @@ Item {
                     readonly property alias press: press
                     function offerMenu() {
                         const key = row.key
-                        menu.offer([{ text: qsTr("Open"), act: () => library.openFolder(key) },
+                        menu.offer([{ text: qsTr("Open"), act: () => page.visit(key, true) },
                                     { text: qsTr("Play all in it"), act: () => playback.playFolder(key, 0, true) },
                                     { text: qsTr("Play next"), act: () => playback.queueFolder(key, true, true) },
                                     { text: qsTr("Add to the queue"), act: () => playback.queueFolder(key, false, true) }], row)
@@ -115,7 +148,8 @@ Item {
                         name: qsTr("Folder %1").arg(row.name)
                         hoverEnabled: false
                         offersMenu: true
-                        onActivated: library.openFolder(row.key)
+                        onActiveFocusChanged: if (activeFocus) page.reveal(row)
+                        onActivated: page.visit(row.key, activeFocus)
                         onMenuAsked: row.offerMenu()
                         Keys.onUpPressed: if (row.index > 0) folderRows.itemAt(row.index - 1).press.forceActiveFocus(Qt.BacktabFocusReason)
                         Keys.onDownPressed: {

@@ -8,6 +8,7 @@ Rectangle {
     property alias text: input.text
     property string hint
     property bool secret: false        // what is typed is not shown (a password)
+    property bool clearable: false     // a search or a filter: an "×" empties it, and so does Escape
     signal accepted()
     signal editingFinished()           // Enter, or the keys gone elsewhere
     function take() { input.forceActiveFocus() }
@@ -28,7 +29,7 @@ Rectangle {
         Accessible.name: field.hint
         anchors.fill: parent
         anchors.leftMargin: 12
-        anchors.rightMargin: 12
+        anchors.rightMargin: clear.visible ? clear.width + 10 : 12
         verticalAlignment: TextInput.AlignVCenter
         color: Theme.paper
         selectionColor: Theme.signal
@@ -39,6 +40,12 @@ Rectangle {
         onAccepted: field.accepted()
         onEditingFinished: field.editingFinished()
         Keys.onPressed: event => editMenu.keys(event)
+        // Escape empties a search or filter first (the window's own Escape waits for the next one).
+        Keys.onShortcutOverride: event => { if (field.clearable && event.key === Qt.Key_Escape && input.text.length > 0) event.accepted = true }
+        Keys.onEscapePressed: event => {
+            if (field.clearable && input.text.length > 0) input.text = ""
+            else event.accepted = false
+        }
         EditMenu { id: editMenu }
         Label2 {
             Accessible.ignored: true
@@ -47,6 +54,17 @@ Rectangle {
             text: field.hint
             font.pixelSize: Theme.normal
             color: Theme.faint
+        }
+    }
+    ClearMark {
+        id: clear
+        visible: field.clearable && input.text.length > 0
+        anchors.right: parent.right
+        anchors.rightMargin: 6
+        anchors.verticalCenter: parent.verticalCenter
+        onCleared: {
+            input.text = ""
+            input.forceActiveFocus()
         }
     }
 }

@@ -10,7 +10,8 @@
 // Kaiser-windowed sinc, computed when the resampler is created, in double precision.
 //
 // What decides the quality is the filter: by default it is flat up to 90.7 % of the lower of the two
-// Nyquist frequencies (20 kHz for 44.1 kHz) and at least 180 dB down from that Nyquist frequency on.
+// Nyquist frequencies (20 kHz for 44.1 kHz) and designed to be 220 dB down from that Nyquist frequency
+// on (218 dB at the least at every place the tests look).
 // So nothing folds back into the band when the rate goes down, and no images of the music appear
 // above it when the rate goes up.
 //
@@ -65,7 +66,7 @@ public:
 	struct Options {
 		double pass = 0.907;     // flat up to this fraction of the lower Nyquist frequency
 		double stop = 1.0;       // gone from this fraction on (above 1 only when the rate goes up: see ResampleFilter)
-		double stop_db = 180;    // how far "gone" is (150 until 2026-12-12: SoX's "very high" promises 175)
+		double stop_db = 220;    // how far "gone" is (150 until 2026-12-12, 180 until 2026-12-15)
 		bool minimum_phase = false;   // all ringing behind a sound (see minimum_phase())
 		bool intermediate_phase = false;   // most of it behind (see intermediate_phase(); not with minimum_phase)
 	};

@@ -5,8 +5,9 @@ import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
 // One playlist: its name, what can be done with it, and its entries in order.
-Item {
+BrowsePage {
     id: page
+    navigationViews: [entries]
     readonly property var list: library.playlist
     readonly property string heading: list.name ?? ""
     signal removed()
@@ -176,9 +177,10 @@ Item {
         onChosen: index => { if (!currentItem.missing) playback.playPlaylist(page.list.playlistId, index) }
         onMenuAsked: (index, over) => {
             const play = over.missing ? [] : [{ text: qsTr("Play from here"), act: () => playback.playPlaylist(page.list.playlistId, index) }]
-            offer(!page.byHand ? play : play.concat([{ text: qsTr("Move up"), act: () => entries.move(index, -1) },
+            const actions = !page.byHand ? play : play.concat([{ text: qsTr("Move up"), act: () => entries.move(index, -1) },
                                                    { text: qsTr("Move down"), act: () => entries.move(index, 1) },
-                                                   { text: qsTr("Take out of the playlist"), act: () => entries.remove(index) }]), over)
+                                                   { text: qsTr("Take out of the playlist"), act: () => entries.remove(index) }])
+            offer(actions.concat(over.missing ? [] : ApplicationWindow.window.trackLinks(over.trackId, true)), over)
         }
         onOtherKey: event => {
             if (!currentItem) return
@@ -197,6 +199,7 @@ Item {
         delegate: Rectangle {
             id: row
             required property int index
+            required property var entryId
             required property var trackId
             required property string title
             required property string artist

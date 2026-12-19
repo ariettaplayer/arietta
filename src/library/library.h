@@ -52,6 +52,7 @@ struct FileRecord {
 	int64_t size = 0, mtime = 0;
 	std::string problem;               // why nothing could be read; empty if it could
 	bool has_picture = false;
+	std::string signature;             // file_signature(): what its bytes are, to know it again elsewhere
 	std::vector<TrackRecord> tracks;   // one for an ordinary file, one per track and area for a disc image
 };
 
@@ -74,6 +75,10 @@ struct AlbumRow {
 	std::string cover;
 	bool cover_embedded = false;
 	int64_t cover_mark = 0;   // the picture's file, its size and time as one number: another picture under the same name has another
+	// Editions (Library::group_editions): how many albums its family has, itself too (0: it is in
+	// none), and whether it is the one shown for the family where editions are shown together.
+	int editions = 0;
+	bool preferred_edition = false;
 };
 
 struct TrackRow {
@@ -139,13 +144,16 @@ struct AlbumQuery {
 	int year_from = 0, year_to = 0;
 	// Played: the latest play of any of its tracks; Plays: their plays together; Rating: the mean
 	// of its tracks' ratings, of those that have one; Random: by `seed`, the same for the same seed.
-	enum class Order { Artist, Title, Year, Added, Played, Plays, Length, Rating, Random } order = Order::Artist;
+	enum class Order { Artist, Title, Year, Added, Played, Plays, Length, Tracks, Format, Rating, Random } order = Order::Artist;
 	bool descending = false;
 	int limit = 0, offset = 0;         // limit 0: all
 	// Only albums with a track this rule finds (its order and limit are of no matter here): what
 	// the choices above the albums narrow them to (browse_rule).
 	const TrackQuery* having = nullptr;
 	uint32_t seed = 0;
+	// The editions of a family as one: of the albums found, the one the listener prefers (or the
+	// first in the order) at the place of the first, the others left out.
+	bool editions_together = false;
 };
 
 struct SearchResult {
@@ -206,6 +214,8 @@ struct PlaylistAddition {
 
 struct LibrarySummary {
 	int64_t tracks = 0, albums = 0, artists = 0, files = 0, missing_files = 0, unreadable_files = 0;
+	int64_t albums_without_picture = 0;
+	int64_t album_families = 0;        // albums counted with the editions of each family as one
 	double seconds = 0;
 	int64_t bytes = 0;
 	std::vector<std::pair<std::string, int64_t>> formats;      // kind of file and number of tracks, most first
@@ -258,6 +268,28 @@ public:
 	int64_t add_root(const std::string& path);           // the id; the same id if it is there already
 	std::vector<Root> roots();
 	void remove_root(int64_t id);                         // with everything known about its files
+	// A library folder found again in another place (a drive mounted elsewhere, a collection
+	// copied to a new disk): what the library knows of its files, by their paths inside it, and how
+	// many of them match the stored signatures at `to`. Only looks (`cancelled` is asked
+	// between files); relocate_root() moves it.
+	struct Relocation {
+		int64_t root = 0;
+		std::string to;
+		std::vector<int64_t> reread;                      // changed or unverified file IDs
+		int64_t known = 0;                                // files known in the folder
+		int64_t there = 0;                                // at the same place inside `to`, matching signature
+		int64_t not_there = 0;                            // marked missing by the next scan
+		std::vector<std::string> not_there_first;         // the first few of those, inside the folder
+		bool cancelled = false;
+	};
+	Relocation look_at_relocation(int64_t root, const std::string& to, const std::function<bool()>& cancelled = {});
+	// The folder is at `to` from now on, with everything the library knows of it (ratings, counts,
+	// corrections, listens, places in playlists: all by track); also the full paths kept for a
+	// playlist's entries and an album's picture. False where `to` is a library folder already.
+	// Scan afterwards: the scan reads what changed and marks what is not there.
+	bool relocate_root(const Relocation& preview);
+	// Includes missing tracks and alternate areas, whose saved lyrics follow a move too.
+	std::vector<TrackRef> refs_in_root(int64_t root);
 	int64_t tracks_in_root(int64_t id);                   // what remove_root() would take with it
 
 	// --- For the scanner -------------------------------------------------------------------------
@@ -265,6 +297,7 @@ public:
 		int64_t id = 0, size = 0, mtime = 0;
 		bool missing = false;
 		std::string fingerprint;                          // see fingerprint()
+		std::string signature;                            // file_signature() when it was read; empty if read before there were any
 	};
 	// Every file known under a root, by its path inside the root.
 	std::unordered_map<std::string, KnownFile> known_files(int64_t root);
@@ -282,6 +315,28 @@ public:
 		int64_t mtime = 0;                                // as std::filesystem counts it
 	};
 	void set_folder_images(int64_t root, const std::vector<FolderImage>& images);
+	// Documents beside the music (PDF: a booklet, a store's digital booklet), noted as pictures are.
+	void set_folder_documents(int64_t root, const std::vector<FolderImage>& documents);
+	// An album's booklets: documents in the folders of its tracks, or below the one above all of
+	// them where no other album's music is; whole paths, booklets by name first, 20 at most.
+	std::vector<std::string> booklets_of(int64_t album);
+
+	// Editions of one album (a CD and an SACD of it, a remaster, a release in higher resolution):
+	// albums the listener groups as one family, each still an album of its own with its tracks,
+	// names and counts. Kept by the albums' tracks, so a family outlives a new name for an album
+	// and every scan. Never made from names alone: release_group_editions() offers the albums whose
+	// files name the same MusicBrainz release group, for the listener to group or not.
+	void group_editions(int64_t album, int64_t with);   // `with` joins `album`'s family (a new one, or both families become one)
+	void ungroup_edition(int64_t album);                // out of its family; a family left with one album is none
+	void prefer_edition(int64_t album);                 // the one shown for its family where editions are shown together
+	std::vector<AlbumRow> editions_of(int64_t album);   // the others of its family, by year
+	std::vector<AlbumRow> release_group_editions(int64_t album);   // not of its family, of the same release group
+	struct EditionOf {
+		int64_t family = 0;
+		bool preferred = false;
+		int albums = 0;                                 // in the family
+	};
+	std::unordered_map<int64_t, EditionOf> editions();  // every album that is in a family
 	// Chooses every album's picture anew from the images known and the pictures inside the files;
 	// with `only`, the pictures of those albums.
 	void refresh_covers(const std::vector<int64_t>* only = nullptr);
@@ -298,6 +353,7 @@ public:
 		int64_t root = 0;
 		std::string folder;                               // inside the root; "" for the root itself
 		std::string fingerprint;                          // from tags and length; empty if there is too little to tell
+		std::string signature;                            // file_signature() when it was read; empty if read before there were any
 	};
 	std::vector<MissingFile> missing_files();
 	static std::string fingerprint(const FileRecord& record);
@@ -380,6 +436,17 @@ public:
 	LibrarySummary summary();
 	// Files that are there but could not be read, with the reason.
 	std::vector<std::pair<std::string, std::string>> unreadable_files();
+	// Files the scans did not find any more, the longest gone first (at most `most`): forgotten with
+	// their tracks after a time (finish_changes) unless they are found again.
+	struct GoneFile {
+		std::string path;                                 // where it was
+		int64_t since = 0;                                // seconds since 1970
+		int64_t tracks = 0;
+	};
+	std::vector<GoneFile> gone_files(size_t most = 500);
+	// Albums with no picture in their files, beside them or kept from a lookup (id, title and artist
+	// filled in), by artist and title (at most `most`).
+	std::vector<AlbumRow> albums_without_picture(size_t most = 500);
 
 	// --- What the listener does ------------------------------------------------------------------
 	void set_rating(int64_t track, int rating);           // 0 to 10; 0 takes the rating away
@@ -541,6 +608,7 @@ public:
 	// What a file says of a track's loudness, now that it was written there (a field as above).
 	void file_says_loudness(int64_t track, const std::string& field, double value);
 	// A track's genres as the library has them, in their order; and who is credited on it in a role.
+	std::string signature_of(int64_t track);
 	std::vector<std::string> genres_of(int64_t track);
 	std::vector<std::string> people_of(int64_t track, Role role);
 

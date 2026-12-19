@@ -12,7 +12,14 @@ import QtQuick.Controls.Basic
 Menu {
     id: menu
     property var actions: []
+    // Some Qt versions still give the menu the keys when its action
+    // opens another page. Remember the view through that action.
+    property Item origin: null
+    property bool fromKeyboard: false
+    onClosed: Qt.callLater(clearOrigin)
+    function clearOrigin() { if (!visible) fromKeyboard = false }
     function offer(list, over) {
+        fromKeyboard = origin?.activeFocus ?? false
         actions = list
         title = over ? over.Accessible.name : ""
         if (over) popup(over, over.width > 300 ? 40 : 0, over.height)

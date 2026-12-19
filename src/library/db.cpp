@@ -83,8 +83,38 @@ std::string Statement::text(int column) const {
 	return s ? std::string((const char*)s, (size_t)sqlite3_column_bytes(stmt_, column)) : std::string();
 }
 
-Db::Db(const std::string& path) {
-	if (sqlite3_open_v2(path.c_str(), &db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
+Db::Db(const std::string& path) : Db(path, Opening::ReadWrite) {}
+
+namespace {
+// A file's name as SQLite's address of it ("file:///C:/x%20y.db"): every byte but letters,
+// figures, "-._~", "/" and ":" written as %XX, so that a "?" or "#" in a name stays part of it.
+std::string file_address(const std::string& path) {
+	std::string out = "file://";
+	if (path.empty() || path[0] != '/') out += '/';
+	static const char kFigures[] = "0123456789ABCDEF";
+	for (const unsigned char c : path) {
+		const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~' || c == '/' || c == ':';
+		if (plain) out += (char)c;
+		else {
+			out += '%';
+			out += kFigures[c >> 4];
+			out += kFigures[c & 15];
+		}
+	}
+	return out + "?immutable=1";
+}
+}  // namespace
+
+Db::Db(const std::string& path, Opening how) {
+	int flags = SQLITE_OPEN_NOMUTEX;
+	std::string name = path;
+	if (how == Opening::ReadWrite) flags |= SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+	else flags |= SQLITE_OPEN_READONLY;
+	if (how == Opening::AsItIs) {
+		flags |= SQLITE_OPEN_URI;
+		name = file_address(path);
+	}
+	if (sqlite3_open_v2(name.c_str(), &db_, flags, nullptr) != SQLITE_OK) {
 		const std::string why = db_ ? sqlite3_errmsg(db_) : "out of memory";
 		if (db_) sqlite3_close(db_);
 		db_ = nullptr;

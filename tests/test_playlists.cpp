@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The library's playlists, and their way in and out as files.
 #include <gtest/gtest.h>
+#if defined(__linux__) && GTEST_HAS_DEATH_TEST
+#include <csignal>
+#include <sqlite3.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -108,7 +112,7 @@ struct Shelf {
 // of an index, which SQLite does not drop, so the table is made again without them. Version 16 (the
 // marks of the albums' pictures) goes with it.
 void without_version14(Db& db) {
-	db.exec("ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
+	db.exec("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
 	        " DROP TABLE passed_lists; DROP INDEX playlists_found;"
 	        " CREATE TABLE playlists_before (id INTEGER PRIMARY KEY, name TEXT NOT NULL, folded TEXT NOT NULL, created INTEGER NOT NULL, changed INTEGER NOT NULL, rule TEXT);"
 	        " INSERT INTO playlists_before SELECT id, name, folded, created, changed, rule FROM playlists; DROP TABLE playlists;"
@@ -562,6 +566,72 @@ TEST(Playlists, GoOutAndComeInAsFiles) {
 	EXPECT_EQ(lib.playlists().size(), before);
 }
 
+#if defined(__linux__) && GTEST_HAS_DEATH_TEST
+// Install a trace only in the test child. Kill it after the schema changes, before
+// recording their version or committing. No sleeps or test hooks in the upgrader.
+static int stop_before_version(sqlite3* db, char**, const sqlite3_api_routines*) {
+	return sqlite3_trace_v2(db, SQLITE_TRACE_STMT, [](unsigned, void*, void*, void* sql) {
+		if (std::string_view(static_cast<const char*>(sql)).starts_with("PRAGMA user_version = ")) std::raise(SIGKILL);
+		return 0;
+	}, nullptr);
+}
+
+TEST(Playlists, AProcessKilledDuringUpgradeCanRetry) {
+	Shelf shelf("lists-killed", false);
+	const int64_t two = shelf.track("Two");
+	shelf.lib->set_rating(two, 9);
+	shelf.lib.reset();
+	{
+		Db db(shelf.db);
+		db.exec("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group;"
+		        " ALTER TABLE files DROP COLUMN signature; PRAGMA user_version = 17");
+	}
+	ASSERT_EXIT({
+		sqlite3_auto_extension(reinterpret_cast<void (*)()>(stop_before_version));
+		shelf.open();
+		std::_Exit(1);
+	}, ::testing::KilledBySignal(SIGKILL), "");
+	const std::string copy = shelf.db + ".before-v17";
+	for (const auto& file : {shelf.db, copy}) {
+		Db db(file, Db::Opening::ReadOnly);
+		auto version = db.prepare("PRAGMA user_version");
+		ASSERT_TRUE(version.step());
+		EXPECT_EQ(version.integer(0), 17);
+		auto old = db.prepare("SELECT rating FROM tracks WHERE id=? AND NOT EXISTS (SELECT 1 FROM pragma_table_info('files') WHERE name='signature')");
+		old.bind(1, two);
+		ASSERT_TRUE(old.step());
+		EXPECT_EQ(old.integer(0), 9);
+	}
+	shelf.open();
+	TrackRow row;
+	ASSERT_TRUE(shelf.lib->track(two, row));
+	EXPECT_EQ(row.rating, 9);
+}
+#endif
+
+TEST(Playlists, APartialCopyDoesNotCountAsABackup) {
+	Shelf shelf("lists-partial", false);
+	shelf.lib.reset();
+	{
+		Db db(shelf.db);
+		without_version14(db);
+	}
+	const std::string copy = shelf.db + ".before-v13";
+	std::ofstream(copy) << "interrupted";
+	std::ofstream(copy + ".part") << "partial";
+	std::ofstream(copy + ".notes") << "keep";
+	shelf.open();
+	EXPECT_FALSE(fs::exists(copy + ".part"));
+	EXPECT_EQ(read(copy + ".notes"), "keep");
+	Db before(copy, Db::Opening::ReadOnly);
+	auto check = before.prepare("PRAGMA integrity_check");
+	ASSERT_TRUE(check.step());
+	EXPECT_EQ(check.text(0), "ok");
+	auto version = before.prepare("PRAGMA user_version");
+	ASSERT_TRUE(version.step());
+	EXPECT_EQ(version.integer(0), 13);
+}
+
 // Two programs that open an older library at once (the app and arietta-library, or two of the
 // app's own threads): the first brings it along, the second finds it brought along. Until
 // 2026-12-11 the second had read the version before it waited for the lock, ran the steps again
@@ -903,7 +973,7 @@ TEST(Playlists, AnOlderLibraryFileIsBroughtAlong) {
 	shelf.lib.reset();
 	{
 		Db db(shelf.db);
-		db.exec(("ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
+		db.exec(("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
 		         " UPDATE files SET mtime = 1; INSERT INTO people (key, name, sort) VALUES ('tolhurst smith', 'Laurence Tolhurst, Robert Smith', 'Laurence Tolhurst, Robert Smith');"
 		         " INSERT INTO credits (track, person, role, position) VALUES (" + std::to_string(two) + ", last_insert_rowid(), 3, 0); PRAGMA user_version = 14").c_str());
 	}
@@ -926,7 +996,7 @@ TEST(Playlists, AnOlderLibraryFileIsBroughtAlong) {
 	shelf.lib.reset();
 	{
 		Db db(shelf.db);
-		db.exec("ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark; PRAGMA user_version = 15");
+		db.exec("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark; PRAGMA user_version = 15");
 	}
 	shelf.open();
 	{

@@ -11,8 +11,24 @@
 // number beyond anything a recording holds (180 dB over full scale) is held there, so that sums
 // and gains of it stay numbers in a float too. Every other sample is left as it is, bit for bit.
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+
+#include "engine/audio_format.h"
 
 namespace arietta {
+
+// The interleaved stream need not be aligned for either type.
+inline double read_float_sample(const uint8_t* in, size_t i, PcmFormat format) {
+	if (format == PcmFormat::F64) {
+		double v;
+		std::memcpy(&v, in + i * sizeof(v), sizeof(v));
+		return v;
+	}
+	float v;
+	std::memcpy(&v, in + i * sizeof(v), sizeof(v));
+	return v;
+}
 
 inline constexpr float kMostFloatSample = 1.0e9f;
 

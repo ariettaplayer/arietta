@@ -375,6 +375,13 @@ TEST(Level, RoomForThePeaksBetweenTheSamples) {
 		v.album_peak = 0;
 		EXPECT_FALSE(with_room_for_peaks(choose_level(LevelMode::Off, v, false), v).applies) << peak;
 	}
+	// A stale, lower album peak must never reduce the protection of a louder track.
+	v.track_peak = 1.4;
+	v.album_peak = 1.1;
+	const auto stale = with_room_for_peaks({}, v, true);
+	EXPECT_FALSE(stale.by_album);
+	EXPECT_NEAR(stale.db, -20 * std::log10(1.4) - 0.1, 1e-9);
+	v.track_peak = 0;
 	// The album's peak where the track's is not known (it is at least as high).
 	v.album_peak = 1.5;
 	EXPECT_NEAR(with_room_for_peaks(LevelChoice{}, v).db, -20 * std::log10(1.5) - 0.1, 1e-9);

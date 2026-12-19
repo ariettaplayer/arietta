@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // The library as the window sees it: lists to show, and the scan in a thread of its own.
+#include <functional>
 #include <QObject>
 #include <QThreadPool>
 #include <QTimer>
@@ -47,11 +48,26 @@ class LibraryStore : public QObject {
 	Q_PROPERTY(QStringList folders READ folders NOTIFY foldersChanged)
 	Q_PROPERTY(bool scanning READ scanning NOTIFY scanChanged)
 	Q_PROPERTY(QString scanText READ scanText NOTIFY scanChanged)
+	// How far the scan has read the files it has to read, 0 to 1; -1 while that is not known yet
+	// (the folders are being listed) or no longer counts (the albums are being put together).
+	Q_PROPERTY(double scanProgress READ scanProgress NOTIFY scanChanged)
 	Q_PROPERTY(QString watchText READ watchText NOTIFY scanChanged)
 	Q_PROPERTY(QString summary READ summary NOTIFY contentChanged)
+	// What needs a look (Settings, Library): "unreachable" (library folders the last scan could not
+	// reach or read), "gone" (files not found any more), "unreadable", "noPicture" (albums), each a
+	// count; "any" if one of them is not 0; "unreachableFolders", those folders. issueList() gives
+	// what each count is made of.
+	Q_PROPERTY(QVariantMap issues READ issues NOTIFY issuesChanged)
+	// A library folder found again elsewhere: lookAtRelocation() reads what the library knows of it
+	// and how much of that is at the new place, in a thread, and changes nothing ("folder", "to",
+	// "state": "looking", "ready", "taken" (the new place is a library folder already), "failed";
+	// "known", "there", "reread", "notThere", "notThereFirst"); relocate() then moves it there and
+	// scans; forgetRelocation() leaves it as it was.
+	Q_PROPERTY(QVariantMap relocation READ relocation NOTIFY relocationChanged)
 	Q_PROPERTY(bool empty READ empty NOTIFY contentChanged)
 	Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
 	Q_PROPERTY(bool measuring READ measuring NOTIFY measureChanged)
+	Q_PROPERTY(bool measurementStopped READ measurementStopped NOTIFY measureChanged)
 	Q_PROPERTY(QString loudnessText READ loudnessText NOTIFY measureChanged)
 	// Names are being written into files (writeNames), and how far that is.
 	Q_PROPERTY(bool writingNames READ writingNames NOTIFY namesWriteChanged)
@@ -95,13 +111,19 @@ public:
 	QStringList folders();
 	bool scanning() const { return scanning_; }
 	QString scanText() const { return scan_text_; }
+	double scanProgress() const { return scan_progress_; }
 	QString watchText() const;
 	QString summary() const { return summary_; }
+	QVariantMap issues() const;
+	// Of one kind of issues: rows of "place" (a path, or an album's title and artist), "why" and,
+	// for an album, "albumId"; with "more", how many are not listed.
+	Q_INVOKABLE QVariantList issueList(const QString& kind);
 	bool empty() const { return empty_; }
 	// Something the library has to say: what it could not do, in its own words (its file cannot
 	// be written, another program is busy with it), or how taking a playlist in went.
 	QString notice() const { return notice_; }
 	bool measuring() const { return measuring_; }
+	bool measurementStopped() const { return stop_measure_; }
 	QString loudnessText() const { return loudness_text_; }
 	RowModel* playlists() { return &playlists_; }
 	RowModel* stations() { return &stations_; }
@@ -120,6 +142,11 @@ public:
 	QVariantMap albumsView() const { return albums_view_; }
 	void setAlbumsView(const QVariantMap& view);
 	int albumsAll() const { return albums_all_; }
+	// One of the booklets the open album's page names, in the program the system opens such files
+	// with: only on asking, and only what the page names.
+	Q_INVOKABLE void openBooklet(const QString& path);
+	// What opens a file in the system's program for it (QDesktopServices::openUrl); the tests' own instead.
+	void setUrlOpener(std::function<bool(const QUrl&)> opener) { open_url_ = std::move(opener); }
 	RowModel* tracks() { return &tracks_; }
 	QVariantMap tracksView() const { return tracks_view_; }
 	void setTracksView(const QVariantMap& view);
@@ -137,7 +164,10 @@ public:
 	Q_INVOKABLE QString viewRule(const QString& which);
 
 	Q_INVOKABLE void openAlbum(qint64 id);
+	Q_INVOKABLE RowModel* relatedTracks(const QString& kind, const QString& value);
+	Q_INVOKABLE QVariantMap trackLinks(qint64 track);
 	Q_INVOKABLE void showArtist(qint64 person);
+	Q_INVOKABLE void cancelSearch();
 	Q_INVOKABLE void search(const QString& words);
 	int searches() const { return searches_; }      // how often the library was searched (for tests)
 	Q_INVOKABLE void addFolder(const QUrl& folder);
@@ -308,7 +338,8 @@ public:
 	// --- Looking an album up (lookup_client.h) -------------------------------------------
 	// The album as it is asked about: what it is called and its tracks with their lengths,
 	// in the order the names page shows them; `ids`: the tracks' numbers in that order.
-	arietta::LookupAlbum lookupAlbum(qint64 album, std::vector<qint64>* ids);
+	arietta::LookupAlbum lookupAlbum(qint64 album, std::vector<qint64>* ids, bool onlyMissing = false);
+	std::vector<qint64> missingPictures();
 	// A picture for the album, over what its files and folders have (Library::set_album_picture).
 	// Seen after the next scan; this starts none, so that it can be kept together with names.
 	bool setAlbumPicture(qint64 album, const QString& file);
@@ -361,6 +392,11 @@ public:
 	// (file_manager.h); a file that is not there is said, and nothing is opened. `fileOf` and
 	// `folderOf` are what they show ("" if none).
 	Q_INVOKABLE void showFile(qint64 track);
+	Q_INVOKABLE void showPath(const QString& path);           // a file in its folder, in the file manager
+	QVariantMap relocation() const { return relocation_; }
+	Q_INVOKABLE void lookAtRelocation(const QString& folder, const QUrl& to);
+	Q_INVOKABLE void relocate();
+	Q_INVOKABLE void forgetRelocation();
 	Q_INVOKABLE void showFiles(const QVariantList& tracks);   // chosen in their folders, a few folders at most
 	Q_INVOKABLE void showFolder(qint64 album);
 	QString fileOf(qint64 track);
@@ -380,6 +416,10 @@ signals:
 	void foldersChanged();
 	void scanChanged();
 	void contentChanged();
+	void issuesChanged();
+	void relocationChanged();
+	// A library folder is at `to` now: what is queued from it is to follow (Playback).
+	void relocated(const QString& from, const QString& to, const std::vector<arietta::TrackRef>& relative);
 	void noticeChanged();
 	void playlistChanged();
 	void measureChanged();
@@ -400,7 +440,10 @@ protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-	void reload();
+	struct ScanView;
+	void reload(ScanView* prepared = nullptr);
+	quint64 reload_number_ = 0;
+	QVariantMap browse_choices_;
 	void watchRoots();
 	// Runs something that asks the library. What the library cannot do is said in `problem`; it
 	// must not take the app down (an error that leaves a function Qt called would).
@@ -417,7 +460,9 @@ private:
 	void reloadPlaylists();
 	void reloadStations();
 	void reloadAlbums();
-	void reloadTracks();
+	struct TrackTable;
+	void reloadTracks(TrackTable* prepared = nullptr);
+	quint64 tracks_revision_ = 0;
 	// The rule of a view's choices (browse_rule), and the album query of the albums page.
 	static std::string choicesRule(const QVariantMap& view);
 	arietta::AlbumQuery albumsQuery(arietta::TrackQuery& having) const;
@@ -437,6 +482,8 @@ private:
 	RowModel tracks_;
 	QVariantMap albums_view_, tracks_view_;
 	int albums_all_ = 0;
+	QStringList booklets_;             // what the open album's page names (openBooklet opens only those)
+	std::function<bool(const QUrl&)> open_url_;
 	uint32_t albums_seed_ = 1;
 	bool tracks_wanted_ = false;
 	QString tracks_time_;
@@ -455,8 +502,20 @@ private:
 	QString artist_name_;
 	qint64 open_album_ = 0, shown_artist_ = 0, open_playlist_ = 0;
 	QString last_search_;
+	QThreadPool search_pool_;
+	quint64 search_request_ = 0;
+	bool searching_ = false;
+	void showSearch(const arietta::SearchResult& found);
 	bool scanning_ = false, empty_ = true;
+	double scan_progress_ = -1;
 	QString scan_text_, summary_, notice_;
+	arietta::LibrarySummary counts_;                                    // the last summary, for issues()
+	QVector<QPair<QString, QString>> unreachable_;               // folders the last scan could not reach or read, and why
+	QVariantMap relocation_;
+	arietta::Library::Relocation preview_;
+	std::thread relocation_thread_;
+	std::atomic<bool> stop_relocation_{false};
+	int relocation_asked_ = 0;                                   // a look asked for later makes an earlier one's answer stale
 	std::thread scan_thread_;
 	std::atomic<bool> stop_scan_{false};
 	QTimer share_look_;                                  // folders on a network share, looked through again now and then

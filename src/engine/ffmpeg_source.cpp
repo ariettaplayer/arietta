@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/ffmpeg_source.h"
 
+#include "engine/dvd_image.h"
 #include "engine/float_samples.h"
 #include "engine/level.h"
 #include "engine/numbers.h"
@@ -227,7 +228,23 @@ namespace {
 int interrupted(void* stop) { return static_cast<const std::atomic<bool>*>(stop)->load() ? 1 : 0; }
 }  // namespace
 
-FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* network) : network_(network != nullptr) {
+int audio_stream(AVFormatContext* format, const AVCodec** codec) {
+	const int best = av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, codec, 0);
+	if (best < 0 || !format->iformat || std::string_view(format->iformat->name) != "mpegts") return best;
+	const AVStream* selected = format->streams[best];
+	if (selected->codecpar->codec_id != AV_CODEC_ID_AC3) return best;
+	for (unsigned i = 0; i < format->nb_streams; ++i) {
+		const AVStream* stream = format->streams[i];
+		if (stream->id != selected->id || stream->codecpar->codec_id != AV_CODEC_ID_TRUEHD) continue;
+		if (const auto* decoder = avcodec_find_decoder(AV_CODEC_ID_TRUEHD)) {
+			if (codec) *codec = decoder;
+			return (int)i;
+		}
+	}
+	return best;
+}
+
+FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* network, const DvdPart* dvd) : network_(network != nullptr) {
 	// FFmpeg writes its own remarks about a file straight to the terminal, in the middle of whatever
 	// the program shows there (a damaged index in a RealMedia file was reported at every seek). What
 	// matters comes back as an error from the call and is reported by us. For looking into a file,
@@ -242,7 +259,15 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	// A station is an address on the network: http and https, and what those are made of, and
 	// nothing else (not the file protocol: a station's answer could otherwise lead to a file of
 	// this computer). Certificates are checked (FFmpeg before 8 did not by default).
-	const std::string url = network ? path : "file:" + path;
+	std::string url = network ? path : "file:" + path;
+	const AVInputFormat* input = nullptr;
+	if (dvd && !network) {
+		// Generated numeric limits only. FFmpeg sees a seekable program stream bounded
+		// to this chapter, even when it crosses a VOB or AOB file boundary.
+		input = av_find_input_format("mpeg");
+		if (!input) throw SourceError("this FFmpeg cannot read DVD program streams");
+		url = "subfile,,start," + std::to_string(dvd->start) + ",end," + std::to_string(dvd->end) + ",,:" + url;
+	}
 	AVDictionary* options = nullptr;
 	if (network) {
 		static const int ready = avformat_network_init();
@@ -267,9 +292,9 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 		// WAV stream put every sample out of step (its head read as samples), and asks nothing
 		// about what comes.
 	} else {
-		av_dict_set(&options, "protocol_whitelist", "file", 0);
+		av_dict_set(&options, "protocol_whitelist", dvd ? "subfile,file" : "file", 0);
 	}
-	int r = avformat_open_input(&fmt_, url.c_str(), nullptr, &options);
+	int r = avformat_open_input(&fmt_, url.c_str(), input, &options);
 	av_dict_free(&options);
 	if (r < 0) throw SourceError(network ? av_err(r) : "cannot open " + path + ": " + av_err(r));
 	// An address from the network is never part of what is said: a server's holds what signs in to
@@ -283,12 +308,15 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	// repeats: random data taken for DTS or AC-3 comes out as full-scale noise on six channels. So a
 	// format found by such marks counts only in a file whose name agrees; and a guess FFmpeg itself
 	// calls unsure counts only if the name agrees too.
-	if (const std::string doubt = doubtful_format(fmt_, network ? std::string() : path); !doubt.empty()) fail(doubt);
+	if (const std::string doubt = doubtful_format(fmt_, network ? std::string() : path); !input && !doubt.empty()) fail(doubt);
 	if ((r = avformat_find_stream_info(fmt_, nullptr)) < 0) fail("cannot read stream info (" + av_err(r) + ")");
 	const AVCodec* codec = nullptr;
-	stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
+	stream_ = audio_stream(fmt_, &codec);
 	if (stream_ < 0 || !codec) fail("no playable audio stream");
 	AVStream* st = fmt_->streams[stream_];
+	// DVD-Audio's LPCM taken for DVD-Video's (FFmpeg before 9 knows no other) is noise at full scale.
+	if (dvd && dvd->audio && st->codecpar->codec_id == AV_CODEC_ID_PCM_DVD)
+		fail("this FFmpeg cannot read the LPCM of a DVD-Audio disc (FFmpeg 9 or later can)");
 	dec_ = avcodec_alloc_context3(codec);
 	if (!dec_ || avcodec_parameters_to_context(dec_, st->codecpar) < 0) fail("decoder setup failed");
 	dec_->pkt_timebase = st->time_base;
@@ -380,6 +408,10 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	} else if (holds_dsd(dec_->codec_id, network ? std::string() : path)) {
 		converted_from_dsd_ = true;
 		codec_ += " (DSD converted to PCM)";
+	}
+	if (dvd) {
+		// BitstreamSource opens a whole file. It cannot safely pass a slice of a DVD.
+		return;
 	}
 	// A stream that a receiver decodes itself and can be handed as it is (bitstream.h). Whether
 	// it carries objects is said by the container or found by the decoder in the first frame;
@@ -557,6 +589,21 @@ bool FfmpegSource::decode_more() {
 			const AVCodecID id = dec_->codec_id;
 			if ((id == AV_CODEC_ID_MP1 || id == AV_CODEC_ID_MP2 || id == AV_CODEC_ID_MP3 || id == AV_CODEC_ID_MP3ADU || id == AV_CODEC_ID_MP3ON4) && dec_->sample_rate > 0)
 				frame_->sample_rate = dec_->sample_rate;
+			// Older FFmpeg returns a whole final AAC block even when MP4 says
+			// only part of it is music. Trim only when the block and the stream
+			// agree on the end to the sample. Never infer padding from silence.
+			if (id == AV_CODEC_ID_AAC && !network_ && fmt_->iformat && fmt_->iformat->name &&
+			    std::string_view(fmt_->iformat->name).starts_with("mov,")) {
+				const AVStream* st = fmt_->streams[stream_];
+#if LIBAVUTIL_VERSION_MAJOR >= 58
+				const int64_t length = frame_->duration;
+#else
+				const int64_t length = frame_->pkt_duration;
+#endif
+				if (length > 0 && length < frame_->nb_samples && st->time_base.num == 1 && st->time_base.den == frame_->sample_rate &&
+				    st->start_time == 0 && st->duration >= length && frame_->pts == st->duration - length)
+					frame_->nb_samples = (int)length;
+			}
 			if (origin_ == INT64_MIN) {
 				const AVStream* st = fmt_->streams[stream_];
 				origin_ = frame_->best_effort_timestamp != AV_NOPTS_VALUE ? frame_->best_effort_timestamp

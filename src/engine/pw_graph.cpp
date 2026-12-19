@@ -249,6 +249,7 @@ void PwGraphWatch::global(uint32_t id, const char* type, const spa_dict* props) 
 	if (!type || !props) return;
 	if (std::strcmp(type, PW_TYPE_INTERFACE_Node) == 0) {
 		NodeGlobal n;
+		if (const char* v = spa_dict_lookup(props, PW_KEY_OBJECT_SERIAL)) n.serial = std::strtoull(v, nullptr, 10);
 		if (const char* v = spa_dict_lookup(props, PW_KEY_NODE_NAME)) n.name = v;
 		if (const char* v = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION)) n.description = v;
 		if (const char* v = spa_dict_lookup(props, PW_KEY_APP_NAME)) n.application = v;
@@ -268,6 +269,14 @@ void PwGraphWatch::global_remove(uint32_t id) {
 	const bool was_link = links_.erase(id) > 0;
 	const bool was_node = nodes_.erase(id) > 0;
 	if (was_link || was_node) recompute();
+}
+
+uint64_t PwGraphWatch::sink_serial() const {
+	const auto node = nodes_.find(target_id_);
+	if (node == nodes_.end() || node->second.media_class != "Audio/Sink") return 0;
+	for (const auto& [id, link] : links_)
+		if (link.out_node == own_id_ && link.in_node != target_id_) return 0;
+	return node->second.serial;
 }
 
 std::vector<std::string> PwGraphWatch::users_of(const std::string& node_name) const {

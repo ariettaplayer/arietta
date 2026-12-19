@@ -55,7 +55,11 @@ private:
 
 class Db {
 public:
+	// How a file is opened: to change it; only to read it; or as it is, read without a lock or a
+	// file beside it (SQLite's "immutable": for a copy nothing else writes, such as a backup's).
+	enum class Opening { ReadWrite, ReadOnly, AsItIs };
 	explicit Db(const std::string& path);      // ":memory:" for a database that lives in memory only
+	Db(const std::string& path, Opening how);
 	~Db();
 	Db(const Db&) = delete;
 	Db& operator=(const Db&) = delete;

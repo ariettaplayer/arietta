@@ -8,10 +8,12 @@ import QtQuick
 // set their system so; `light` is set by Main.qml from the setting "theme" (the system's, dark
 // or light) and the system's own scheme (Qt.styleHints.colorScheme), and every colour follows.
 QtObject {
+    property bool compact: false
+    property bool artTint: false
     property bool light: false
     // More contrast, for eyes that need it (Settings, "The window"): then every text colour stands
     // at least 4.5 : 1 against every ground, and lines at 3 : 1 (WCAG 2.2, AA). The usual look keeps
-    // the faint words faint (2.7 : 1): hints and what matters least.
+    // a quieter colour: hints and what matters least.
     property bool more: false
     readonly property color night: light ? "#F5F2EB" : "#131316"       // the window
     readonly property color panel: light ? "#EAE6DD" : "#1B1B20"       // the rail and the bar
@@ -19,8 +21,8 @@ QtObject {
     readonly property color line: light ? (more ? "#8A857B" : "#D2CCC0") : (more ? "#72727F" : "#2E2E36")
     readonly property color chosen: light ? (more ? "#F0BBA9" : "#F6D8CC") : (more ? "#5A3328" : "#33221E")   // the rows chosen in a list
     readonly property color paper: light ? "#19191D" : "#F3EFE7"       // text
-    readonly property color dim: light ? (more ? "#33322E" : "#5B5852") : (more ? "#CFCBC3" : "#9B978F")         // text that matters less
-    readonly property color faint: light ? (more ? "#57544E" : "#8F8A81") : (more ? "#96928B" : "#5E5B56")
+    readonly property color dim: light ? (more ? "#33322E" : "#5B5852") : (more ? "#CFCBC3" : "#B3AEA4")         // text that matters less
+    readonly property color faint: light ? (more ? "#57544E" : "#77736D") : (more ? "#96928B" : "#86827B")
     readonly property color signal: light ? "#C9391A" : "#FF5A36"
     // The logo for the ground (branding/logo: its letters are the night's colour on paper).
     readonly property string logotype: light ? "qrc:/arietta/branding/logo/arietta-logotype.svg" : "qrc:/arietta/branding/logo/arietta-logotype-on-dark.svg"

@@ -338,7 +338,9 @@ struct Parser {
 			// every track (which, on a hundred thousand tracks, took a minute and a half).
 			sql = "t.id IN (SELECT x.track FROM genres g JOIN track_genres x ON x.genre = g.id WHERE " + text_test("g.key", how, folded) + ")";
 		} else {
-			sql = "t.id IN (SELECT c.track FROM people p JOIN credits c ON c.person = p.id AND c.role = " + std::to_string(field.role) + " WHERE " + text_test("p.key", how, folded) + ")";
+			// Match each name once, then use credits_person for the matching
+			// people and role, even on a database without planner statistics.
+			sql = "t.id IN (SELECT c.track FROM people p CROSS JOIN credits c ON c.person = p.id AND c.role = " + std::to_string(field.role) + " WHERE " + text_test("p.key", how, folded) + ")";
 			// The line a track shows for them counts too: "has" finds a guest named only there.
 			if (field.column) sql = "(" + sql + " OR " + text_test(std::string("fold(") + field.column + ")", how, folded) + ")";
 		}

@@ -4,7 +4,10 @@
 // keys pressed as a keyboard would press them, and what a screen reader would be told read back.
 // Nothing here makes sound (the output is none) or goes on the network (every address leads
 // nowhere), and no drive is looked at.
+#include "app/profiles.h"
 #include <gtest/gtest.h>
+
+#include <fstream>
 
 #include <QAccessible>
 #include <QClipboard>
@@ -21,11 +24,13 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlEngine>
+#include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTest>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QtQml/qqmlextensionplugin.h>
 
 #include <algorithm>
@@ -43,6 +48,7 @@
 #include "app/listenbrainz.h"
 #include "app/lookup_client.h"
 #include "app/lyrics_lookup.h"
+#include "app/headphone_lookup.h"
 #include "app/about.h"
 #include "engine/version.h"
 #include "app/release_watch.h"
@@ -142,6 +148,7 @@ struct Window {
 	ListenBrainz listenbrainz;
 	StationFinder station_finder;
 	LyricsLookup lyrics_lookup;
+	HeadphoneLookup headphones;
 	Servers servers;
 	ReleaseWatch releases;
 	About about;
@@ -162,7 +169,7 @@ struct Window {
 	      discs(&playback, &disc_lookup, QString(), false),
 	      ripper(&discs, &playback, QString::fromStdString((music.dir / "drives.txt").generic_string()), false), listenbrainz(&playback, &library),
 	      station_finder(&library, &playback),
-	      lyrics_lookup(&playback), servers(&playback, QString()), releases(&playback),
+	      lyrics_lookup(&playback), headphones(&playback, QString()), servers(&playback, QString()), releases(&playback),
 	      about(music.db, QString::fromStdString((music.dir / "state.json").generic_string()), QString()) {
 		const QString nowhere = QStringLiteral("http://127.0.0.1:9");
 		lookup.setAddresses(nowhere, nowhere);
@@ -170,12 +177,16 @@ struct Window {
 		listenbrainz.setAddress(nowhere);
 		station_finder.setAddress(nowhere);
 		lyrics_lookup.setAddress(nowhere);
+		headphones.setAddress(nowhere);
 		releases.setAddress(nowhere);
 		QObject::connect(&engine, &QQmlEngine::warnings, &engine, [this](const QList<QQmlError>& warnings) {
 			for (const QQmlError& w : warnings) complaints << w.toString();
 		});
 		QQmlContext* c = engine.rootContext();
 		c->setContextProperty(QStringLiteral("library"), &library);
+		auto* profiles = new Profiles(music.db, QString::fromStdString((music.dir / "state.json").generic_string()), &playback);
+		profiles->attach(&playback);
+		c->setContextProperty(QStringLiteral("profiles"), profiles);
 		c->setContextProperty(QStringLiteral("playback"), &playback);
 		c->setContextProperty(QStringLiteral("desktop"), &desktop);
 		c->setContextProperty(QStringLiteral("lookup"), &lookup);
@@ -185,6 +196,7 @@ struct Window {
 		c->setContextProperty(QStringLiteral("listenbrainz"), &listenbrainz);
 		c->setContextProperty(QStringLiteral("stationFinder"), &station_finder);
 		c->setContextProperty(QStringLiteral("lyricsLookup"), &lyrics_lookup);
+		c->setContextProperty(QStringLiteral("headphones"), &headphones);
 		c->setContextProperty(QStringLiteral("servers"), &servers);
 		c->setContextProperty(QStringLiteral("releases"), &releases);
 		c->setContextProperty(QStringLiteral("about"), &about);
@@ -459,6 +471,89 @@ TEST(Window, AFiltersNumberCountsWhenItsFieldIsLeft) {
 // The search in the window's head waits until the typing pauses (a quarter of a second), as the
 // words above the lists do: a search of a large library takes up to a tenth of a second in the
 // window's thread, and it asked at every letter (E3 of the audit of 2026-12-11).
+// Opt in with ARIETTA_TEST_TYPING=1. The files are hard links to silent WAVs.
+// Their sizes and timestamps match the index, so this times a real unchanged
+// rescan without decoding the same short recording a hundred thousand times.
+TEST(Window, TypingDuringALargeRescan) {
+	if (!qEnvironmentVariableIsSet("ARIETTA_TEST_TYPING")) GTEST_SKIP();
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Music music("typing-rescan");
+	const fs::path root = music.dir / "music";
+	{
+		arietta::Library lib(music.db.toStdString());
+		const auto id = lib.roots().at(0).id;
+		lib.begin();
+		for (int a = 0; a < 10000; ++a) {
+			const auto artist = "Silver Band " + std::to_string(a / 5);
+			const auto album = "Sunrise " + std::to_string(a);
+			const auto folder = artist + "/" + album + "/";
+			fs::create_directories(root / folder);
+			const auto source = root / (a % 2 ? "Key Band - Key Album (2020)/01 - First.wav" : "Other Band - Other Album (2021)/01 - Only.wav");
+			arietta::FileRecord f;
+			f.size = fs::file_size(source);
+			f.mtime = fs::last_write_time(source).time_since_epoch().count();
+			arietta::TrackRecord track;
+			track.tags.artists = track.tags.album_artists = {artist};
+			track.tags.album = album;
+			track.audio.format = "WAV";
+			track.audio.seconds = a % 2 ? 1.5 : 1;
+			for (int t = 1; t <= 10; ++t) {
+				const auto path = folder + std::to_string(t) + ".wav";
+				fs::create_hard_link(source, root / path);
+				track.tags.track = t;
+				track.tags.title = "Song " + std::to_string(t);
+				f.tracks = {track};
+				lib.store(id, path, f);
+			}
+			if (a % 500 == 499) {
+				lib.finish_changes(-1);
+				lib.commit();
+				lib.begin();
+			}
+		}
+		lib.finish_changes();
+		lib.commit();
+		ASSERT_EQ(lib.summary().tracks, 100003);
+	}
+
+	Window w(music, qEnvironmentVariableIsSet("ARIETTA_TEST_TYPING_TRACKS") ? QStringLiteral("tracks") : QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr);
+	w.press(Qt::Key_F, Qt::ControlModifier);
+	QElapsedTimer clock;
+	clock.start();
+	qint64 last = 0, longest = 0;
+	QTimer pulse;
+	pulse.setTimerType(Qt::PreciseTimer);
+	QObject::connect(&pulse, &QTimer::timeout, &pulse, [&] {
+		const auto now = clock.elapsed();
+		longest = std::max(longest, now - last);
+		last = now;
+	});
+	pulse.start(5);
+	const std::string queries[] = {"s", "key", "zzzzqq"};
+	const int rounds = std::clamp(qEnvironmentVariableIntValue("ARIETTA_TEST_TYPING"), 1, 100);
+	for (int i = 0; i < rounds * 3; ++i) {
+		const auto& words = queries[i % 3];
+		w.library.rescan();
+		QTest::keyClick(w.target(), Qt::Key_A, Qt::ControlModifier);
+		qint64 key = 0;
+		for (const char c : words) {
+			key = clock.elapsed();
+			QTest::keyClick(w.target(), c);
+		}
+		const int wanted = words == "s" ? 60 : words == "key" ? 2 : 0;
+		ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.foundTracks()->count() == wanted; }, 10000));
+		const auto delay = clock.elapsed() - key;
+		ASSERT_TRUE(QTest::qWaitFor([&] { return !w.library.scanning(); }, 30000));
+		QTest::qWait(100);
+		std::printf("  %s: %lld ms to results, longest event interval %lld ms, %s\n", words.c_str(), (long long)delay,
+		            (long long)longest, qPrintable(w.library.scanText()));
+		std::fflush(stdout);
+		ASSERT_TRUE(w.library.scanText().contains(QStringLiteral("100003 files"))) << qPrintable(w.library.scanText());
+		longest = 0;
+	}
+}
+
 TEST(Window, TheSearchWaitsUntilTheTypingPauses) {
 	Music music("window-search-wait");
 	qputenv("ARIETTA_CD_DRIVES", "");
@@ -472,6 +567,54 @@ TEST(Window, TheSearchWaitsUntilTheTypingPauses) {
 	QTest::qWait(400);
 	EXPECT_EQ(w.library.searches(), before + 1);
 	EXPECT_GT(w.library.foundAlbums()->count(), 0);
+}
+
+TEST(Window, QueueFromSearchWithTheKeyboard) {
+	Music music("window-search-queue");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr);
+	w.playback.playAlbum(1);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.playing() && w.playback.title() == "First"; }, 5000));
+	w.playback.togglePause();
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.paused(); }, 3000));
+	const double position = w.playback.position();
+	auto* queue = w.playback.queue();
+	ASSERT_EQ(queue->count(), 2);
+
+	w.press(Qt::Key_F, Qt::ControlModifier);
+	for (const char c : std::string("only")) QTest::keyClick(w.target(), c);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.foundTracks()->count() == 1; }, 3000));
+	const auto only = [](const QString& f) { return f.startsWith("row: ") && f.contains("Only"); };
+	ASSERT_TRUE(w.tab_to(only)) << w.focus().toStdString();
+	w.press(Qt::Key_Menu);
+	w.press(Qt::Key_Down);
+	ASSERT_EQ(w.focus(), "menu item: Play next");
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return queue->count() == 3; }, 3000));
+	EXPECT_TRUE(only(w.focus()));
+	EXPECT_EQ(queue->value(1, "title").toString(), "Only");
+	EXPECT_EQ(queue->value(2, "title").toString(), "Second");
+
+	// The old hit must no longer accept a click during the typing pause.
+	QPointer<QQuickItem> old = w.window->activeFocusItem();
+	w.press(Qt::Key_F, Qt::ControlModifier);
+	w.press(Qt::Key_A, Qt::ControlModifier);
+	for (const char c : std::string("key")) QTest::keyClick(w.target(), c);
+	EXPECT_TRUE(!old || !old->isVisible() || !old->isEnabled());
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.foundTracks()->count() == 2; }, 3000));
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith("row: Key Album, Key Band"); }));
+	w.press(Qt::Key_Menu);
+	for (int i = 0; i < 3; ++i) w.press(Qt::Key_Down);
+	ASSERT_EQ(w.focus(), "menu item: Add to the queue");
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return queue->count() == 5; }, 3000));
+	EXPECT_EQ(queue->value(3, "title").toString(), "First");
+	EXPECT_EQ(queue->value(4, "title").toString(), "Second");
+	EXPECT_TRUE(w.playback.paused());
+	EXPECT_EQ(w.playback.currentIndex(), 0);
+	EXPECT_EQ(w.playback.title(), "First");
+	EXPECT_DOUBLE_EQ(w.playback.position(), position);
 }
 
 TEST(Window, TabGoesThroughTheWholeWindow) {
@@ -501,6 +644,342 @@ TEST(Window, TabGoesThroughTheWholeWindow) {
 	}
 	// (Tab went round once: the last press brought the keys back to the first stop.)
 	EXPECT_EQ(joined(backward).toStdString(), joined(forward).toStdString());
+}
+
+TEST(Window, AnEmptyCoverLooksUpTheAlbumOnlyWhenAsked) {
+	Music music("window-empty-cover");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	FakeCatalogue catalogue;
+	catalogue.answer = [](const QString& path) -> std::pair<int, QByteArray> {
+		if (path.startsWith("/ws/2/release/?"))
+			return {200, R"({"count":1,"releases":[{"id":"edition","title":"Key Album","score":100,"track-count":2,"artist-credit":[{"name":"Key Band"}]}]})"};
+		if (path.startsWith("/ws/2/release/edition?"))
+			return {200, R"({"id":"edition","title":"Different title","cover-art-archive":{"front":true},"media":[{"position":1,"tracks":[{"position":1,"title":"Different song"}]}]})"};
+		if (path == "/caa/release/edition/front-1200") return {200, a_picture(32)};
+		return {404, {}};
+	};
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.lookup.setAddresses(catalogue.address() + "/ws/2", catalogue.address() + "/caa");
+	w.lookup.setPause(10);
+	QMetaObject::invokeMethod(w.window, "openAlbum", Q_ARG(QVariant, w.library.albums()->value(0, "albumId")));
+	w.settle();
+	ASSERT_EQ(w.heading(), "Key Album");
+	const QString find = QStringLiteral("button: Find cover online");
+	ASSERT_TRUE(w.tab_to(find));
+	EXPECT_TRUE(catalogue.asked.isEmpty());
+	QPointer<QQuickItem> cover = w.window->activeFocusItem();
+	QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, cover->mapToScene(cover->boundingRect().center()).toPoint());
+	ASSERT_TRUE(QTest::qWaitFor([&] { return !w.lookup.chosen().value("picture").toString().isEmpty(); }, 5000)) << w.lookup.said().toStdString();
+	EXPECT_EQ(w.heading(), "Edit tags");
+	EXPECT_TRUE(w.library.album().value("cover").toString().isEmpty());
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Take the picture")));
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Keep")));
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.heading() == "Key Album"; }, 5000));
+	EXPECT_FALSE(w.library.album().value("cover").toString().isEmpty());
+	EXPECT_EQ(w.library.albumTracks()->value(0, "title").toString(), "First");
+	ASSERT_TRUE(cover);
+	EXPECT_FALSE(cover->isVisible());
+}
+
+// Follow the row menu to an album, then its artist. Both links must
+// leave Tab working on the visible page and Back must return to the row.
+void albumAndArtistBack(Window& w) {
+	w.press(Qt::Key_Menu);
+	for (int i = 0; i < 8 && w.focus() != "menu item: Open the album"; ++i) w.press(Qt::Key_Down);
+	ASSERT_EQ(w.focus(), "menu item: Open the album");
+	w.press(Qt::Key_Return);
+	ASSERT_EQ(w.heading(), "Key Album");
+	QStringList stops;
+	ASSERT_TRUE(w.tab_to([&](const QString& name) {
+		stops << name;
+		return name.endsWith("Open artist Key Band");
+	})) << joined(stops).toStdString() << joined(w.complaints).toStdString();
+	w.press(Qt::Key_Return);
+	ASSERT_EQ(w.heading(), "Key Band");
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	ASSERT_EQ(w.heading(), "Key Album");
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	w.settle();
+}
+
+void backToTrack(bool search) {
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Music music(search ? "window-search-back" : "window-tracks-back");
+	for (int i = 10; i < 58; ++i)
+		music.put("Key Band - Key Album (2020)/" + std::to_string(i) + " - Excerpt " + std::to_string(i) + ".wav", 0.1);
+	{
+		arietta::Library lib(music.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(lib, options);
+	}
+	Window w(music, search ? QStringLiteral("albums") : QStringLiteral("tracks"));
+	ASSERT_NE(w.window, nullptr);
+	QPointer<QQuickItem> field;
+	if (search) {
+		w.press(Qt::Key_F, Qt::ControlModifier);
+		field = w.target()->activeFocusItem();
+		for (char c : std::string("excerpt")) QTest::keyClick(w.target(), c);
+		ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.foundTracks()->count() == 48; }, 3000));
+	} else {
+		w.library.setTracksView({{"words", "excerpt"}, {"sort", "title"}, {"down", true}});
+		ASSERT_EQ(w.library.tracks()->count(), 48);
+	}
+	const auto view = w.library.tracksView();
+	const auto heading = w.heading();
+	ASSERT_TRUE(w.tab_to([](const QString& name) { return name.startsWith("row: Excerpt"); })) << w.focus().toStdString();
+	QPointer<QQuickItem> list = w.target()->activeFocusItem();
+	while (list && !list->property("chosenCount").isValid()) list = list->parentItem();
+	ASSERT_TRUE(list);
+	w.press(Qt::Key_End);
+	w.press(Qt::Key_PageUp);
+	w.settle(400);
+	const double top = list->property("contentY").toDouble();
+	const int index = list->property("currentIndex").toInt();
+	const QString row = w.focus();
+	ASSERT_GT(top, 0);
+	ASSERT_TRUE(w.target()->activeFocusItem()->property("picked").toBool());
+	ASSERT_NO_FATAL_FAILURE(albumAndArtistBack(w));
+	ASSERT_EQ(w.heading(), heading);
+	ASSERT_TRUE(list);
+	EXPECT_EQ(list->property("currentIndex").toInt(), index);
+	EXPECT_NEAR(list->property("contentY").toDouble(), top, 1);
+	ASSERT_EQ(w.focus().toStdString(), row.toStdString());
+	EXPECT_TRUE(w.target()->activeFocusItem()->property("picked").toBool());
+	if (search) {
+		ASSERT_TRUE(field);
+		EXPECT_EQ(field->property("text").toString(), "excerpt");
+	} else EXPECT_EQ(w.library.tracksView(), view);
+	w.press(Qt::Key_Down);
+	EXPECT_EQ(list->property("currentIndex").toInt(), index + 1);
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+TEST(Window, BackToTheSameTracksRow) { backToTrack(false); }
+TEST(Window, BackToTheSameSearchRow) { backToTrack(true); }
+
+TEST(Window, BackToTheSameSearchAlbum) {
+	Music music("window-search-album-back");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("search:band"));
+	ASSERT_NE(w.window, nullptr);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.foundAlbums()->count() == 2; }, 3000));
+	ASSERT_TRUE(w.tab_to([](const QString& name) { return name.startsWith("row: Key Album, Key Band"); }));
+	w.press(Qt::Key_Right);
+	const QString tile = w.focus();
+	ASSERT_TRUE(tile.startsWith("row: Other Album"));
+	w.press(Qt::Key_Return);
+	ASSERT_EQ(w.heading(), "Other Album");
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	ASSERT_EQ(w.heading(), "Search");
+	ASSERT_EQ(w.focus().toStdString(), tile.toStdString());
+	w.press(Qt::Key_Left);
+	EXPECT_TRUE(w.focus().startsWith("row: Key Album"));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+TEST(Window, BackToTheSamePlaylistEntry) {
+	Music music("window-playlist-back");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	qint64 playlist;
+	{
+		arietta::Library lib(music.db.toStdString());
+		playlist = lib.add_playlist("Long mix");
+		const auto tracks = lib.album_tracks(lib.albums().front().id);
+		ASSERT_EQ(tracks.size(), 2u);
+		// The same recording can occur many times. Each occurrence has its own selection.
+		std::vector<arietta::PlaylistAddition> entries(500);
+		for (size_t i = 0; i < entries.size(); ++i) entries[i].track = tracks[i % 2].id;
+		lib.add_to_playlist(playlist, entries);
+	}
+	Window w(music, QStringLiteral("playlist:%1").arg(playlist));
+	ASSERT_NE(w.window, nullptr);
+	ASSERT_EQ(w.heading(), "Long mix");
+	ASSERT_TRUE(w.tab_to([](const QString& name) { return name.startsWith("row: First"); })) << w.focus().toStdString();
+	QPointer<QQuickItem> list = w.target()->activeFocusItem();
+	while (list && !list->property("chosenCount").isValid()) list = list->parentItem();
+	ASSERT_TRUE(list);
+	w.press(Qt::Key_End);
+	w.press(Qt::Key_PageUp);
+	w.settle(400);
+	const int index = list->property("currentIndex").toInt();
+	const double top = list->property("contentY").toDouble();
+	const QString row = w.focus();
+	ASSERT_GT(index, 400);
+	ASSERT_GT(top, 0);
+	ASSERT_EQ(list->property("chosenCount").toInt(), 1);
+	EXPECT_TRUE(w.target()->activeFocusItem()->property("picked").toBool());
+	ASSERT_NO_FATAL_FAILURE(albumAndArtistBack(w));
+	ASSERT_EQ(w.heading(), "Long mix");
+	ASSERT_TRUE(list);
+	EXPECT_EQ(list->property("currentIndex").toInt(), index);
+	EXPECT_NEAR(list->property("contentY").toDouble(), top, 1);
+	EXPECT_EQ(list->property("chosenCount").toInt(), 1);
+	EXPECT_EQ(w.focus().toStdString(), row.toStdString());
+	ASSERT_NE(w.target()->activeFocusItem(), nullptr);
+	EXPECT_TRUE(w.target()->activeFocusItem()->property("picked").toBool());
+	w.press(Qt::Key_Down);
+	EXPECT_EQ(list->property("currentIndex").toInt(), index + 1);
+
+	// Follow a link from an unselected occurrence while two others are
+	// chosen. The cursor moves independently of that selection.
+	w.press(Qt::Key_Down, Qt::ShiftModifier);
+	w.press(Qt::Key_Down);
+	ASSERT_EQ(list->property("chosenCount").toInt(), 2);
+	ASSERT_FALSE(w.target()->activeFocusItem()->property("picked").toBool());
+	w.press(Qt::Key_Menu);
+	for (int i = 0; i < 4; ++i) w.press(Qt::Key_Down);
+	ASSERT_EQ(w.focus(), "menu item: Open the album");
+	w.press(Qt::Key_Return);
+	ASSERT_EQ(w.heading(), "Key Album");
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	ASSERT_EQ(w.heading(), "Long mix");
+	ASSERT_TRUE(list);
+	EXPECT_EQ(list->property("currentIndex").toInt(), index + 3);
+	EXPECT_EQ(list->property("chosenCount").toInt(), 2);
+	EXPECT_FALSE(w.target()->activeFocusItem()->property("picked").toBool());
+	for (int i = 0; i < 2; ++i) {
+		w.press(Qt::Key_Up);
+		EXPECT_TRUE(w.target()->activeFocusItem()->property("picked").toBool());
+	}
+	w.press(Qt::Key_Up);
+	EXPECT_FALSE(w.target()->activeFocusItem()->property("picked").toBool());
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+TEST(Window, BackThroughAlbumsAndArtists) {
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Music music("window-albums-back");
+	for (int i = 10; i < 58; ++i) {
+		const auto n = std::to_string(i);
+		music.put("Zen Band - Volume " + n + " (2020)/01 - Song.wav", 0.1);
+		music.put("Band " + n + " - Single (2021)/01 - Song.wav", 0.1);
+	}
+	{
+		arietta::Library lib(music.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(lib, options);
+	}
+	// The same round trip from the album grid, album list and artist's albums.
+	for (const QString& mode : {QStringLiteral("grid"), QStringLiteral("list"), QStringLiteral("artist")}) {
+		SCOPED_TRACE(mode.toStdString());
+		const bool artist = mode == "artist";
+		Window w(music, artist ? QStringLiteral("artists") : QStringLiteral("albums"));
+		ASSERT_NE(w.window, nullptr);
+		QString person;
+		if (artist) {
+			ASSERT_TRUE(w.tab_to([](const QString& name) { return name.startsWith("row: Band "); }));
+			w.press(Qt::Key_End);
+			person = w.focus();
+			ASSERT_TRUE(person.startsWith("row: Zen Band")) << person.toStdString();
+			w.press(Qt::Key_Return);
+			ASSERT_EQ(w.heading(), "Zen Band");
+			ASSERT_EQ(w.library.artistAlbums()->count(), 48);
+		} else {
+			w.library.setAlbumsView({{"words", "volume"}, {"sort", "title"}, {"down", true}, {"list", mode == "list"}});
+			ASSERT_EQ(w.library.albums()->count(), 48);
+		}
+		const auto filter = w.library.albumsView();
+		ASSERT_TRUE(w.tab_to([](const QString& name) { return name.startsWith("row: Volume "); })) << w.focus().toStdString();
+		w.press(Qt::Key_End);
+		w.press(Qt::Key_PageUp);
+		w.settle(400);
+		const QString album = w.focus();
+		QPointer<QQuickItem> view = w.target()->activeFocusItem();
+		while (view && !view->property("currentIndex").isValid()) view = view->parentItem();
+		ASSERT_TRUE(view);
+		const int index = view->property("currentIndex").toInt();
+		const double top = view->property("contentY").toDouble();
+		ASSERT_GT(top, 0);
+		w.press(Qt::Key_Return);
+		ASSERT_TRUE(w.heading().startsWith("Volume "));
+		w.press(Qt::Key_Left, Qt::AltModifier);
+		w.settle();
+		ASSERT_TRUE(view);
+		EXPECT_EQ(w.focus().toStdString(), album.toStdString());
+		EXPECT_EQ(view->property("currentIndex").toInt(), index);
+		EXPECT_NEAR(view->property("contentY").toDouble(), top, 1);
+		EXPECT_EQ(w.library.albumsView(), filter);
+		w.press(mode == "list" ? Qt::Key_Down : Qt::Key_Right);
+		EXPECT_EQ(view->property("currentIndex").toInt(), index + 1);
+		if (artist) {
+			w.press(Qt::Key_Left, Qt::AltModifier);
+			EXPECT_EQ(w.focus().toStdString(), person.toStdString());
+			w.press(Qt::Key_Up);
+			EXPECT_TRUE(w.focus().startsWith("row: Other Band")) << w.focus().toStdString();
+		}
+		EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+	}
+}
+
+TEST(Window, ArtistLinksAndBackRestoreTheRightAlbum) {
+	Music music("window-artist-link");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	const auto open = [&](int row) {
+		QMetaObject::invokeMethod(w.window, "openAlbum", Q_ARG(QVariant, w.library.albums()->value(row, "albumId")));
+		w.settle();
+	};
+	open(0);
+	ASSERT_EQ(w.heading(), QStringLiteral("Key Album"));
+	ASSERT_TRUE(w.tab_to([](const QString& name) { return name.endsWith(QStringLiteral("Open artist Key Band")); }));
+	const auto artistLink = w.focus();
+	w.press(Qt::Key_Return);
+	EXPECT_EQ(w.heading(), QStringLiteral("Key Band"));
+	ASSERT_EQ(w.library.artistAlbums()->count(), 1);
+	EXPECT_EQ(w.library.artistAlbums()->value(0, "title").toString(), "Key Album");
+	open(1);
+	EXPECT_EQ(w.heading(), QStringLiteral("Other Album"));
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	EXPECT_EQ(w.heading(), QStringLiteral("Key Band"));
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	EXPECT_EQ(w.heading(), QStringLiteral("Key Album"));
+	EXPECT_EQ(w.library.albumTracks()->count(), 2);
+	EXPECT_EQ(w.focus().toStdString(), artistLink.toStdString());
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+TEST(Window, BrowseFiltersCanBeRemovedWithThePanelClosed) {
+	Music music("window-filter-panel");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	const auto filters = QStringLiteral("button: Filters");
+	ASSERT_TRUE(w.tab_to(filters));
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(w.tab_to([](const QString& name) { return name.startsWith(QStringLiteral("choice: Kind")); }));
+	w.press(Qt::Key_Return);
+	w.press(Qt::Key_Down);
+	w.press(Qt::Key_Return);
+	EXPECT_EQ(w.library.albums()->count(), 0);
+	ASSERT_TRUE(w.tab_to(filters, true));
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Remove filter DSD")));
+	w.press(Qt::Key_Return);
+	EXPECT_EQ(w.library.albums()->count(), 2);
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Shuffle")));
+	w.press(Qt::Key_Return);
+	EXPECT_EQ(w.focus(), QStringLiteral("menu item: Albums at random"));
+	w.press(Qt::Key_Escape);
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+TEST(Window, FocusModeAlwaysHasAWayBack) {
+	Music music("window-focus-mode");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("now"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.press(Qt::Key_F11);
+	EXPECT_TRUE(w.window->property("focusedPlayer").toBool());
+	w.press(Qt::Key_Escape);
+	EXPECT_FALSE(w.window->property("focusedPlayer").toBool());
+	EXPECT_EQ(w.heading(), QStringLiteral("Now playing"));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
 }
 
 // An album opened and played with the keys alone: a page of the rail, the albums, Enter, the
@@ -904,7 +1383,7 @@ TEST(Window, TheHomePageHasWhatWasPlayedAndAddedLately) {
 	Music music("window-home");
 	qputenv("ARIETTA_CD_DRIVES", "");
 	qint64 other = 0;
-	arietta::TrackRow left;
+	arietta::TrackRow left, closed_on;
 	{
 		arietta::Library library(music.db.toStdString());
 		for (const arietta::AlbumRow& a : library.albums())
@@ -913,6 +1392,15 @@ TEST(Window, TheHomePageHasWhatWasPlayedAndAddedLately) {
 		library.count_play(library.album_tracks(other).front().id);
 		left = library.album_tracks(other).back();
 		library.note_left(left.id, 600, 1500, false);   // as a long track left ten minutes in
+		// The song Arietta was left on, a moment in: what "play" goes on with.
+		for (const arietta::AlbumRow& a : library.albums())
+			if (a.title == "Key Album") closed_on = library.album_tracks(a.id).front();
+		ASSERT_GT(closed_on.id, 0);
+		const std::string queue = "[{\"path\": \"" + closed_on.path + "\", \"subtrack\": -1, \"from\": 0, \"to\": 0, \"title\": \"" +
+		                          closed_on.title + "\", \"artist\": \"" + closed_on.artist + "\", \"album\": \"Key Album\", \"seconds\": " +
+		                          std::to_string(closed_on.seconds) + ", \"track\": " + std::to_string(closed_on.id) + "}]";
+		std::ofstream((music.dir / "state.json.queue").generic_string()) << queue;
+		std::ofstream((music.dir / "state.json").generic_string()) << "{\"version\": 1, \"index\": 0, \"position\": 0.5}";
 	}
 	Window w(music, QString());
 	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
@@ -932,6 +1420,17 @@ TEST(Window, TheHomePageHasWhatWasPlayedAndAddedLately) {
 	EXPECT_TRUE(words.contains(QStringLiteral("Added lately")));
 	EXPECT_TRUE(words.contains(QStringLiteral("Go on")));
 	EXPECT_TRUE(words.contains(going.value("placeText").toString()));
+	// First the song Arietta was left on: "Go on" means that too.
+	const QVariantMap waiting = w.playback.waitingSong();
+	ASSERT_EQ(waiting.value("trackId").toLongLong(), closed_on.id) << joined(words).toStdString();
+	EXPECT_DOUBLE_EQ(waiting.value("place").toDouble(), 0.5);
+	EXPECT_TRUE(words.contains(waiting.value("placeText").toString())) << joined(words).toStdString();
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Go on with ") + waiting.value("title").toString() + QStringLiteral(" at ") + waiting.value("placeText").toString()))
+	    << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	EXPECT_TRUE(QTest::qWaitFor([&] { return w.playback.playing() && w.playback.trackId() == closed_on.id; }, 5000));
+	EXPECT_GE(w.playback.position(), 0.45) << "from the place it was left";
+	EXPECT_TRUE(w.playback.waitingSong().isEmpty()) << "nothing waits while it plays";
 	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Other Album by Other Band"))) << w.focus().toStdString();
 	w.press(Qt::Key_Space);
 	EXPECT_TRUE(QTest::qWaitFor([&] { return w.library.album().value("albumId").toLongLong() == other; }, 3000));
@@ -1302,6 +1801,16 @@ TEST(Window, FoldersFromTheKeyboard) {
 	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("row: 1. First")); })) << w.focus().toStdString();
 	w.press(Qt::Key_Return);
 	EXPECT_TRUE(QTest::qWaitFor([&] { return w.playback.playing() && w.playback.title() == QStringLiteral("First"); }, 5000));
+	// Back goes up to the folder we came from, including when it was not the first.
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.focus().contains("Folder Key Band"); })) << w.focus().toStdString();
+	w.press(Qt::Key_Down);
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.folder().value("key").toString().contains("Other Band"); }));
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.focus().contains("Folder Other Band"); })) << w.focus().toStdString();
+	w.press(Qt::Key_Return);
+	w.settle(200);
 	// The way back up is a stop of Tab too.
 	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("button: Up to ")); }, true)) << w.focus().toStdString();
 }
@@ -1424,6 +1933,38 @@ TEST(Window, TheSettingsInParts) {
 // licence (its text built in), what it is made of with the versions in use, and where it keeps
 // its things. Asked for on 2026-12-14: there was no word of the version or its maker in the
 // window. "Copy these details" gives a report the version and the parts, and no path.
+// The title bar and the window's edge take the colours of the look in use (frame_colours.h):
+// what the window hands over at each change of the look, and the scheme KWin is given for them.
+TEST(Window, TheFramesTakeTheColoursOfTheLook) {
+	Music music("window-frames");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	EXPECT_TRUE(w.desktop.frameColours().system);
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "chooseTheme", Q_ARG(QVariant, QStringLiteral("dark"))));
+	w.settle(50);
+	FrameColours f = w.desktop.frameColours();
+	EXPECT_EQ(f.ground, QColor(QStringLiteral("#131316")));   // Theme.qml's night
+	EXPECT_EQ(f.text, QColor(QStringLiteral("#F3EFE7")));     // paper
+	EXPECT_EQ(f.quiet, QColor(QStringLiteral("#B3AEA4")));    // dim
+	EXPECT_FALSE(f.light);
+	EXPECT_FALSE(f.system);
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "chooseTheme", Q_ARG(QVariant, QStringLiteral("light"))));
+	w.settle(50);
+	f = w.desktop.frameColours();
+	EXPECT_EQ(f.ground, QColor(QStringLiteral("#F5F2EB")));
+	EXPECT_EQ(f.text, QColor(QStringLiteral("#19191D")));
+	EXPECT_TRUE(f.light);
+	const QString scheme = kde_colour_scheme(f);
+	EXPECT_TRUE(scheme.contains(QStringLiteral("[Colors:Header]\nBackgroundNormal=245,242,235\n"))) << scheme.toStdString();
+	EXPECT_TRUE(scheme.contains(QStringLiteral("[Colors:Header][Inactive]\nBackgroundNormal=245,242,235\n"))) << scheme.toStdString();
+	EXPECT_TRUE(scheme.contains(QStringLiteral("[WM]\nactiveBackground=245,242,235\n"))) << scheme.toStdString();
+	EXPECT_TRUE(scheme.contains(QStringLiteral("\nactiveForeground=25,25,29\n"))) << scheme.toStdString();
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "chooseTheme", Q_ARG(QVariant, QStringLiteral("system"))));
+	w.settle(50);
+	EXPECT_TRUE(w.desktop.frameColours().system);
+}
+
 TEST(Window, TheAboutPartSaysWhichAriettaThisIs) {
 	Music music("window-about");
 	qputenv("ARIETTA_CD_DRIVES", "");
@@ -1491,6 +2032,96 @@ TEST(Window, TakingAFolderOutAsksFirst) {
 	w.press(Qt::Key_Space);
 	w.settle(100);
 	EXPECT_TRUE(w.library.folders().isEmpty());
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// What needs a look in the library is counted under Settings, Library, and each count opens its
+// list by the keys: here the albums without a picture, one of which opens from there.
+TEST(Window, WhatNeedsALookOpensByTheKeys) {
+	Music music("window-needs-a-look");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("settings:library"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	QStringList words = shown_words(w.window->contentItem());
+	EXPECT_TRUE(words.contains(QStringLiteral("Needs a look"), Qt::CaseInsensitive)) << joined(words).toStdString();
+	EXPECT_FALSE(words.contains(QStringLiteral("Key Album by Key Band")));
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("button: Show these: 2 albums have no picture")); })) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	w.settle(100);
+	words = shown_words(w.window->contentItem());
+	EXPECT_TRUE(words.contains(QStringLiteral("Key Album by Key Band"))) << joined(words).toStdString();
+	EXPECT_TRUE(words.contains(QStringLiteral("Other Album by Other Band")));
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Fetch all missing pictures"))) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	w.settle(100);
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Fetch pictures"))) << w.focus().toStdString();
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Cancel"))) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	w.settle(100);
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f == QStringLiteral("button: Open Key Album by Key Band"); })) << w.focus().toStdString();
+	w.window->resize(2400, 1000);
+	w.settle(100);
+	ASSERT_TRUE(w.window->activeFocusItem());
+	EXPECT_LT(w.window->activeFocusItem()->mapToScene(QPointF()).x(), 600);
+	w.press(Qt::Key_Space);
+	w.settle(200);
+	EXPECT_EQ(w.library.album().value("title").toString(), QStringLiteral("Key Album"));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// A library folder the last scan could not reach offers to find it elsewhere; what is there is said
+// beside it, and "Use this place" (by the keys) makes it the folder's place.
+TEST(Window, AFolderThatCannotBeReachedIsFoundElsewhere) {
+	Music music("window-elsewhere");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	const fs::path old_place = music.dir / "music", new_place = music.dir / "moved";
+	fs::rename(old_place, new_place);
+	Window w(music, QStringLiteral("settings:library"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.library.rescan();
+	w.library.waitForScan();
+	w.settle(100);
+	const QString old_folder = QString::fromStdString(old_place.generic_string()), new_folder = QString::fromStdString(new_place.generic_string());
+	EXPECT_TRUE(w.tab_to([&](const QString& f) { return f == QStringLiteral("button: Find %1 elsewhere").arg(old_folder); })) << w.focus().toStdString();
+	w.library.lookAtRelocation(old_folder, QUrl::fromLocalFile(new_folder));
+	for (int i = 0; i < 200 && w.library.relocation().value("state").toString() != QStringLiteral("ready"); ++i) w.settle(25);
+	ASSERT_EQ(w.library.relocation().value("state").toString(), QStringLiteral("ready"));
+	w.settle(100);
+	const QStringList words = shown_words(w.window->contentItem());
+	EXPECT_TRUE(words.contains(QStringLiteral("3 of 3 files match in %1.").arg(new_folder))) << joined(words).toStdString();
+	ASSERT_TRUE(w.tab_to([&](const QString& f) { return f == QStringLiteral("button: Look for %1 at %2 from now on").arg(old_folder, new_folder); })) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	w.settle(100);
+	EXPECT_EQ(w.library.folders(), QStringList{new_folder});
+	w.library.waitForScan();
+	EXPECT_EQ(w.library.issues().value("unreachable").toInt(), 0);
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The presets under Settings, Sound, by the keys alone: what is set kept under a name, the other
+// one chosen, and each saying what it would change.
+TEST(Window, PresetsAreKeptAndChosenByTheKeys) {
+	Music music("window-presets");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("settings:sound"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.playback.setCrossfeed(2);
+	ASSERT_TRUE(w.playback.keepPreset(QStringLiteral("Headphones")));
+	w.playback.setCrossfeed(0);
+	w.settle(100);
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f == QStringLiteral("field: A name for what is set now"); }, false, 300)) << w.focus().toStdString();
+	for (const char c : std::string("Loudspeakers")) QTest::keyClick(w.target(), c);
+	w.press(Qt::Key_Return);
+	w.settle(100);
+	ASSERT_EQ(w.playback.presets().size(), 2);
+	EXPECT_EQ(w.playback.presetName(), "Loudspeakers");
+	const QStringList words = shown_words(w.window->contentItem());
+	EXPECT_TRUE(words.contains(QStringLiteral("Would change: Crossfeed: off \u2192 medium."))) << joined(words).toStdString();
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Headphones"), true)) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	w.settle(100);
+	EXPECT_EQ(w.playback.crossfeed(), 2);
+	EXPECT_EQ(w.playback.presetName(), "Headphones");
 	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
 }
 
@@ -1750,4 +2381,80 @@ TEST(Window, EveryWordHasItsTranslation) {
 	EXPECT_TRUE(missing.isEmpty()) << missing.size() << " without a German translation (ninja update_translations, then translate):\n  " << joined(missing).toStdString();
 	EXPECT_TRUE(wrong.isEmpty()) << "translations whose placeholders are not the English text's:\n  " << joined(wrong).toStdString();
 	EXPECT_TRUE(bare.isEmpty()) << "words not marked for translation (qsTr):\n  " << joined(bare).toStdString();
+}
+
+TEST(Window, SettingsExplanationsAndSectionShortcuts) {
+	Music music("window-settings-shortcuts");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("settings:sound"));
+	ASSERT_TRUE(w.window);
+	const auto explained = [&] {
+		return shown_words(w.window->contentItem()).contains("Off: every track plays at its own level, untouched.");
+	};
+	EXPECT_FALSE(explained());
+	ASSERT_TRUE(w.tab_to("button: Explanations")) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	w.settle(100);
+	EXPECT_TRUE(explained());
+	EXPECT_TRUE(w.playback.setting("settingsExplanations").toBool());
+	ASSERT_TRUE(w.tab_to([](const QString& name) { return name.startsWith("choice: Jump to section"); }, true));
+	w.press(Qt::Key_Space);
+	w.press(Qt::Key_Down);
+	w.press(Qt::Key_Return);
+	w.settle(150);
+	QQuickItem* section = w.window->activeFocusItem();
+	ASSERT_TRUE(section);
+	EXPECT_EQ(section->property("text").toString(), "De-emphasis: pre-emphasis undone");
+	EXPECT_LT(section->mapToScene(QPointF()).y(), w.window->height() / 2);
+	w.press(Qt::Key_F, Qt::ControlModifier);
+	EXPECT_EQ(w.focus(), "field: Search settings");
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+TEST(Window, SettingsSearchRevealsControlsAcrossTabs) {
+	Music music("window-settings-search");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("settings:general"));
+	ASSERT_NE(w.window, nullptr);
+	const auto find = [&](QString word, QString part) {
+		ASSERT_TRUE(w.tab_to(QStringLiteral("field: Search settings"))) << w.focus().toStdString();
+		w.target()->activeFocusItem()->setProperty("text", word);
+		w.settle(100);
+		w.press(Qt::Key_Return);
+		w.settle(120);
+		EXPECT_EQ(w.playback.setting("settingsTab").toString(), part);
+	};
+	find("crossfeed", "sound");
+	find("backup", "library");
+	find("language", "general");
+	w.window->resize(900, 560);
+	w.languages.choose(QStringLiteral("de"));
+	w.settle(200);
+	w.press(Qt::Key_F, Qt::ControlModifier);
+	ASSERT_TRUE(w.target()->activeFocusItem());
+	EXPECT_TRUE(w.focus().contains("Einstellungen durchsuchen")) << w.focus().toStdString();
+	w.target()->activeFocusItem()->setProperty("text", "wiederherstellen");
+	w.settle(100);
+	w.press(Qt::Key_Return);
+	w.settle(100);
+	EXPECT_EQ(w.playback.setting("settingsTab").toString(), "library");
+	EXPECT_TRUE(shown_words(w.window->contentItem()).contains("Sichern und wiederherstellen"));
+	w.languages.choose(QStringLiteral("en"));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+TEST(Window, RelatedYearAndBackKeepTheAlbum) {
+	Music music("window-related-year");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr);
+	QMetaObject::invokeMethod(w.window, "openAlbum", Q_ARG(QVariant, w.library.albums()->value(0, "albumId")));
+	w.settle();
+	ASSERT_TRUE(w.tab_to([](const QString& name) { return name.endsWith("Year: 2020"); })) << w.focus().toStdString();
+	w.press(Qt::Key_Return);
+	EXPECT_EQ(w.heading(), "Year: 2020");
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	EXPECT_EQ(w.heading(), "Key Album");
+	EXPECT_EQ(w.library.albumTracks()->count(), 2);
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
 }

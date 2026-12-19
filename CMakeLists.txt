@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(arietta VERSION 0.4.0 LANGUAGES C CXX)
+project(arietta VERSION 0.5.0 LANGUAGES C CXX)
 # The project's public address, once there is one (docs/releasing.md): the services Arietta asks
 # want a way to reach whoever makes a program, and it goes into what Arietta calls itself there.
 set(ARIETTA_ADDRESS "" CACHE STRING "The project's public address, told to the services Arietta asks (empty: Arietta's own)")
@@ -173,6 +173,7 @@ add_library(arietta_engine STATIC
   src/engine/channel_mask.cpp
   src/engine/signal_path.cpp
   src/engine/encoder.cpp
+  src/engine/dvd_image.cpp
   src/engine/ffmpeg_source.cpp
   src/engine/game_music.cpp
   src/engine/helper_process.cpp
@@ -305,6 +306,10 @@ add_library(arietta_library STATIC
   src/library/playlists.cpp
   src/library/stations.cpp
   src/library/outbox.cpp
+  src/library/editions.cpp
+  src/library/profile_backup.cpp
+  src/library/file_signature.cpp
+  src/library/bluray.cpp
   src/library/probe.cpp
   src/library/query.cpp
   src/library/probe_pool.cpp
@@ -379,8 +384,8 @@ if(ARIETTA_APP)
     qt_policy(SET QTP0004 NEW)
     # What the window is made of, apart from the window: also what the app's tests are built on.
     qt_add_library(arietta_app STATIC
-      src/app/library_store.cpp src/app/playback.cpp src/app/cover_provider.cpp src/app/instance.cpp src/app/lookup_client.cpp src/app/discs.cpp src/app/ripper.cpp src/app/remote.cpp src/app/listenbrainz.cpp src/app/station_finder.cpp src/app/lyrics_lookup.cpp src/app/release_watch.cpp src/app/about.cpp src/app/about.h src/app/tools.cpp src/app/servers.cpp src/app/system_media.cpp src/app/system_media.h src/app/app_folders.cpp src/app/app_folders.h src/app/window_place.cpp src/app/window_place.h
-      src/app/desktop.cpp src/app/desktop.h src/app/languages.cpp src/app/languages.h src/app/file_manager.cpp src/app/file_manager.h
+      src/app/profiles.cpp src/app/profiles.h src/app/library_store.cpp src/app/playback.cpp src/app/playback_presets.cpp src/app/cover_provider.cpp src/app/instance.cpp src/app/lookup_client.cpp src/app/discs.cpp src/app/ripper.cpp src/app/remote.cpp src/app/listenbrainz.cpp src/app/station_finder.cpp src/app/lyrics_lookup.cpp src/app/headphone_lookup.cpp src/app/release_watch.cpp src/app/about.cpp src/app/about.h src/app/tools.cpp src/app/servers.cpp src/app/system_media.cpp src/app/system_media.h src/app/app_folders.cpp src/app/app_folders.h src/app/window_place.cpp src/app/window_place.h
+      src/app/desktop.cpp src/app/desktop.h src/app/frame_colours.cpp src/app/frame_colours.h src/app/languages.cpp src/app/languages.h src/app/file_manager.cpp src/app/file_manager.h
       src/app/library_store.h src/app/playback.h src/app/cover_provider.h src/app/row_model.h src/app/instance.h src/app/lookup_client.h src/app/remote.h)
     # The page a phone's browser is given (remote.h), built in.
     qt_add_resources(arietta_app "remote" PREFIX "/arietta/remote" BASE "src/app/web"
@@ -393,7 +398,8 @@ if(ARIETTA_APP)
     if(WIN32)
       # Windows' media controls (system_media.h): the Windows Runtime's activation and strings.
       target_sources(arietta_app PRIVATE src/app/system_media_windows.cpp)
-      target_link_libraries(arietta_app PUBLIC runtimeobject)
+      # The windows' frames in Arietta's colours (frame_colours.h): DWM's attributes.
+      target_link_libraries(arietta_app PUBLIC runtimeobject dwmapi)
     endif()
     # The window itself (the QML module "Arietta", the typeface and the logo): a library of its
     # own, so that the app's tests load the very window the program shows and press its keys.
@@ -406,14 +412,14 @@ if(ARIETTA_APP)
       QML_FILES
         src/app/qml/Main.qml src/app/qml/Theme.qml src/app/qml/Label2.qml src/app/qml/TextButton.qml src/app/qml/Cover.qml
         src/app/qml/AlbumGrid.qml src/app/qml/TrackList.qml src/app/qml/SeekBar.qml src/app/qml/NowBar.qml
-        src/app/qml/AlbumsPage.qml src/app/qml/AlbumPage.qml src/app/qml/ArtistsPage.qml src/app/qml/ArtistPage.qml src/app/qml/ComposerPage.qml
-        src/app/qml/SearchPage.qml src/app/qml/QueuePage.qml src/app/qml/SettingsPage.qml
+        src/app/qml/AlbumsPage.qml src/app/qml/AlbumPage.qml src/app/qml/ArtistLink.qml src/app/qml/ArtistsPage.qml src/app/qml/ArtistPage.qml src/app/qml/ComposerPage.qml
+        src/app/qml/BrowsePage.qml src/app/qml/SearchPage.qml src/app/qml/QueuePage.qml src/app/qml/SettingsPage.qml
         src/app/qml/EditMenu.qml src/app/qml/Field.qml src/app/qml/PlaylistChooser.qml src/app/qml/PlaylistsPage.qml src/app/qml/PlaylistPage.qml src/app/qml/RadioPage.qml src/app/qml/ServerPage.qml
-        src/app/qml/FoldersPage.qml src/app/qml/NowPage.qml src/app/qml/Rating.qml src/app/qml/EqPage.qml src/app/qml/ReportPage.qml src/app/qml/RulePage.qml src/app/qml/NamesPage.qml src/app/qml/ConvertPage.qml src/app/qml/RipPage.qml
+        src/app/qml/FoldersPage.qml src/app/qml/NowPage.qml src/app/qml/Rating.qml src/app/qml/EqPage.qml src/app/qml/EqCurve.qml src/app/qml/ReportPage.qml src/app/qml/RulePage.qml src/app/qml/NamesPage.qml src/app/qml/ConvertPage.qml src/app/qml/RipPage.qml
         src/app/qml/ListeningPage.qml
         src/app/qml/Chevron.qml src/app/qml/Choice.qml src/app/qml/BrowseBar.qml src/app/qml/SortHeading.qml src/app/qml/AlbumList.qml src/app/qml/TracksPage.qml src/app/qml/DiscPage.qml src/app/qml/DiscNamesPage.qml
         src/app/qml/Press.qml src/app/qml/RowMenu.qml src/app/qml/Ring.qml src/app/qml/KeyedList.qml src/app/qml/ViewKeys.js
-        src/app/qml/MiniPlayer.qml src/app/qml/PlayerKeys.qml src/app/qml/AboutPart.qml src/app/qml/HomePage.qml src/app/qml/Sign.qml)
+        src/app/qml/MiniPlayer.qml src/app/qml/PlayerKeys.qml src/app/qml/AboutPart.qml src/app/qml/HomePage.qml src/app/qml/Sign.qml src/app/qml/ClearMark.qml)
     # The typeface and the logo, from branding/ (made by the scripts there; see its README).
     qt_add_resources(arietta_ui "branding" PREFIX "/arietta/branding" BASE "branding"
       FILES branding/font/AriettaSans-Light.ttf branding/font/AriettaSans-Regular.ttf branding/font/AriettaSans-Bold.ttf

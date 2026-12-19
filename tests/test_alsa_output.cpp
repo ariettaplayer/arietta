@@ -473,6 +473,28 @@ TEST(AlsaOutput, AnOutputOfAGraphicsCardIsKnownByWhatIsConnected) {
 }
 
 // Which of a card's controls is its playback device's own volume: only where that is certain.
+TEST(AlsaOutput, DsdIsLoweredByTheCardsOwnControlByItsScale) {
+	constexpr unsigned kDbScale = 1, kDbMinMax = 4;    // SND_CTL_TLVT_DB_SCALE and _DB_MINMAX: the kernel's numbers
+	// A USB DAC's volume as its descriptor gives it: 0 to 127, a step a dB from -127 dB.
+	const std::vector<unsigned> steps = {kDbScale, 2 * sizeof(unsigned), (unsigned)-12700, 100};
+	// 6 dB down from full: the step nearest -6.02 dB.
+	EXPECT_EQ(card_values_lowered(steps, 0, 127, {127, 127}, 0.5), (std::vector<long>{121, 121}));
+	// From where it stands, channel by channel: 20 dB down from -10 and -12.
+	EXPECT_EQ(card_values_lowered(steps, 0, 127, {117, 115}, 0.1), (std::vector<long>{97, 95}));
+	// Never below its lowest step; silence is its lowest step.
+	EXPECT_EQ(card_values_lowered(steps, 0, 127, {10, 10}, 0.001), (std::vector<long>{0, 0}));
+	EXPECT_EQ(card_values_lowered(steps, 0, 127, {127}, 0.0), (std::vector<long>{0}));
+	// Never above what was found, whatever is asked.
+	EXPECT_EQ(card_values_lowered(steps, 0, 127, {100}, 1.0), (std::vector<long>{100}));
+	EXPECT_EQ(card_values_lowered(steps, 0, 127, {100}, 0.98), (std::vector<long>{100}));
+	// A scale of minimum and maximum (linear in dB between them): 255 steps from -51 to 0 dB.
+	const std::vector<unsigned> range = {kDbMinMax, 2 * sizeof(unsigned), (unsigned)-5100, 0};
+	EXPECT_EQ(card_values_lowered(range, 0, 255, {255}, 0.5), (std::vector<long>{225}));
+	// No scale in dB: nothing to go by.
+	EXPECT_TRUE(card_values_lowered({}, 0, 127, {127}, 0.5).empty());
+	EXPECT_TRUE(card_values_lowered({99, 8, 0, 0}, 0, 127, {127}, 0.5).empty());
+}
+
 TEST(AlsaOutput, TheCardsOwnVolumeOnlyWhereItIsCertain) {
 	// A USB DAC with a volume of its own: one playback device, one playback volume and its switch.
 	std::vector<CardControl> dac = {{"PCM Playback Switch", true, 0}, {"PCM Playback Volume", true, 0}, {"Mic Capture Volume", true, 0}, {"IEC958 Playback Default", false, 0}};

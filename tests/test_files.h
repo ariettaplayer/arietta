@@ -289,6 +289,7 @@ inline Bytes wave64(unsigned channels, uint32_t rate, unsigned bits, const Bytes
 inline Bytes flac_with_block(Bytes flac, unsigned type, const Bytes& content) {
 	flac[4] = 0x00;                            // the stream information is no longer the last block
 	Bytes block = {(uint8_t)(type | 0x80), (uint8_t)(content.size() >> 16), (uint8_t)(content.size() >> 8), (uint8_t)content.size()};
+	block.reserve(block.size() + content.size());
 	block.insert(block.end(), content.begin(), content.end());
 	flac.insert(flac.begin() + 42, block.begin(), block.end());
 	return flac;

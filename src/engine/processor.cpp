@@ -29,6 +29,7 @@ size_t pcm_to_doubles(const AudioFormat& f, const uint8_t* in, size_t bytes, std
 	if (frame == 0) return 0;
 	const size_t count = bytes / frame * f.channels;
 	out.resize(count);
+	if (!count) return 0;
 	switch (f.pcm) {
 	case PcmFormat::S16:
 		for (size_t i = 0; i < count; ++i) {
@@ -70,7 +71,7 @@ public:
 		if (over_ == reported_) return {};
 		const uint64_t fresh = over_ - reported_;
 		reported_ = over_;
-		return std::to_string(fresh) + " sample(s) went above full scale behind " + behind + ": at full volume they are cut off at the device";
+		return std::to_string(fresh) + " sample(s) went above full scale behind " + behind;
 	}
 
 private:
@@ -81,6 +82,7 @@ private:
 // of ours that takes them, the doubles as they are (Processor::hand_on_doubles). Each value is
 // looked at for going over full scale, as it is handed on.
 void hand_on(const AudioFormat& f, const double* v, size_t count, std::vector<uint8_t>& out, OverWatch* over = nullptr) {
+	if (!count) return;
 	const size_t base = out.size();
 	if (f.pcm == PcmFormat::F64) {
 		out.resize(base + count * 8);
@@ -163,11 +165,12 @@ public:
 		const uint64_t fresh = over - reported_;
 		reported_ = over;
 		return std::to_string(fresh) + " sample(s) went above full scale in the conversion from DSD" +
-		       (choice_.gain_db > 0.05 ? std::string(" (6 dB up): at full volume they are cut off at the device") : std::string());
+		       (choice_.gain_db > 0.05 ? std::string(" (6 dB up)") : std::string());
 	}
 
 private:
 	void append(std::vector<uint8_t>& out) {
+		if (samples_.empty()) return;
 		const size_t base = out.size();
 		out.resize(base + samples_.size() * sizeof(float));
 		std::memcpy(out.data() + base, samples_.data(), samples_.size() * sizeof(float));
@@ -294,11 +297,12 @@ public:
 		if (over == reported_) return {};
 		const uint64_t fresh = over - reported_;
 		reported_ = over;
-		return std::to_string(fresh) + " sample(s) went above full scale after resampling (peaks between the samples of a loud master)";
+		return std::to_string(fresh) + " sample(s) went above full scale after resampling";
 	}
 
 private:
 	void append(std::vector<uint8_t>& out) {
+		if (samples_.empty()) return;
 		const size_t base = out.size();
 		out.resize(base + samples_.size() * sizeof(float));
 		std::memcpy(out.data() + base, samples_.data(), samples_.size() * sizeof(float));
@@ -708,6 +712,38 @@ private:
 	OverWatch over_;
 };
 
+class MonoStage final : public Processor {
+public:
+	explicit MonoStage(const AudioFormat& pcm) : in_(pcm), out_(pcm) {
+		out_.pcm = PcmFormat::F32;
+		out_.bits = 32;
+	}
+	const char* kind() const override { return "mono"; }
+	const AudioFormat& input_format() const override { return in_; }
+	const AudioFormat& output_format() const override { return out_; }
+	std::string description() const override {
+		return "stereo mixed to mono by Arietta";
+	}
+	ARIETTA_DOUBLES_IN_AND_OUT
+	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
+		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
+		for (size_t i = 0; i + 1 < count; i += 2) {
+			double& left = work_[i];
+			double& right = work_[i + 1];
+			left = right = 0.5 * left + 0.5 * right;
+		}
+		hand_on(out_, work_.data(), count, out, &over_);
+	}
+	void finish(std::vector<uint8_t>&) override {}
+	void reset() override {}
+	std::string report() override { return over_.report("the mono mix"); }
+
+private:
+	AudioFormat in_, out_;
+	std::vector<double> work_;
+	OverWatch over_;
+};
+
 class CrossfeedStage final : public Processor {
 public:
 	const char* kind() const override { return "crossfeed"; }
@@ -823,6 +859,11 @@ std::unique_ptr<Processor> make_corrector(const AudioFormat& pcm, std::shared_pt
 	return std::make_unique<CorrectionStage>(pcm, std::move(correction), std::move(ready));
 }
 
+std::unique_ptr<Processor> make_mono(const AudioFormat& pcm) {
+	if (pcm.kind != SampleKind::PCM || !crossfeed_suits(pcm)) return nullptr;
+	return std::make_unique<MonoStage>(pcm);
+}
+
 bool crossfeed_suits(const AudioFormat& audio) {
 	if (audio.channels != 2) return false;
 	const ChannelLayout speakers = audio.speakers();
@@ -838,6 +879,7 @@ std::vector<std::string> Processing::at_work_on(const AudioFormat& audio, bool t
 	std::vector<std::string> names;
 	if (equaliser && !equaliser->idle()) names.push_back("the equaliser");
 	if (correction && correction->fits(audio.channels)) names.push_back("the correction filter");
+	if (downmix.mono && crossfeed_suits(audio)) names.push_back("the mono mix");
 	if (crossfeed.on() && crossfeed_suits(audio)) names.push_back("the crossfeed");
 	if (const SpeedSetting& s = speed_for(talk); s.on() && speed_available()) names.push_back(s.speed != 1.0 ? "the change of speed" : "the change of pitch");
 	return names;
@@ -847,6 +889,62 @@ std::string named_with_verb(const std::vector<std::string>& names, const char* o
 	std::string text;
 	for (size_t i = 0; i < names.size(); ++i) text += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
 	return text + " " + (names.size() == 1 ? one : several);
+}
+
+namespace {
+
+// The listener's volume for DSD that is made anew (Player::set_dsd_stays): the samples before the
+// modulator multiplied by a gain that is changed while it plays (its owner's number), gliding to
+// it with a time constant of 5 ms as the output's volume stage does, so that no change clicks;
+// and by a fixed factor (the level DSD made into PCM is to have again). Only the volume is said.
+class LiveGain final : public Processor {
+public:
+	LiveGain(const AudioFormat& pcm, std::shared_ptr<std::atomic<double>> gain, double fixed)
+	    : in_(pcm), out_(pcm), gain_(std::move(gain)), fixed_(fixed), now_(gain_->load()), step_(1.0 - std::exp(-1.0 / (0.005 * pcm.rate))) {
+		out_.pcm = PcmFormat::F32;
+		out_.bits = 32;
+	}
+	const char* kind() const override { return "volume"; }
+	const AudioFormat& input_format() const override { return in_; }
+	const AudioFormat& output_format() const override { return out_; }
+	std::string description() const override {
+		const double g = gain_->load();
+		if (g == 1.0) return {};
+		if (g <= 0.0) return "silenced by Arietta's volume, before the DSD is made anew";
+		char said[160];
+		std::snprintf(said, sizeof said, "the volume at %.1f dB by Arietta, before the DSD is made anew (a change is heard as late as what is queued)", 20.0 * std::log10(g));
+		return said;
+	}
+	ARIETTA_DOUBLES_IN_AND_OUT
+	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
+		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
+		const size_t frames = count / in_.channels;
+		const double target = gain_->load();
+		for (size_t f = 0; f < frames; ++f) {
+			if (now_ != target) {
+				now_ += (target - now_) * step_;
+				if (std::abs(target - now_) < 1e-9) now_ = target;
+			}
+			const double g = now_ * fixed_;
+			for (uint32_t c = 0; c < in_.channels; ++c) work_[f * in_.channels + c] *= g;
+		}
+		hand_on(out_, work_.data(), count, out);
+	}
+	void finish(std::vector<uint8_t>&) override { now_ = gain_->load(); }
+	void reset() override { now_ = gain_->load(); }
+
+private:
+	AudioFormat in_, out_;
+	std::shared_ptr<std::atomic<double>> gain_;
+	double fixed_, now_, step_;
+	std::vector<double> work_;
+};
+
+}  // namespace
+
+std::unique_ptr<Processor> make_live_gain(const AudioFormat& pcm, std::shared_ptr<std::atomic<double>> gain, double fixed) {
+	if (pcm.kind != SampleKind::PCM || pcm.channels == 0 || pcm.rate == 0 || !gain) return nullptr;
+	return std::make_unique<LiveGain>(pcm, std::move(gain), fixed);
 }
 
 std::unique_ptr<Processor> make_leveller(const AudioFormat& pcm) {

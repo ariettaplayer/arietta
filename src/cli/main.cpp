@@ -115,6 +115,13 @@
 //                        this computer keeps up with it, else the plain one of order 7; 7 or 5:
 //                        the plain one of that order (5: more noise in the audio band, far below
 //                        what is heard, and a gentler rise of the noise above it)
+//     --dsd-stays        where DSD would be made into PCM on the way (the volume turned down, an
+//                        equaliser, a mix, levelling), it is made into DSD again at its own rate by
+//                        the modulator --modulator names, where the output takes DSD at that rate;
+//                        the volume then works before the modulator, heard as late as what is queued
+//     --dsd-card-volume  with --alsa: the volume of DSD that goes out as DSD by the card's own
+//                        volume control, where it has one (lowered from where it stands, put back
+//                        at the end); whether the DAC lowers DSD with it is the DAC's matter
 //     --upsample         PCM goes out at the highest rate the output has that is 2, 4, 8 or 16 times
 //                        the file's own, through Arietta's resampler
 //     --upsample-to TO   upsampling, to another rate than that: 2x, 4x, 8x or 16x (at most so many
@@ -159,6 +166,7 @@
 #endif
 
 #include "cli/terminal.h"
+#include "engine/dvd_image.h"
 #include "engine/dither.h"
 #include "engine/radio.h"
 #include "engine/airplay.h"
@@ -179,6 +187,7 @@
 #include "engine/speed.h"
 #include "engine/system_audio.h"
 #include "engine/helper_process.h"
+#include "library/bluray.h"
 #include "library/library.h"
 #include "library/paths.h"
 #include "library/text.h"
@@ -201,6 +210,7 @@ std::string ext_of(const fs::path& p) {
 void collect(const fs::path& p, std::vector<std::string>& out) {
 	std::error_code ec;
 	if (fs::is_directory(p, ec)) {
+		for (const auto& clip : ordered_bluray_tracks(p)) out.push_back(clip);
 		std::vector<fs::path> entries;
 		for (auto& e : fs::directory_iterator(p, ec)) {
 			if (e.path().filename().generic_string().starts_with('.')) continue;   // e.g. qBittorrent's .unwanted
@@ -233,7 +243,10 @@ int print_outputs() {
 	std::string why;
 	const std::vector<DeviceCaps> outputs = list_outputs(Route::Shared, &why);
 	const std::vector<DeviceCaps> devices = list_outputs(Route::Direct);
-	if (outputs.empty() && devices.empty()) {
+	// A Windows device may offer only an ASIO driver, with no WASAPI endpoint.
+	std::string asio_why;
+	const std::vector<DeviceCaps> drivers = list_outputs(Route::Asio, &asio_why);
+	if (outputs.empty() && devices.empty() && drivers.empty()) {
 		std::fprintf(stderr, "arietta-play: %s\n", why.empty() ? "there are no outputs" : why.c_str());
 		return 1;
 	}
@@ -257,8 +270,6 @@ int print_outputs() {
 	}
 #ifdef _WIN32
 	// ASIO's drivers, each loaded to be asked what it takes (asked for, so that is all right).
-	std::string asio_why;
-	const std::vector<DeviceCaps> drivers = list_outputs(Route::Asio, &asio_why);
 	std::printf("\n%s:\n", route_words(Route::Asio).c_str());
 	if (drivers.empty()) std::printf("  none%s%s\n", asio_why.empty() ? "" : ": ", asio_why.c_str());
 	for (const DeviceCaps& listed : drivers) {
@@ -373,7 +384,7 @@ bool read_some(Source& src, double seconds, std::vector<uint8_t>& buf) {
 // decoder takes the process down.
 std::string check_one(const std::string& path, int progress_fd) {
 	std::vector<uint8_t> buf(256 * 1024);
-	if (ext_of(path) == ".iso" && !looks_like_sacd_iso(path)) return "SKIP\t" + path + "\tnot an SACD image";
+	if (ext_of(path) == ".iso" && !looks_like_sacd_iso(path) && dvd_parts(path).empty()) return "SKIP\t" + path + "\tnot a supported disc image";
 	std::string verdict = "OK", reason;
 	auto tracks = expand_path(path);
 	if (tracks.empty()) { verdict = "UNPLAYABLE"; reason = "no tracks"; }
@@ -661,7 +672,7 @@ int main(int argc, char** argv) {
 	                    "                    [--dsd-filter standard|steep|wide] [--dsd-gain 0|6]\n"
 	                    "                    [--loudness off|track|album|auto] [--loudness-target LUFS] [--loudness-dsd] [--eq FILE]\n"
 	                    "                    [--convolve FILE]... [--crossfeed light|medium|strong|HZ,DB] [--speed X] [--pitch SEMITONES]\n"
-	                    "                    [--to-dsd 64|128|256|512] [--modulator ahead|7|5]\n"
+	                    "                    [--to-dsd 64|128|256|512] [--modulator ahead|7|5] [--dsd-stays] [--dsd-card-volume]\n"
 	                    "                    [--upsample] [--upsample-to highest|Nx|RATE[,any]|=RATE] [--filter sharp|sharp-minimum|gentle|gentle-minimum|sharp-intermediate|apodizing]\n"
 	                    "                    [--] FILE|DIR...";
 	Player::DsdMode dsd_mode = Player::DsdMode::Auto;
@@ -696,6 +707,8 @@ int main(int argc, char** argv) {
 	uint32_t to_dsd = 0;
 	unsigned to_dsd_order = 0;
 	bool upsampling = false;
+	bool dsd_stays = false;
+	bool card_volume = false;
 	UpsampleTo upsample_to;
 	ResampleFilter filter = ResampleFilter::Sharp;
 	std::string library_file, want_album, want_artist, want_find, want_playlist, want_where;
@@ -829,6 +842,8 @@ int main(int argc, char** argv) {
 			}
 			to_dsd_order = n == "5" ? 5 : n == "7" ? 7 : 0;
 		}
+		else if (s == "--dsd-stays") dsd_stays = true;
+		else if (s == "--dsd-card-volume") card_volume = true;
 		else if (s == "--upsample") upsampling = true;
 		else if (s == "--upsample-to") {
 			if (!parse_upsample_to(argv[++a], upsample_to)) {
@@ -1086,8 +1101,12 @@ int main(int argc, char** argv) {
 		std::printf("Asking the network who is there ...\n");
 		std::vector<MdnsService> named;
 		std::thread mdns_look([&named] { named = mdns_find({"_googlecast._tcp", "_raop._tcp"}, 3000); });
-		const std::vector<UpnpPlayer> players = upnp_find(3000, UpnpOutput::kPort);
+		std::vector<UpnpPlayer> players = upnp_find(3000, UpnpOutput::kPort);
 		mdns_look.join();
+		std::vector<std::string> receivers;
+		for (const MdnsService& s : named)
+			if (s.kind == "_raop._tcp") receivers.push_back(s.address);
+		upnp_ask_also(players, receivers);
 		std::vector<CastDevice> casts;
 		std::vector<AirPlayDevice> airplays;
 		for (const MdnsService& s : named) {
@@ -1137,7 +1156,8 @@ int main(int argc, char** argv) {
 			player.set_speed(speed);                  // music and talk alike
 			player.set_speed(speed, true);
 		}
-		if (to_dsd != 0) player.set_dsd_output(to_dsd, to_dsd_order);
+		if (to_dsd != 0 || dsd_stays) player.set_dsd_output(to_dsd, to_dsd_order);
+		if (dsd_stays) player.set_dsd_stays(true);
 		if (filter != ResampleFilter::Sharp) player.set_resample_filter(filter);
 		if (upsampling) player.set_upsampling(true);
 		if (!upsample_to.usual()) player.set_upsample_to(upsample_to);
@@ -1303,6 +1323,7 @@ int main(int argc, char** argv) {
 	} else {
 		OutputOptions how;
 		how.allow_dop = allow_dop;
+		how.card_volume_for_dsd = card_volume;
 		how.dop_only = dop_only;
 		how.trust_virtual = trust;
 		how.lead_in = lead_in;

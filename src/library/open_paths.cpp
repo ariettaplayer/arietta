@@ -13,6 +13,7 @@
 #include "engine/m3u.h"
 #include "library/guess.h"
 #include "library/probe.h"
+#include "library/bluray.h"
 #include "library/probe_pool.h"
 #include "library/walk.h"
 
@@ -125,6 +126,7 @@ struct Collector {
 	void folder(const std::string& path) {
 		walk_folders(fs::path(path), {}, [&](const WalkedFolder& folder) {
 			if (cancelled()) return false;
+			for (const auto& clip : ordered_bluray_tracks(folder.dir)) file(clip);
 			for (const fs::directory_entry& entry : folder.entries) {
 				std::error_code ec;
 				if (!entry.is_regular_file(ec)) continue;

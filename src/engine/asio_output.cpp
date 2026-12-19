@@ -3,6 +3,7 @@
 // The ASIO® output (asio_output.h). ASIO is a registered trademark of Steinberg Media
 // Technologies GmbH.
 #include "engine/asio_output.h"
+#include "engine/float_samples.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -445,11 +446,12 @@ bool AsioOutput::open(const AudioFormat& fmt, std::string* error) {
 		}
 	}
 	quit_ = failed_ = retry_ = paused_ = discard_req_ = false;
-	started_ = draining_ = drained_ = running_ = false;
-	reset_asked_ = latencies_changed_ = false;
+	started_ = draining_ = running_ = false;
+	drained_to_ = UINT64_MAX;
+	latencies_changed_ = false;
 	held_ = false;
 	quiet_ = true;
-	rate_said_ = 0.0;
+	reset_reason_ = 0.0;
 	wpos_ = rpos_ = 0;
 	starved_bytes_ = 0;
 	last_fed_ms_ = now_ms();
@@ -460,7 +462,6 @@ bool AsioOutput::open(const AudioFormat& fmt, std::string* error) {
 	{
 		std::lock_guard lock(text_mutex_);
 		error_.clear();
-		reset_words_.clear();
 		facts_ = PathFacts{};
 	}
 	const auto attempt = [&]() -> std::string {
@@ -594,7 +595,6 @@ void AsioOutput::run(std::shared_ptr<AsioOpenRequest> request) {
 		sample_bytes_ = transport_ == Transport::NativeDsd ? 1 : 4;
 		stride_ = sample_bytes_ * channels;
 		in_group_ = transport_ == Transport::Dop ? 2 * (size_t)channels : fmt_.frame_bytes();
-		dither_.reset();
 		unsigned bits = 32;          // what the driver's samples carry (the fewest of its channels)
 		for (AsioSample s : types_)
 			if (!asio_sample_float(s)) bits = std::min(bits, asio_sample_bits(s));
@@ -602,22 +602,21 @@ void AsioOutput::run(std::shared_ptr<AsioOpenRequest> request) {
 			dop_packer_ = DopPacker(channels);
 			dop_frames_ = 0;
 		} else if (transport_ == Transport::Pcm) {
-			if (fmt_.pcm == PcmFormat::F32 && !ring_float_ && bits < 32) dither_ = std::make_unique<Dither>(channels, bits, fmt_.rate);
 			if (ring_float_) {
 				volume_.configure(channels, rate_, VolumeKernel::Container::F32, fmt_.bits);
 				volume_.set_carry_bits(24);   // a float carries 24 bits exactly
-				volume_.set_device_bits(0);
+				volume_.set_device_bits(conversion_bits(fmt_.pcm, 24));
 			} else {
-				volume_.configure(channels, rate_, VolumeKernel::Container::S32, fmt_.pcm == PcmFormat::F32 ? bits : std::min<unsigned>(fmt_.bits, bits));
+				volume_.configure(channels, rate_, VolumeKernel::Container::S32, floating_pcm(fmt_.pcm) ? 32u : std::min<unsigned>(fmt_.bits, bits));
 				volume_.set_carry_bits(32);
-				volume_.set_device_bits(bits);
+				volume_.set_device_bits(conversion_bits(fmt_.pcm, bits));
 			}
 		}
 		volume_.set_gain(transport_ == Transport::Pcm ? gain_.load() : 1.0);
 		volume_.settle();
 		lead_frames_ = lead_in_ > 0 ? (size_t)std::llround(std::min(lead_in_, 10.0) * rate_) : 0;
 		const size_t per_second = (size_t)rate_ * stride_;
-		ring_.assign(per_second * 5 / 2 / stride_ * stride_, 0);
+		ring_.configure(stride_, fmt_, transport_ == Transport::Pcm && !ring_float_, per_second * 5 / 2 / stride_);
 		fill_limit_ = per_second * 2 / stride_ * stride_;
 		head_start_ = std::min<size_t>(fill_limit_, (size_t)(rate_ * 0.15) * stride_);
 		fade_frames_ = (size_t)(rate_ * 0.015) + 2;
@@ -707,12 +706,12 @@ void AsioOutput::run(std::shared_ptr<AsioOpenRequest> request) {
 			DispatchMessageW(&msg);
 		}
 		if (quit_.load()) break;
-		if (reset_asked_.load()) {
+		// Format the notice here, never in the driver's callbacks.
+		if (const double reason = reset_reason_.load(); reason != 0.0) {
 			std::string words;
-			{
-				std::lock_guard lock(text_mutex_);
-				words = reset_words_;
-			}
+			if (reason == kResetRequest) words = "the ASIO® driver asked to be opened again (its settings were changed?)";
+			else if (reason == kLostClock) words = "the ASIO® driver lost its clock";
+			else words = "the ASIO® driver now runs at " + khz(reason) + ", set from outside Arietta";
 			if (debug) std::fprintf(stderr, "[asio] %s\n", words.c_str());
 			fail(words, true);
 			break;
@@ -738,7 +737,7 @@ void AsioOutput::run(std::shared_ptr<AsioOpenRequest> request) {
 		// Stopped: requests are carried out without the callback.
 		if (discard_req_.load()) finish_discard();
 		if (paused_.load()) {
-			if (draining_.load() && rpos_.load() == wpos_.load()) drained_ = true;
+			if (const auto r = rpos_.load(); draining_.load() && r == wpos_.load()) drained_to_ = r;
 			continue;
 		}
 		// The end of the pause: silence in both halves again, then the driver starts behind the lead.
@@ -766,11 +765,7 @@ void AsioOutput::on_rate(double rate) {
 	// another rate. Opened again, it plays at the rate it is set to now (the player resamples).
 	const double meant = transport_ == Transport::Dop ? fmt_.rate / 16.0 : (double)fmt_.rate;
 	if (rate == meant) return;
-	{
-		std::lock_guard lock(text_mutex_);
-		reset_words_ = rate > 0 ? "the ASIO® driver now runs at " + khz(rate) + ", set from outside Arietta" : "the ASIO® driver lost its clock";
-	}
-	reset_asked_ = true;
+	reset_reason_ = rate > 0 ? rate : kLostClock;
 	SetEvent((HANDLE)wake_);
 }
 
@@ -782,11 +777,7 @@ long AsioOutput::on_message(long selector, long value) {
 	case kAsioEngineVersion: return 2;
 	case kAsioResetRequest:
 		// Its settings were changed (in its control panel, mostly): it wants to be opened anew.
-		{
-			std::lock_guard lock(text_mutex_);
-			reset_words_ = "the ASIO® driver asked to be opened again (its settings were changed?)";
-		}
-		reset_asked_ = true;
+		reset_reason_ = kResetRequest;
 		SetEvent((HANDLE)wake_);
 		return 1;
 	case kAsioResyncRequest: return 1;
@@ -883,10 +874,7 @@ void AsioOutput::produce(uint8_t* out, size_t n) {
 			k = std::min<size_t>(want, r < w ? (size_t)((w - r) / stride_) : 0);
 			k = std::min(k, fade_frames_ + 2 > peeked_ ? fade_frames_ + 2 - peeked_ : 0);
 			if (k > 0 && !volume_.silent()) {
-				const size_t bytes = k * stride_, pos = (size_t)(r % ring_.size()), first = std::min(bytes, ring_.size() - pos);
-				std::memcpy(at, ring_.data() + pos, first);
-				std::memcpy(at + first, ring_.data(), bytes - first);
-				volume_.process(at, k);
+				ring_.read(r, at, k, &volume_);
 				peeked_ += k;
 				audio = true;
 			} else {
@@ -911,11 +899,8 @@ void AsioOutput::produce(uint8_t* out, size_t n) {
 			const size_t have = primed_ ? (size_t)((w - r) / stride_) : 0;
 			k = std::min(want, have);
 			if (k > 0) {
-				const size_t bytes = k * stride_, pos = (size_t)(r % ring_.size()), first = std::min(bytes, ring_.size() - pos);
-				std::memcpy(at, ring_.data() + pos, first);
-				std::memcpy(at + first, ring_.data(), bytes - first);
-				if (pcm) volume_.process(at, k);
-				rpos_.store(r + bytes, std::memory_order_release);
+				ring_.read(r, at, k, pcm ? &volume_ : nullptr);
+				rpos_.store(r + k * stride_, std::memory_order_release);
 				audio = true;
 			} else {
 				k = want;
@@ -948,12 +933,13 @@ void AsioOutput::on_buffer(long index) {
 	const int64_t pending = std::max<int64_t>(0, (int64_t)(latency_frames_.load(std::memory_order_relaxed) + n) - (int64_t)idle_run_);
 	quiet_.store(pending == 0, std::memory_order_relaxed);
 	place_seq_.fetch_add(1, std::memory_order_acq_rel);
-	place_rpos_.store(rpos_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+	const uint64_t handed = rpos_.load(std::memory_order_relaxed);
+	place_rpos_.store(handed, std::memory_order_relaxed);
 	place_pending_.store(pending, std::memory_order_relaxed);
 	place_us_.store(now_us(), std::memory_order_relaxed);
 	place_seq_.fetch_add(1, std::memory_order_release);
 	// The end: everything handed over has sounded, and the driver holds only silence of ours.
-	if (draining_.load() && cut_ == Cut::None && rpos_.load() == wpos_.load() && pending == 0) drained_ = true;
+	if (draining_.load() && cut_ == Cut::None && handed == wpos_.load() && pending == 0) drained_to_ = handed;
 	last_fed_ms_.store(now_ms(), std::memory_order_relaxed);
 }
 
@@ -989,7 +975,7 @@ void AsioOutput::convert(const uint8_t* in, size_t bytes) {
 				std::memcpy(&s, in + i * 4, 4);
 				v = (float)((double)s / 2147483648.0);
 			} else {
-				std::memcpy(&v, in + i * 4, 4);
+				v = (float)read_float_sample(in, i, fmt_.pcm);
 			}
 			uint32_t u;
 			std::memcpy(&u, &v, 4);
@@ -1014,27 +1000,7 @@ void AsioOutput::convert(const uint8_t* in, size_t bytes) {
 		}
 		break;
 	case PcmFormat::F32:
-		if (dither_) {
-			doubles_.resize(samples);
-			ints_.resize(samples);
-			for (size_t i = 0; i < samples; ++i) {
-				float v;
-				std::memcpy(&v, in + i * 4, 4);
-				doubles_[i] = v;
-			}
-			dither_->process(doubles_.data(), samples / fmt_.channels, ints_.data());
-			const unsigned shift = 32 - dither_->bits();
-			for (size_t i = 0; i < samples; ++i) put(i, (uint32_t)ints_[i] << shift);
-		} else {
-			for (size_t i = 0; i < samples; ++i) {
-				float v;
-				std::memcpy(&v, in + i * 4, 4);
-				const double scaled = std::nearbyint((double)v * 2147483648.0);
-				put(i, (uint32_t)(int32_t)std::clamp(scaled, -2147483648.0, 2147483647.0));
-			}
-		}
-		break;
-	case PcmFormat::F64: break;   // never given to an output: only between two of Arietta's own stages
+	case PcmFormat::F64: break;   // queued as-is in write() and converted at playback
 	}
 }
 
@@ -1062,12 +1028,8 @@ bool AsioOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>
 			continue;
 		}
 		const size_t n = std::min(space, bytes);
-		const size_t at = (size_t)(w % ring_.size());
-		const size_t first = std::min(n, ring_.size() - at);
-		std::memcpy(ring_.data() + at, data, first);
-		std::memcpy(ring_.data(), data + first, n - first);
+		data += ring_.write(w, data, n);
 		wpos_.store(w + n, std::memory_order_release);
-		data += n;
 		bytes -= n;
 		started_ = true;
 	}
@@ -1077,13 +1039,16 @@ bool AsioOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>
 bool AsioOutput::write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) {
 	if (!thread_.joinable() || failed_) return false;
 	draining_ = false;
-	drained_ = false;
 	carry_.insert(carry_.end(), data, data + bytes);
 	const size_t whole = carry_.size() - carry_.size() % in_group_;
 	if (whole == 0) return true;
-	convert(carry_.data(), whole);
+	// Queue floating samples before integer conversion. Gain can still
+	// change between this write and the instant the samples are heard.
+	if (!ring_.stores_float()) convert(carry_.data(), whole);
+	const bool ok = ring_.stores_float() ? push(carry_.data(), whole / in_group_ * stride_, abort)
+	                                     : push(scratch_.data(), scratch_.size(), abort);
 	carry_.erase(carry_.begin(), carry_.begin() + (ptrdiff_t)whole);
-	return push(scratch_.data(), scratch_.size(), abort);
+	return ok;
 }
 
 void AsioOutput::finish() {
@@ -1094,9 +1059,7 @@ void AsioOutput::finish() {
 		convert(carry_.data(), carry_.size());
 		const uint64_t w = wpos_.load(), r = rpos_.load();
 		if (ring_.size() - (size_t)(w - r) >= scratch_.size()) {
-			const size_t at = (size_t)(w % ring_.size()), first = std::min(scratch_.size(), ring_.size() - at);
-			std::memcpy(ring_.data() + at, scratch_.data(), first);
-			std::memcpy(ring_.data(), scratch_.data() + first, scratch_.size() - first);
+			ring_.write(w, scratch_.data(), scratch_.size());
 			wpos_.store(w + scratch_.size());
 		}
 	}
@@ -1104,7 +1067,7 @@ void AsioOutput::finish() {
 	draining_ = true;
 }
 
-bool AsioOutput::finished() const { return !thread_.joinable() || failed_.load() || drained_.load(); }
+bool AsioOutput::finished() const { return !thread_.joinable() || failed_.load() || (draining_.load() && drained_to_.load() == wpos_.load()); }
 
 void AsioOutput::discard() {
 	carry_.clear();

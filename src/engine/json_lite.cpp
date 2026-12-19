@@ -14,7 +14,6 @@ namespace arietta {
 namespace {
 
 constexpr int kDeepest = 64;
-constexpr size_t kLongest = 16u << 20;
 
 const Json& none() {
 	static const Json n;
@@ -345,9 +344,9 @@ std::string Json::dump() const {
 	return s;
 }
 
-bool parse_json(std::string_view text, Json& out, std::string* error) {
+bool parse_json(std::string_view text, Json& out, std::string* error, size_t longest) {
 	out = Json();
-	if (text.size() > kLongest) {
+	if (text.size() > longest) {
 		if (error) *error = "too long";
 		return false;
 	}

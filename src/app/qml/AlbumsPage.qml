@@ -3,7 +3,8 @@
 import QtQuick
 import QtQuick.Layouts
 
-Item {
+BrowsePage {
+    navigationViews: [tiles, rows]
     id: page
     signal albumOpened(var albumId)
     signal settingsAsked()
@@ -12,7 +13,8 @@ Item {
     readonly property var sorts: [{ value: "artist", text: qsTr("By artist") }, { value: "title", text: qsTr("By title") }, { value: "year", text: qsTr("By year") },
                                   { value: "added", text: qsTr("By date added"), down: true }, { value: "played", text: qsTr("By last played"), down: true },
                                   { value: "plays", text: qsTr("By times played"), down: true }, { value: "rating", text: qsTr("By rating"), down: true },
-                                  { value: "length", text: qsTr("By length"), down: true }, { value: "random", text: qsTr("At random") }]
+                                  { value: "length", text: qsTr("By length"), down: true }, { value: "tracks", text: qsTr("By track count") },
+                                  { value: "format", text: qsTr("By kind") }, { value: "random", text: qsTr("At random") }]
 
     ColumnLayout {
         anchors.fill: parent
@@ -35,6 +37,7 @@ Item {
             }
         }
         AlbumGrid {
+            id: tiles
             visible: !page.inList && count > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -44,6 +47,7 @@ Item {
             onQueued: (albumId, next) => playback.queueAlbum(albumId, next)
         }
         AlbumList {
+            id: rows
             visible: page.inList && count > 0
             Layout.fillWidth: true
             Layout.fillHeight: true

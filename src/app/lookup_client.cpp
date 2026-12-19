@@ -164,6 +164,12 @@ QElapsedTimer& shared_clock() {
 	return clock;
 }
 qint64 shared_next_turn = 0;
+
+QString catalogue_error(int status) {
+	if (status == 502 || status == 504) return Lookup::tr("MusicBrainz is temporarily unavailable (HTTP %1). Please try again later.").arg(status);
+	if (status == 503) return Lookup::tr("MusicBrainz is too busy to answer just now. Try again in a minute.");
+	return Lookup::tr("MusicBrainz did not answer the question (it said %1).").arg(status);
+}
 }  // namespace
 
 // (In seconds, ten minutes at most: times a thousand in an int it overflowed above 2,147,483 s, came
@@ -244,7 +250,7 @@ void Lookup::ask(const QUrl& url, std::function<void(int, const QByteArray&)> an
 				emit changed();
 				return;
 			}
-			if (status == 503 && tries + 1 < kTries) {
+			if ((status == 503 || (needed && (status == 502 || status == 504))) && tries + 1 < kTries && !reply->property("tooLarge").toBool()) {
 				// Busy: again after the time it names (a second, as a rule), and a little longer each time.
 				// Not if another lookup has begun meanwhile: the answer would belong to that one.
 				QTimer::singleShot((int)retry_after_ms(reply->rawHeader("Retry-After"), pause_ms_, tries), this, [this, url, answered, tries, needed, generation] {
@@ -298,7 +304,8 @@ QVariantList Lookup::editions() const {
 void Lookup::find(qint64 album, const QString& title, const QString& artist) {
 	clear();
 	track_ids_.clear();
-	mine_ = library_->lookupAlbum(album, &track_ids_);
+	mine_ = library_->lookupAlbum(album, &track_ids_, missing_only_);
+	if (missing_only_ && (mine_.tracks.empty() || mine_.title.empty() || mine_.artist.empty())) return;
 	if (mine_.tracks.empty()) {
 		fail(Lookup::tr("There is no such album in the library."));
 		return;
@@ -319,7 +326,7 @@ void Lookup::find(qint64 album, const QString& title, const QString& artist) {
 	ask(url, [this](int status, const QByteArray& body) {
 		const QJsonObject answer = QJsonDocument::fromJson(body).object();
 		if (status != 200 || !answer.contains("releases")) {
-			fail(status == 503 ? Lookup::tr("MusicBrainz is too busy to answer just now. Try again in a minute.") : Lookup::tr("MusicBrainz did not answer the question (it said %1).").arg(status));
+			fail(catalogue_error(status));
 			return;
 		}
 		std::vector<LookupRelease> all;
@@ -370,7 +377,7 @@ void Lookup::findDisc(const QString& discId, const QString& toc, const LookupAlb
 			return;
 		}
 		if (status != 200) {
-			fail(status == 503 ? Lookup::tr("MusicBrainz is too busy to answer just now.") : Lookup::tr("MusicBrainz did not answer the question (it said %1).").arg(status));
+			fail(catalogue_error(status));
 			return;
 		}
 		std::vector<std::pair<LookupRelease, LookupFit>> all;
@@ -466,6 +473,10 @@ void Lookup::lookAt(const QString& id, std::function<void(bool)> then) {
 // What the edition says the album is, for the page; and its picture is sent for.
 void Lookup::show(size_t index) {
 	const LookupRelease& r = found_[index];
+	// A batch has no listener reviewing the match. Require the same artist, title,
+	// track count and a close timing match before asking the archive for a picture.
+	if (missing_only_ && (fits_[index].score < kFitsExactly || names_alike(mine_.title, r.title) < 1 ||
+	                      names_alike(mine_.artist, r.artist) < 1 || r.tracklist.size() != mine_.tracks.size())) return;
 	const LookupNames names = lookup_names(mine_, r);
 	QVariantList tracks;
 	for (size_t t = 0; t < names.tracks.size() && t < track_ids_.size(); ++t)
@@ -539,6 +550,69 @@ void Lookup::tryPicture(const QString& id, QStringList places) {
 		chosen_["picture"] = file;
 		chosen_["pictureSize"] = QStringLiteral("%1 \u00d7 %2").arg(picture.width()).arg(picture.height());
 	}, 0, false);
+}
+
+void Lookup::fetchMissingPictures() {
+	if (batch_ || library_->scanning()) return;
+	albums_ = library_->missingPictures();
+	started_ = saved_ = failures_ = 0;
+	batch_ = new Lookup(library_, kept_, this);
+	batch_->setAddresses(catalogue_, covers_);
+	batch_->setPause(pause_ms_);
+	batch_->missing_only_ = true;
+	// find() emits changed several times, including before its first request.
+	// Coalesce those notifications and advance only once the last request has finished.
+	auto* advance = new QTimer(batch_);
+	advance->setSingleShot(true);
+	connect(batch_, &Lookup::changed, advance, [advance] { advance->start(0); });
+	connect(advance, &QTimer::timeout, this, [this, worker = batch_] {
+		if (worker == batch_ && !worker->busy()) nextPicture();
+	});
+	nextPicture();
+}
+
+void Lookup::nextPicture() {
+	if (started_) {
+		const qint64 album = albums_[started_ - 1];
+		if (!batch_->chosen_.value("picture").toString().isEmpty()) {
+			// A scan, edit or manual cover choice may have happened during the request.
+			std::vector<qint64> ids;
+			const LookupAlbum now = library_->lookupAlbum(album, &ids, true);
+			if (!ids.empty() && ids == batch_->track_ids_ && now.artist == batch_->mine_.artist && now.title == batch_->mine_.title &&
+			    batch_->keepPicture(album)) ++saved_;
+		}
+		failures_ = batch_->failed() ? failures_ + 1 : 0;
+		if (failures_ >= 3) {
+			finishPictures(batch_->said());
+			return;
+		}
+	}
+	if (started_ == albums_.size()) {
+		finishPictures(tr("Finished."));
+		return;
+	}
+	const qint64 id = albums_[started_++];
+	progress_ = tr("Checking album %1 of %2. Pictures saved: %3.").arg(started_).arg(albums_.size()).arg(saved_);
+	batch_->find(id);
+	emit picturesChanged();
+}
+
+void Lookup::finishPictures(const QString& outcome) {
+	batch_->clear();
+	batch_->deleteLater();
+	batch_ = nullptr;
+	progress_ = outcome + QLatin1Char(' ') + tr("Pictures saved: %1 of %2.").arg(saved_).arg(albums_.size());
+	albums_.clear();
+	if (saved_) library_->rescan();
+	emit picturesChanged();
+}
+
+void Lookup::stopPictures() {
+	if (batch_) finishPictures(tr("Stopped."));
+	else {
+		progress_.clear();
+		emit picturesChanged();
+	}
 }
 
 bool Lookup::keepPicture(qint64 album) {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/wasapi_output.h"
+#include "engine/float_samples.h"
 
 #include <windows.h>
 #include <audioclient.h>
@@ -383,7 +384,11 @@ public:
 	}
 	// The device that is the default now, if it is not the one the stream plays on; empty otherwise.
 	std::string moved_to() const {
-		std::lock_guard lock(mutex_);
+		// Checked on every render wake. Never wait for a notification that is
+		// still being published. The callback wakes us after releasing the lock.
+		if (!changed_.load(std::memory_order_acquire)) return {};
+		std::unique_lock lock(mutex_, std::try_to_lock);
+		if (!lock) return {};
 		return moved_;
 	}
 
@@ -411,10 +416,12 @@ public:
 		{
 			std::lock_guard lock(mutex_);
 			if (next == now_) {
+				changed_.store(false, std::memory_order_release);
 				moved_.clear();          // back to where it plays before it was acted on
 				return S_OK;
 			}
 			moved_ = next;
+			changed_.store(true, std::memory_order_release);
 		}
 		if (wake_) SetEvent(wake_);
 		return S_OK;
@@ -431,6 +438,7 @@ private:
 	std::atomic<long> count_{1};
 	HANDLE wake_ = nullptr;
 	mutable std::mutex mutex_;
+	std::atomic<bool> changed_{false};
 	const std::string now_;
 	std::string moved_;
 };
@@ -471,7 +479,8 @@ bool WasapiOutput::open(const AudioFormat& fmt, std::string* error) {
 		transport_ = Transport::Dop;
 	}
 	quit_ = failed_ = retry_ = paused_ = discard_req_ = false;
-	started_ = draining_ = drained_ = false;
+	started_ = draining_ = false;
+	drained_to_ = UINT64_MAX;
 	wpos_ = rpos_ = 0;
 	delay_frames_ = 0;
 	starved_bytes_ = 0;
@@ -557,7 +566,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		std::vector<S> candidates;
 		if (transport_ == Transport::Dop) candidates = {S::S32_24, S::S24_3, S::S32};
 		else if (!exclusive_) candidates = {S::F32};
-		else if (fmt_.pcm == PcmFormat::S16) candidates = {S::S32, S::S32_24, S::S24_3, S::S16};   // room for the volume stage, as in the other outputs
+		else if (fmt_.pcm == PcmFormat::S16 || (floating_pcm(fmt_.pcm) && allow_float_to_16())) candidates = {S::S32, S::S32_24, S::S24_3, S::S16};   // room for the volume stage, as in the other outputs
 		else if (fmt_.pcm == PcmFormat::S32 && fmt_.bits > 24) candidates = {S::S32};
 		else candidates = {S::S32, S::S32_24, S::S24_3};
 		const uint32_t mask = mask_for(fmt_);
@@ -640,9 +649,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		sample_bytes_ = container_bits(sample_) / 8;
 		stride_ = sample_bytes_ * channels;
 		in_group_ = transport_ == Transport::Dop ? 2 * (size_t)channels : fmt_.frame_bytes();
-		dither_.reset();
 		if (transport_ == Transport::Dop) dop_packer_ = DopPacker(channels);
-		else if (fmt_.pcm == PcmFormat::F32 && sample_ != S::F32 && valid_bits(sample_) < 32) dither_ = std::make_unique<Dither>(channels, valid_bits(sample_), fmt_.rate);
 		if (transport_ == Transport::Pcm) {
 			const VolumeKernel::Container container = sample_ == S::S16 ? VolumeKernel::Container::S16
 			                                        : sample_ == S::S24_3 ? VolumeKernel::Container::S24_3
@@ -654,9 +661,9 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				volume_.set_device_bits(engine.ok && !engine.is_float && engine.valid ? engine.valid : 0u);
 			} else {
 				const unsigned bits = valid_bits(sample_);
-				volume_.configure(channels, rate, container, fmt_.pcm == PcmFormat::F32 ? bits : std::min<unsigned>(fmt_.bits, bits));
+				volume_.configure(channels, rate, container, floating_pcm(fmt_.pcm) ? 32u : std::min<unsigned>(fmt_.bits, bits));
 				volume_.set_carry_bits(32);
-				volume_.set_device_bits(bits);
+				volume_.set_device_bits(conversion_bits(fmt_.pcm, bits));
 			}
 		}
 		volume_.set_gain(transport_ == Transport::Pcm ? gain_.load() : 1.0);
@@ -665,7 +672,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		lead_frames_ = (size_t)std::llround(std::min(lead, 10.0) * rate);
 		hold_signal_ = endpoint.form_factor == kDigitalDisplay || lead_frames_ > 0;
 		const size_t per_second = (size_t)rate * stride_;
-		ring_.assign(per_second * 5 / 2 / stride_ * stride_, 0);
+		ring_.configure(stride_, fmt_, transport_ == Transport::Pcm && sample_ != S::F32, per_second * 5 / 2 / stride_);
 		fill_limit_ = per_second * 2 / stride_ * stride_;
 		return {};
 	};
@@ -882,10 +889,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				k = std::min<size_t>(want, r < w ? (size_t)((w - r) / stride_) : 0);
 				k = std::min(k, fade_frames + 2 > peeked ? fade_frames + 2 - peeked : 0);
 				if (k > 0 && !volume_.silent()) {
-					const size_t bytes = k * stride_, pos = (size_t)(r % ring_.size()), first = std::min(bytes, ring_.size() - pos);
-					std::memcpy(at, ring_.data() + pos, first);
-					std::memcpy(at + first, ring_.data(), bytes - first);
-					volume_.process(at, k);
+					ring_.read(r, at, k, &volume_);
 					peeked += k;
 					audio = true;      // heard, though it comes again: no silence of ours
 				} else {
@@ -910,11 +914,8 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				const size_t have = primed ? (size_t)((w - r) / stride_) : 0;
 				k = std::min(want, have);
 				if (k > 0) {
-					const size_t bytes = k * stride_, pos = (size_t)(r % ring_.size()), first = std::min(bytes, ring_.size() - pos);
-					std::memcpy(at, ring_.data() + pos, first);
-					std::memcpy(at + first, ring_.data(), bytes - first);
-					if (transport_ == Transport::Pcm) volume_.process(at, k);
-					rpos_.store(r + bytes, std::memory_order_release);
+					ring_.read(r, at, k, transport_ == Transport::Pcm ? &volume_ : nullptr);
+					rpos_.store(r + k * stride_, std::memory_order_release);
 					audio = true;
 				} else {
 					k = want;
@@ -973,7 +974,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 			// Paused long enough that the device was stopped: requests are carried out without it.
 			if (discard_req_.load()) finish_discard();
 			if (paused_.load()) {
-				if (draining_.load() && rpos_.load() == wpos_.load()) drained_ = true;
+				if (const auto r = rpos_.load(); draining_.load() && r == wpos_.load()) drained_to_ = r;
 				continue;
 			}
 			// The end of the pause: the device starts again from an empty buffer, behind the lead.
@@ -1035,9 +1036,10 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 			facts_at = now_ms();
 		}
 		// The end: everything handed over has played, and the device holds only silence of ours.
-		if (draining_.load() && cut == Cut::None && rpos_.load() == wpos_.load() && delay <= (int64_t)idle_run) {
+		const uint64_t handed = rpos_.load();
+		if (draining_.load() && cut == Cut::None && handed == wpos_.load() && delay <= (int64_t)idle_run) {
 			delay_frames_ = 0;
-			drained_ = true;
+			drained_to_ = handed;
 		}
 		// A pause that has gone on long enough stops the device (Windows does not sleep while a
 		// stream runs); a receiver keeps its signal for ten minutes first.
@@ -1103,7 +1105,7 @@ void WasapiOutput::convert(const uint8_t* in, size_t bytes) {
 				std::memcpy(&s, in + i * 4, 4);
 				v = (float)((double)s / 2147483648.0);
 			} else {
-				std::memcpy(&v, in + i * 4, 4);
+				v = (float)read_float_sample(in, i, fmt_.pcm);
 			}
 			uint32_t u;
 			std::memcpy(&u, &v, 4);
@@ -1147,27 +1149,7 @@ void WasapiOutput::convert(const uint8_t* in, size_t bytes) {
 		}
 		break;
 	case PcmFormat::F32:
-		if (dither_) {
-			doubles_.resize(samples);
-			ints_.resize(samples);
-			for (size_t i = 0; i < samples; ++i) {
-				float v;
-				std::memcpy(&v, in + i * 4, 4);
-				doubles_[i] = v;
-			}
-			dither_->process(doubles_.data(), samples / fmt_.channels, ints_.data());
-			const unsigned shift = 32 - dither_->bits();
-			for (size_t i = 0; i < samples; ++i) put(i, (int32_t)((uint32_t)ints_[i] << shift));
-		} else {
-			for (size_t i = 0; i < samples; ++i) {
-				float v;
-				std::memcpy(&v, in + i * 4, 4);
-				const double scaled = std::nearbyint((double)v * 2147483648.0);
-				put(i, (int32_t)std::clamp(scaled, -2147483648.0, 2147483647.0));
-			}
-		}
-		break;
-	case PcmFormat::F64: break;   // never given to an output: only between two of Arietta's own stages
+	case PcmFormat::F64: break;   // queued as-is in write() and converted at playback
 	}
 }
 
@@ -1196,12 +1178,8 @@ bool WasapiOutput::push(const uint8_t* data, size_t bytes, const std::atomic<boo
 			continue;
 		}
 		const size_t n = std::min(space, bytes);
-		const size_t at = (size_t)(w % ring_.size());
-		const size_t first = std::min(n, ring_.size() - at);
-		std::memcpy(ring_.data() + at, data, first);
-		std::memcpy(ring_.data(), data + first, n - first);
+		data += ring_.write(w, data, n);
 		wpos_.store(w + n, std::memory_order_release);
-		data += n;
 		bytes -= n;
 		started_ = true;
 	}
@@ -1211,13 +1189,16 @@ bool WasapiOutput::push(const uint8_t* data, size_t bytes, const std::atomic<boo
 bool WasapiOutput::write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) {
 	if (!thread_.joinable() || failed_) return false;
 	draining_ = false;
-	drained_ = false;
 	carry_.insert(carry_.end(), data, data + bytes);
 	const size_t whole = carry_.size() - carry_.size() % in_group_;
 	if (whole == 0) return true;
-	convert(carry_.data(), whole);
+	// Queue floating samples before integer conversion. Gain can still
+	// change between this write and the instant the samples are heard.
+	if (!ring_.stores_float()) convert(carry_.data(), whole);
+	const bool ok = ring_.stores_float() ? push(carry_.data(), whole / in_group_ * stride_, abort)
+	                                     : push(scratch_.data(), scratch_.size(), abort);
 	carry_.erase(carry_.begin(), carry_.begin() + (ptrdiff_t)whole);
-	return push(scratch_.data(), scratch_.size(), abort);
+	return ok;
 }
 
 void WasapiOutput::finish() {
@@ -1228,9 +1209,7 @@ void WasapiOutput::finish() {
 		convert(carry_.data(), carry_.size());
 		const uint64_t w = wpos_.load(), r = rpos_.load();
 		if (ring_.size() - (size_t)(w - r) >= scratch_.size()) {
-			const size_t at = (size_t)(w % ring_.size()), first = std::min(scratch_.size(), ring_.size() - at);
-			std::memcpy(ring_.data() + at, scratch_.data(), first);
-			std::memcpy(ring_.data(), scratch_.data() + first, scratch_.size() - first);
+			ring_.write(w, scratch_.data(), scratch_.size());
 			wpos_.store(w + scratch_.size());
 		}
 	}
@@ -1238,7 +1217,7 @@ void WasapiOutput::finish() {
 	draining_ = true;
 }
 
-bool WasapiOutput::finished() const { return !thread_.joinable() || failed_.load() || drained_.load(); }
+bool WasapiOutput::finished() const { return !thread_.joinable() || failed_.load() || (draining_.load() && drained_to_.load() == wpos_.load()); }
 
 void WasapiOutput::discard() {
 	carry_.clear();

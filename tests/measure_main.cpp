@@ -6,7 +6,16 @@
 //
 //   arietta-measure resample IN_RATE OUT_RATE FILTER IN OUT  (sharp, sharp-minimum, sharp-intermediate,
 //                                                            gentle, gentle-minimum, apodizing)
-//   arietta-measure to-dsd PCM_RATE DSD_RATE IN OUT [ahead|plain]
+//   arietta-measure dither24 LEFT RIGHT OUT (two mono double files to packed stereo S24_3LE)
+//   arietta-measure dither BITS RATE shaped|plain IN OUT  (the dither that brings samples to BITS, as the
+//                                                           volume stage and the bit reducer use it; what
+//                                                           comes out is whole steps, 1.0 = full scale)
+//   arietta-measure equalise RATE PROFILE IN OUT            (a profile's filters, lowered by its headroom,
+//                                                           which is printed in dB)
+//   arietta-measure true-peak RATE IN                       (the highest sample, the loudness meter's true
+//                                                           peak, and by how many dB the player lowers
+//                                                           such a track where it changes its rate)
+//   arietta-measure to-dsd PCM_RATE DSD_RATE IN OUT [ahead|plain [BAND_HZ]]
 //                                                           ("everything as DSD", at its usual level:
 //                                                            PCM full scale is the DSD reference level;
 //                                                            the modulator that looks ahead, or the
@@ -26,7 +35,11 @@
 #include <string>
 #include <vector>
 
+#include "engine/dither.h"
 #include "engine/dsd_to_pcm.h"
+#include "engine/eq.h"
+#include "engine/level.h"
+#include "engine/loudness.h"
 #include "engine/pcm_to_dsd.h"
 #include "engine/resampler.h"
 
@@ -63,7 +76,11 @@ bool write_doubles(const char* path, const std::vector<double>& d) {
 
 int usage() {
 	std::fprintf(stderr, "usage: arietta-measure resample IN_RATE OUT_RATE FILTER IN OUT\n"
-	                     "       arietta-measure to-dsd PCM_RATE DSD_RATE IN OUT [ahead|plain]\n"
+	                     "       arietta-measure dither24 LEFT RIGHT OUT\n"
+	                     "       arietta-measure dither BITS RATE shaped|plain IN OUT\n"
+	                     "       arietta-measure equalise RATE PROFILE IN OUT\n"
+	                     "       arietta-measure true-peak RATE IN\n"
+	                     "       arietta-measure to-dsd PCM_RATE DSD_RATE IN OUT [ahead|plain [BAND_HZ]]\n"
 	                     "       arietta-measure from-dsd DSD_RATE FILTER OUT_RATE IN OUT\n"
 	                     "       arietta-measure from-dsd-response DSD_RATE FILTER OUT_RATE TOP_HZ\n");
 	return 2;
@@ -74,6 +91,60 @@ int usage() {
 int main(int argc, char** argv) {
 	if (argc < 2) return usage();
 	const std::string what = argv[1];
+	if (what == "dither24" && argc == 5) {
+		const auto left = doubles_of(read_all(argv[2]));
+		const auto right = doubles_of(read_all(argv[3]));
+		if (left.empty() || left.size() != right.size()) return 1;
+		// Match VolumeKernel's per-depth seed, but apply the dither directly
+		// to the reference doubles, independent of the player's output path.
+		Dither dither(2, 24, 96000, false, 0x9E3779B97F4A7C15ull + 24);
+		std::ofstream out(argv[4], std::ios::binary);
+		for (size_t i = 0; i < left.size(); ++i) {
+			const double frame[] = {left[i], right[i]};
+			int32_t samples[2];
+			dither.process(frame, 1, samples);
+			for (int32_t sample : samples)
+				for (int b = 0; b < 3; ++b) out.put((char)((uint32_t)sample >> (8 * b)));
+		}
+		out.close();
+		return out && !dither.clipped() ? 0 : 1;
+	}
+	if (what == "dither" && argc == 7) {
+		const auto bits = (unsigned)std::atol(argv[2]);
+		if (bits < 8 || bits > 24) return usage();
+		if (std::strcmp(argv[4], "plain") != 0 && std::strcmp(argv[4], "shaped") != 0) return usage();
+		set_noise_shaping(std::strcmp(argv[4], "shaped") == 0);
+		Dither dither(1, bits, (uint32_t)std::atol(argv[3]));
+		const std::vector<double> in = doubles_of(read_all(argv[5]));
+		std::vector<int32_t> steps(in.size());
+		dither.process(in.data(), in.size(), steps.data());
+		std::vector<double> out(in.size());
+		const double full = (double)(1u << (bits - 1));
+		for (size_t i = 0; i < out.size(); ++i) out[i] = steps[i] / full;
+		std::fprintf(stderr, "%s, clipped %llu\n", dither.shaped() ? "shaped" : "plain", (unsigned long long)dither.clipped());
+		return write_doubles(argv[6], out) ? 0 : 1;
+	}
+	if (what == "equalise" && argc == 6) {
+		EqProfile profile;
+		std::string error;
+		if (!read_eq(argv[3], profile, &error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+		Equaliser eq(profile, (uint32_t)std::atol(argv[2]), 1);
+		std::vector<double> samples = doubles_of(read_all(argv[4]));
+		eq.process(samples.data(), samples.size());
+		std::printf("%.6f\n", eq.headroom_db());
+		return write_doubles(argv[5], samples) ? 0 : 1;
+	}
+	if (what == "true-peak" && argc == 4) {
+		const std::vector<double> in = doubles_of(read_all(argv[3]));
+		const std::vector<float> samples(in.begin(), in.end());
+		LoudnessMeter meter((uint32_t)std::atol(argv[2]), {Channel::Unknown});
+		meter.add(samples.data(), samples.size());
+		LoudnessValues values;
+		values.has_track = true;
+		values.track_peak = meter.true_peak();
+		std::printf("%.9f %.9f %.6f\n", meter.sample_peak(), meter.true_peak(), with_room_for_peaks({}, values).db);
+		return 0;
+	}
 	if (what == "resample" && argc == 7) {
 		ResampleFilter filter = ResampleFilter::Sharp;
 		if (!parse_resample_filter(argv[4], filter)) return usage();
@@ -87,9 +158,10 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "pass %.1f Hz, stop %.1f Hz\n", r.pass_hz(), r.stop_hz());
 		return write_doubles(argv[6], out) ? 0 : 1;
 	}
-	if (what == "to-dsd" && (argc == 6 || argc == 7)) {
+	if (what == "to-dsd" && (argc >= 6 && argc <= 8)) {
 		PcmToDsd::Options options;
-		if (argc == 7) options.look_ahead = std::strcmp(argv[6], "ahead") == 0 ? PcmToDsd::LookAhead::Always : PcmToDsd::LookAhead::Never;
+		if (argc == 8) options.band_hz = std::atof(argv[7]);
+		if (argc >= 7) options.look_ahead = std::strcmp(argv[6], "ahead") == 0 ? PcmToDsd::LookAhead::Always : PcmToDsd::LookAhead::Never;
 		PcmToDsd c(1, (uint32_t)std::atol(argv[2]), (uint32_t)std::atol(argv[3]), options);
 		if (!c.valid()) return std::fprintf(stderr, "no such conversion\n"), 1;
 		const std::vector<double> in = doubles_of(read_all(argv[4]));

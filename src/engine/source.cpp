@@ -14,6 +14,7 @@
 #include "engine/cue.h"
 #include "engine/m3u.h"
 #include "engine/dsf_source.h"
+#include "engine/dvd_image.h"
 #include "engine/ffmpeg_source.h"
 #include "engine/game_music.h"
 #include "engine/radio.h"
@@ -75,7 +76,13 @@ std::unique_ptr<Source> open_file(const TrackRef& ref) {
 	const std::string ext = lower_ext(ref.path);
 	if (ext == ".dsf" || starts_with_bytes(ref.path, "DSD ", 4)) return std::make_unique<DsfSource>(ref.path);
 	if (ext == ".dff" || starts_with_bytes(ref.path, "FRM8", 4)) return std::make_unique<SacdSource>(ref, SacdSource::Kind::Dsdiff);
-	if (ext == ".iso") return std::make_unique<SacdSource>(ref, SacdSource::Kind::Iso);
+	if (ext == ".iso") {
+		const auto parts = dvd_parts(ref.path);
+		if (parts.empty()) return std::make_unique<SacdSource>(ref, SacdSource::Kind::Iso);
+		const size_t index = ref.subtrack < 0 ? 0 : (size_t)ref.subtrack;
+		if (index >= parts.size()) throw SourceError("no such DVD track");
+		return std::make_unique<FfmpegSource>(ref.path, nullptr, &parts[index]);
+	}
 	if (is_game_music(ref.path) && game_music_plays()) return open_game_music(ref);
 	// Looked at for DTS or bursts in its samples (a DTS CD ripped to FLAC), which are no sound.
 	std::unique_ptr<FfmpegSource> file = std::make_unique<FfmpegSource>(ref.path);
@@ -153,6 +160,10 @@ std::vector<TrackRef> expand_path(const std::string& given, bool prefer_multicha
 		auto area = first;
 		unsigned n = SacdSource::iso_track_count(path, area);
 		if (n == 0) n = SacdSource::iso_track_count(path, area = second);
+		if (n == 0) {
+			n = (unsigned)dvd_parts(path).size();
+			area = TrackRef::Area::Stereo;
+		}
 		for (unsigned i = 0; i < n; ++i) out.push_back({path, (int)i, area});
 		return out;
 	}

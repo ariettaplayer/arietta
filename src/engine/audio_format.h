@@ -23,9 +23,11 @@ enum class Coding : uint8_t { None, Ac3, Eac3, TrueHd, Dts, DtsHd };
 const char* coding_name(Coding c);                         // "Dolby Digital Plus"
 // What the objects of a stream are known as to listeners: "Atmos" for Dolby's codings, "DTS:X" for DTS-HD.
 const char* objects_name(Coding c);
-// S32 carries 24-bit sources MSB-aligned (bit-exact). F64 lies only between two of Arietta's own
-// stages inside a chain (Processor::hand_on_doubles): never a source's, an output's or a file's.
+// S32 carries 24-bit sources MSB-aligned (bit-exact). F64 carries DSP results
+// between stages and up to the final conversion in direct outputs.
 enum class PcmFormat { S16, S32, F32, F64 };
+
+inline bool floating_pcm(PcmFormat f) { return f == PcmFormat::F32 || f == PcmFormat::F64; }
 
 // Which loudspeaker a channel is meant for. B = back (behind the listener), S = side, T = top.
 enum class Channel : uint8_t {

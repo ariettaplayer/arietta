@@ -215,6 +215,14 @@
         <translation>Ordner zeigen</translation>
     </message>
     <message>
+        <source>Year: %1</source>
+        <translation>Jahr: %1</translation>
+    </message>
+    <message>
+        <source>Open the artist</source>
+        <translation>Künstler öffnen</translation>
+    </message>
+    <message>
         <source>Open in %1</source>
         <translation>In %1 öffnen</translation>
     </message>
@@ -267,6 +275,14 @@
         <translation>Ordner zeigen</translation>
     </message>
     <message>
+        <source>Year: %1</source>
+        <translation>Jahr: %1</translation>
+    </message>
+    <message>
+        <source>Open the artist</source>
+        <translation>Künstler öffnen</translation>
+    </message>
+    <message>
         <source>Open in %1</source>
         <translation>In %1 öffnen</translation>
     </message>
@@ -314,6 +330,14 @@
 <context>
     <name>AlbumPage</name>
     <message>
+        <source>Find cover online</source>
+        <translation>Cover online suchen</translation>
+    </message>
+    <message>
+        <source>Search MusicBrainz using the album title and artist</source>
+        <translation>Bei MusicBrainz nach Albumtitel und Künstler suchen</translation>
+    </message>
+    <message>
         <source>Add to a playlist…</source>
         <translation>Zu einer Wiedergabeliste hinzufügen…</translation>
     </message>
@@ -328,6 +352,14 @@
     <message>
         <source>Open in %1</source>
         <translation>In %1 öffnen</translation>
+    </message>
+    <message>
+        <source>Year: %1</source>
+        <translation>Jahr: %1</translation>
+    </message>
+    <message>
+        <source>Genre: %1</source>
+        <translation>Genre: %1</translation>
     </message>
     <message numerus="yes">
         <source>%n track(s)</source>
@@ -366,6 +398,14 @@
     <message>
         <source>added</source>
         <translation>angehängt</translation>
+    </message>
+    <message>
+        <source>Booklet</source>
+        <translation>Booklet</translation>
+    </message>
+    <message>
+        <source>Open the booklet %1</source>
+        <translation>Das Booklet %1 öffnen</translation>
     </message>
     <message>
         <source>Write as other files</source>
@@ -427,8 +467,16 @@
         <translation>Nach Dauer</translation>
     </message>
     <message>
+        <source>By track count</source>
+        <translation>Nach Titelanzahl</translation>
+    </message>
+    <message>
         <source>At random</source>
         <translation>Zufällig</translation>
+    </message>
+    <message>
+        <source>By kind</source>
+        <translation>Nach Format</translation>
     </message>
     <message>
         <source>Play all</source>
@@ -474,6 +522,13 @@
     </message>
 </context>
 <context>
+    <name>ArtistLink</name>
+    <message>
+        <source>Open artist %1</source>
+        <translation>Künstler %1 öffnen</translation>
+    </message>
+</context>
+<context>
     <name>ArtistsPage</name>
     <message>
         <source>Artists</source>
@@ -516,10 +571,6 @@
 </context>
 <context>
     <name>BrowseBar</name>
-    <message>
-        <source>Filter</source>
-        <translation>Filtern</translation>
-    </message>
     <message>
         <source>Kind</source>
         <translation>Format</translation>
@@ -601,6 +652,18 @@
         <translation>Reihenfolge</translation>
     </message>
     <message>
+        <source>Filter albums</source>
+        <translation>Alben filtern</translation>
+    </message>
+    <message>
+        <source>Filter tracks</source>
+        <translation>Titel filtern</translation>
+    </message>
+    <message>
+        <source>Filters</source>
+        <translation>Filter</translation>
+    </message>
+    <message>
         <source>Turn the order round</source>
         <translation>Reihenfolge umkehren</translation>
     </message>
@@ -625,12 +688,31 @@
         <translation>Liste</translation>
     </message>
     <message>
+        <source>Shuffle</source>
+        <translation>Zufallswiedergabe</translation>
+    </message>
+    <message>
+        <source>Remove filter %1</source>
+        <translation>Filter %1 entfernen</translation>
+    </message>
+    <message>
         <source>Show all</source>
         <translation>Alle zeigen</translation>
     </message>
     <message>
         <source>Keep as a playlist</source>
         <translation>Als Wiedergabeliste speichern</translation>
+    </message>
+</context>
+<context>
+    <name>ClearMark</name>
+    <message>
+        <source>Clear</source>
+        <translation>Leeren</translation>
+    </message>
+    <message>
+        <source>Clear (Escape)</source>
+        <translation>Leeren (Esc)</translation>
     </message>
 </context>
 <context>
@@ -1194,6 +1276,13 @@
     </message>
 </context>
 <context>
+    <name>EqCurve</name>
+    <message>
+        <source>The curve of &quot;%1&quot;</source>
+        <translation>Die Kurve von „%1“</translation>
+    </message>
+</context>
+<context>
     <name>EqPage</name>
     <message>
         <source>Equaliser</source>
@@ -1337,6 +1426,48 @@
     <message>
         <source>queue</source>
         <translation>anhängen</translation>
+    </message>
+</context>
+<context>
+    <name>HeadphoneLookup</name>
+    <message>
+        <source>Asking the AutoEq project for its list of headphones…</source>
+        <translation>Die Kopfhörerliste des AutoEq-Projekts wird abgefragt …</translation>
+    </message>
+    <message>
+        <source>The AutoEq project&apos;s answer was too long to be its list of headphones.</source>
+        <translation>Die Antwort des AutoEq-Projekts war zu lang für seine Kopfhörerliste.</translation>
+    </message>
+    <message>
+        <source>The AutoEq project could not be reached: %1</source>
+        <translation>Das AutoEq-Projekt war nicht erreichbar: %1</translation>
+    </message>
+    <message>
+        <source>The AutoEq project gave an answer Arietta does not understand (%1).</source>
+        <translation>Das AutoEq-Projekt gab eine Antwort, die Arietta nicht versteht (%1).</translation>
+    </message>
+    <message numerus="yes">
+        <source>No headphones of that name in the AutoEq project&apos;s list of %n.</source>
+        <translation>
+            <numerusform>Keine Kopfhörer dieses Namens in der Liste des AutoEq-Projekts mit %n Eintrag.</numerusform>
+            <numerusform>Keine Kopfhörer dieses Namens in der Liste des AutoEq-Projekts mit %n Einträgen.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Fetching the profile of %1 measured by %2…</source>
+        <translation>Das Profil von %1, gemessen von %2, wird geholt …</translation>
+    </message>
+    <message>
+        <source>The AutoEq project&apos;s answer was too long to be a profile.</source>
+        <translation>Die Antwort des AutoEq-Projekts war zu lang für ein Profil.</translation>
+    </message>
+    <message>
+        <source>The AutoEq project has no profile Arietta can read for %1 (%2).</source>
+        <translation>Das AutoEq-Projekt hat für %1 kein Profil, das Arietta lesen kann (%2).</translation>
+    </message>
+    <message>
+        <source>&quot;%1&quot; is kept among your profiles and is in use.</source>
+        <translation>„%1“ ist bei Ihren Profilen abgelegt und in Gebrauch.</translation>
     </message>
 </context>
 <context>
@@ -1609,6 +1740,10 @@
         <source>%1: this folder could not be read, so the music the library knows in it is left as it was</source>
         <translation>%1: Dieser Ordner konnte nicht gelesen werden; die Musik, die die Bibliothek darin kennt, bleibt, wie sie war</translation>
     </message>
+    <message>
+        <source>this folder could not be read, so the music the library knows in it is left as it was</source>
+        <translation>dieser Ordner konnte nicht gelesen werden; die Musik, die die Bibliothek darin kennt, bleibt, wie sie war</translation>
+    </message>
     <message numerus="yes">
         <source>%n file(s) could not be read</source>
         <translation>
@@ -1806,6 +1941,32 @@
             <numerusform>Sie liegen in weiteren Ordnern: einer mehr nicht geöffnet.</numerusform>
             <numerusform>Sie liegen in weiteren Ordnern: %n mehr nicht geöffnet.</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>gone since %1</source>
+        <comment>a file not found any more</comment>
+        <translation>fort seit %1</translation>
+    </message>
+    <message>
+        <source>%1 by %2</source>
+        <comment>an album and who it is by</comment>
+        <translation>%1 von %2</translation>
+    </message>
+    <message>
+        <source>The folder is no longer available at %1.</source>
+        <translation>Der Ordner ist unter %1 nicht mehr verfügbar.</translation>
+    </message>
+    <message>
+        <source>%1 is a library folder already.</source>
+        <translation>%1 ist schon ein Ordner der Bibliothek.</translation>
+    </message>
+    <message>
+        <source>%1 is looked for at %2 from now on.</source>
+        <translation>%1 wird ab jetzt unter %2 gesucht.</translation>
+    </message>
+    <message>
+        <source>No program here opens %1.</source>
+        <translation>Kein Programm hier öffnet %1.</translation>
     </message>
     <message>
         <source>The folder is not there (any more): %1</source>
@@ -2173,6 +2334,34 @@
         <source>Lately</source>
         <translation>Zuletzt</translation>
     </message>
+    <message>
+        <source>Plays it; its menu opens the album or adds it to the queue</source>
+        <translation>Spielt ihn ab; sein Menü öffnet das Album oder fügt ihn der Warteschlange hinzu</translation>
+    </message>
+    <message>
+        <source>Opens its album</source>
+        <translation>Öffnet sein Album</translation>
+    </message>
+    <message>
+        <source>Play it</source>
+        <translation>Abspielen</translation>
+    </message>
+    <message>
+        <source>Play</source>
+        <translation>Abspielen</translation>
+    </message>
+    <message>
+        <source>Play next</source>
+        <translation>Als Nächstes spielen</translation>
+    </message>
+    <message>
+        <source>Add to the queue</source>
+        <translation>An die Warteschlange anhängen</translation>
+    </message>
+    <message>
+        <source>Open the album</source>
+        <translation>Album öffnen</translation>
+    </message>
     <message numerus="yes">
         <source>%1 of the library&apos;s %n track(s) have been played at least once.</source>
         <translation>
@@ -2236,6 +2425,10 @@
         <translation>weltweit</translation>
     </message>
     <message>
+        <source>MusicBrainz is temporarily unavailable (HTTP %1). Please try again later.</source>
+        <translation>MusicBrainz ist vorübergehend nicht erreichbar (HTTP %1). Bitte versuche es später erneut.</translation>
+    </message>
+    <message>
         <source>The catalogue could not be reached (%1). Is this computer on the internet?</source>
         <translation>Der Katalog war nicht erreichbar (%1). Ist dieser Computer mit dem Internet verbunden?</translation>
     </message>
@@ -2274,10 +2467,6 @@
     <message>
         <source>MusicBrainz does not know this disc.</source>
         <translation>MusicBrainz kennt diese CD nicht.</translation>
-    </message>
-    <message>
-        <source>MusicBrainz is too busy to answer just now.</source>
-        <translation>MusicBrainz ist gerade zu beschäftigt, um zu antworten.</translation>
     </message>
     <message numerus="yes">
         <source>MusicBrainz does not know this disc. It has %n album(s) with as many tracks of about the same lengths: if one of them is this disc, choose it.</source>
@@ -2329,6 +2518,22 @@
     <message>
         <source>MusicBrainz did not say what is on that edition.</source>
         <translation>MusicBrainz hat nicht gesagt, was auf dieser Edition ist.</translation>
+    </message>
+    <message>
+        <source>Finished.</source>
+        <translation>Fertig.</translation>
+    </message>
+    <message>
+        <source>Checking album %1 of %2. Pictures saved: %3.</source>
+        <translation>Album %1 von %2 wird geprüft. Gespeicherte Bilder: %3.</translation>
+    </message>
+    <message>
+        <source>Pictures saved: %1 of %2.</source>
+        <translation>Gespeicherte Bilder: %1 von %2.</translation>
+    </message>
+    <message>
+        <source>Stopped.</source>
+        <translation>Angehalten.</translation>
     </message>
 </context>
 <context>
@@ -2398,6 +2603,26 @@
     <message>
         <source>My profile %1</source>
         <translation>Mein Profil %1</translation>
+    </message>
+    <message>
+        <source>Open the album</source>
+        <translation>Album öffnen</translation>
+    </message>
+    <message>
+        <source>Tracks by %1</source>
+        <translation>Titel von %1</translation>
+    </message>
+    <message>
+        <source>Genre: %1</source>
+        <translation>Genre: %1</translation>
+    </message>
+    <message>
+        <source>Year: %1</source>
+        <translation>Jahr: %1</translation>
+    </message>
+    <message>
+        <source>No matching tracks</source>
+        <translation>Keine passenden Titel</translation>
     </message>
     <message>
         <source>A CD is being ripped: quitting ends the rip where it is, with the tracks that are done.</source>
@@ -2472,8 +2697,28 @@
         <translation>Zurück</translation>
     </message>
     <message>
+        <source>Focus</source>
+        <translation>Fokus</translation>
+    </message>
+    <message>
+        <source>Hide navigation (F11)</source>
+        <translation>Navigation ausblenden (F11)</translation>
+    </message>
+    <message>
         <source>Search</source>
         <translation>Suchen</translation>
+    </message>
+    <message>
+        <source>Scanning the library</source>
+        <translation>Bibliothek wird durchsucht</translation>
+    </message>
+    <message>
+        <source>%1 %</source>
+        <translation>%1 %</translation>
+    </message>
+    <message>
+        <source>Details</source>
+        <translation>Einzelheiten</translation>
     </message>
     <message>
         <source>ok</source>
@@ -2776,6 +3021,10 @@
         <translation>Jetzt läuft: %1</translation>
     </message>
     <message>
+        <source>Open the album %1</source>
+        <translation>Album %1 öffnen</translation>
+    </message>
+    <message>
         <source>Stop after this track</source>
         <translation>Nach diesem Titel anhalten</translation>
     </message>
@@ -2892,12 +3141,32 @@
         <translation>Die Warteschlange</translation>
     </message>
     <message>
+        <source>Choose output</source>
+        <translation>Ausgang wählen</translation>
+    </message>
+    <message>
+        <source>Looking for outputs…</source>
+        <translation>Ausgänge werden gesucht…</translation>
+    </message>
+    <message>
+        <source>Output settings…</source>
+        <translation>Ausgabeeinstellungen…</translation>
+    </message>
+    <message>
         <source>Mini player (Ctrl+M)</source>
         <translation>Miniplayer (Strg+M)</translation>
     </message>
     <message>
         <source>silent</source>
         <translation>stumm</translation>
+    </message>
+    <message>
+        <source>Back</source>
+        <translation>Zurück</translation>
+    </message>
+    <message>
+        <source>Show navigation (Esc)</source>
+        <translation>Navigation einblenden (Esc)</translation>
     </message>
     <message>
         <source>%1 dB</source>
@@ -2958,8 +3227,8 @@
         <translation>Album %1 öffnen</translation>
     </message>
     <message>
-        <source>The way to the device</source>
-        <translation>Der Weg zum Gerät</translation>
+        <source>Signal path</source>
+        <translation>Signalweg</translation>
     </message>
     <message>
         <source>Lyrics</source>
@@ -3429,6 +3698,18 @@
         <translation>Das Profil konnte nicht umbenannt werden.</translation>
     </message>
     <message>
+        <source>%1 of %2</source>
+        <translation>%1 von %2</translation>
+    </message>
+    <message>
+        <source>silent (the volume all the way down)</source>
+        <translation>stumm (die Lautstärke ganz unten)</translation>
+    </message>
+    <message>
+        <source>volume %1 dB</source>
+        <translation>Lautstärke %1 dB</translation>
+    </message>
+    <message>
         <source>“Everything equally loud” leaves this track at its own level: %1.</source>
         <translation>„Alles gleich laut“ lässt diesen Titel auf seinem eigenen Pegel: %1.</translation>
     </message>
@@ -3598,6 +3879,302 @@
     <message>
         <source>The queue holds one album, so there are no albums to shuffle: it plays in its order. “Albums at random” on the albums page plays all of them that way.</source>
         <translation>Die Warteschlange enthält nur ein Album, es gibt also keine Alben zum Mischen: Es spielt in seiner Reihenfolge. „Alben zufällig“ auf der Seite der Alben spielt alle auf diese Weise.</translation>
+    </message>
+    <message>
+        <source>on</source>
+        <translation>an</translation>
+    </message>
+    <message>
+        <source>off</source>
+        <translation>aus</translation>
+    </message>
+    <message>
+        <source>by tracks</source>
+        <translation>nach Titeln</translation>
+    </message>
+    <message>
+        <source>by albums</source>
+        <translation>nach Alben</translation>
+    </message>
+    <message>
+        <source>automatic</source>
+        <translation>automatisch</translation>
+    </message>
+    <message>
+        <source>light</source>
+        <translation>leicht</translation>
+    </message>
+    <message>
+        <source>medium</source>
+        <translation>mittel</translation>
+    </message>
+    <message>
+        <source>strong</source>
+        <translation>stark</translation>
+    </message>
+    <message>
+        <source>centre %1 dB, surrounds %2, bass %3</source>
+        <translation>Mitte %1 dB, Surround %2, Bass %3</translation>
+    </message>
+    <message>
+        <source>left out</source>
+        <translation>weggelassen</translation>
+    </message>
+    <message>
+        <source>%1 dB</source>
+        <translation>%1 dB</translation>
+    </message>
+    <message>
+        <source>mixed in</source>
+        <translation>beigemischt</translation>
+    </message>
+    <message>
+        <source>steep</source>
+        <translation>steil</translation>
+    </message>
+    <message>
+        <source>wide</source>
+        <translation>weit</translation>
+    </message>
+    <message>
+        <source>standard</source>
+        <translation>Standard</translation>
+    </message>
+    <message>
+        <source>sharp</source>
+        <translation>scharf</translation>
+    </message>
+    <message>
+        <source>sharp, ringing behind</source>
+        <translation>scharf, nur Nachschwingen</translation>
+    </message>
+    <message>
+        <source>gentle</source>
+        <translation>sanft</translation>
+    </message>
+    <message>
+        <source>gentle, ringing behind</source>
+        <translation>sanft, nur Nachschwingen</translation>
+    </message>
+    <message>
+        <source>sharp, little ringing before</source>
+        <translation>scharf, wenig Vorschwingen</translation>
+    </message>
+    <message>
+        <source>apodizing</source>
+        <translation>apodisierend</translation>
+    </message>
+    <message>
+        <source>%1 kHz for everything</source>
+        <translation>%1 kHz für alles</translation>
+    </message>
+    <message>
+        <source>at most %1 times the file&apos;s rate</source>
+        <translation>höchstens das %1-Fache der Rate der Datei</translation>
+    </message>
+    <message>
+        <source>up to %1 kHz</source>
+        <translation>bis %1 kHz</translation>
+    </message>
+    <message>
+        <source>as high as it goes</source>
+        <translation>so hoch es geht</translation>
+    </message>
+    <message>
+        <source>by any ratio</source>
+        <translation>in jedem Verhältnis</translation>
+    </message>
+    <message>
+        <source>order 7</source>
+        <translation>Ordnung 7</translation>
+    </message>
+    <message>
+        <source>order 5</source>
+        <translation>Ordnung 5</translation>
+    </message>
+    <message>
+        <source>looks ahead</source>
+        <translation>mit Vorausschau</translation>
+    </message>
+    <message>
+        <source>ReplayGain target</source>
+        <translation>ReplayGain-Zielpegel</translation>
+    </message>
+    <message>
+        <source>Equaliser</source>
+        <translation>Equalizer</translation>
+    </message>
+    <message>
+        <source>Correction filter</source>
+        <translation>Korrekturfilter</translation>
+    </message>
+    <message>
+        <source>Crossfeed</source>
+        <translation>Crossfeed</translation>
+    </message>
+    <message>
+        <source>Downmix</source>
+        <translation>Downmix</translation>
+    </message>
+    <message>
+        <source>DSD to PCM, its filter</source>
+        <translation>DSD zu PCM, Filter</translation>
+    </message>
+    <message>
+        <source>DSD to PCM, its level</source>
+        <translation>DSD zu PCM, Pegel</translation>
+    </message>
+    <message>
+        <source>Resampling filter</source>
+        <translation>Filter der Abtastratenwandlung</translation>
+    </message>
+    <message>
+        <source>Upsampling</source>
+        <translation>Upsampling</translation>
+    </message>
+    <message>
+        <source>Upsampling, the rate</source>
+        <translation>Upsampling, Rate</translation>
+    </message>
+    <message>
+        <source>Everything as DSD</source>
+        <translation>Alles als DSD</translation>
+    </message>
+    <message>
+        <source>The modulator</source>
+        <translation>Der Modulator</translation>
+    </message>
+    <message>
+        <source>DSD that is changed stays DSD</source>
+        <translation>Verändertes DSD bleibt DSD</translation>
+    </message>
+    <message>
+        <source>%1: %2 → %3</source>
+        <translation>%1: %2 → %3</translation>
+    </message>
+    <message>
+        <source>The equaliser&apos;s profile “%1” is not kept here: the equaliser is off instead.</source>
+        <translation>Das Equalizer-Profil „%1“ ist hier nicht vorhanden: Der Equalizer ist stattdessen aus.</translation>
+    </message>
+    <message>
+        <source>The correction filter “%1” is not kept here: it is off instead.</source>
+        <translation>Der Korrekturfilter „%1“ ist hier nicht vorhanden: Er ist stattdessen aus.</translation>
+    </message>
+    <message>
+        <source>A preset called “%1” is kept already: keep what is set now into it, or choose another name.</source>
+        <translation>Eine Voreinstellung namens „%1“ gibt es schon: Übernehmen Sie das jetzt Eingestellte in sie, oder wählen Sie einen anderen Namen.</translation>
+    </message>
+    <message>
+        <source>What is set for this output is kept as the preset “%1”.</source>
+        <translation>Was für diese Ausgabe eingestellt ist, ist als Voreinstellung „%1“ gespeichert.</translation>
+    </message>
+    <message>
+        <source>The preset “%1” is what is set now.</source>
+        <translation>Die Voreinstellung „%1“ ist jetzt das, was eingestellt ist.</translation>
+    </message>
+    <message>
+        <source>The output in use is being checked: choose a preset when the check is done.</source>
+        <translation>Die verwendete Ausgabe wird geprüft: Wählen Sie eine Voreinstellung, wenn die Prüfung fertig ist.</translation>
+    </message>
+    <message>
+        <source>The preset “%1” is in use; nothing had to change.</source>
+        <translation>Die Voreinstellung „%1“ ist in Gebrauch; nichts musste sich ändern.</translation>
+    </message>
+    <message>
+        <source>The preset “%1” is in use: %2.</source>
+        <translation>Die Voreinstellung „%1“ ist in Gebrauch: %2.</translation>
+    </message>
+    <message>
+        <source>A preset called “%1” is kept already.</source>
+        <translation>Eine Voreinstellung namens „%1“ gibt es schon.</translation>
+    </message>
+    <message>
+        <source>The preset “%1” is taken away; what is set for the output stays as it is.</source>
+        <translation>Die Voreinstellung „%1“ ist entfernt; was für die Ausgabe eingestellt ist, bleibt, wie es ist.</translation>
+    </message>
+    <message>
+        <source>The preset could not be written to %1</source>
+        <translation>Die Voreinstellung konnte nicht nach %1 geschrieben werden</translation>
+    </message>
+    <message>
+        <source>The preset “%1” is written to %2.</source>
+        <translation>Die Voreinstellung „%1“ ist nach %2 geschrieben.</translation>
+    </message>
+    <message>
+        <source>The preset “%1” is written to %2. The correction filter “%3” it names is not in it: take its files along too.</source>
+        <translation>Die Voreinstellung „%1“ ist nach %2 geschrieben. Der Korrekturfilter „%3“, den sie nennt, ist nicht darin: Nehmen Sie seine Dateien ebenfalls mit.</translation>
+    </message>
+    <message>
+        <source>%1 could not be read as a preset.</source>
+        <translation>%1 konnte nicht als Voreinstellung gelesen werden.</translation>
+    </message>
+    <message>
+        <source>%1 is no preset of Arietta&apos;s.</source>
+        <translation>%1 ist keine Voreinstellung von Arietta.</translation>
+    </message>
+    <message>
+        <source>The preset “%1” is kept; choose it to use it.</source>
+        <translation>Die Voreinstellung „%1“ ist gespeichert; wählen Sie sie, um sie zu verwenden.</translation>
+    </message>
+    <message>
+        <source>A preset called “%1” is kept already; this one is kept as “%2”.</source>
+        <translation>Eine Voreinstellung namens „%1“ gibt es schon; diese ist als „%2“ gespeichert.</translation>
+    </message>
+    <message>
+        <source>Could not save the report.</source>
+        <translation>Der Bericht konnte nicht gespeichert werden.</translation>
+    </message>
+    <message>
+        <source>The sound stopped for %1 s: nothing came to the output in time (the computer was busy, or the music came too slowly from where it is).</source>
+        <translation>Der Ton setzte %1 s lang aus: Es kam nichts rechtzeitig an der Ausgabe an (der Computer war beschäftigt, oder die Musik kam zu langsam von dort, wo sie liegt).</translation>
+    </message>
+    <message numerus="yes">
+        <source>The device ran dry %n time(s), and its driver brought it back.</source>
+        <translation>
+            <numerusform>Das Gerät lief einmal leer, und sein Treiber brachte es zurück.</numerusform>
+            <numerusform>Das Gerät lief %n-mal leer, und sein Treiber brachte es zurück.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>yesterday at %1</source>
+        <translation>gestern um %1</translation>
+    </message>
+    <message>
+        <source>nothing came to the output in time: %1 s of silence</source>
+        <translation>nichts kam rechtzeitig an der Ausgabe an: %1 s Stille</translation>
+    </message>
+    <message numerus="yes">
+        <source>the device ran dry %n time(s), and its driver brought it back</source>
+        <translation>
+            <numerusform>das Gerät lief einmal leer, und sein Treiber brachte es zurück</numerusform>
+            <numerusform>das Gerät lief %n-mal leer, und sein Treiber brachte es zurück</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>the output failed (%1) and was opened again where the music was</source>
+        <translation>die Ausgabe fiel aus (%1) und wurde an der Stelle der Musik neu geöffnet</translation>
+    </message>
+    <message>
+        <source>the output failed (%1), and playing stopped</source>
+        <translation>die Ausgabe fiel aus (%1), und die Wiedergabe hielt an</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n minute(s)</source>
+        <translation>
+            <numerusform>einer Minute</numerusform>
+            <numerusform>%n Minuten</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n hour(s)</source>
+        <translation>
+            <numerusform>einer Stunde</numerusform>
+            <numerusform>%n Stunden</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Since %1 (%2), on this output</source>
+        <translation>Seit %1 (vor %2), auf dieser Ausgabe</translation>
     </message>
 </context>
 <context>
@@ -3885,6 +4462,25 @@ Wiedergabelisten-Dateien in den Musikordnern erscheinen hier von selbst.</transl
     </message>
 </context>
 <context>
+    <name>Profiles</name>
+    <message>
+        <source>Could not save the session and queue.</source>
+        <translation>Sitzung und Warteschlange konnten nicht gespeichert werden.</translation>
+    </message>
+    <message>
+        <source>The backup changed. Open it again.</source>
+        <translation>Die Sicherung hat sich geändert. Öffnen Sie sie erneut.</translation>
+    </message>
+    <message>
+        <source>Could not create the profile folder.</source>
+        <translation>Der Profilordner konnte nicht erstellt werden.</translation>
+    </message>
+    <message>
+        <source>This profile is no longer available.</source>
+        <translation>Dieses Profil ist nicht mehr verfügbar.</translation>
+    </message>
+</context>
+<context>
     <name>QueuePage</name>
     <message>
         <source>Queue</source>
@@ -3925,6 +4521,14 @@ Wiedergabelisten-Dateien in den Musikordnern erscheinen hier von selbst.</transl
     <message>
         <source>Take out of the queue</source>
         <translation>Aus der Warteschlange nehmen</translation>
+    </message>
+    <message>
+        <source>Open the album</source>
+        <translation>Album öffnen</translation>
+    </message>
+    <message>
+        <source>Open the artist</source>
+        <translation>Künstler öffnen</translation>
     </message>
     <message>
         <source>playing</source>
@@ -4199,6 +4803,74 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>What Arietta, the sound system and the driver know about the output in use: the formats and rates it takes, how it is connected, how the system describes it. It names no music and nothing about you or this computer beyond its system and its sound devices. Read it, copy it, and put it into your report of what went wrong, with what you heard and what Arietta said in your own words.</source>
         <translation>Was Arietta, das Audiosystem und der Treiber über die verwendete Ausgabe wissen: welche Formate und Abtastraten sie nimmt, wie sie angeschlossen ist, wie das System sie beschreibt. Der Bericht nennt keine Musik und nichts über Sie oder diesen Computer außer seinem System und seinen Audiogeräten. Lesen Sie ihn, kopieren Sie ihn und fügen Sie ihn in Ihre Fehlermeldung ein, zusammen mit dem, was Sie gehört haben und was Arietta gesagt hat, in Ihren eigenen Worten.</translation>
+    </message>
+    <message>
+        <source>Save report</source>
+        <translation>Bericht speichern</translation>
+    </message>
+    <message>
+        <source>Text files (*.txt)</source>
+        <translation>Textdateien (*.txt)</translation>
+    </message>
+    <message>
+        <source>%1, what interrupted the sound:</source>
+        <translation>%1 unterbrach Folgendes den Ton:</translation>
+    </message>
+    <message>
+        <source>%1, nothing interrupted the sound.</source>
+        <translation>%1 hat nichts den Ton unterbrochen.</translation>
+    </message>
+    <message numerus="yes">
+        <source>Nothing came to the output in time, %n time(s): %1 s of silence in all.</source>
+        <translation>
+            <numerusform>Einmal kam nichts rechtzeitig an der Ausgabe an: %1 s Stille.</numerusform>
+            <numerusform>%n-mal kam nichts rechtzeitig an der Ausgabe an: %1 s Stille insgesamt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The device ran dry %n time(s), and its driver brought it back.</source>
+        <translation>
+            <numerusform>Das Gerät lief einmal leer, und sein Treiber brachte es zurück.</numerusform>
+            <numerusform>Das Gerät lief %n-mal leer, und sein Treiber brachte es zurück.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The output failed and was opened again where the music was, %n time(s).</source>
+        <translation>
+            <numerusform>Die Ausgabe fiel einmal aus und wurde an der Stelle der Musik neu geöffnet.</numerusform>
+            <numerusform>Die Ausgabe fiel %n-mal aus und wurde an der Stelle der Musik neu geöffnet.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The output failed and playing stopped, %n time(s).</source>
+        <translation>
+            <numerusform>Die Ausgabe fiel einmal aus, und die Wiedergabe hielt an.</numerusform>
+            <numerusform>Die Ausgabe fiel %n-mal aus, und die Wiedergabe hielt an.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Count from now</source>
+        <translation>Ab jetzt zählen</translation>
+    </message>
+    <message>
+        <source>Report</source>
+        <translation>Bericht</translation>
+    </message>
+    <message>
+        <source>Live events</source>
+        <translation>Live-Ereignisse</translation>
+    </message>
+    <message>
+        <source>Save…</source>
+        <translation>Speichern…</translation>
+    </message>
+    <message>
+        <source>Clear events</source>
+        <translation>Ereignisse löschen</translation>
+    </message>
+    <message>
+        <source>Filter the last 200 events across all outputs</source>
+        <translation>Die letzten 200 Ereignisse aller Ausgänge filtern</translation>
     </message>
     <message>
         <source>A silent check: digital silence in every format and at every rate the output says it takes, about two seconds each, then what really happened (whether it opened, what the driver set the device to, how fast it took the samples). Arietta plays nothing meanwhile. Turn the volume down first all the same: a device that misreads a format can make noise of silence, and DSD silence read as PCM is a thump.</source>
@@ -5553,6 +6225,38 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Die folgenden Einstellungen gehören zur verwendeten Ausgabe. Eine andere Ausgabe hat ihre eigenen: Was zu Kopfhörern passt, bleibt bei den Kopfhörern.</translation>
     </message>
     <message>
+        <source>Where should Arietta create the backup folder?</source>
+        <translation>Wo soll Arietta den Sicherungsordner erstellen?</translation>
+    </message>
+    <message>
+        <source>Choose an Arietta backup folder</source>
+        <translation>Arietta-Sicherungsordner auswählen</translation>
+    </message>
+    <message>
+        <source>Where is %1 now?</source>
+        <translation>Wo ist %1 jetzt?</translation>
+    </message>
+    <message>
+        <source>A preset of Arietta&apos;s</source>
+        <translation>Eine Voreinstellung von Arietta</translation>
+    </message>
+    <message>
+        <source>Presets (*.arietta-preset)</source>
+        <translation>Voreinstellungen (*.arietta-preset)</translation>
+    </message>
+    <message>
+        <source>Where should the preset “%1” be written?</source>
+        <translation>Wohin soll die Voreinstellung „%1“ geschrieben werden?</translation>
+    </message>
+    <message>
+        <source>Search settings</source>
+        <translation>Einstellungen durchsuchen</translation>
+    </message>
+    <message>
+        <source>No matching settings</source>
+        <translation>Keine passenden Einstellungen</translation>
+    </message>
+    <message>
         <source>Dark</source>
         <comment>the colours of the window</comment>
         <translation>Dunkel</translation>
@@ -5561,6 +6265,30 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <source>Light</source>
         <comment>the colours of the window</comment>
         <translation>Hell</translation>
+    </message>
+    <message>
+        <source>List spacing</source>
+        <translation>Zeilenabstand</translation>
+    </message>
+    <message>
+        <source>Comfortable</source>
+        <translation>Großzügig</translation>
+    </message>
+    <message>
+        <source>Compact</source>
+        <translation>Kompakt</translation>
+    </message>
+    <message>
+        <source>Now playing background</source>
+        <translation>Hintergrund bei der Wiedergabe</translation>
+    </message>
+    <message>
+        <source>Plain</source>
+        <translation>Einfarbig</translation>
+    </message>
+    <message>
+        <source>Cover colour</source>
+        <translation>Coverfarbe</translation>
     </message>
     <message>
         <source>New releases</source>
@@ -5607,6 +6335,14 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Ein Telefon wird einmal hereingelassen und behält von da an einen Schlüssel; die Ziffern ändern sich mit jedem Telefon. Es ist derselbe Port wie für Player im Netzwerk (19870), dieselbe Regel in einer Firewall lässt also auch Telefone herein. Die Seite ist einfaches HTTP und nur für Ihr eigenes Netzwerk: Wer von anderswo kommt, wird abgewiesen. Auf den Startbildschirm des Telefons gelegt („Zum Startbildschirm hinzufügen“ in seinem Browser), öffnet sich die Seite als eigene App; auf einem iPhone fragt sie dann noch einmal nach Ziffern.</translation>
     </message>
     <message>
+        <source>Find it elsewhere</source>
+        <translation>Anderswo finden</translation>
+    </message>
+    <message>
+        <source>Find %1 elsewhere</source>
+        <translation>%1 anderswo finden</translation>
+    </message>
+    <message>
         <source>Really take it out?</source>
         <translation>Wirklich entfernen?</translation>
     </message>
@@ -5616,6 +6352,222 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
             <numerusform>Bewertungen, Wiedergabezähler und berichtigte Namen seines %n Titels gehen mit.</numerusform>
             <numerusform>Bewertungen, Wiedergabezähler und berichtigte Namen seiner %n Titel gehen mit.</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>Looking at %1 for the files of this folder…</source>
+        <translation>%1 wird nach den Dateien dieses Ordners durchsucht…</translation>
+    </message>
+    <message>
+        <source>%1 is a library folder already.</source>
+        <translation>%1 ist schon ein Ordner der Bibliothek.</translation>
+    </message>
+    <message>
+        <source>It could not be looked at: %1</source>
+        <translation>Das konnte nicht geprüft werden: %1</translation>
+    </message>
+    <message numerus="yes">
+        <source>%2 of %n files match in %1.</source>
+        <translation>
+            <numerusform>Treffer in %1 — %2 von %n.</numerusform>
+            <numerusform>%2 von %n Dateien in %1 stimmen überein.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Arietta will reread %n changed or unverified file(s). Ratings and edits stay with each file path.</source>
+        <translation>
+            <numerusform>Arietta liest eine geänderte oder ungeprüfte Datei erneut ein. Bewertungen und Änderungen bleiben dem jeweiligen Dateipfad zugeordnet.</numerusform>
+            <numerusform>Arietta liest %n geänderte oder ungeprüfte Dateien erneut ein. Bewertungen und Änderungen bleiben dem jeweiligen Dateipfad zugeordnet.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n are not there, and count as gone (forgotten after 30 days unless found).</source>
+        <translation>
+            <numerusform>Eine ist nicht dort und gilt als fort (nach 30 Tagen vergessen, wenn sie nicht auftaucht).</numerusform>
+            <numerusform>%n sind nicht dort und gelten als fort (nach 30 Tagen vergessen, wenn sie nicht auftauchen).</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Not there, for instance: %1</source>
+        <translation>Nicht dort, zum Beispiel: %1</translation>
+    </message>
+    <message>
+        <source>Use this place</source>
+        <translation>Diesen Ort nehmen</translation>
+    </message>
+    <message>
+        <source>Look for %1 at %2 from now on</source>
+        <translation>%1 ab jetzt unter %2 suchen</translation>
+    </message>
+    <message>
+        <source>Leave it</source>
+        <translation>Lassen</translation>
+    </message>
+    <message>
+        <source>Leave %1 where it was</source>
+        <translation>%1 lassen, wo es war</translation>
+    </message>
+    <message>
+        <source>Needs a look</source>
+        <translation>Zu prüfen</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n library folder(s) could not be reached or read at the last scan. What the library knows in them is kept as it was until they are back.</source>
+        <translation>
+            <numerusform>Ein Bibliotheksordner war beim letzten Durchsuchen nicht erreichbar oder lesbar. Was die Bibliothek darin kennt, bleibt, wie es war, bis er wieder da ist.</numerusform>
+            <numerusform>%n Bibliotheksordner waren beim letzten Durchsuchen nicht erreichbar oder lesbar. Was die Bibliothek darin kennt, bleibt, wie es war, bis sie wieder da sind.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again.</source>
+        <translation>
+            <numerusform>Eine Datei wurde beim letzten Durchsuchen nicht gefunden. Sie wird mit ihren Bewertungen und Wiedergaben 30 Tage danach vergessen, wenn sie nicht wieder auftaucht.</numerusform>
+            <numerusform>%n Dateien wurden beim letzten Durchsuchen nicht gefunden. Jede wird mit ihren Bewertungen und Wiedergaben 30 Tage danach vergessen, wenn sie nicht wieder auftaucht.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) could not be read.</source>
+        <translation>
+            <numerusform>Eine Datei konnte nicht gelesen werden.</numerusform>
+            <numerusform>%n Dateien konnten nicht gelesen werden.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n album(s) have no picture, in their files or beside them. On an album&apos;s page, “Edit tags” and “Look it up” find one online when you ask.</source>
+        <translation>
+            <numerusform>Ein Album hat kein Bild, weder in seinen Dateien noch daneben. Auf der Seite eines Albums finden „Tags bearbeiten“ und „Nachschlagen“ eines im Internet, wenn Sie es möchten.</numerusform>
+            <numerusform>%n Alben haben kein Bild, weder in ihren Dateien noch daneben. Auf der Seite eines Albums finden „Tags bearbeiten“ und „Nachschlagen“ eines im Internet, wenn Sie es möchten.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Hide</source>
+        <translation>Ausblenden</translation>
+    </message>
+    <message>
+        <source>Show them</source>
+        <translation>Zeigen</translation>
+    </message>
+    <message>
+        <source>Hide these: %1</source>
+        <translation>Ausblenden: %1</translation>
+    </message>
+    <message>
+        <source>Show these: %1</source>
+        <translation>Zeigen: %1</translation>
+    </message>
+    <message numerus="yes">
+        <source>and %n more</source>
+        <translation>
+            <numerusform>und eine weitere</numerusform>
+            <numerusform>und %n weitere</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Show the file</source>
+        <translation>Datei zeigen</translation>
+    </message>
+    <message>
+        <source>Jump to section</source>
+        <translation>Zum Abschnitt</translation>
+    </message>
+    <message>
+        <source>Explanations</source>
+        <translation>Erklärungen</translation>
+    </message>
+    <message>
+        <source>Show %1 in its folder</source>
+        <translation>%1 in seinem Ordner zeigen</translation>
+    </message>
+    <message>
+        <source>Open</source>
+        <translation>Öffnen</translation>
+    </message>
+    <message>
+        <source>Open %1</source>
+        <translation>%1 öffnen</translation>
+    </message>
+    <message>
+        <source>Backup and restore</source>
+        <translation>Sichern und wiederherstellen</translation>
+    </message>
+    <message>
+        <source>Current library: %1</source>
+        <translation>Aktuelle Bibliothek: %1</translation>
+    </message>
+    <message>
+        <source>Back up the library, queue, portable preferences, pictures, lyrics and filters. Keep music files separately. Sign-ins and output permissions are excluded. Saved URLs and listening history are private.</source>
+        <translation>Bibliothek, Warteschlange, übertragbare Einstellungen, Bilder, Liedtexte und Filter sichern. Musikdateien bitte separat sichern. Anmeldedaten und Gerätefreigaben sind ausgenommen. Gespeicherte URLs und Hörverlauf sind vertraulich.</translation>
+    </message>
+    <message>
+        <source>Back up…</source>
+        <translation>Sichern…</translation>
+    </message>
+    <message>
+        <source>Restore from backup…</source>
+        <translation>Aus Sicherung wiederherstellen…</translation>
+    </message>
+    <message>
+        <source>Previous profile…</source>
+        <translation>Vorheriges Profil…</translation>
+    </message>
+    <message>
+        <source>Restart with the previous profile? The current profile will stay on disk.</source>
+        <translation>Mit dem vorherigen Profil neu starten? Das aktuelle Profil bleibt gespeichert.</translation>
+    </message>
+    <message>
+        <source>Working… Keep Arietta open until this finishes.</source>
+        <translation>Bitte lassen Sie Arietta geöffnet, bis der Vorgang abgeschlossen ist.</translation>
+    </message>
+    <message>
+        <source>Could not finish: %1</source>
+        <translation>Vorgang fehlgeschlagen: %1</translation>
+    </message>
+    <message>
+        <source>Backup saved in %1</source>
+        <translation>Sicherung gespeichert in %1</translation>
+    </message>
+    <message>
+        <source>Verified copy ready in %1. Restart to use it. You can switch back here.</source>
+        <translation>Geprüfte Kopie in %1. Zum Wechseln neu starten. Hier können Sie wieder zurückwechseln.</translation>
+    </message>
+    <message>
+        <source>Verified backup: %1</source>
+        <translation>Geprüfte Sicherung: %1</translation>
+    </message>
+    <message>
+        <source>Tracks: %1 · Playlists: %2 · Listens: %3 · Edits: %4 · Queued: %5 · Assets: %6</source>
+        <translation>Titel: %1 · Wiedergabelisten: %2 · Wiedergaben: %3 · Änderungen: %4 · Warteschlange: %5 · Weitere Dateien: %6</translation>
+    </message>
+    <message>
+        <source>Restore into a new profile. Your current library stays intact. For a moved music folder, use Find it elsewhere after the first scan.</source>
+        <translation>Als neues Profil wiederherstellen. Ihre aktuelle Bibliothek bleibt erhalten. Verschobene Musikordner können Sie nach dem ersten Suchlauf neu zuordnen.</translation>
+    </message>
+    <message>
+        <source>Restore a copy</source>
+        <translation>Kopie wiederherstellen</translation>
+    </message>
+    <message>
+        <source>Switch and restart</source>
+        <translation>Wechseln und neu starten</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <source>Fetch all missing pictures</source>
+        <translation>Alle fehlenden Bilder laden</translation>
+    </message>
+    <message>
+        <source>Send the album titles and artists to MusicBrainz? Arietta will fetch covers from the Cover Art Archive for close matches only. Existing pictures and music files stay unchanged.</source>
+        <translation>Albumtitel und Interpreten an MusicBrainz senden? Arietta lädt nur bei guter Übereinstimmung Cover aus dem Cover Art Archive. Vorhandene Bilder und Musikdateien bleiben unverändert.</translation>
+    </message>
+    <message>
+        <source>Fetch pictures</source>
+        <translation>Bilder laden</translation>
+    </message>
+    <message>
+        <source>Stop fetching</source>
+        <translation>Laden stoppen</translation>
     </message>
     <message>
         <source>Servers of your own</source>
@@ -5672,6 +6624,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Pair</source>
         <translation>Koppeln</translation>
+    </message>
+    <message>
+        <source>Presets of these settings</source>
+        <translation>Voreinstellungen dieser Einstellungen</translation>
     </message>
     <message>
         <source>As high as it goes</source>
@@ -5734,6 +6690,34 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Apodisierend: behält alles bis 19 kHz und nichts über 20,1 (bei 44,1 kHz), mit seinem ganzen Schwingen nach einem Klang. Weil er unterhalb des eigenen Filters der Aufnahme endet, nimmt er auch das Schwingen weg, das jener Filter vor den Klängen hinterlassen hat. Wenn er zum ersten Mal für eine Rate gebraucht wird, dauert sein Entwurf ein, zwei Sekunden.</translation>
     </message>
     <message>
+        <source>PCM is made into DSD%1 on its way out, with Arietta&apos;s own modulator, as loud as it would be from a disc. DSD that nothing is done to still goes out as it is; DSD that the equaliser or crossfeed turned into PCM leaves as DSD again. Where the output takes no such DSD, PCM is played.</source>
+        <translation>PCM wird auf dem Weg hinaus zu DSD%1, mit Ariettas eigenem Modulator, so laut, wie es von einer Disc wäre. DSD, an dem nichts verändert wird, geht weiterhin so hinaus, wie es ist; DSD, das der Equalizer oder Crossfeed in PCM verwandelt hat, geht wieder als DSD hinaus. Wo die Ausgabe solches DSD nicht nimmt, wird PCM gespielt.</translation>
+    </message>
+    <message>
+        <source>DSD that is changed</source>
+        <translation>DSD, das verändert wird</translation>
+    </message>
+    <message>
+        <source>Goes out as PCM</source>
+        <translation>Geht als PCM hinaus</translation>
+    </message>
+    <message>
+        <source>Made anew as DSD</source>
+        <translation>Neu als DSD erzeugt</translation>
+    </message>
+    <message>
+        <source>Where DSD has to be changed (the volume turned down, the equaliser, crossfeed, the correction filter, levelling, a mix), it is made into PCM for that and then into DSD again at its own rate by Arietta&apos;s modulator, so the DAC stays in DSD. It is no longer the file&apos;s own DSD, and the way to the device says so. The volume then works before the modulator: a change is heard as late as what is queued, about two seconds.</source>
+        <translation>Wo DSD verändert werden muss (die Lautstärke heruntergedreht, der Equalizer, Crossfeed, der Korrekturfilter, „Alles gleich laut“, ein Downmix), wird es dafür in PCM verwandelt und danach von Ariettas Modulator wieder zu DSD in seiner eigenen Rate, sodass der DAC bei DSD bleibt. Es ist dann nicht mehr das eigene DSD der Datei, und der Weg zum Gerät sagt das. Die Lautstärke wirkt dann vor dem Modulator: Eine Änderung ist so spät zu hören wie das, was schon vorbereitet ist, etwa zwei Sekunden.</translation>
+    </message>
+    <message>
+        <source>Where DSD has to be changed (the volume turned down, the equaliser, crossfeed, the correction filter, levelling, a mix), it is made into PCM and goes out as PCM.</source>
+        <translation>Wo DSD verändert werden muss (die Lautstärke heruntergedreht, der Equalizer, Crossfeed, der Korrekturfilter, „Alles gleich laut“, ein Downmix), wird es in PCM verwandelt und geht als PCM hinaus.</translation>
+    </message>
+    <message>
+        <source> DSD that nothing is done to always goes out as it is.</source>
+        <translation> DSD, an dem nichts verändert wird, geht immer so hinaus, wie es ist.</translation>
+    </message>
+    <message>
         <source>The modulator</source>
         <translation>Der Modulator</translation>
     </message>
@@ -5774,6 +6758,22 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>DoP: DSD über PCM</translation>
     </message>
     <message>
+        <source>DSD volume: the DAC&apos;s own control</source>
+        <translation>DSD-Lautstärke: der eigene Regler des DACs</translation>
+    </message>
+    <message>
+        <source>On: while DSD plays as DSD, Arietta&apos;s volume turns the DAC&apos;s own volume control down from where it stands, and puts it back when the music stops. The DSD stays the file&apos;s own, every bit. Only where the device has one volume control of its own; elsewhere this does nothing.</source>
+        <translation>Ein: Während DSD als DSD spielt, dreht Ariettas Lautstärke den eigenen Lautstärkeregler des DACs von seiner Stellung aus herunter und stellt ihn zurück, wenn die Musik endet. Das DSD bleibt das der Datei, Bit für Bit. Nur wo das Gerät einen eigenen Lautstärkeregler hat; sonst bewirkt dies nichts.</translation>
+    </message>
+    <message>
+        <source>Off: DSD cannot be turned down as DSD, so it is converted to PCM while the volume is down (or made anew as DSD, as chosen above).</source>
+        <translation>Aus: DSD kann als DSD nicht leiser gemacht werden, daher wird es in PCM umgewandelt, solange die Lautstärke heruntergedreht ist (oder neu als DSD erzeugt, wie oben gewählt).</translation>
+    </message>
+    <message>
+        <source> Some DACs apply their own volume to PCM only: try it with the volume low first, and listen whether turning it down makes DSD quieter.</source>
+        <translation> Manche DACs wenden ihre eigene Lautstärke nur auf PCM an: Probieren Sie es zuerst mit niedriger Lautstärke und hören Sie, ob DSD beim Herunterdrehen leiser wird.</translation>
+    </message>
+    <message>
         <source>DSD to PCM</source>
         <translation>DSD zu PCM</translation>
     </message>
@@ -5784,6 +6784,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>ReplayGain: everything equally loud</source>
         <translation>ReplayGain: alles gleich laut</translation>
+    </message>
+    <message>
+        <source>Resume measuring</source>
+        <translation>Messung fortsetzen</translation>
     </message>
     <message>
         <source>By tracks: every track is brought to the loudness chosen under “How loud”, each measured by itself.</source>
@@ -5882,6 +6886,66 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Diese Ausgabe von Arietta hat kein Rubber Band, die Bibliothek, die Geschwindigkeit und Tonhöhe ändert.</translation>
     </message>
     <message>
+        <source>Presets</source>
+        <translation>Voreinstellungen</translation>
+    </message>
+    <message>
+        <source>Keep what is set now in it</source>
+        <translation>Jetzt Eingestelltes darin speichern</translation>
+    </message>
+    <message>
+        <source>Save ReplayGain</source>
+        <translation>ReplayGain speichern</translation>
+    </message>
+    <message>
+        <source>Leave the name</source>
+        <translation>Namen lassen</translation>
+    </message>
+    <message>
+        <source>Rename</source>
+        <translation>Umbenennen</translation>
+    </message>
+    <message>
+        <source>Write to a file</source>
+        <translation>In eine Datei schreiben</translation>
+    </message>
+    <message>
+        <source>Really take it away?</source>
+        <translation>Wirklich entfernen?</translation>
+    </message>
+    <message>
+        <source>Take it away</source>
+        <translation>Entfernen</translation>
+    </message>
+    <message>
+        <source>In use: the settings are what it says.</source>
+        <translation>In Gebrauch: Die Einstellungen sind, was sie sagt.</translation>
+    </message>
+    <message>
+        <source>Would change nothing that is set now.</source>
+        <translation>Würde nichts am jetzt Eingestellten ändern.</translation>
+    </message>
+    <message>
+        <source>Would change: %1.</source>
+        <translation>Würde ändern: %1.</translation>
+    </message>
+    <message>
+        <source>This preset leaves ReplayGain unchanged. Update it to save the current mode and target.</source>
+        <translation>Diese Voreinstellung lässt ReplayGain unverändert. Aktualisiere sie, um den aktuellen Modus und Zielpegel zu speichern.</translation>
+    </message>
+    <message>
+        <source>A name for what is set now</source>
+        <translation>Ein Name für das jetzt Eingestellte</translation>
+    </message>
+    <message>
+        <source>Keep as a preset</source>
+        <translation>Als Voreinstellung speichern</translation>
+    </message>
+    <message>
+        <source>Take one in from a file</source>
+        <translation>Eine aus einer Datei übernehmen</translation>
+    </message>
+    <message>
         <source>Equaliser</source>
         <translation>Equalizer</translation>
     </message>
@@ -5900,6 +6964,17 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Forget this one</source>
         <translation>Vergessen</translation>
+    </message>
+    <message>
+        <source>What &quot;%1&quot; does, from 20 Hz to 20 kHz.</source>
+        <translation>Was „%1“ bewirkt, von 20 Hz bis 20 kHz.</translation>
+    </message>
+    <message numerus="yes">
+        <source>In colour what &quot;%1&quot; does, from 20 Hz to 20 kHz; faint, the other %n profile(s) you keep for the same headphones. Choose one above to hear it and see it in colour.</source>
+        <translation>
+            <numerusform>Farbig, was „%1“ bewirkt, von 20 Hz bis 20 kHz; blass das andere Profil, das Sie für dieselben Kopfhörer behalten. Wählen Sie oben eines, um es zu hören und farbig zu sehen.</numerusform>
+            <numerusform>Farbig, was „%1“ bewirkt, von 20 Hz bis 20 kHz; blass die %n anderen Profile, die Sie für dieselben Kopfhörer behalten. Wählen Sie oben eines, um es zu hören und farbig zu sehen.</numerusform>
+        </translation>
     </message>
     <message>
         <source>Another name for it</source>
@@ -5944,10 +7019,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Strong</source>
         <translation>Stark</translation>
-    </message>
-    <message>
-        <source>Off: each ear hears its own channel only.</source>
-        <translation>Aus: Jedes Ohr hört nur seinen eigenen Kanal.</translation>
     </message>
     <message>
         <source>Each ear also hears the low notes of the other channel, a little softer and a third of a millisecond later, as it would from loudspeakers. What is in the middle is not changed. DSD is converted to PCM for it.</source>
@@ -6160,6 +7231,45 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source> It is used wherever Arietta changes the sample rate: here, when an output cannot run at a file&apos;s rate, and as the first step of &quot;everything as DSD&quot;.</source>
         <translation> Er wird überall verwendet, wo Arietta die Abtastrate ändert: hier, wenn eine Ausgabe nicht mit der Rate einer Datei laufen kann, und als erster Schritt von „Alles als DSD“.</translation>
+    </message>
+    <message>
+        <source>Presets save ReplayGain and its target, EQ, crossfeed, correction, downmix, upsampling, resampling and DSD processing. Device permissions, volume, mono and passthrough stay as they are.</source>
+        <translation>Voreinstellungen speichern ReplayGain und den Zielpegel, Equalizer, Crossfeed, Korrektur, Downmix, Upsampling, Resampling und DSD-Verarbeitung. Gerätefreigaben, Lautstärke, Mono und Passthrough bleiben unverändert.</translation>
+    </message>
+    <message>
+        <source>Your headphones&apos; name</source>
+        <translation>Name Ihres Kopfhörers</translation>
+    </message>
+    <message>
+        <source>Look up your headphones</source>
+        <translation>Ihren Kopfhörer nachschlagen</translation>
+    </message>
+    <message>
+        <source>%1 · measured by %2 (%3)</source>
+        <translation>%1 · gemessen von %2 (%3)</translation>
+    </message>
+    <message numerus="yes">
+        <source>And %n more: type more of the name.</source>
+        <translation>
+            <numerusform>Und %n weiterer: Tippen Sie mehr vom Namen.</numerusform>
+            <numerusform>Und %n weitere: Tippen Sie mehr vom Namen.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Looking up asks the AutoEq project on GitHub for its list of the headphones it has profiles for (under a megabyte, once a day at most); your words are looked for in that list here, and only the profile you choose is fetched. It is kept among your profiles, to change as any other. The same model measured by different people gives different profiles; each is a starting point.</source>
+        <translation>Beim Nachschlagen wird das AutoEq-Projekt auf GitHub nach seiner Liste der Kopfhörer gefragt, für die es Profile hat (unter einem Megabyte, höchstens einmal am Tag); Ihre Worte werden hier in dieser Liste gesucht, und nur das Profil, das Sie wählen, wird geholt. Es wird bei Ihren Profilen abgelegt und lässt sich ändern wie jedes andere. Dasselbe Modell, von verschiedenen Leuten gemessen, ergibt verschiedene Profile; jedes ist ein Ausgangspunkt.</translation>
+    </message>
+    <message>
+        <source>Mix stereo to mono</source>
+        <translation>Stereo zu Mono mischen</translation>
+    </message>
+    <message>
+        <source>Hear both channels in either ear. Arietta averages left and right, including after a downmix to stereo. DSD is converted to PCM for this. The choice stays with this output even when you change presets.</source>
+        <translation>Mit jedem Ohr beide Kanäle hören. Arietta bildet den Mittelwert aus links und rechts, auch nach einem Downmix auf Stereo. DSD wird dazu in PCM umgewandelt. Die Einstellung bleibt für diesen Ausgang auch beim Wechsel der Voreinstellung erhalten.</translation>
+    </message>
+    <message>
+        <source>Crossfeed is off.</source>
+        <translation>Crossfeed ist ausgeschaltet.</translation>
     </message>
     <message>
         <source>Downmix: mixing down</source>
@@ -6558,6 +7668,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Added</source>
         <translation>Hinzugefügt</translation>
+    </message>
+    <message>
+        <source>Open the artist</source>
+        <translation>Künstler öffnen</translation>
     </message>
     <message>
         <source>%1 kHz</source>

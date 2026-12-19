@@ -19,6 +19,7 @@
 #include <map>
 #include <set>
 
+#include "library/file_signature.h"
 #include "library/guess.h"
 #include "library/text.h"
 
@@ -403,6 +404,32 @@ ALTER TABLE albums ADD COLUMN cover_mark INTEGER NOT NULL DEFAULT 0;
 	{17, R"sql(
 ALTER TABLE tracks ADD COLUMN measured_by INTEGER NOT NULL DEFAULT 0;
 )sql"},
+	// 18: what a file's bytes are (file_signature.h), noted when it is read, so that the scanner
+	// can tell a file moved from another of the same size and time. Files read before have none
+	// until they are read again: the scanner treats them as before for files without tags.
+	{18, R"sql(
+ALTER TABLE files ADD COLUMN signature TEXT;
+)sql"},
+	// 19: editions of one album grouped by the listener, by their tracks (editions.cpp); the
+	// documents beside the music (booklets), noted by the scan as pictures are; and the release
+	// groups of the files, looked up when an album's page asks for other editions of it.
+	{19, R"sql(
+CREATE TABLE editions (
+	track INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+	family INTEGER NOT NULL,
+	preferred INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX editions_family ON editions (family);
+CREATE TABLE folder_documents (
+	root INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+	folder TEXT NOT NULL,
+	name TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	mtime INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX folder_documents_folder ON folder_documents (root, folder);
+CREATE INDEX tracks_release_group ON tracks (mb_release_group_id) WHERE mb_release_group_id IS NOT NULL;
+)sql"},
 };
 
 constexpr int kSchemaVersion = std::end(kUpgrades)[-1].to;
@@ -656,9 +683,6 @@ void Library::make_schema() {
 	int64_t found = version_now();
 	if (found == kSchemaVersion) return;
 	if (found > kSchemaVersion) throw DbError("library database: this library was made by a newer version of Arietta");
-	// A library of before is copied beside itself as it is, first: real libraries exist, and a step
-	// that went wrong would otherwise be final. One such copy is kept.
-	if (found != 0) keep_a_copy(found);
 	Transaction all(db_);
 	// Another program (or another connection of this one) may have brought it along while this one
 	// waited for the lock: the version is read again under it.
@@ -671,6 +695,8 @@ void Library::make_schema() {
 	if (found == 0) {
 		db_.exec(kSchema);
 	} else {
+		// Only the upgrader holding the write lock may publish the rollback copy.
+		keep_a_copy(found);
 		// Some files of the first version are from before a track could be a part of a file
 		// (albums in one file with a cue sheet): the two columns for that went in without a new
 		// version number, which must not happen again.
@@ -692,18 +718,26 @@ void Library::keep_a_copy(int64_t version) {
 	const fs::path path(file);
 	const std::string name = path.filename().string() + ".before-v";
 	const fs::path copy = path.parent_path() / (name + std::to_string(version));
+	// VACUUM INTO can leave an empty or partial file after an error or interruption.
+	// Always take a fresh snapshot, even when retrying an earlier failed upgrade.
+	const fs::path pending = path.parent_path() / (name + std::to_string(version) + ".part");
 	std::error_code fault;
+	try {
+		// VACUUM needs a separate connection outside the transaction. No other writer
+		// can change the source between this snapshot and the schema changes.
+		Db reader(file, Db::Opening::ReadOnly);
+		fs::remove(pending);
+		reader.prepare("VACUUM INTO ?").bind(1, pending.generic_string()).run();
+		fs::rename(pending, copy);
+	} catch (const std::exception& e) {
+		fs::remove(pending, fault);
+		throw DbError(std::string("library database: no copy of it as it was could be kept before bringing it along (") + e.what() + ")");
+	}
+	// Retire only numbered copies, and only after the new copy is complete.
 	for (const fs::directory_entry& other : fs::directory_iterator(path.parent_path(), fault)) {
 		const std::string seen = other.path().filename().string();
-		if (seen.starts_with(name) && other.path() != copy) fs::remove(other.path(), fault);
-	}
-	if (fs::exists(copy, fault)) return;   // made by another that brings it along at the same time
-	try {
-		Statement into = db_.prepare("VACUUM INTO ?");
-		into.bind(1, std::string_view(copy.generic_string()));
-		into.step();
-	} catch (const DbError& e) {
-		if (!fs::exists(copy, fault)) throw DbError(std::string("library database: no copy of it as it was could be kept before bringing it along (") + e.what() + ")");
+		if (seen.starts_with(name) && seen.size() > name.size() && seen.find_first_not_of("0123456789", name.size()) == std::string::npos && other.path() != copy)
+			fs::remove(other.path(), fault);
 	}
 }
 
@@ -784,6 +818,89 @@ int64_t Library::add_root(const std::string& path) {
 	return db_.last_id();
 }
 
+Library::Relocation Library::look_at_relocation(int64_t root, const std::string& to_in, const std::function<bool()>& cancelled) {
+	Relocation out;
+	std::string to = kept_path(to_in);
+	while (to.size() > 1 && to.back() == '/') to.pop_back();
+	const std::string base = to == "/" ? std::string() : to;
+	out.root = root;
+	out.to = to;
+	struct File {
+		int64_t id, size;
+		std::string path, signature;
+	};
+	std::vector<File> files;
+	{
+		Statement all = db_.prepare("SELECT id, size, path, COALESCE(signature, '') FROM files WHERE root = ? ORDER BY path");
+		all.bind(1, root);
+		while (all.step()) files.push_back({all.integer(0), all.integer(1), all.text(2), all.text(3)});
+	}
+	for (const auto& [id, size, path, signature] : files) {
+		if (cancelled && cancelled()) {
+			out.cancelled = true;
+			break;
+		}
+		++out.known;
+		std::error_code ec;
+		const std::string full = base + "/" + path;
+		const uintmax_t now_size = fs::file_size(fs::path(full), ec);
+		if (ec) {
+			++out.not_there;
+			if (out.not_there_first.size() < 20) out.not_there_first.push_back(path);
+		} else if ((int64_t)now_size == size && !signature.empty() && file_signature(full) == signature) {
+			++out.there;
+		} else {
+			out.reread.push_back(id);
+		}
+	}
+	return out;
+}
+
+bool Library::relocate_root(const Relocation& preview) {
+	const int64_t root = preview.root;
+	const std::string& to = preview.to;
+	if (preview.cancelled || to.empty() || (!preview.there && preview.reread.empty())) return false;
+	Together change(*this);
+	std::string from;
+	{
+		Statement find = db_.prepare("SELECT path FROM roots WHERE id = ?");
+		find.bind(1, root);
+		if (!find.step()) return false;
+		from = find.text(0);
+	}
+	if (from == to) return true;
+	{
+		Statement taken = db_.prepare("SELECT 1 FROM roots WHERE path = ?");
+		taken.bind(1, to);
+		if (taken.step()) return false;
+	}
+	const std::string old_base = from == "/" ? std::string() : from, new_base = to == "/" ? std::string() : to;
+	db_.prepare("UPDATE roots SET path = ? WHERE id = ?").bind(1, to).bind(2, root).run();
+	// A replacement can have the same size and timestamp. Force the next scan to read it
+	// even then, without touching the old library if the listener cancels the preview.
+	Statement again = db_.prepare("UPDATE files SET mtime = -1 WHERE root = ? AND id = ?");
+	for (int64_t id : preview.reread) again.bind(1, root).bind(2, id).run();
+	// Full paths kept beside the rows: where a playlist's entry was, the album's picture.
+	db_.prepare("UPDATE playlist_items SET path = ?2 || substr(path, length(?1) + 1) WHERE track IN (SELECT t.id FROM tracks t JOIN files f ON f.id = t.file WHERE f.root = ?3)"
+	            " AND substr(path, 1, length(?1) + 1) = ?1 || '/'")
+		.bind(1, old_base).bind(2, new_base).bind(3, root).run();
+	db_.prepare("UPDATE albums SET cover = ?2 || substr(cover, length(?1) + 1) WHERE substr(cover, 1, length(?1) + 1) = ?1 || '/'"
+	            " AND id IN (SELECT t.album FROM tracks t JOIN files f ON f.id = t.file WHERE f.root = ?3)")
+		.bind(1, old_base).bind(2, new_base).bind(3, root).run();
+	change.done();
+	return true;
+}
+
+std::vector<TrackRef> Library::refs_in_root(int64_t root) {
+	std::vector<TrackRef> refs;
+	Statement tracks = db_.prepare("SELECT f.path, t.subtrack, t.area FROM files f JOIN tracks t ON t.file = f.id WHERE f.root = ?");
+	tracks.bind(1, root);
+	while (tracks.step()) {
+		refs.push_back({tracks.text(0), (int)tracks.integer(1), tracks.integer(2) == 1 ? TrackRef::Area::Multichannel : TrackRef::Area::Stereo});
+	}
+	return refs;
+}
+
 std::vector<Library::Root> Library::roots() {
 	std::vector<Root> out;
 	Statement all = db_.prepare("SELECT id, path, COALESCE(last_scan, 0) FROM roots ORDER BY path");
@@ -813,9 +930,10 @@ void Library::scanned(int64_t root) { db_.prepare("UPDATE roots SET last_scan = 
 
 std::unordered_map<std::string, Library::KnownFile> Library::known_files(int64_t root) {
 	std::unordered_map<std::string, KnownFile> out;
-	Statement all = db_.prepare("SELECT path, id, size, mtime, missing_since IS NOT NULL, COALESCE(fingerprint, '') FROM files WHERE root = ?");
+	// Retry images rejected by the old SACD-only reader once, even if the image has not changed.
+	Statement all = db_.prepare("SELECT path, id, size, CASE WHEN problem = 'not an SACD image' THEN -1 ELSE mtime END, missing_since IS NOT NULL, COALESCE(fingerprint, ''), COALESCE(signature, '') FROM files WHERE root = ?");
 	all.bind(1, root);
-	while (all.step()) out.emplace(all.text(0), KnownFile{all.integer(1), all.integer(2), all.integer(3), all.integer(4) != 0, all.text(5)});
+	while (all.step()) out.emplace(all.text(0), KnownFile{all.integer(1), all.integer(2), all.integer(3), all.integer(4) != 0, all.text(5), all.text(6)});
 	return out;
 }
 
@@ -869,13 +987,14 @@ void Library::store(int64_t root, const std::string& path_in_root, const FileRec
 	}
 	const std::string print = fingerprint(record);
 	if (file == 0) {
-		Statement add = db_.prepare("INSERT INTO files (root, path, folder, name, size, mtime, added, problem, has_picture, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+		Statement add = db_.prepare("INSERT INTO files (root, path, folder, name, size, mtime, added, problem, has_picture, fingerprint, signature) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 		add.bind(1, root).bind(2, path_in_root).bind(3, folder).bind(4, name).bind(5, record.size).bind(6, record.mtime).bind(7, now());
-		add.bind_or_null(8, record.problem).bind(9, record.has_picture ? 1 : 0).bind_or_null(10, print).run();
+		add.bind_or_null(8, record.problem).bind(9, record.has_picture ? 1 : 0).bind_or_null(10, print).bind_or_null(11, record.signature).run();
 		file = db_.last_id();
 	} else {
-		Statement update = db_.prepare("UPDATE files SET size = ?, mtime = ?, problem = ?, has_picture = ?, fingerprint = ?, missing_since = NULL WHERE id = ?");
-		update.bind(1, record.size).bind(2, record.mtime).bind_or_null(3, record.problem).bind(4, record.has_picture ? 1 : 0).bind_or_null(5, print).bind(6, file).run();
+		Statement update = db_.prepare("UPDATE files SET size = ?, mtime = ?, problem = ?, has_picture = ?, fingerprint = ?, signature = ?, missing_since = NULL WHERE id = ?");
+		update.bind(1, record.size).bind(2, record.mtime).bind_or_null(3, record.problem).bind(4, record.has_picture ? 1 : 0).bind_or_null(5, print);
+		update.bind_or_null(6, record.signature).bind(7, file).run();
 	}
 	// The tracks the file had so far: those that are still there keep their identity.
 	std::map<std::pair<int, int>, int64_t> had;
@@ -1401,8 +1520,8 @@ void Library::refresh_covers(const std::vector<int64_t>* only) {
 
 std::vector<Library::MissingFile> Library::missing_files() {
 	std::vector<MissingFile> out;
-	Statement all = db_.prepare("SELECT id, size, mtime, name, COALESCE(fingerprint, ''), root, folder FROM files WHERE missing_since IS NOT NULL");
-	while (all.step()) out.push_back({all.integer(0), all.integer(1), all.integer(2), all.text(3), all.integer(5), all.text(6), all.text(4)});
+	Statement all = db_.prepare("SELECT id, size, mtime, name, COALESCE(fingerprint, ''), root, folder, COALESCE(signature, '') FROM files WHERE missing_since IS NOT NULL");
+	while (all.step()) out.push_back({all.integer(0), all.integer(1), all.integer(2), all.text(3), all.integer(5), all.text(6), all.text(4), all.text(7)});
 	return out;
 }
 
@@ -1600,6 +1719,8 @@ std::vector<AlbumRow> Library::albums(const AlbumQuery& q) {
 	case Order::Added: sql += " ORDER BY a.added" + way + ", a.id" + way; break;
 	case Order::Played: sql += " ORDER BY COALESCE(s.played, 0)" + way + ", a.artist_sort, a.sort"; break;
 	case Order::Plays: sql += " ORDER BY COALESCE(s.plays, 0)" + way + ", a.artist_sort, a.sort"; break;
+	case Order::Tracks: sql += " ORDER BY a.tracks" + way + ", a.artist_sort, a.sort, a.id"; break;
+	case Order::Format: sql += " ORDER BY a.format COLLATE NOCASE" + way + ", a.channels" + way + ", a.artist_sort, a.sort, a.id"; break;
 	case Order::Length: sql += " ORDER BY a.seconds" + way + ", a.artist_sort, a.sort"; break;
 	case Order::Rating: sql += " ORDER BY COALESCE(s.rating, 0)" + way + ", a.artist_sort, a.sort"; break;
 	case Order::Random:
@@ -1607,7 +1728,8 @@ std::vector<AlbumRow> Library::albums(const AlbumQuery& q) {
 		values.emplace_back((int64_t)(q.seed % 1000003));
 		break;
 	}
-	if (q.limit > 0) {
+	// (With the editions together, what is left out is known only afterwards: the limit then too.)
+	if (q.limit > 0 && !q.editions_together) {
 		sql += " LIMIT ? OFFSET ?";
 		values.emplace_back((int64_t)q.limit);
 		values.emplace_back((int64_t)q.offset);
@@ -1621,6 +1743,32 @@ std::vector<AlbumRow> Library::albums(const AlbumQuery& q) {
 	}
 	std::vector<AlbumRow> out;
 	while (s.step()) out.push_back(album_row(s));
+	const auto families = editions();
+	for (AlbumRow& a : out)
+		if (const auto it = families.find(a.id); it != families.end()) {
+			a.editions = it->second.albums;
+			a.preferred_edition = it->second.preferred;
+		}
+	if (q.editions_together && !families.empty()) {
+		// One a family, at the place of the first found: the preferred one where it was found too.
+		std::unordered_map<int64_t, size_t> shown;   // family: where its album stands in `together`
+		std::vector<AlbumRow> together;
+		for (AlbumRow& a : out) {
+			const auto it = families.find(a.id);
+			if (it == families.end()) {
+				together.push_back(std::move(a));
+				continue;
+			}
+			const auto [at, first] = shown.emplace(it->second.family, together.size());
+			if (first) together.push_back(std::move(a));
+			else if (a.preferred_edition && !together[at->second].preferred_edition) together[at->second] = std::move(a);
+		}
+		out = std::move(together);
+	}
+	if (q.limit > 0 && q.editions_together) {
+		out.erase(out.begin(), out.begin() + (long)std::min(out.size(), (size_t)std::max(q.offset, 0)));
+		if (out.size() > (size_t)q.limit) out.resize((size_t)q.limit);
+	}
 	return out;
 }
 
@@ -1643,6 +1791,11 @@ bool Library::album(int64_t id, AlbumRow& out) {
 	s.bind(1, id);
 	if (!s.step()) return false;
 	out = album_row(s);
+	const auto families = editions();
+	if (const auto it = families.find(id); it != families.end()) {
+		out.editions = it->second.albums;
+		out.preferred_edition = it->second.preferred;
+	}
 	return true;
 }
 
@@ -1731,31 +1884,51 @@ Statement Library::rule_statement(const TrackQuery& query, const std::string& se
 	return s;
 }
 
-void Library::totals_where(const TrackQuery& query, int& entries, double& seconds) {
-	entries = 0;
-	seconds = 0;
-	// Where nothing is cut off, the order is of no matter and only the lengths are read.
-	const bool cut = query.limit_tracks > 0 || query.limit_seconds > 0;
-	Statement s = rule_statement(query, "SELECT t.seconds FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root ", cut);
-	while (s.step()) {
-		const double length = s.real(0);
-		if (query.limit_seconds > 0 && seconds + length > query.limit_seconds) break;
-		seconds += length;
-		++entries;
+// A duration usually needs only a short prefix. With LIMIT SQLite can
+// retain just those rows instead of sorting the entire library. If every
+// row fits, retry without the provisional cap, even for zero-length tracks.
+template <class Read>
+static void read_rule(const TrackQuery& query, Read read) {
+	if (query.limit_seconds > 0 && !query.limit_tracks) {
+		TrackQuery first = query;
+		first.limit_tracks = 128;
+		if (read(first) < first.limit_tracks) return;
 	}
+	read(query);
+}
+
+void Library::totals_where(const TrackQuery& query, int& entries, double& seconds) {
+	read_rule(query, [&](const TrackQuery& page) {
+		entries = 0;
+		seconds = 0;
+		// Where nothing is cut off, the order is of no matter and only the lengths are read.
+		const bool cut = page.limit_tracks > 0 || page.limit_seconds > 0;
+		// Both foreign keys are mandatory. LEFT JOIN lets SQLite omit either
+		// lookup when the rule and its order do not need the path.
+		Statement s = rule_statement(page, "SELECT t.seconds FROM tracks t LEFT JOIN files f ON f.id = t.file LEFT JOIN roots r ON r.id = f.root ", cut);
+		while (s.step()) {
+			const double length = s.real(0);
+			if (page.limit_seconds > 0 && seconds + length > page.limit_seconds) break;
+			seconds += length;
+			++entries;
+		}
+		return entries;
+	});
 }
 
 std::vector<TrackRow> Library::tracks_where(const TrackQuery& query) {
-	Statement s = rule_statement(query, kTrackSelect, true);
-	// Where a time is the limit, no more is read than fits into it (with a little to spare).
-	std::vector<TrackRow> rows = track_rows(s, query.limit_seconds);
-	if (query.limit_seconds > 0) {
-		// As many as fit into the time, from the front.
-		double total = 0;
-		size_t keep = 0;
-		while (keep < rows.size() && total + rows[keep].seconds <= query.limit_seconds) total += rows[keep++].seconds;
-		rows.resize(keep);
-	}
+	std::vector<TrackRow> rows;
+	read_rule(query, [&](const TrackQuery& page) {
+		Statement s = rule_statement(page, kTrackSelect, true);
+		rows = track_rows(s, page.limit_seconds);
+		if (page.limit_seconds > 0) {
+			double total = 0;
+			size_t keep = 0;
+			while (keep < rows.size() && total + rows[keep].seconds <= page.limit_seconds) total += rows[keep++].seconds;
+			rows.resize(keep);
+		}
+		return (int)rows.size();
+	});
 	return rows;
 }
 
@@ -2013,8 +2186,13 @@ SearchResult Library::search(const std::string& text, int limit) {
 	std::string match;
 	for (const std::string& w : words) match += (match.empty() ? "\"" : " \"") + search_words(w) + "\"*";
 	{
-		const std::string sql = std::string(kTrackSelect) + "JOIN track_search ON track_search.rowid = t.id WHERE track_search MATCH ? AND t.present = 1 AND t.alternate = 0"
-		                        " ORDER BY bm25(track_search, 10.0, 6.0, 4.0, 2.0, 1.0, 1.0), t.sort LIMIT ?";
+		// Rank the eligible tracks first. Only the winners need file and
+		// root lookups or the rest of the track columns.
+		const std::string sql = std::string(kTrackSelect) +
+		    "JOIN (SELECT t.id, bm25(track_search, 10.0, 6.0, 4.0, 2.0, 1.0, 1.0) AS score"
+		    " FROM track_search JOIN tracks t ON t.id = track_search.rowid"
+		    " WHERE track_search MATCH ? AND t.present = 1 AND t.alternate = 0"
+		    " ORDER BY score, t.sort, t.id LIMIT ?) hits ON hits.id = t.id ORDER BY hits.score, t.sort, t.id";
 		Statement s = db_.prepare(sql.c_str());
 		s.bind(1, match).bind(2, limit);
 		out.tracks = track_rows(s);
@@ -2037,7 +2215,10 @@ SearchResult Library::search(const std::string& text, int limit) {
 		while (s.step()) out.albums.push_back(album_row(s));
 	}
 	{
-		const std::string sql = "SELECT p.id, p.name, COUNT(DISTINCT t.album), COUNT(DISTINCT t.id) FROM people p JOIN credits c ON c.person = p.id JOIN tracks t ON t.id = c.track"
+		// Filter names before expanding their credits. Starting from credits
+		// makes even a name with no matches read the whole track table.
+		const std::string sql = "SELECT p.id, p.name, COUNT(DISTINCT t.album), COUNT(DISTINCT t.id) FROM people p"
+		                        " CROSS JOIN credits c ON c.person = p.id CROSS JOIN tracks t ON t.id = c.track"
 		                        " WHERE t.present = 1 AND t.alternate = 0" + with_column("p.key") + " GROUP BY p.id ORDER BY COUNT(DISTINCT t.id) DESC, p.sort LIMIT ?" +
 		                        std::to_string(words.size() + 1);
 		Statement s = db_.prepare(sql.c_str());
@@ -2175,7 +2356,16 @@ LibrarySummary Library::summary() {
 	albums.step();
 	out.albums = albums.integer(0);
 	albums.reset();
-	Statement artists = db_.prepare("SELECT COUNT(DISTINCT c.person) FROM credits c JOIN tracks t ON t.id = c.track WHERE c.role = 2 AND t.present = 1");
+	{
+		const auto families = editions();
+		std::set<int64_t> counted;
+		for (const auto& [album, e] : families) counted.insert(e.family);
+		out.album_families = out.albums - (int64_t)families.size() + (int64_t)counted.size();
+	}
+	// One present credit establishes an album artist, regardless of how
+	// many albums or tracks carry the same name.
+	Statement artists = db_.prepare("SELECT COUNT(*) FROM people p WHERE EXISTS (SELECT 1 FROM credits c JOIN tracks t ON t.id = c.track"
+	                                " WHERE c.person = p.id AND c.role = 2 AND t.present = 1 LIMIT 1)");
 	artists.step();
 	out.artists = artists.integer(0);
 	artists.reset();
@@ -2189,6 +2379,10 @@ LibrarySummary Library::summary() {
 	files.reset();
 	Statement formats = db_.prepare("SELECT COALESCE(format, '?'), COUNT(*) FROM tracks WHERE present = 1 AND alternate = 0 GROUP BY format ORDER BY COUNT(*) DESC, format");
 	while (formats.step()) out.formats.emplace_back(formats.text(0), formats.integer(1));
+	formats.reset();
+	Statement pictures = db_.prepare("SELECT COUNT(*) FROM albums WHERE tracks > 0 AND COALESCE(cover, '') = ''");
+	pictures.step();
+	out.albums_without_picture = pictures.integer(0);
 	return out;
 }
 
@@ -2196,6 +2390,30 @@ std::vector<std::pair<std::string, std::string>> Library::unreadable_files() {
 	std::vector<std::pair<std::string, std::string>> out;
 	Statement s = db_.prepare("SELECT r.path, f.path, f.problem FROM files f JOIN roots r ON r.id = f.root WHERE f.problem IS NOT NULL AND f.missing_since IS NULL ORDER BY r.path, f.path");
 	while (s.step()) out.emplace_back((s.text(0) == "/" ? std::string() : s.text(0)) + "/" + s.text(1), s.text(2));
+	return out;
+}
+
+std::vector<Library::GoneFile> Library::gone_files(size_t most) {
+	std::vector<GoneFile> out;
+	Statement s = db_.prepare("SELECT r.path, f.path, f.missing_since, (SELECT COUNT(*) FROM tracks t WHERE t.file = f.id) FROM files f JOIN roots r ON r.id = f.root"
+	                          " WHERE f.missing_since IS NOT NULL ORDER BY f.missing_since, r.path, f.path LIMIT ?");
+	s.bind(1, (int64_t)most);
+	while (s.step()) out.push_back({(s.text(0) == "/" ? std::string() : s.text(0)) + "/" + s.text(1), s.integer(2), s.integer(3)});
+	return out;
+}
+
+std::vector<AlbumRow> Library::albums_without_picture(size_t most) {
+	std::vector<AlbumRow> out;
+	Statement s = db_.prepare("SELECT id, title, COALESCE(artist, '') FROM albums WHERE tracks > 0 AND COALESCE(cover, '') = ''"
+	                          " ORDER BY COALESCE(artist_sort, artist, ''), sort LIMIT ?");
+	s.bind(1, (int64_t)most);
+	while (s.step()) {
+		AlbumRow a;
+		a.id = s.integer(0);
+		a.title = s.text(1);
+		a.artist = s.text(2);
+		out.push_back(std::move(a));
+	}
 	return out;
 }
 
@@ -2476,6 +2694,12 @@ std::string Library::album_picture(int64_t album) {
 	Statement chosen = db_.prepare("SELECT e.value FROM track_edits e JOIN tracks t ON t.id = e.track WHERE t.album = ? AND e.field = 'picture' AND e.value <> '' ORDER BY t.disc, t.track LIMIT 1");
 	chosen.bind(1, album);
 	return chosen.step() ? chosen.text(0) : std::string();
+}
+
+std::string Library::signature_of(int64_t track) {
+	Statement file = db_.prepare("SELECT f.signature FROM files f JOIN tracks t ON t.file = f.id WHERE t.id = ?");
+	file.bind(1, track);
+	return file.step() ? file.text(0) : std::string();
 }
 
 std::vector<std::string> Library::genres_of(int64_t track) {

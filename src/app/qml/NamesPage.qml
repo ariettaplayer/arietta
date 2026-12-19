@@ -29,7 +29,7 @@ Item {
     // is under way, and how it went.
     property var plan: null
     property bool askAtOnce: false     // opened with the question about writing already asked (for pictures of the page)
-    property bool lookUpAtOnce: false  // opened with the album looked up (for pictures of the page, with a catalogue of a test's own)
+    property bool lookUpAtOnce: false  // also used by Find cover online on the album page
     // Looking the album up: whether what was found is shown, whether its picture is to be the
     // album's, and a count that makes the fields look again at what they hold.
     property bool lookedUp: false

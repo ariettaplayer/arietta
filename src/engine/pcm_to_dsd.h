@@ -20,7 +20,7 @@
 //      scale and are rounded off beyond. The modulator needs it: see dsd_modulator.h.
 //   4. One modulator per channel makes the bits: at DSD64 and DSD128 the one that looks ahead
 //      (dsd_modulator.h; order 8, its noise raised by up to 1.4 above a band of 20 kHz at DSD64
-//      and 40 kHz at DSD128) where this computer keeps up with it, else the plain one of order 7
+//      and 35 kHz at DSD128) where this computer keeps up with it, else the plain one of order 7
 //      (1.3; 20, 30 and from DSD256 on 50 kHz).
 //
 // Timing: the output is aligned with the input, like the other converters: the filters'
@@ -45,7 +45,7 @@ public:
 		LookAhead look_ahead = LookAhead::WhereItKeepsUp;
 		unsigned order = 7;           // of the plain modulator (5: its noise rises more gently above the band)
 		double peak_gain = 1.3;       // of the plain modulator; see dsd_modulator.h
-		double band_hz = 0;           // the band kept free of noise; 0: 20 kHz for DSD64, 30 kHz for DSD128 (40 looking ahead), 50 kHz above
+		double band_hz = 0;           // the band kept free of noise; 0: 20 kHz for DSD64, 30 kHz for DSD128 (35 looking ahead), 50 kHz above
 		double level = 0.5;           // what PCM full scale becomes
 		ResampleFilter filter = ResampleFilter::Sharp;   // the first stage's filter (see resampler.h)
 	};

@@ -15,6 +15,7 @@
 #include <ctime>
 #include <filesystem>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "cli/terminal.h"
@@ -32,6 +33,7 @@
 #include "library/paths.h"
 #include "library/player_import.h"
 #include "library/playlist_file.h"
+#include "library/profile_backup.h"
 #include "library/scanner.h"
 #include "library/text.h"
 
@@ -42,6 +44,11 @@ namespace {
 const char* const kUsage =
 	"usage: arietta-library [--db FILE] COMMAND    (or --version)\n"
 	"  add FOLDER...        take folders into the library and scan them\n"
+	"  backup create FOLDER [--state FILE]   back the library (--db, or the usual one), the queue,\n"
+	"                       the settings that belong to no one computer, pictures, lyrics and\n"
+	"                       filters up into a new folder (close Arietta first)\n"
+	"  backup inspect FOLDER   check a backup against its manifest and say what it holds\n"
+	"  backup restore FOLDER NEW   restore a backup into a new folder (see docs/backup.md)\n"
 	"  remove FOLDER        take a folder out of the library (the files stay where they are)\n"
 	"  scan                 bring the library up to date with its folders\n"
 	"  status               what the library holds\n"
@@ -394,6 +401,38 @@ int main(int argc, char** argv) {
 		bool doubtful = false;
 		for (const RipTrack& t : report.tracks) doubtful = doubtful || t.verdict == RipVerdict::Doubtful || t.verdict == RipVerdict::Mended;
 		return doubtful ? 3 : 0;
+	}
+	// A profile is backed up and restored without opening the library as a library: a copy of
+	// its file is made, and what is restored is only read.
+	if (command == "backup") {
+		std::string action = count > 0 ? rest[0] : "";
+		std::vector<std::string> words;
+		std::string library = db_path, state;
+		for (int i = 1; i < count; ++i) {
+			const std::string a = rest[i];
+			if ((a == "--library" || a == "--state") && i + 1 < count) (a == "--library" ? library : state) = rest[++i];
+			else if (!a.empty() && a[0] == '-') words.push_back("?");
+			else words.push_back(a);
+		}
+		try {
+			BackupSummary summary;
+			if (action == "create" && words.size() == 1) {
+				std::filesystem::path db = library.empty() ? std::filesystem::path(default_library_path(false)) : std::filesystem::path(library);
+				std::filesystem::path session = state.empty() ? default_state_path() : std::filesystem::path(state);
+				if (library.empty() && state.empty()) std::tie(db, session) = selected_profile(db, session);
+				summary = back_up_profile(db, session, words[0]);
+			} else if (action == "inspect" && words.size() == 1) summary = inspect_backup(words[0]);
+			else if (action == "restore" && words.size() == 2) summary = restore_backup(words[0], words[1]);
+			else {
+				std::fputs(kUsage, stderr);
+				return 2;
+			}
+			std::printf("%s\n", summary.json().c_str());
+			return 0;
+		} catch (const BackupError& e) {
+			std::fprintf(stderr, "arietta-library: %s\n", e.what());
+			return 1;
+		}
 	}
 	try {
 		Library library(db_path.empty() ? default_library_path() : db_path);

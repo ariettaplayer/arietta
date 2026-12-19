@@ -55,6 +55,7 @@
 #include <windows.h>
 #endif
 
+#include "app/profiles.h"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
@@ -110,6 +111,7 @@
 #include "app/station_finder.h"
 #include "app/system_media.h"
 #include "app/lyrics_lookup.h"
+#include "app/headphone_lookup.h"
 #include "app/lookup_client.h"
 #include "app/playback.h"
 #include "app/remote.h"
@@ -338,6 +340,7 @@ static int run(int argc, char** argv, QStringList& again) {
 
 	Asked asked;
 	QString state_file;
+	std::unique_ptr<Profiles> profiles;
 	std::unique_ptr<Instance> instance;
 	enum class Next { BeTheApp, HandOver, Leave, LeaveFailed };
 	// With the place taken (or no place to take): the app, or nothing to do here.
@@ -380,6 +383,9 @@ static int run(int argc, char** argv, QStringList& again) {
 		}
 		// One Arietta per file the queue is kept in. A picture taken in passing keeps none and is
 		// nobody's player: it neither hands over nor is handed anything.
+		const QString file = args.isSet("library") ? args.value("library") : QString::fromStdString(arietta::default_library_path(false));
+		profiles = std::make_unique<Profiles>(file, state_file);
+		state_file = profiles->state();
 		if (state_file.isEmpty()) return Next::BeTheApp;
 		instance = std::make_unique<Instance>(state_file);
 		return instance->claim() ? alone() : Next::HandOver;
@@ -484,8 +490,8 @@ static int run(int argc, char** argv, QStringList& again) {
 
 	std::unique_ptr<LibraryStore> library;
 	try {
-		const QString file = args.isSet("library") ? args.value("library") : QString::fromStdString(arietta::default_library_path());
-		library = std::make_unique<LibraryStore>(file);
+		if (!args.isSet("library")) arietta::default_library_path();
+		library = std::make_unique<LibraryStore>(profiles->current());
 	} catch (const std::exception& e) {
 		std::fprintf(stderr, "arietta: %s\n", e.what());
 		return 1;
@@ -550,6 +556,11 @@ static int run(int argc, char** argv, QStringList& again) {
 	LyricsLookup lyrics_lookup(&playback);
 	if (const QString words = qEnvironmentVariable("ARIETTA_LYRICS_URL"); !words.isEmpty()) lyrics_lookup.setAddress(words);
 	else if (shot) lyrics_lookup.setAddress(QStringLiteral("http://127.0.0.1:9"));
+	// Equaliser profiles for headphones from the AutoEq project (headphone_lookup.h), when the
+	// listener looks. The same for pictures (ARIETTA_AUTOEQ_URL: for tests and pictures only).
+	HeadphoneLookup headphones(&playback, shot ? QString() : cache);
+	if (const QString base = qEnvironmentVariable("ARIETTA_AUTOEQ_URL"); !base.isEmpty()) headphones.setAddress(base);
+	else if (shot) headphones.setAddress(QStringLiteral("http://127.0.0.1:9"));
 
 	// Servers of the listener's own (servers.h): asked only once the listener has added one, and
 	// then only for what is shown and played. A picture of the app keeps no state, so knows none.
@@ -564,6 +575,8 @@ static int run(int argc, char** argv, QStringList& again) {
 	QQmlApplicationEngine engine;
 	engine.addImageProvider(QStringLiteral("cover"), new CoverProvider(library->file(), copies));
 	engine.rootContext()->setContextProperty(QStringLiteral("library"), library.get());
+	profiles->attach(&playback);
+	engine.rootContext()->setContextProperty(QStringLiteral("profiles"), profiles.get());
 	engine.rootContext()->setContextProperty(QStringLiteral("playback"), &playback);
 	engine.rootContext()->setContextProperty(QStringLiteral("desktop"), &desktop);
 	engine.rootContext()->setContextProperty(QStringLiteral("lookup"), &lookup);
@@ -573,6 +586,7 @@ static int run(int argc, char** argv, QStringList& again) {
 	engine.rootContext()->setContextProperty(QStringLiteral("listenbrainz"), &listenbrainz);
 	engine.rootContext()->setContextProperty(QStringLiteral("stationFinder"), &station_finder);
 	engine.rootContext()->setContextProperty(QStringLiteral("lyricsLookup"), &lyrics_lookup);
+	engine.rootContext()->setContextProperty(QStringLiteral("headphones"), &headphones);
 	engine.rootContext()->setContextProperty(QStringLiteral("servers"), &servers);
 	engine.rootContext()->setContextProperty(QStringLiteral("releases"), &releases);
 	engine.rootContext()->setContextProperty(QStringLiteral("about"), &about);

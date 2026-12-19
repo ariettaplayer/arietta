@@ -25,6 +25,7 @@
 #include "test_files.h"
 
 using namespace arietta;
+namespace fs = std::filesystem;
 using test_files::Bytes;
 
 namespace {
@@ -150,13 +151,44 @@ TEST(Session, PlaysAQueueAndStaysForTheNext) {
 	EXPECT_GE(rig.queue_events.load(), 2);
 }
 
+// A library folder found again elsewhere: the entries queued from it are moved there, others not,
+// and they play from there (every sample heard, in order).
+TEST(Session, EntriesFollowAFolderFoundElsewhere) {
+	const fs::path old_place = test_files::temp_dir() / "session-relocate", new_place = test_files::temp_dir() / "session-relocated";
+	fs::remove_all(old_place);
+	fs::remove_all(new_place);
+	fs::create_directories(old_place);
+	const Tune a = tune("relocate/a", 0.3, 41), b = tune("relocate/b", 0.2, 42), elsewhere = tune("relocate-not", 0.2, 43);
+	Rig rig;
+	rig.session->restore({a.item, b.item, elsewhere.item}, 0, 0);
+	fs::rename(old_place, new_place);
+	const int events = rig.queue_events.load();
+	rig.session->relocate(old_place.generic_string() + "/", new_place.generic_string());   // a trailing "/" is no folder of its own
+	EXPECT_EQ(rig.queue_events.load(), events);
+	rig.session->relocate(old_place.generic_string(), new_place.generic_string());
+	EXPECT_EQ(rig.queue_events.load(), events + 1);
+	const SessionState s = rig.session->state();
+	ASSERT_EQ(s.queue.size(), 3u);
+	EXPECT_EQ(s.queue[0].ref.path, (new_place / "a.wav").generic_string());
+	EXPECT_EQ(s.queue[1].ref.path, (new_place / "b.wav").generic_string());
+	EXPECT_EQ(s.queue[2].ref.path, elsewhere.item.ref.path);
+	rig.session->resume();
+	ASSERT_TRUE(wait_for([&] { return rig.all_heard().size() == a.audio.size() + b.audio.size() + elsewhere.audio.size(); }));
+	ASSERT_TRUE(rig.idle());
+	EXPECT_EQ(rig.all_heard(), a.audio + b.audio + elsewhere.audio);
+	EXPECT_TRUE(rig.errors.empty());
+}
+
 // Everything as DSD with the modulator chosen: the one that looks ahead where this computer keeps
 // up with it (0), or the plain one of order 7 or 5; kept in the state and in what another player
 // is set up with (the self-test's).
 TEST(Session, EverythingAsDsdWithTheModulatorChosen) {
 	const Tune a = tune("dsd-a", 0.3, 41);
 	for (const unsigned order : {7u, 5u, 0u, 3u}) {
-		Rig rig;
+		// Played a little at a time: heard at once, the track could end between two looks, and
+		// what plays (with its stages) is forgotten when playing ends. Under Wine a look comes
+		// every 16 ms, and one run in five missed it.
+		Rig rig(true);
 		rig.session->set_dsd_output(2822400, order);
 		const unsigned kept = order == 3 ? 0 : order;               // no such modulator: the usual one
 		EXPECT_EQ(rig.session->state().to_dsd, 2822400u);
@@ -165,10 +197,11 @@ TEST(Session, EverythingAsDsdWithTheModulatorChosen) {
 		std::vector<std::string> stages;
 		ASSERT_TRUE(wait_for([&] {
 			stages = rig.session->state().now.stages;
-			return !stages.empty();
-		}));
-		ASSERT_TRUE(wait_for([&] { return !rig.out->snapshot().empty(); }));
-		ASSERT_TRUE(rig.idle());
+			if (!stages.empty()) return true;
+			rig.out->play(1024);
+			return false;
+		})) << order;
+		rig.play_out();
 		ASSERT_EQ(rig.out->snapshot().size(), 1u);
 		EXPECT_EQ(rig.out->snapshot()[0].format.kind, SampleKind::DSD);
 		const bool ahead = kept == 0 && PcmToDsd::look_ahead_keeps_up(2822400, 1);
@@ -790,6 +823,7 @@ TEST(Session, RepeatsAndReportsItsState) {
 	EXPECT_EQ(s.now.codec, "PCM_S16LE");
 	EXPECT_NEAR(s.duration, 0.25, 1e-6);
 	EXPECT_FALSE(s.now.output_path.empty());
+	EXPECT_NEAR(s.now.own_gain, std::pow(10.0, -12.0 / 20.0), 1e-4) << "Arietta's volume, for the window's step";
 	rig.session->set_paused(true);
 	ASSERT_TRUE(wait_for([&] {
 		rig.out->play(100);                                       // the player hears of it once it can write again

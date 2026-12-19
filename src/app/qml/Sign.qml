@@ -16,6 +16,7 @@ Canvas {
 
     // fill: closed paths to fill; stroke: lines of 2 on the grid of 24.
     readonly property var shapes: ({
+        output: { stroke: "M3 16 V4 H21 V16 H17 M7 16 H3", fill: "M5 21 L12 12 L19 21 Z" },
         play: { fill: "M7 4 L20 12 L7 20 Z" },
         pause: { fill: "M6 4 H10.5 V20 H6 Z M13.5 4 H18 V20 H13.5 Z" },
         previous: { fill: "M5 5 H7.5 V19 H5 Z M20 5 L9 12 L20 19 Z" },
@@ -29,6 +30,7 @@ Canvas {
         queue: { stroke: "M3 6 H16 M3 11 H16 M3 16 H10", fill: "M13.5 13.5 L20.5 17.25 L13.5 21 Z" },
         mini: { stroke: "M3 5 H21 V19 H3 Z", fill: "M12 12 H20 V18 H12 Z" },
         volume: { fill: "M3 9 H7 L12.5 4.5 V19.5 L7 15 H3 Z", stroke: "M15.5 9 Q17.5 12 15.5 15 M18 6.5 Q21.5 12 18 17.5" },
+        clear: { stroke: "M6 6 L18 18 M18 6 L6 18" },
         muted: { fill: "M3 9 H7 L12.5 4.5 V19.5 L7 15 H3 Z", stroke: "M15.5 9 L21 15 M21 9 L15.5 15" }
     })
     onShapeChanged: requestPaint()

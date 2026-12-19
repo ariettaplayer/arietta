@@ -4,10 +4,12 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
 #include "library/library.h"
+#include "library/profile_backup.h"
 #include "library/text.h"
 #include "test_files.h"
 
@@ -332,6 +334,12 @@ TEST(Library, Search) {
 	EXPECT_EQ(titles(lib.search("bow sound").tracks), (Names{"Sound and Vision"}));
 	EXPECT_EQ(titles(lib.search("VISION low").tracks), (Names{"Sound and Vision"}));
 	EXPECT_EQ(titles(lib.search("hero").tracks), (Names{"\"Heroes\"", "Beauty and the Beast"}));          // the title before the album
+	EXPECT_EQ(titles(lib.search("hero", 1).tracks), (Names{"\"Heroes\""}));
+	// Artist, album artist and composer credits for one track count once.
+	const auto bowie = lib.search("bowie", 1);
+	ASSERT_EQ(bowie.people.size(), 1u);
+	EXPECT_EQ(bowie.people.front().tracks, 5);
+	EXPECT_EQ(bowie.people.front().albums, 2);
 	// Accents and capitals do not matter, in either direction.
 	EXPECT_EQ(titles(lib.search("aguas marco").tracks), (Names{"Águas de Março"}));
 	EXPECT_EQ(titles(lib.search("BJÖRK").tracks), (Names{"Björk Song"}));
@@ -862,4 +870,80 @@ TEST(Library, AComposersWorksAndTheirRecordings) {
 	EXPECT_EQ(works.back().recordings[0].album_title, "Bagatelles");
 	EXPECT_EQ(works.back().recordings[0].performers, "A Pianist");
 	EXPECT_TRUE(lib.works_of(0).empty());
+}
+
+// A profile backed up and restored as the window does it, with no other program needed (the first
+// version ran a Python script, which most Windows computers do not have): what belongs to no one
+// computer goes, what is wrong is refused, and nothing is left half made.
+TEST(Backup, AProfileGoesAndComesBackAndWhatIsWrongIsRefused) {
+	namespace fs = std::filesystem;
+	const fs::path root = test_files::temp_dir() / "backup \xc3\xbc";
+	fs::remove_all(root);
+	const fs::path home = root / "home";
+	const auto put = [](const fs::path& path, const std::string& text) {
+		fs::create_directories(path.parent_path());
+		std::ofstream(path, std::ios::binary) << text;
+	};
+	const auto text_of = [](const fs::path& path) {
+		std::ifstream in(path, std::ios::binary);
+		return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	};
+	fs::create_directories(home);
+	{
+		Library lib((home / "library.db").generic_string());
+		lib.add_root((root / "music").generic_string());
+	}
+	put(home / "lyrics/one.lrc", "[00:01.00]words");
+	put(home / "equalisers/Headphones.txt", "Preamp: -3 dB");
+	put(home / "endpoints", "a key");
+	const fs::path state = root / "session.json";
+	put(state, R"({"version": 1, "volumeDb": -6, "output": {"kind": "direct", "dop": true},
+	               "presets": [{"name": "Night", "settings": {"crossfeed": 2}}],
+	               "settings": {"theme": "light", "compactRows": true, "artTint": true, "settingsExplanations": true, "albumsView": {"sort": "year"},
+	                            "window": {"width": 900}, "listenbrainzToken": "secret", "remotePhones": ["key"]}})");
+	put(fs::path(state).concat(".queue"), R"([{"path": "/music/a.flac", "title": "A"}])");
+
+	const BackupSummary saved = back_up_profile(home / "library.db", state, root / "saved");
+	EXPECT_EQ(saved.queue, 1);
+	EXPECT_EQ(saved.assets, 2);
+	EXPECT_EQ(saved.folders, std::vector<std::string>{(root / "music").generic_string()});
+	const std::string session = text_of(root / "saved/session.json");
+	EXPECT_NE(session.find("Night"), std::string::npos);
+	EXPECT_EQ(session.find("secret"), std::string::npos);
+	EXPECT_EQ(session.find("dop"), std::string::npos);
+	EXPECT_EQ(session.find("remotePhones"), std::string::npos);
+	EXPECT_EQ(session.find("window"), std::string::npos);
+	// Settings added after the first list (they were dropped until 2026-12-17).
+	for (const char* kept : {"\"compactRows\"", "\"artTint\"", "\"settingsExplanations\"", "\"albumsView\"", "\"year\""})
+		EXPECT_NE(session.find(kept), std::string::npos) << kept;
+	EXPECT_FALSE(fs::exists(root / "saved/endpoints"));
+	EXPECT_EQ(inspect_backup(root / "saved").json(), saved.json());
+
+	// Nothing is written over, nor into the backup itself.
+	EXPECT_THROW(back_up_profile(home / "library.db", state, root / "saved"), BackupError);
+	EXPECT_THROW(restore_backup(root / "saved", home), BackupError);
+	EXPECT_THROW(restore_backup(root / "saved", root / "saved/lyrics/inside"), BackupError);
+
+	const BackupSummary restored = restore_backup(root / "saved", root / "restored");
+	EXPECT_EQ(restored.json(), saved.json());
+	EXPECT_NE(text_of(root / "restored/session.json").find("\"artTint\""), std::string::npos);
+	EXPECT_EQ(text_of(root / "restored/lyrics/one.lrc"), "[00:01.00]words");
+	EXPECT_EQ(text_of(root / "restored/session.json.queue"), text_of(fs::path(state).concat(".queue")));
+	{
+		Library again((root / "restored/library.db").generic_string());
+		EXPECT_EQ(again.roots().size(), 1u);
+	}
+
+	// A backup changed since is refused before anything is made.
+	put(root / "saved/lyrics/one.lrc", "changed");
+	EXPECT_THROW(inspect_backup(root / "saved"), BackupError);
+	EXPECT_THROW(restore_backup(root / "saved", root / "second"), BackupError);
+	EXPECT_FALSE(fs::exists(root / "second"));
+	// A state file cut short is refused as well.
+	put(state, "{");
+	EXPECT_THROW(back_up_profile(home / "library.db", state, root / "third"), BackupError);
+	EXPECT_FALSE(fs::exists(root / "third"));
+	for (const fs::directory_entry& entry : fs::directory_iterator(root))
+		EXPECT_NE(entry.path().filename().string().rfind(".arietta-", 0), 0u) << entry.path();
+	fs::remove_all(root);
 }

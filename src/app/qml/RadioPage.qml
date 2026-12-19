@@ -207,6 +207,7 @@ Item {
             id: looked
             width: 380
             hint: finder.byGenre ? qsTr("A genre: jazz, classical, news...") : qsTr("Words of its name")
+            clearable: true
             onAccepted: stationFinder.search(text, finder.byGenre)
         }
         TextButton { choice: true; text: qsTr("by name"); lit: !finder.byGenre; onClicked: { finder.byGenre = false; if (looked.text.trim().length > 0) stationFinder.search(looked.text, false) } }

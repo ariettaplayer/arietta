@@ -22,6 +22,8 @@ public:
 	QQuickTextureFactory* textureFactory() const override { return QQuickTextureFactory::textureFactoryForImage(image_); }
 	void run() override {
 		image_ = provider_->load(id_, requested_);
+		// Now Playing asks for one pixel to tint its background. Average a cached thumbnail.
+		if (requested_ == QSize(1, 1) && !image_.isNull()) image_ = image_.scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 		emit finished();
 	}
 

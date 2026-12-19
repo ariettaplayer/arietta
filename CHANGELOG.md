@@ -4,6 +4,112 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Changes
 
+## 0.5.0 (2026-12-19)
+
+- **Library backup and restore** (not fully tested yet). Save your library and portable
+  settings, inspect a backup and restore it into a fresh profile. Keep a separate copy
+  of your music files. The backup does not include them.
+
+- **Moved or missing music** (not fully tested yet). Under Settings, Library, see
+  missing folders, unreadable files and albums without a picture. If a folder moved,
+  check what matches at its new location before updating the library. Arietta also
+  checks file contents to help recognise renamed tracks.
+
+- **Missing pictures.** Under Settings, Library, choose “Fetch all missing pictures”
+  to look for covers in one go. Arietta saves close matches in the library. You can
+  stop at any time.
+
+- **Disc audio** (not fully tested yet). Scan again to find chapters in some
+  unencrypted DVD-Audio and DVD-Video ISO files and albums in Blu-ray folders
+  with one clip per track. DVD chapters play as decoded PCM. DVD-Audio with LPCM
+  needs FFmpeg 9 or later.
+
+- **Finding your way around.** Follow artist and album names, go back to the row or
+  folder you left, open an album's booklet and look up a missing cover from its album page.
+  Sort albums by track count or kind. Now Playing has a focused view with fewer controls.
+
+- **Settings.** Search and tabs stay in reach as you scroll. Jump straight to a
+  section or turn on Explanations for more detail.
+
+- **Sound presets** (not fully tested yet). Keep different settings for headphones
+  and speakers on the same output, including ReplayGain mode and target level.
+  See what a preset will change before choosing it.
+
+- **Loudness measurement.** Unfinished measurements resume when Arietta reopens,
+  even with ReplayGain off. Choose Stop measuring to cancel.
+
+- **Mix stereo to mono** (not fully tested yet). Under Settings, Sound, hear both
+  channels in either ear. The choice stays with the output when you switch presets.
+  Mixing DSD requires conversion to PCM.
+
+- **Safer library upgrades.** If the rollback copy cannot be completed, the upgrade
+  stops and the previous copy stays in place. Free some space and try again.
+
+- **Searching during a scan.** You can keep typing while Arietta searches a large
+  library. Late results from a previous search are discarded.
+
+- **Scan progress.** While Arietta scans your library, every page shows what it is
+  doing and how far it has got.
+
+- **Go on where you left off.** Home's "Go on" starts with the song Arietta was closed on,
+  at the place you left it, before long tracks left in the middle.
+
+- **Listening history.** Under Listening, click a song under “Lately” to play it again.
+  Its menu adds it to the queue or opens its album.
+
+- **Clearing a search.** Search and filter boxes have an × to empty them. Escape does
+  the same.
+
+- **Receivers found as network players more reliably.** A receiver that Arietta finds by
+  AirPlay is also asked directly whether it is a network player, so it is listed as one even
+  where a firewall drops the answers to Arietta's search.
+
+- **The volume in the signal path.** With Arietta's volume turned down, Now Playing names it
+  as a change Arietta makes, not only in the device's line.
+
+- **Songs start whole over HDMI.** Choosing another song while one plays to a receiver
+  over HDMI no longer loses the beginning of the new song, also where it has another format
+  (a FLAC after DSD or Dolby TrueHD). The silence Arietta sends to keep the receiver's signal is
+  now a signal far below hearing (−138 dB) rather than digital zero, which some receivers mute on.
+
+- **Gapless AAC.** On systems with older FFmpeg versions, Arietta now skips the extra
+  padding at the end of local MP4 tracks when the file gives the exact sample count.
+
+- **Playback events.** The output report now shows the last 200 events across outputs.
+  Filter them by rate, processing stage or interruption, and copy or save the results as text.
+  You can also save the full report.
+
+- **Album dynamics during resampling.** When adjacent tracks share an album and its peak
+  is known, Arietta leaves the same room for peaks across those tracks, including quiet ones.
+  This applies when playing at their original relative levels.
+
+- **Resampling filters.** The new filters target 220 dB of stopband attenuation, up from 180 dB.
+
+- **Quieter DSD128 from PCM.** The look-ahead modulator moves more noise above the audio band.
+
+- **A profile for your headphones by their name** (not fully tested yet): Settings, Sound, looks
+  your headphones up in the AutoEq project's list and keeps the profile you choose among your
+  equaliser's profiles. Your words are searched on your computer; only the profile chosen is
+  fetched. The curve of the profile in use is shown under your profiles, with your other
+  profiles for the same headphones faintly behind it.
+
+- **DSD stays DSD** (not fully tested yet): Settings, Output, "DSD that is changed". Where DSD
+  has to be changed on its way (the volume turned down, the equaliser, crossfeed, the correction
+  filter, levelling), Arietta can make it into DSD again at its own rate after the change, so the
+  DAC stays in DSD. The volume is then heard as late as what is queued, about two seconds.
+
+- **"Everything as DSD" keeps the level of DSD:** DSD that went through the equaliser and was made
+  into DSD again came out 6 dB quieter than the file's own; it is as loud now.
+
+- **DSD turned down by the DAC's own volume control** (not fully tested yet): for a direct output
+  whose DAC has a volume control of its own, Arietta's volume can turn that down while DSD plays,
+  and put it back afterwards; the DSD stays the file's own. Some DACs apply their own volume to PCM
+  only: try it with the volume low first.
+
+- **The title bar in Arietta's colours** (not fully tested yet): on Windows 11 and KDE Plasma
+  the window's title bar and edge take the colours of the look in use, dark or light; on
+  Windows 10 the bar is dark or light with it.
+
 ## 0.4.0 (2026-12-15)
 
 - **"Everything as DSD" is quieter** (not fully tested yet): at DSD64 and DSD128 a modulator that

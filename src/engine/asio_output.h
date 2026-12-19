@@ -40,7 +40,7 @@
 #include "engine/dsd_util.h"
 #include "engine/output.h"
 #include "engine/signal_path.h"
-#include "engine/volume.h"
+#include "engine/output_ring.h"
 
 namespace arietta {
 
@@ -66,6 +66,7 @@ public:
 	// Below zero: none.
 	void set_lead_in(double seconds) { lead_in_ = seconds; }
 
+	bool accepts_double_pcm() const override { return true; }
 	bool open(const AudioFormat& fmt, std::string* error) override;
 	void close() override;
 	bool is_open() const override { return thread_.joinable(); }
@@ -115,10 +116,7 @@ private:
 	size_t given_frame() const { return transport_ == Transport::Pcm ? fmt_.frame_bytes() : stride_; }
 	uint64_t given(uint64_t ring) const { return stride_ == 0 || given_frame() == stride_ ? ring : ring / stride_ * given_frame(); }
 	DopPacker dop_packer_;
-	std::unique_ptr<Dither> dither_;
 	std::vector<uint8_t> carry_, scratch_, packed_;
-	std::vector<double> doubles_;
-	std::vector<int32_t> ints_;
 
 	// The driver's double buffer (set up on its thread before it starts; read by the callback).
 	void* driver_object_ = nullptr;           // IASIO*
@@ -130,7 +128,7 @@ private:
 	std::vector<uint8_t> block_;              // the callback's frames in the ring's form
 
 	// Single-producer / single-consumer ring (player thread writes, the callback reads).
-	std::vector<uint8_t> ring_;
+	OutputRing ring_;
 	std::atomic<uint64_t> wpos_{0}, rpos_{0};
 	size_t fill_limit_ = 0;
 
@@ -154,13 +152,20 @@ private:
 	void* wake_ = nullptr;                     // an event that wakes the driver's thread
 	std::atomic<bool> quit_{false}, failed_{false}, retry_{false}, paused_{false}, discard_req_{false};
 	std::atomic<uint64_t> discard_to_{0};
-	std::atomic<bool> started_{false}, draining_{false}, drained_{false}, running_{false};
-	std::atomic<bool> reset_asked_{false}, latencies_changed_{false};
-	std::atomic<double> rate_said_{0.0};
+	std::atomic<bool> started_{false}, draining_{false}, running_{false};
+	// A write can race the previous finish(). Only the position actually
+	// checked by the device thread is known to have played out.
+	std::atomic<uint64_t> drained_to_{UINT64_MAX};
+	std::atomic<bool> latencies_changed_{false};
+	// One lock-free value carries the latest driver request and its reason.
+	// Zero means no request, a positive value is the new sample rate.
+	static_assert(std::atomic<double>::is_always_lock_free);
+	static constexpr double kLostClock = -1.0, kResetRequest = -2.0;
+	std::atomic<double> reset_reason_{0.0};
 	std::atomic<uint64_t> starved_bytes_{0};
 	std::atomic<int64_t> last_fed_ms_{0};
 	mutable std::mutex text_mutex_;
-	std::string error_, reset_words_;
+	std::string error_;
 	PathFacts facts_;
 	mutable DeviceCaps caps_;
 	mutable bool have_caps_ = false;

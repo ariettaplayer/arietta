@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/volume.h"
+#include "engine/float_samples.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,7 +34,7 @@ size_t container_bytes(VolumeKernel::Container c) {
 void VolumeKernel::configure(unsigned channels, uint32_t rate, Container container, unsigned audio_bits) {
 	channels_ = std::clamp(channels, 1u, kMaxKernelChannels);
 	container_ = container;
-	audio_bits_ = container == Container::F32 ? 24 : std::min(audio_bits, container_bits(container));
+	audio_bits_ = container == Container::F32 ? 24 : audio_bits;
 	// A change of volume is nine tenths done after about twelve milliseconds.
 	step_ = rate > 0 ? 1.0 - std::exp(-1.0 / (0.005 * rate)) : 1.0;
 	current_ = target_.load(std::memory_order_relaxed);
@@ -63,7 +64,7 @@ unsigned VolumeKernel::out_bits() const {
 	return std::clamp(std::min(taken_bits(), carry_bits_.load(std::memory_order_relaxed)), 8u, 32u);
 }
 
-bool VolumeKernel::process(uint8_t* data, size_t frames) {
+bool VolumeKernel::process(uint8_t* data, size_t frames, const uint8_t* input, PcmFormat format) {
 	const double target = target_.load(std::memory_order_relaxed);
 	if (settle_.exchange(false, std::memory_order_relaxed)) current_ = target;
 	switch (fade_cmd_.exchange(0, std::memory_order_relaxed)) {
@@ -82,7 +83,7 @@ bool VolumeKernel::process(uint8_t* data, size_t frames) {
 	const bool fading = fade_dir_ != 0 || fade_ != 1.0;
 	const unsigned bits = out_bits();
 	const bool reduce = audio_bits_ > taken_bits();      // at full volume: only for a device that takes fewer bits
-	if (current_ == 1.0 && target == 1.0 && !reduce && !fading) {
+	if (!input && current_ == 1.0 && target == 1.0 && !reduce && !fading) {
 		working_bits_.store(0, std::memory_order_relaxed);
 		return false;
 	}
@@ -94,7 +95,7 @@ bool VolumeKernel::process(uint8_t* data, size_t frames) {
 	int32_t q[kBlock * kMaxKernelChannels];
 	for (size_t done = 0; done < frames;) {
 		size_t n = std::min(kBlock, frames - done);
-		if (current_ == 1.0 && target == 1.0 && !reduce) {
+		if (!input && current_ == 1.0 && target == 1.0 && !reduce) {
 			// Only a fade keeps the stage at work. Once it has come all the way up, what follows is
 			// left exactly as it is, from that very sample on.
 			if (fade_dir_ == 0 && fade_ == 1.0) break;
@@ -108,7 +109,13 @@ bool VolumeKernel::process(uint8_t* data, size_t frames) {
 		const size_t count = n * channels_;
 		uint8_t* p = data + done * channels_ * width;
 		// in: full scale is 1.0
-		switch (container_) {
+		if (input) {
+			const size_t start = done * channels_;
+			if (format == PcmFormat::F64)
+				std::memcpy(x, input + start * sizeof(double), count * sizeof(double));
+			else
+				for (size_t i = 0; i < count; ++i) x[i] = read_float_sample(input, start + i, format);
+		} else switch (container_) {
 		case Container::S16:
 			for (size_t i = 0; i < count; ++i) x[i] = (int16_t)((uint16_t)p[2 * i] | (uint16_t)p[2 * i + 1] << 8) / 32768.0;
 			break;

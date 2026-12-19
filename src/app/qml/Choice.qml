@@ -13,6 +13,8 @@ Rectangle {
     property string name               // what is chosen, for a screen reader ("Order", "Kind")
     property var options: []           // [{ value, text, note }]: note, if any, stands dimmed beside the text in the list
     property var value
+    property string prompt            // a jump menu has no persistent selection
+    property int menuWidth: 220
     property bool lights: true         // lit when something other than the first is chosen
     signal chosen(var value)
     readonly property int at: {
@@ -34,7 +36,7 @@ Rectangle {
         id: word
         x: 14
         anchors.verticalCenter: parent.verticalCenter
-        text: choice.options.length > 0 ? choice.options[choice.at].text : ""
+        text: choice.prompt || (choice.options.length > 0 ? choice.options[choice.at].text : "")
         color: choice.narrowed ? Theme.signal : Theme.paper
         font.family: Theme.face
         font.pixelSize: Theme.small
@@ -64,7 +66,8 @@ Rectangle {
         focus: true
         onClosed: if (keysBack) area.forceActiveFocus()
         y: choice.height + 2
-        width: Math.max(choice.width, 220)
+        width: Math.max(choice.width, choice.menuWidth)
+        margins: choice.prompt ? 4 : -1
         height: Math.min(items.contentHeight + 2 * padding, 420)
         padding: 4
         background: Rectangle { color: Theme.panel; border.color: Theme.line }
@@ -100,7 +103,7 @@ Rectangle {
                 color: over.containsMouse || ListView.isCurrentItem ? Theme.raised : "transparent"
                 Accessible.role: Accessible.ListItem
                 Accessible.name: item.modelData.text + (item.modelData.note ? ", " + item.modelData.note : "")
-                Accessible.selected: item.index === choice.at
+                Accessible.selected: !choice.prompt && item.index === choice.at
                 Text {
                     textFormat: Text.PlainText
                     Accessible.ignored: true
@@ -110,7 +113,7 @@ Rectangle {
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
                     text: item.modelData.text
-                    color: item.index === choice.at ? Theme.signal : Theme.paper
+                    color: !choice.prompt && item.index === choice.at ? Theme.signal : Theme.paper
                     font.pixelSize: Theme.normal
                     elide: Text.ElideRight
                 }

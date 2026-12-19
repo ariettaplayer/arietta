@@ -36,7 +36,7 @@
 #include "engine/dsd_util.h"
 #include "engine/output.h"
 #include "engine/signal_path.h"
-#include "engine/volume.h"
+#include "engine/output_ring.h"
 
 namespace arietta {
 
@@ -56,6 +56,7 @@ public:
 	void set_lead_in(double seconds) { lead_in_ = seconds; }
 	static constexpr double kLeadInDisplay = 1.0;
 
+	bool accepts_double_pcm() const override { return exclusive_; }
 	bool open(const AudioFormat& fmt, std::string* error) override;
 	void close() override;
 	bool is_open() const override { return thread_.joinable(); }
@@ -109,13 +110,10 @@ private:
 	size_t lead_frames_ = 0;
 	bool hold_signal_ = false;           // a screen or a receiver: keep the signal through pauses
 	DopPacker dop_packer_;
-	std::unique_ptr<Dither> dither_;     // float to 24 bits
 	std::vector<uint8_t> carry_, scratch_, packed_;
-	std::vector<double> doubles_;
-	std::vector<int32_t> ints_;
 
 	// Single-producer / single-consumer ring of device frames (player thread writes, device thread reads).
-	std::vector<uint8_t> ring_;
+	OutputRing ring_;
 	std::atomic<uint64_t> wpos_{0}, rpos_{0};
 	size_t fill_limit_ = 0;
 
@@ -123,7 +121,10 @@ private:
 	void* wake_ = nullptr;               // an event that wakes the device thread at once (close)
 	std::atomic<bool> quit_{false}, failed_{false}, retry_{false}, paused_{false}, discard_req_{false};
 	std::atomic<uint64_t> discard_to_{0};   // where the ring stood when the jump was asked for: the new place begins there
-	std::atomic<bool> started_{false}, draining_{false}, drained_{false};
+	std::atomic<bool> started_{false}, draining_{false};
+	// A write can race the previous finish(). Only the position actually
+	// checked by the device thread is known to have played out.
+	std::atomic<uint64_t> drained_to_{UINT64_MAX};
 	std::atomic<int64_t> delay_frames_{0};          // audio the device still holds, as last measured
 	std::atomic<uint64_t> starved_bytes_{0};
 	std::atomic<int64_t> last_fed_ms_{0};

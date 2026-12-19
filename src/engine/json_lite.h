@@ -5,6 +5,7 @@
 // shape, and written from them. What arrives is somebody else's text: nesting is bounded, and
 // what is not JSON is refused as a whole, never half read.
 #include <string>
+#include <cstddef>
 #include <string_view>
 #include <vector>
 
@@ -46,6 +47,7 @@ struct Json {
 
 // Reads one JSON value that is the whole of `text` (white space around it aside). False, with
 // the reason, for anything else, for nesting deeper than 64, and for text longer than 16 MiB.
-bool parse_json(std::string_view text, Json& out, std::string* error = nullptr);
+// `longest` allows more for text of this computer's own (a queue of a whole library).
+bool parse_json(std::string_view text, Json& out, std::string* error = nullptr, size_t longest = 16u << 20);
 
 }  // namespace arietta

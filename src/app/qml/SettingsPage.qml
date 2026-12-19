@@ -15,6 +15,7 @@ Item {
     onTabChanged: {
         playback.setSetting("settingsTab", tab)
         flick.contentY = 0
+        blink.stop()
     }
     Component.onCompleted: {
         playback.listOutputs()
@@ -57,16 +58,111 @@ Item {
         playback.setSetting("contrast", more)
     }
 
+    // Leave status, warnings and privacy information in view. Longer explanations are optional.
+    property bool explanations: playback.setting("settingsExplanations", false)
+    function toggleExplanations() {
+        // Keep the nearest visible control in place as paragraphs above it change height.
+        let anchor = null
+        let distance = Infinity
+        for (const part of column.children) {
+            if (!part.visible || !part.searchPart) continue
+            for (const item of part.children) {
+                if (!item.visible || (item instanceof Label2 && !item.caps)) continue
+                const y = item.mapToItem(flick, 0, 0).y
+                if (Math.abs(y) < Math.abs(distance)) {
+                    anchor = item
+                    distance = y
+                }
+            }
+        }
+        explanations = !explanations
+        playback.setSetting("settingsExplanations", explanations)
+        Qt.callLater(() => {
+            if (anchor?.visible)
+                flick.contentY = Math.max(0, Math.min(anchor.mapToItem(column, 0, 0).y - distance, flick.contentHeight - flick.height))
+        })
+    }
+
+    // Index the translated controls themselves. Never read a field's entered text.
+    property var hits: []
+    function showBackups() { reveal({ part: "library", target: backupHeading }) }
+    function searchSettings() { settingsSearch.take() }
+    function findSettings(query) {
+        const words = query.trim().toLocaleLowerCase().split(/\s+/)
+        const found = []
+        function collect(item, part, section) {
+            let label = ""
+            if (item instanceof Label2 || item instanceof TextButton) label = item.text
+            else if (item instanceof Choice) label = item.name
+            else if (item instanceof Field && !item.secret) label = item.hint
+            if (label && label.length <= 70 && words.every(w => label.toLocaleLowerCase().includes(w))
+                    && !found.some(h => h.label === label && h.part === part)) {
+                found.push({ label: label, part: part, target: item, section: section })
+            }
+            if (item instanceof TextButton || item instanceof Choice || item instanceof Field) return
+            for (const child of item.children) {
+                if (child instanceof Label2 && child.caps) section = child
+                collect(child, part, section)
+            }
+        }
+        if (words[0]) {
+            for (const part of column.children)
+                if (part.searchPart) collect(part, part.searchPart, null)
+        }
+        hits = found
+    }
+    function reveal(hit) {
+        if (!hit) return
+        tab = hit.part
+        settingsSearch.text = ""
+        blink.stop()
+        Qt.callLater(() => {
+            const target = hit.target?.visible ? hit.target : hit.section
+            if (!target || !target.visible) return
+            const top = target.mapToItem(column, 0, 0).y
+            flick.contentY = Math.max(0, Math.min(top - 20, flick.contentHeight - flick.height))
+            const control = Array.from(target.children).find(child => child.activeFocusOnTab && child.enabled)
+            if (control) control.forceActiveFocus(Qt.TabFocusReason)
+            else target.forceActiveFocus(Qt.TabFocusReason)
+            marker.y = top - 4
+            marker.height = target.height + 8
+            blink.restart()
+        })
+    }
+    FolderDialog { id: backupFolder; title: qsTr("Where should Arietta create the backup folder?"); onAccepted: profiles.backup(selectedFolder) }
+    FolderDialog { id: restoreFolder; title: qsTr("Choose an Arietta backup folder"); onAccepted: profiles.inspect(selectedFolder) }
     FolderDialog {
         id: chooser
         title: qsTr("Where is your music?")
         onAccepted: library.addFolder(selectedFolder)
+    }
+    // Where a library folder that cannot be reached is now (it is looked at before anything changes).
+    FolderDialog {
+        id: elsewhere
+        property string folder
+        title: qsTr("Where is %1 now?").arg(folder)
+        onAccepted: library.lookAtRelocation(folder, selectedFolder)
     }
     FileDialog {
         id: playerChooser
         title: qsTr("Another player's record")
         nameFilters: [qsTr("Records of players (*.db *.sql *.xml)"), qsTr("All files (*)")]
         onAccepted: library.lookAtPlayer(selectedFile)
+    }
+    FileDialog {
+        id: presetChooser
+        title: qsTr("A preset of Arietta's")
+        nameFilters: [qsTr("Presets (*.arietta-preset)"), qsTr("All files (*)")]
+        onAccepted: playback.importPreset(selectedFile)
+    }
+    FileDialog {
+        id: presetWriter
+        property string preset
+        title: qsTr("Where should the preset “%1” be written?").arg(preset)
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "arietta-preset"
+        nameFilters: [qsTr("Presets (*.arietta-preset)")]
+        onAccepted: playback.exportPreset(preset, selectedFile)
     }
     FileDialog {
         id: eqChooser
@@ -81,20 +177,15 @@ Item {
         nameFilters: [qsTr("Impulse responses (*.wav *.flac *.w64 *.aiff *.aif *.wv)"), qsTr("All files (*)")]
         onAccepted: playback.importCorrection(selectedFiles)
     }
-    // The page is longer than a small window: it scrolls as a whole.
-    Flickable {
-        id: flick
-        anchors.fill: parent
-        anchors.margins: 24
-        contentHeight: column.implicitHeight
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+    // Tabs, search and section navigation stay within reach even on the longest page.
     ColumnLayout {
-        id: column
-        width: flick.width - 12
-        spacing: 12
-
+        id: navigation
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 24
+        anchors.rightMargin: 36
+        spacing: 10
         // The settings in four parts and About, one shown at a time; the part last looked at is kept.
         RowLayout {
             spacing: 8
@@ -113,10 +204,92 @@ Item {
             }
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.maximumWidth: 900
+            spacing: 8
+            Field {
+                id: settingsSearch
+                Layout.fillWidth: true
+                hint: qsTr("Search settings")
+                clearable: true
+                onTextChanged: {
+                    page.findSettings(text)
+                    if (text.trim()) flick.contentY = 0
+                }
+                onAccepted: page.reveal(page.hits[0])
+            }
+            Choice {
+                visible: page.tab !== "about"
+                name: qsTr("Jump to section")
+                prompt: name
+                menuWidth: Math.min(420, navigation.width)
+                lights: false
+                options: {
+                    const headings = page.tab === "output" ? [{ text: outputsHeading.text, value: outputsHeading }] : []
+                    for (const part of column.children) {
+                        if (part.searchPart !== page.tab) continue
+                        for (const child of part.children) {
+                            if (child instanceof Label2 && child.caps && child.visible)
+                                headings.push({ text: child.text, value: child })
+                        }
+                    }
+                    return headings
+                }
+                onChosen: target => page.reveal({ part: page.tab, target: target })
+            }
+            TextButton {
+                visible: page.tab !== "about"
+                choice: true
+                lit: page.explanations
+                text: qsTr("Explanations")
+                onClicked: page.toggleExplanations()
+            }
+        }
+    }
+
+    Flickable {
+        id: flick
+        anchors.top: navigation.bottom
+        anchors.left: navigation.left
+        anchors.right: parent.right
+        anchors.rightMargin: 24
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 12
+        anchors.topMargin: 8
+        contentHeight: column.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        Rectangle {
+            id: marker
+            width: flick.width - 12
+            color: "transparent"
+            border.color: Theme.signal
+            visible: blink.running
+            Timer { id: blink; interval: 2200 }
+        }
+    ColumnLayout {
+        id: column
+        width: flick.width - 12
+        spacing: 12
+
+        Label2 { visible: settingsSearch.text.trim().length > 0 && !page.hits.length; text: qsTr("No matching settings") }
+        Repeater {
+            model: page.hits
+            TextButton {
+                required property var modelData
+                text: modelData.label
+                Layout.maximumWidth: column.width
+                onClicked: page.reveal(modelData)
+            }
+        }
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 12
-            visible: page.tab === "general"
+            Layout.minimumWidth: 0
+            readonly property string searchPart: "general"
+            visible: page.tab === searchPart
             // The window: its language, and how large its words are.
             Label2 {
                 Layout.topMargin: 28
@@ -183,6 +356,38 @@ Item {
                 TextButton { choice: true; text: qsTr("Usual"); lit: !Theme.more; onClicked: page.contrast(false) }
                 TextButton { choice: true; text: qsTr("More"); lit: Theme.more; onClicked: page.contrast(true) }
             }
+            RowLayout {
+                spacing: 8
+                Label2 { text: qsTr("List spacing"); Layout.preferredWidth: 260 }
+                TextButton {
+                    choice: true
+                    text: qsTr("Comfortable")
+                    lit: !Theme.compact
+                    onClicked: { Theme.compact = false; playback.setSetting("compactRows", false) }
+                }
+                TextButton {
+                    choice: true
+                    text: qsTr("Compact")
+                    lit: Theme.compact
+                    onClicked: { Theme.compact = true; playback.setSetting("compactRows", true) }
+                }
+            }
+            RowLayout {
+                spacing: 8
+                Label2 { text: qsTr("Now playing background"); Layout.preferredWidth: 260 }
+                TextButton {
+                    choice: true
+                    text: qsTr("Plain")
+                    lit: !Theme.artTint
+                    onClicked: { Theme.artTint = false; playback.setSetting("artTint", false) }
+                }
+                TextButton {
+                    choice: true
+                    text: qsTr("Cover colour")
+                    lit: Theme.artTint
+                    onClicked: { Theme.artTint = true; playback.setSetting("artTint", true) }
+                }
+            }
             // The mini player (MiniPlayer.qml): shown in this window's place, and kept above the
             // other windows where a program may ask for that (desktop.h).
             RowLayout {
@@ -197,6 +402,7 @@ Item {
                 TextButton { choice: true; text: qsTr("On"); lit: desktop.miniAbove; enabledNow: desktop.abovePossible; onClicked: desktop.miniAbove = true }
             }
             Label2 {
+                visible: page.explanations || !desktop.abovePossible
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -234,6 +440,7 @@ Item {
                 TextButton { choice: true; text: qsTr("The music plays on"); lit: desktop.keepRunning; onClicked: desktop.keepRunning = true }
             }
             Label2 {
+                visible: page.explanations || (desktop.tray && !desktop.trayPossible)
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -257,6 +464,7 @@ Item {
                 TextButton { choice: true; text: qsTr("Goes on where it was left"); lit: page.goOn; onClicked: page.setGoOn(true) }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -435,6 +643,7 @@ Item {
             // Programs of the listener's own in the menus of tracks and albums (tools.h).
             Label2 { text: qsTr("Open with: programs in the menus"); caps: true; color: Theme.signal; Layout.topMargin: 28; font.pixelSize: Theme.normal }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -520,7 +729,9 @@ Item {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 12
-            visible: page.tab === "library"
+            Layout.minimumWidth: 0
+            readonly property string searchPart: "library"
+            visible: page.tab === searchPart
             Label2 { text: qsTr("Folders with music"); caps: true; color: Theme.signal; Layout.topMargin: 28; font.pixelSize: Theme.normal }
             Label2 {
                 visible: library.folders.length === 0
@@ -530,11 +741,16 @@ Item {
                 model: library.folders
                 ColumnLayout {
                     id: folderRow
+                    Layout.maximumWidth: column.width
+                    Layout.minimumWidth: 0
                     required property string modelData
                     // Taking a folder out takes everything known of its tracks with it, for good:
                     // a second press within a few seconds, after saying what goes.
                     property bool sure: false
                     property int tracks: 0
+                    // The last scan could not reach it: perhaps it is elsewhere now.
+                    readonly property bool away: (library.issues.unreachableFolders || []).indexOf(modelData) >= 0
+                    readonly property var moving: library.relocation.folder === modelData ? library.relocation : null
                     Layout.fillWidth: true
                     spacing: 4
                     Timer { running: folderRow.sure; interval: 6000; onTriggered: folderRow.sure = false }
@@ -548,6 +764,16 @@ Item {
                             color: Theme.paper
                             font.pixelSize: Theme.normal
                             elide: Text.ElideMiddle
+                        }
+                        TextButton {
+                            visible: folderRow.away
+                            text: qsTr("Find it elsewhere")
+                            name: qsTr("Find %1 elsewhere").arg(folderRow.modelData)
+                            enabledNow: !library.scanning
+                            onClicked: {
+                                elsewhere.folder = folderRow.modelData
+                                elsewhere.open()
+                            }
                         }
                         TextButton {
                             text: folderRow.sure ? qsTr("Really take it out?") : qsTr("Take out")
@@ -573,6 +799,54 @@ Item {
                         wrapMode: Text.WordWrap
                         text: qsTr("Ratings, play counts and corrected names of its %n track(s) go with it.", "", folderRow.tracks)
                         color: Theme.signal
+                    }
+                    // What was found at the place chosen for it, before anything changes.
+                    ColumnLayout {
+                        visible: folderRow.moving !== null
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        spacing: 6
+                        Label2 {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 760
+                            font.pixelSize: Theme.normal
+                            lineHeight: 1.2
+                            wrapMode: Text.Wrap
+                            color: Theme.paper
+                            text: {
+                                const m = folderRow.moving
+                                if (!m) return ""
+                                if (m.state === "looking") return qsTr("Looking at %1 for the files of this folder\u2026").arg(m.to)
+                                if (m.state === "taken") return qsTr("%1 is a library folder already.").arg(m.to)
+                                if (m.state === "failed") return qsTr("It could not be looked at: %1").arg(m.why)
+                                return qsTr("%2 of %n files match in %1.", "", m.known).arg(m.to).arg(m.there)
+                                    + (m.reread > 0 ? " " + qsTr("Arietta will reread %n changed or unverified file(s). Ratings and edits stay with each file path.", "", m.reread) : "")
+                                    + (m.notThere > 0 ? " " + qsTr("%n are not there, and count as gone (forgotten after 30 days unless found).", "", m.notThere) : "")
+                            }
+                        }
+                        Label2 {
+                            visible: folderRow.moving !== null && folderRow.moving.state === "ready" && folderRow.moving.notThere > 0
+                            Layout.fillWidth: true
+                            font.pixelSize: Theme.normal
+                            wrapMode: Text.Wrap
+                            text: folderRow.moving && folderRow.moving.notThereFirst ? qsTr("Not there, for instance: %1").arg(folderRow.moving.notThereFirst.slice(0, 5).join(", ")) : ""
+                        }
+                        RowLayout {
+                            spacing: 8
+                            TextButton {
+                                visible: folderRow.moving !== null && folderRow.moving.state === "ready" && folderRow.moving.there + folderRow.moving.reread > 0
+                                text: qsTr("Use this place")
+                                name: qsTr("Look for %1 at %2 from now on").arg(folderRow.modelData).arg(folderRow.moving ? folderRow.moving.to : "")
+                                strong: true
+                                enabledNow: !library.scanning
+                                onClicked: library.relocate()
+                            }
+                            TextButton {
+                                text: qsTr("Leave it")
+                                name: qsTr("Leave %1 where it was").arg(folderRow.modelData)
+                                onClicked: library.forgetRelocation()
+                            }
+                        }
                     }
                 }
             }
@@ -608,8 +882,233 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            Label2 { text: library.empty ? qsTr("Nothing in it yet") : library.summary; color: Theme.paper }
+            Label2 { Layout.fillWidth: true; wrapMode: Text.Wrap; text: library.empty ? qsTr("Nothing in it yet") : library.summary; color: Theme.paper }
 
+            // Opening the list is local. Fetching covers needs a separate, explicit choice.
+            Label2 {
+                visible: library.issues.any
+                text: qsTr("Needs a look")
+                caps: true
+                font.pixelSize: Theme.normal
+                color: Theme.signal
+                Layout.topMargin: 28
+            }
+            RowLayout {
+                visible: lookup.pictureProgress.length > 0
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                Label2 {
+                    text: lookup.pictureProgress
+                    Layout.fillWidth: true
+                    font.pixelSize: Theme.normal
+                    wrapMode: Text.Wrap
+                }
+                TextButton {
+                    text: lookup.fetchingPictures ? qsTr("Stop fetching") : qsTr("Done")
+                    onClicked: lookup.stopPictures()
+                }
+            }
+
+            Repeater {
+                model: ["unreachable", "gone", "unreadable", "noPicture"]
+                ColumnLayout {
+                    id: issue
+                    required property string modelData
+                    readonly property int count: library.issues[modelData] || 0
+                    readonly property string words: modelData === "unreachable"
+                        ? qsTr("%n library folder(s) could not be reached or read at the last scan. What the library knows in them is kept as it was until they are back.", "", count)
+                        : modelData === "gone"
+                        ? qsTr("%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again.", "", count)
+                        : modelData === "unreadable"
+                        ? qsTr("%n file(s) could not be read.", "", count)
+                        : qsTr("%n album(s) have no picture, in their files or beside them. On an album's page, \u201cEdit tags\u201d and \u201cLook it up\u201d find one online when you ask.", "", count)
+                    property bool open: false
+                    property var rows: []
+                    function look() { rows = open ? library.issueList(modelData) : [] }
+                    visible: count > 0
+                    Layout.fillWidth: true
+                    spacing: 6
+                    onOpenChanged: look()
+                    Connections {
+                        target: library
+                        function onIssuesChanged() { if (issue.open) issue.look() }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Label2 {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 760
+                            text: issue.words
+                            font.pixelSize: Theme.normal
+                            lineHeight: 1.2
+                            wrapMode: Text.Wrap
+                        }
+                        TextButton {
+                            text: issue.open ? qsTr("Hide") : qsTr("Show them")
+                            name: (issue.open ? qsTr("Hide these: %1") : qsTr("Show these: %1")).arg(issue.words)
+                            onClicked: issue.open = !issue.open
+                        }
+                    }
+                    ColumnLayout {
+                        visible: issue.modelData === "noPicture" && !lookup.fetchingPictures
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 760
+                        spacing: 8
+                        property bool confirm: false
+                        id: batch
+                        TextButton {
+                            visible: !batch.confirm
+                            text: qsTr("Fetch all missing pictures")
+                            enabledNow: !library.scanning
+                            onClicked: batch.confirm = true
+                        }
+                        Label2 {
+                            visible: batch.confirm
+                            Layout.fillWidth: true
+                            font.pixelSize: Theme.normal
+                            wrapMode: Text.Wrap
+                            text: qsTr("Send the album titles and artists to MusicBrainz? Arietta will fetch covers from the Cover Art Archive for close matches only. Existing pictures and music files stay unchanged.")
+                        }
+                        RowLayout {
+                            visible: batch.confirm
+                            TextButton {
+                                text: qsTr("Fetch pictures")
+                                strong: true
+                                enabledNow: !library.scanning
+                                onClicked: { batch.confirm = false; lookup.fetchMissingPictures() }
+                            }
+                            TextButton { text: qsTr("Cancel"); onClicked: batch.confirm = false }
+                        }
+                    }
+                    Repeater {
+                        model: issue.rows
+                        Rectangle {
+                            id: issueRow
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 900
+                            Layout.leftMargin: 16
+                            implicitHeight: issueContents.implicitHeight + 8
+                            color: over.hovered ? Theme.raised : index % 2 ? Theme.panel : "transparent"
+                            HoverHandler { id: over }
+                            RowLayout {
+                                id: issueContents
+                                anchors.fill: parent
+                                anchors.margins: 4
+                                spacing: 12
+                                TextButton {
+                                    visible: issueRow.modelData.file === true
+                                    text: qsTr("Show the file")
+                                    name: qsTr("Show %1 in its folder").arg(issueRow.modelData.place || "")
+                                    onClicked: library.showPath(issueRow.modelData.place)
+                                }
+                                TextButton {
+                                    visible: issueRow.modelData.albumId !== undefined
+                                    text: qsTr("Open")
+                                    name: qsTr("Open %1").arg(issueRow.modelData.place || "")
+                                    onClicked: window.openAlbum(issueRow.modelData.albumId)
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: issueRow.modelData.more !== undefined ? qsTr("and %n more", "", issueRow.modelData.more) : issueRow.modelData.place
+                                        color: issueRow.modelData.more !== undefined ? Theme.dim : Theme.paper
+                                        font.pixelSize: Theme.normal
+                                        elide: Text.ElideMiddle
+                                    }
+                                    Label2 {
+                                        visible: text.length > 0
+                                        Layout.fillWidth: true
+                                        text: issueRow.modelData.why || ""
+                                        font.pixelSize: Theme.normal
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Label2 { id: backupHeading; text: qsTr("Backup and restore"); caps: true; color: Theme.signal; Layout.topMargin: 20; font.pixelSize: Theme.normal }
+            ColumnLayout {
+                id: copies
+                Layout.maximumWidth: column.width
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                readonly property var info: profiles.status
+                readonly property string stage: info.stage || ""
+                readonly property bool busy: info.busy === true
+                property bool undo: false
+                Label2 {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WrapAnywhere
+                    Layout.minimumWidth: 0
+                    text: qsTr("Current library: %1").arg(profiles.current)
+                    color: Theme.dim
+                }
+                Label2 {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.normal
+                    lineHeight: 1.2
+                    text: qsTr("Back up the library, queue, portable preferences, pictures, lyrics and filters. Keep music files separately. Sign-ins and output permissions are excluded. Saved URLs and listening history are private.")
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    visible: !copies.busy && !copies.undo && copies.stage !== "preview" && copies.stage !== "restored"
+                    TextButton {
+                        text: qsTr("Back up…")
+                        enabledNow: !library.scanning
+                        onClicked: backupFolder.open()
+                    }
+                    TextButton { text: qsTr("Restore from backup…"); onClicked: restoreFolder.open() }
+                    TextButton {
+                        visible: profiles.canUndo
+                        text: qsTr("Previous profile…")
+                        onClicked: copies.undo = true
+                    }
+                }
+                Label2 {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    wrapMode: Text.Wrap
+                    text: {
+                        const s = copies.info
+                        if (copies.undo) return qsTr("Restart with the previous profile? The current profile will stay on disk.")
+                        if (copies.busy) return qsTr("Working… Keep Arietta open until this finishes.")
+                        if (copies.stage === "failed") return qsTr("Could not finish: %1").arg(s.reason)
+                        if (copies.stage === "saved") return qsTr("Backup saved in %1").arg(s.path)
+                        if (copies.stage === "restored") return qsTr("Verified copy ready in %1. Restart to use it. You can switch back here.").arg(s.path)
+                        if (copies.stage !== "preview") return ""
+                        return qsTr("Verified backup: %1").arg(s.path) + "\n"
+                            + qsTr("Tracks: %1 · Playlists: %2 · Listens: %3 · Edits: %4 · Queued: %5 · Assets: %6")
+                              .arg(s.tracks).arg(s.playlists).arg(s.listens).arg(s.track_edits).arg(s.queue).arg(s.assets)
+                            + "\n" + s.folders.join("\n") + "\n"
+                            + qsTr("Restore into a new profile. Your current library stays intact. For a moved music folder, use Find it elsewhere after the first scan.")
+                    }
+                }
+                RowLayout {
+                    visible: copies.undo || copies.stage === "preview" || copies.stage === "restored"
+                    TextButton {
+                        strong: true
+                        text: !copies.undo && copies.stage === "preview" ? qsTr("Restore a copy") : qsTr("Switch and restart")
+                        enabledNow: !library.scanning && !copies.busy
+                        onClicked: {
+                            if (!copies.undo && copies.stage === "preview") profiles.restore()
+                            else if (profiles.switchProfile(copies.undo)) desktop.startAgain()
+                            else copies.undo = false
+                        }
+                    }
+                    TextButton { text: qsTr("Cancel"); onClicked: { copies.undo = false; profiles.cancel() } }
+                }
+            }
             // Servers of the listener's own (servers.h): asked only once added.
             Label2 { text: qsTr("Servers of your own"); caps: true; color: Theme.signal; Layout.topMargin: 28; font.pixelSize: Theme.normal }
             Label2 {
@@ -658,18 +1157,24 @@ Item {
                 spacing: 8
                 Field {
                     id: serverAddress
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 80
                     Layout.preferredWidth: 300
                     hint: qsTr("its address: http://192.168.1.10:4533")
                     onAccepted: serverUser.take()
                 }
                 Field {
                     id: serverUser
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 80
                     Layout.preferredWidth: 160
                     hint: qsTr("your name there")
                     onAccepted: serverPassword.take()
                 }
                 Field {
                     id: serverPassword
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 80
                     Layout.preferredWidth: 160
                     hint: qsTr("your password there")
                     secret: true
@@ -702,6 +1207,7 @@ Item {
                 color: Theme.signal
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -848,11 +1354,13 @@ Item {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 12
-            visible: page.tab === "output"
+            Layout.minimumWidth: 0
+            readonly property string searchPart: "output"
+            visible: page.tab === searchPart
             RowLayout {
                 Layout.topMargin: 18
                 spacing: 14
-                Label2 { text: qsTr("Where the sound goes"); caps: true; color: Theme.signal; font.pixelSize: Theme.normal }
+                Label2 { id: outputsHeading; text: qsTr("Where the sound goes"); caps: true; color: Theme.signal; font.pixelSize: Theme.normal }
                 Label2 { visible: playback.listingOutputs; text: qsTr("asking the sound system") }
                 Label2 {
                     visible: !playback.listingOutputs
@@ -1035,6 +1543,7 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -1044,6 +1553,7 @@ Item {
             }
             // An endpoint of Arietta's own (arietta-endpoint on a computer beside a DAC).
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 Layout.topMargin: 6
@@ -1057,7 +1567,9 @@ Item {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 12
-            visible: page.tab === "output"
+            Layout.minimumWidth: 0
+            readonly property string searchPart: "output"
+            visible: page.tab === searchPart
             Label2 {
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
@@ -1067,6 +1579,10 @@ Item {
                 wrapMode: Text.Wrap
                 color: Theme.paper
                 text: qsTr("The settings that follow belong to the output in use. Another output has its own: what suits headphones stays with the headphones.")
+            }
+            TextButton {
+                text: qsTr("Presets of these settings")
+                onClicked: page.reveal({ part: "sound", target: presetsHeading })
             }
 
             // Upsampling, and the filter that does it (and every other change of rate Arietta makes).
@@ -1103,6 +1619,7 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations || playback.toDsd !== 0
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -1138,6 +1655,7 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -1174,23 +1692,51 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
                 lineHeight: 1.2
                 wrapMode: Text.Wrap
                 text: (playback.toDsd === 0 ? qsTr("Off: PCM goes out as PCM.")
+                       : playback.dsdStays
+                       ? qsTr("PCM is made into DSD%1 on its way out, with Arietta's own modulator, as loud as it would be from a disc. DSD that nothing is done to still goes out as it is; DSD that the equaliser or crossfeed turned into PCM leaves as DSD again. Where the output takes no such DSD, PCM is played.").arg(playback.toDsd)
                        : qsTr("PCM is made into DSD%1 on its way out, with Arietta's own modulator, as loud as it would be from a disc. DSD that nothing is done to still goes out as it is; DSD that the equaliser or crossfeed turned into PCM leaves as DSD again. Where the output takes no such DSD, and while the volume is turned down, PCM is played.").arg(playback.toDsd))
                       + qsTr(" For a DAC you prefer to feed DSD. It takes processor time, more so at the higher rates.")
+            }
+            // DSD that has to be changed on the way: as PCM, or made anew as DSD.
+            Label2 {
+                Layout.topMargin: 28
+                text: qsTr("DSD that is changed")
+                caps: true
+                font.pixelSize: Theme.normal
+                color: Theme.signal
+            }
+            RowLayout {
+                spacing: 8
+                TextButton { choice: true; text: qsTr("Goes out as PCM"); lit: !playback.dsdStays; onClicked: playback.setDsdStays(false) }
+                TextButton { choice: true; text: qsTr("Made anew as DSD"); lit: playback.dsdStays; onClicked: playback.setDsdStays(true) }
+            }
+            Label2 {
+                visible: page.explanations || playback.dsdStays
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                wrapMode: Text.Wrap
+                text: (playback.dsdStays
+                       ? qsTr("Where DSD has to be changed (the volume turned down, the equaliser, crossfeed, the correction filter, levelling, a mix), it is made into PCM for that and then into DSD again at its own rate by Arietta's modulator, so the DAC stays in DSD. It is no longer the file's own DSD, and the way to the device says so. The volume then works before the modulator: a change is heard as late as what is queued, about two seconds.")
+                       : qsTr("Where DSD has to be changed (the volume turned down, the equaliser, crossfeed, the correction filter, levelling, a mix), it is made into PCM and goes out as PCM."))
+                      + qsTr(" DSD that nothing is done to always goes out as it is.")
             }
             // Which modulator makes the DSD, while it is on.
             Label2 {
                 Layout.topMargin: 6
-                visible: playback.toDsd !== 0
+                visible: playback.toDsd !== 0 || playback.dsdStays
                 text: qsTr("The modulator")
             }
             RowLayout {
-                visible: playback.toDsd !== 0
+                visible: playback.toDsd !== 0 || playback.dsdStays
                 spacing: 8
                 Repeater {
                     model: [{ word: qsTr("Looks ahead"), order: 0 }, { word: qsTr("Order 7"), order: 7 }, { word: qsTr("Order 5"), order: 5 }]
@@ -1206,7 +1752,7 @@ Item {
             Label2 {
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
-                visible: playback.toDsd !== 0
+                visible: page.explanations && (playback.toDsd !== 0 || playback.dsdStays)
                 font.pixelSize: Theme.normal
                 lineHeight: 1.2
                 wrapMode: Text.Wrap
@@ -1284,6 +1830,35 @@ Item {
                       + qsTr(" Only for a device whose maker says it takes DoP: one that does not plays it as faint noise or not at all. Most receivers take DSD over HDMI only from disc players, in a form a computer's HDMI output cannot send, and DoP not at all; if yours says it does, switch it on for that output.")
             }
 
+            // The volume of DSD by the DAC's own control: only on the direct way, where it is
+            // certain which control is the device's. Kept with the output.
+            Label2 {
+                Layout.topMargin: 28
+                visible: playback.outputKind === "alsa" && Qt.platform.os === "linux"
+                text: qsTr("DSD volume: the DAC's own control")
+                caps: true
+                font.pixelSize: Theme.normal
+                color: Theme.signal
+            }
+            RowLayout {
+                visible: playback.outputKind === "alsa" && Qt.platform.os === "linux"
+                spacing: 8
+                TextButton { choice: true; text: qsTr("Off"); lit: !playback.cardVolume; onClicked: playback.setCardVolume(false) }
+                TextButton { choice: true; text: qsTr("On"); lit: playback.cardVolume; onClicked: playback.setCardVolume(true) }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                visible: playback.outputKind === "alsa" && Qt.platform.os === "linux"
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                wrapMode: Text.Wrap
+                text: (playback.cardVolume
+                       ? qsTr("On: while DSD plays as DSD, Arietta's volume turns the DAC's own volume control down from where it stands, and puts it back when the music stops. The DSD stays the file's own, every bit. Only where the device has one volume control of its own; elsewhere this does nothing.")
+                       : qsTr("Off: DSD cannot be turned down as DSD, so it is converted to PCM while the volume is down (or made anew as DSD, as chosen above)."))
+                      + qsTr(" Some DACs apply their own volume to PCM only: try it with the volume low first, and listen whether turning it down makes DSD quieter.")
+            }
+
             // DSD made into PCM: where the output takes no DSD, or something works on PCM.
             Label2 {
                 Layout.topMargin: 28
@@ -1306,6 +1881,7 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -1347,6 +1923,7 @@ Item {
                 TextButton { choice: true; text: qsTr("As the file has it"); lit: playback.streams; onClicked: playback.setStreams(true) }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 font.pixelSize: Theme.normal
@@ -1370,7 +1947,9 @@ Item {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 12
-            visible: page.tab === "sound"
+            Layout.minimumWidth: 0
+            readonly property string searchPart: "sound"
+            visible: page.tab === searchPart
             // Everything equally loud: off unless asked for, and said in the path line when it does something.
             Label2 {
                 Layout.topMargin: 28
@@ -1393,13 +1972,14 @@ Item {
                 }
                 Item { Layout.preferredWidth: 12 }
                 TextButton {
-                    text: library.measuring ? qsTr("Stop measuring") : qsTr("Measure now")
+                    text: library.measuring ? qsTr("Stop measuring") : library.measurementStopped ? qsTr("Resume measuring") : qsTr("Measure now")
                     enabledNow: !library.empty
                     onClicked: library.measuring ? library.stopMeasuring() : library.measureLoudness()
                 }
             }
             // The way says what is measured and matched; "How loud" below says to what level.
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -1448,7 +2028,7 @@ Item {
                 }
             }
             Label2 {
-                visible: playback.levelMode !== 0
+                visible: page.explanations && (playback.levelMode !== 0)
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -1467,7 +2047,7 @@ Item {
                 onClicked: if (enabledNow) library.planLoudness()
             }
             Label2 {
-                visible: (library.loudnessWrite.state || "") === ""
+                visible: page.explanations && ((library.loudnessWrite.state || "") === "")
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -1551,6 +2131,7 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -1599,6 +2180,7 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -1643,6 +2225,7 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -1770,6 +2353,7 @@ Item {
                 text: playback.talkWords
             }
             Label2 {
+                visible: page.explanations || !playback.speedPossible
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -1800,6 +2384,141 @@ Item {
                 lineHeight: 1.2
                 color: Theme.paper
                 text: qsTr("The settings that follow belong to the output in use. Another output has its own: what suits headphones stays with the headphones.")
+            }
+
+            // Presets: named sets of this output's sound settings, here and under Output (Playback::presets).
+            Label2 {
+                Layout.topMargin: 28
+                id: presetsHeading
+                text: qsTr("Presets")
+                caps: true
+                font.pixelSize: Theme.normal
+                color: Theme.signal
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                text: qsTr("Presets save ReplayGain and its target, EQ, crossfeed, correction, downmix, upsampling, resampling and DSD processing. Device permissions, volume, mono and passthrough stay as they are.")
+            }
+            Repeater {
+                model: playback.presets
+                ColumnLayout {
+                    id: presetRow
+                    required property var modelData
+                    property bool renaming: false
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        TextButton {
+                            visible: !presetRow.renaming
+                            choice: true
+                            text: presetRow.modelData.name
+                            lit: presetRow.modelData.inUse
+                            onClicked: playback.usePreset(presetRow.modelData.name)
+                        }
+                        Field {
+                            id: presetName
+                            visible: presetRow.renaming
+                            width: 220
+                            hint: qsTr("Another name for it")
+                            onAccepted: {
+                                if (text.trim().length > 0) playback.renamePreset(presetRow.modelData.name, text)
+                                presetRow.renaming = false
+                            }
+                        }
+                        TextButton {
+                            text: presetRow.modelData.inUse ? qsTr("Save ReplayGain") : qsTr("Keep what is set now in it")
+                            visible: (!presetRow.modelData.inUse || !presetRow.modelData.storesLevel) && !presetRow.renaming
+                            onClicked: playback.updatePreset(presetRow.modelData.name)
+                        }
+                        TextButton {
+                            text: presetRow.renaming ? qsTr("Leave the name") : qsTr("Rename")
+                            onClicked: {
+                                presetRow.renaming = !presetRow.renaming
+                                if (presetRow.renaming) {
+                                    presetName.text = presetRow.modelData.name
+                                    presetName.forceActiveFocus()
+                                }
+                            }
+                        }
+                        TextButton {
+                            text: qsTr("Write to a file")
+                            onClicked: {
+                                presetWriter.preset = presetRow.modelData.name
+                                presetWriter.open()
+                            }
+                        }
+                        TextButton {
+                            id: forgetPreset
+                            property bool sure: false
+                            text: sure ? qsTr("Really take it away?") : qsTr("Take it away")
+                            lit: sure
+                            onClicked: {
+                                if (!sure) {
+                                    sure = true
+                                    return
+                                }
+                                sure = false
+                                playback.removePreset(presetRow.modelData.name)
+                            }
+                            Timer { running: forgetPreset.sure; interval: 6000; onTriggered: forgetPreset.sure = false }
+                        }
+                    }
+                    // What choosing it would change, setting by setting; or that it is what is set.
+                    Label2 {
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 760
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.normal
+                        lineHeight: 1.2
+                        color: presetRow.modelData.inUse ? Theme.paper : Theme.dim
+                        text: presetRow.modelData.inUse ? qsTr("In use: the settings are what it says.")
+                              : presetRow.modelData.changes.length === 0 ? qsTr("Would change nothing that is set now.")
+                              : qsTr("Would change: %1.").arg(presetRow.modelData.changes.join("; "))
+                    }
+                    Label2 {
+                        visible: !presetRow.modelData.storesLevel
+                        text: qsTr("This preset leaves ReplayGain unchanged. Update it to save the current mode and target.")
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 760
+                        wrapMode: Text.Wrap
+                    }
+                    Repeater {
+                        model: presetRow.modelData.missing
+                        Label2 {
+                            required property string modelData
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 760
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.normal
+                            lineHeight: 1.2
+                            color: Theme.signal
+                            text: modelData
+                        }
+                    }
+                }
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Field {
+                    id: newPreset
+                    width: 240
+                    hint: qsTr("A name for what is set now")
+                    onAccepted: if (text.trim().length > 0 && playback.keepPreset(text)) text = ""
+                }
+                TextButton {
+                    text: qsTr("Keep as a preset")
+                    strong: newPreset.text.trim().length > 0
+                    enabledNow: newPreset.text.trim().length > 0
+                    onClicked: if (enabledNow && playback.keepPreset(newPreset.text)) newPreset.text = ""
+                }
+                TextButton { text: qsTr("Take one in from a file"); onClicked: presetChooser.open() }
             }
 
             // The equaliser: a correction curve for headphones or loudspeakers, from a file.
@@ -1857,7 +2576,33 @@ Item {
                     }
                 }
             }
+            // What the profile in use does, and faintly the other profiles kept for the same
+            // headphones (AutoEq's measurements by different people: the name before " (" in
+            // common), so that a click on each shows how they differ.
+            EqCurve {
+                id: eqCurve
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                Layout.topMargin: 4
+                visible: playback.eqName.length > 0
+                others: {
+                    const base = name => name.split(" (")[0].trim().toLowerCase()
+                    const mine = base(playback.eqName)
+                    return playback.eqProfiles.filter(name => name !== playback.eqName && base(name) === mine)
+                }
+            }
             Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                visible: playback.eqName.length > 0
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                text: eqCurve.others.length === 0 ? qsTr("What \"%1\" does, from 20 Hz to 20 kHz.").arg(playback.eqName)
+                      : qsTr("In colour what \"%1\" does, from 20 Hz to 20 kHz; faint, the other %n profile(s) you keep for the same headphones. Choose one above to hear it and see it in colour.", "", eqCurve.others.length).arg(playback.eqName)
+            }
+            Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -1867,7 +2612,81 @@ Item {
                        : qsTr("Everything that plays goes through \"%1\", a little lower where the profile raises something, so that it cannot clip. DSD is converted to PCM for it.").arg(playback.eqName))
                       + qsTr(" A profile is a text file as Equalizer APO and the AutoEq project write them (for headphones: the file called ParametricEQ.txt).")
             }
+            // A profile for one's headphones from the AutoEq project (headphone_lookup.h): only when asked.
+            RowLayout {
+                Layout.topMargin: 8
+                spacing: 8
+                Field {
+                    id: headphoneWords
+                    Layout.preferredWidth: 320
+                    hint: qsTr("Your headphones' name")
+                    onAccepted: headphones.search(text)
+                }
+                TextButton {
+                    text: qsTr("Look up your headphones")
+                    enabled: headphoneWords.text.trim().length > 0 && !headphones.busy
+                    onClicked: headphones.search(headphoneWords.text)
+                }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                visible: headphones.said.length > 0
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                color: headphones.failed ? Theme.signal : Theme.paper
+                text: headphones.said
+            }
+            Flow {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 1000
+                visible: headphones.results.length > 0
+                spacing: 8
+                Repeater {
+                    model: headphones.results
+                    TextButton {
+                        required property var modelData
+                        text: qsTr("%1 · measured by %2 (%3)").arg(modelData.name).arg(modelData.measurer).arg(modelData.rig)
+                        enabled: !headphones.busy
+                        onClicked: headphones.take(modelData.index)
+                    }
+                }
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                visible: headphones.more > 0
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                text: qsTr("And %n more: type more of the name.", "", headphones.more)
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                color: Theme.dim
+                text: qsTr("Looking up asks the AutoEq project on GitHub for its list of the headphones it has profiles for (under a megabyte, once a day at most); your words are looked for in that list here, and only the profile you choose is fetched. It is kept among your profiles, to change as any other. The same model measured by different people gives different profiles; each is a starting point.")
+            }
 
+            TextButton {
+                Layout.topMargin: 28
+                text: qsTr("Mix stereo to mono")
+                choice: true
+                lit: playback.mono
+                onClicked: playback.setMono(!playback.mono)
+            }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                text: qsTr("Hear both channels in either ear. Arietta averages left and right, including after a downmix to stereo. DSD is converted to PCM for this. The choice stays with this output even when you change presets.")
+            }
             // Crossfeed: for headphones, gives each ear some of the other channel, as loudspeakers do.
             Label2 {
                 Layout.topMargin: 28
@@ -1890,12 +2709,13 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
                 font.pixelSize: Theme.normal
                 lineHeight: 1.2
-                text: (playback.crossfeed === 0 ? qsTr("Off: each ear hears its own channel only.")
+                text: (playback.crossfeed === 0 ? qsTr("Crossfeed is off.")
                        : qsTr("Each ear also hears the low notes of the other channel, a little softer and a third of a millisecond later, as it would from loudspeakers. What is in the middle is not changed. DSD is converted to PCM for it."))
                       + qsTr(" For recordings that tire on headphones because an instrument sits on one side only. Not for loudspeakers.")
             }
@@ -1948,6 +2768,7 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -2007,6 +2828,7 @@ Item {
                 }
             }
             Label2 {
+                visible: page.explanations
                 Layout.fillWidth: true
                 Layout.maximumWidth: 760
                 wrapMode: Text.Wrap
@@ -2020,7 +2842,9 @@ Item {
 
         AboutPart {
             Layout.fillWidth: true
-            visible: page.tab === "about"
+            Layout.minimumWidth: 0
+            readonly property string searchPart: "about"
+            visible: page.tab === searchPart
         }
     }
     }

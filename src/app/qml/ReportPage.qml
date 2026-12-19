@@ -3,6 +3,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 // A report about the output in use, to hand to whoever looks into a fault on it: what Arietta,
 // the sound system and the driver say of the device, and what the app plays now and how. The
@@ -17,6 +18,16 @@ Item {
     readonly property bool outputFree: !playback.playing || playback.paused
     // What the self-test records from ("": the sound system's monitor of the output).
     property string capture: ""
+    property bool live: false
+    readonly property string displayed: live ? playback.eventsText : playback.report
+    FileDialog {
+        id: save
+        title: qsTr("Save report")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "txt"
+        nameFilters: [qsTr("Text files (*.txt)")]
+        onAccepted: playback.saveReport(selectedFile, page.live)
+    }
     Component.onCompleted: {
         playback.makeReport()
         playback.lookForCaptures()
@@ -42,6 +53,8 @@ Item {
             clip: true
             contentWidth: width
             contentHeight: panelText.contentHeight + 22
+            onContentHeightChanged: if (page.live && !moving && !panelText.selectedText.length)
+                                        contentY = Math.max(0, contentHeight - height)
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
             TextEdit {
@@ -82,30 +95,107 @@ Item {
                        + "It names no music and nothing about you or this computer beyond its system and its sound devices. Read it, copy it, and put it into your report of what went wrong, "
                        + "with what you heard and what Arietta said in your own words.")
         }
+        // What interrupted the sound on this output, counted since a time it says (Playback::diagnostics).
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            visible: !page.live
+            readonly property var d: playback.diagnostics
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                color: Theme.paper
+                text: parent.d.any ? qsTr("%1, what interrupted the sound:").arg(parent.d.sinceText) : qsTr("%1, nothing interrupted the sound.").arg(parent.d.sinceText)
+            }
+            Repeater {
+                model: {
+                    const d = parent.d
+                    const lines = []
+                    if (d.ranDry > 0) lines.push(qsTr("Nothing came to the output in time, %n time(s): %1 s of silence in all.", "", d.ranDry).arg(Number(d.ranDrySeconds).toLocaleString(Qt.locale(), "f", 2)))
+                    if (d.underruns > 0) lines.push(qsTr("The device ran dry %n time(s), and its driver brought it back.", "", d.underruns))
+                    if (d.carriedOn > 0) lines.push(qsTr("The output failed and was opened again where the music was, %n time(s).", "", d.carriedOn))
+                    if (d.failed > 0) lines.push(qsTr("The output failed and playing stopped, %n time(s).", "", d.failed))
+                    return lines
+                }
+                Label2 {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 860
+                    Layout.leftMargin: 12
+                    wrapMode: Text.Wrap
+                    color: Theme.paper
+                    text: modelData
+                }
+            }
+            // The latest of them, each with its time.
+            Repeater {
+                model: parent.d.lines.slice(0, 5)
+                Label2 {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 860
+                    Layout.leftMargin: 12
+                    wrapMode: Text.Wrap
+                    color: Theme.dim
+                    text: modelData
+                }
+            }
+            TextButton {
+                visible: parent.d.any
+                text: qsTr("Count from now")
+                onClicked: playback.countAgain()
+            }
+        }
         RowLayout {
             spacing: 8
+            TextButton {
+                text: page.live ? qsTr("Report") : qsTr("Live events")
+                enabledNow: !playback.checking
+                onClicked: if (enabledNow) page.live = !page.live
+            }
             TextButton {
                 id: copyButton
                 strong: true
                 text: qsTr("Copy")
-                enabledNow: !playback.reporting && playback.report.length > 0
+                enabledNow: (page.live || !playback.reporting) && page.displayed.length > 0
                 onClicked: {
                     if (!enabledNow) return
-                    playback.copyReport()
+                    playback.copyReport(page.live)
                     copyButton.said(qsTr("copied"))
                 }
             }
             TextButton {
+                text: qsTr("Save…")
+                enabledNow: copyButton.enabledNow
+                onClicked: if (enabledNow) save.open()
+            }
+            TextButton {
+                visible: page.live
+                text: qsTr("Clear events")
+                onClicked: playback.clearEvents()
+            }
+            TextButton {
+                visible: !page.live
                 text: qsTr("Make it again")
                 enabledNow: !playback.reporting
                 onClicked: if (enabledNow) playback.makeReport()
             }
             Label2 { visible: playback.reporting; text: qsTr("asking the sound system and the driver") }
         }
+        Field {
+            Layout.fillWidth: true
+            visible: page.live
+            hint: qsTr("Filter the last 200 events across all outputs")
+            clearable: true
+            Component.onCompleted: text = playback.eventFilter
+            onTextChanged: playback.eventFilter = text
+        }
         TextPanel {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            text: playback.report
+            text: page.displayed
+            Layout.minimumHeight: 72
         }
 
         Label2 {
@@ -113,14 +203,14 @@ Item {
             Layout.maximumWidth: 860
             Layout.topMargin: 8
             wrapMode: Text.Wrap
-            visible: playback.checkable
+            visible: !page.live && playback.checkable
             text: qsTr("A silent check: digital silence in every format and at every rate the output says it takes, about two seconds each, then what really happened "
                        + "(whether it opened, what the driver set the device to, how fast it took the samples). Arietta plays nothing meanwhile. Turn the volume down first all the same: "
                        + "a device that misreads a format can make noise of silence, and DSD silence read as PCM is a thump.")
         }
         RowLayout {
             spacing: 8
-            visible: playback.checkable
+            visible: !page.live && playback.checkable
             // While music sounds the output is not free; paused, the music lets go of it for the check
             // and stays where it was.
             TextButton {
@@ -140,7 +230,7 @@ Item {
             Layout.maximumWidth: 860
             Layout.topMargin: 8
             wrapMode: Text.Wrap
-            visible: playback.checkable
+            visible: !page.live && playback.checkable
             text: qsTr("The bit-perfect self-test, which is heard: a pattern of noise, 40 dB below full scale at its loudest, about four seconds at each rate the output takes, "
                        + "played through the output with everything Arietta does to music now (the volume, the equaliser and the other settings of the sound), and recorded back "
                        + "from where the output's sound can be had again: the sound system's own recording of the output, or an input cabled to the output's digital output "
@@ -149,7 +239,7 @@ Item {
         }
         RowLayout {
             spacing: 8
-            visible: playback.checkable
+            visible: !page.live && playback.checkable
             Label2 {
                 visible: playback.captures.length > 0
                 text: qsTr("Record from")
@@ -178,7 +268,7 @@ Item {
         }
         RowLayout {
             spacing: 8
-            visible: playback.checkable && (playback.checking || !page.outputFree || playback.check.length > 0)
+            visible: !page.live && playback.checkable && (playback.checking || !page.outputFree || playback.check.length > 0)
             Label2 {
                 visible: !playback.checking && !page.outputFree
                 text: qsTr("Pause or stop the music first: the check needs the output to itself.")
@@ -202,7 +292,7 @@ Item {
         TextPanel {
             Layout.fillWidth: true
             Layout.preferredHeight: 220
-            visible: playback.checkable && playback.check.length > 0
+            visible: !page.live && playback.checkable && playback.check.length > 0
             text: playback.check
         }
     }

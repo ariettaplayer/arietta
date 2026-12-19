@@ -11,7 +11,10 @@ Rectangle {
     signal queueAsked()
     signal nowAsked()
     signal miniAsked()
-    height: 96
+    signal outputSettingsAsked()
+    property bool focusedPlayer: false
+    signal exitFocus()
+    height: 106
     color: Theme.panel
     // The pointer rests on the mark or on the line beside it.
     property bool pointed: markArea.containsMouse || pathArea.containsMouse
@@ -40,6 +43,12 @@ Rectangle {
         anchors.rightMargin: 20
         spacing: 16
 
+        TextButton {
+            visible: bar.focusedPlayer
+            text: qsTr("Back")
+            name: qsTr("Show navigation (Esc)")
+            onClicked: bar.exitFocus()
+        }
         // The track.
         Cover {
             Layout.preferredWidth: 72
@@ -55,7 +64,7 @@ Rectangle {
             }
         }
         ColumnLayout {
-            Layout.preferredWidth: 250
+            Layout.preferredWidth: bar.width < 1050 ? 160 : 250
             Layout.maximumWidth: 250
             spacing: 3
             Text {
@@ -73,14 +82,32 @@ Rectangle {
                     onActivated: bar.nowAsked()
                 }
             }
-            Text {
-                textFormat: Text.PlainText
+            RowLayout {
                 Layout.fillWidth: true
                 visible: playback.playing || playback.waiting
-                text: playback.artist + (playback.albumTitle.length > 0 ? "  ·  " + playback.albumTitle : "")
-                color: Theme.dim
-                font.pixelSize: Theme.small
-                elide: Text.ElideRight
+                spacing: 5
+                ArtistLink {
+                    visible: text.length > 0
+                    text: playback.artist
+                    track: playback.trackId
+                    Layout.maximumWidth: playback.albumTitle ? (bar.width < 1050 ? 80 : 140) : (bar.width < 1050 ? 160 : 250)
+                    font.pixelSize: Theme.small + 1
+                }
+                Label2 { visible: playback.artist.length > 0 && playback.albumTitle.length > 0; text: "·" }
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: playback.albumTitle
+                    color: albumLink.containsMouse ? Theme.signal : Theme.dim
+                    font.pixelSize: Theme.small + 1
+                    elide: Text.ElideRight
+                    Press {
+                        id: albumLink
+                        enabled: playback.albumId > 0
+                        name: qsTr("Open the album %1").arg(playback.albumTitle)
+                        onActivated: bar.albumAsked(playback.albumId)
+                    }
+                }
             }
             Label2 {
                 Layout.fillWidth: true
@@ -96,7 +123,7 @@ Rectangle {
             spacing: 4
             RowLayout {
                 Layout.alignment: Qt.AlignHCenter
-                spacing: 26
+                spacing: bar.width < 1050 ? 17 : 26
                 // Stop when this track has ended (for one stop).
                 Sign {
                     shape: "stopAfter"
@@ -134,9 +161,11 @@ Rectangle {
                     Sign {
                         required property string modelData
                         shape: modelData === "pause" ? (playback.playing && !playback.paused ? "pause" : "play") : modelData
-                        color: key.containsMouse ? Theme.signal : Theme.paper
-                        implicitWidth: modelData === "pause" ? 30 : 20
-                        implicitHeight: modelData === "pause" ? 30 : 20
+                        color: key.containsMouse ? Theme.signal : modelData === "pause" ? Theme.signal : Theme.paper
+                        scale: key.containsMouse ? 1.1 : 1
+                        Behavior on scale { NumberAnimation { duration: 100 } }
+                        implicitWidth: modelData === "pause" ? 36 : 24
+                        implicitHeight: modelData === "pause" ? 36 : 24
                         Layout.preferredWidth: 34
                         Layout.alignment: Qt.AlignVCenter
                         Press {
@@ -215,8 +244,8 @@ Rectangle {
             RowLayout {
                 id: pathRow
                 Layout.fillWidth: true
-                Layout.leftMargin: 54
-                Layout.rightMargin: 54
+                Layout.leftMargin: 44
+                Layout.rightMargin: 44
                 spacing: 8
                 visible: playback.playing
                 Item {
@@ -323,6 +352,8 @@ Rectangle {
                     implicitHeight: queueRow.implicitHeight
                     Row {
                         id: queueRow
+                        scale: bar.queueGrew ? 1.08 : 1
+                        Behavior on scale { NumberAnimation { duration: 150 } }
                         spacing: 8
                         Sign {
                             shape: "queue"
@@ -351,6 +382,43 @@ Rectangle {
                     }
                 }
                 Item { Layout.fillWidth: true }
+                Sign {
+                    shape: "output"
+                    implicitWidth: 20
+                    implicitHeight: 20
+                    color: outputArea.containsMouse || outputs.opened ? Theme.signal : Theme.dim
+                    Press {
+                        id: outputArea
+                        anchors.margins: -4
+                        name: qsTr("Choose output")
+                        tip: name
+                        onActivated: {
+                            playback.listOutputs()
+                            outputs.open()
+                        }
+                    }
+                    RowMenu {
+                        id: outputs
+                        y: -height - 10
+                        x: parent.width - width
+                        width: 360
+                        onOpened: ready()
+                        onActionsChanged: if (opened) Qt.callLater(ready)
+                        actions: {
+                            const items = []
+                            if (playback.listingOutputs) items.push({ text: qsTr("Looking for outputs…"), enabled: false })
+                            for (let i = 0; i < playback.outputs.count; ++i) {
+                                const kind = playback.outputs.value(i, "kind")
+                                const id = playback.outputs.value(i, "outputId")
+                                const route = kind === "default" ? "" : kind.toUpperCase() + "  ·  "
+                                items.push({ text: route + playback.outputs.value(i, "name"), checked: playback.outputs.value(i, "chosen"),
+                                             act: () => playback.chooseOutput(kind, id) })
+                            }
+                            items.push({ text: qsTr("Output settings…"), act: () => bar.outputSettingsAsked() })
+                            return items
+                        }
+                    }
+                }
                 // The mini player in this window's place (MiniPlayer.qml; also Ctrl+M).
                 Sign {
                     shape: "mini"

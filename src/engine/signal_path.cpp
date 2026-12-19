@@ -84,10 +84,13 @@ PathFindings examine_path(const PathFacts& f) {
 				r.changes.push_back("the device runs at " + khz(f.device_rate) + ", so its driver resamples");
 				r.resampled = true;
 			}
-			if (f.stream.pcm != PcmFormat::F32 && f.device_bits < f.stream.bits)
+			if (!floating_pcm(f.stream.pcm) && f.device_bits < f.stream.bits)
 				r.changes.push_back("the device format " + f.device_format + " carries " + std::to_string(f.device_bits) + " of the " +
 				                    std::to_string(f.stream.bits) + " bits");
-			if (f.device_channels != 0 && f.device_channels != f.stream.channels) {
+			if (f.device_channels > f.stream.channels) {
+				// Extra speakers may simply be silent after a move. The counts alone cannot prove mixing.
+				r.changes.push_back(std::to_string(f.stream.channels) + " channels sent to a " + std::to_string(f.device_channels) + "-channel output");
+			} else if (f.device_channels != 0 && f.device_channels < f.stream.channels) {
 				r.changes.push_back(std::to_string(f.stream.channels) + " channels are mixed to " + std::to_string(f.device_channels));
 			} else if (f.device_channels != 0 && f.device_channels <= kMaxChannels) {
 				// The same number of channels, but for other loudspeakers: the sound system has to
@@ -160,7 +163,7 @@ std::string hardware_volume_words(const PathFacts& f) {
 	char said[96];
 	if (high - low < 0.05) std::snprintf(said, sizeof said, "the device's own volume control at %.1f dB", high);
 	else std::snprintf(said, sizeof said, "the device's own volume control at %.1f to %.1f dB", low, high);
-	return said;
+	return f.hardware_volume_ours ? std::string(said) + ", set there by Arietta for DSD" : std::string(said);
 }
 
 OutputPath describe_path(const PathFacts& f, const std::string& way) {
@@ -175,7 +178,8 @@ OutputPath describe_path(const PathFacts& f, const std::string& way) {
 	p.device_bits = f.transport == PathFacts::Transport::Pcm && f.have_device_format && !f.device_is_dsd && !takes_float ? f.device_bits : 0;
 	p.unchanged = r.changes.empty();
 	p.verified = r.changes.empty() && r.unknown.empty();
-	p.exact = p.verified && !(f.transport == PathFacts::Transport::Pcm && f.stream.pcm == PcmFormat::F32);
+	p.exact = p.verified && !(f.transport == PathFacts::Transport::Pcm && floating_pcm(f.stream.pcm));
+	p.own_gain = f.own_gain;
 	p.shaped = f.own_shaped && f.own_bits != 0 && f.own_gain > 0.0 && (!is_unity(f.own_gain) || f.own_reduces);
 
 	const std::string to = f.have_target ? " to " + f.target : std::string();
@@ -195,7 +199,7 @@ OutputPath describe_path(const PathFacts& f, const std::string& way) {
 	case PathFacts::Transport::Pcm:
 		if (p.verified) {
 			// Decoded lossy audio is float and has no "bits of the file" to preserve; say what holds.
-			what = (f.stream.pcm == PcmFormat::F32 ? "unprocessed" : "bit-perfect") + to + " (" + khz(f.stream.rate) +
+			what = (floating_pcm(f.stream.pcm) ? "unprocessed" : "bit-perfect") + to + " (" + khz(f.stream.rate) +
 			       (f.device_format.empty() ? std::string() : ", " + f.device_format) + ")";
 		} else {
 			what = khz(f.stream.rate) + to;

@@ -38,6 +38,7 @@ struct OutputChoice {
 	QString id;                                    // the PipeWire node's name, the ALSA device, or the address of a network player's description
 	QString name;                                  // a network player's name, for words before it has been asked
 	bool dop = false;                              // the DAC understands DSD over PCM
+	bool card_volume = false;                      // the volume of DSD by the DAC's own control (direct outputs)
 	double delay = 0.5;                            // an AirPlay receiver: seconds between sending and hearing
 	bool given = false;                            // said on the command line: not to be replaced by what was kept
 };
@@ -48,12 +49,15 @@ class Playback : public QObject {
 	Q_PROPERTY(QString outputKind READ outputKind NOTIFY outputChanged)
 	Q_PROPERTY(QString outputId READ outputId NOTIFY outputChanged)
 	Q_PROPERTY(bool dop READ dop NOTIFY outputChanged)
+	Q_PROPERTY(bool cardVolume READ cardVolume NOTIFY outputChanged)
 	Q_PROPERTY(double airplayDelay READ airplayDelay NOTIFY outputChanged)
 	Q_PROPERTY(bool pairing READ pairing NOTIFY pairingChanged)
 	// An endpoint of Arietta's own that is not paired with this Arietta yet ("id", "name"): the one
 	// just added by its address, or chosen; empty where none is waiting for its figures.
 	Q_PROPERTY(QVariantMap toPair READ toPair NOTIFY pairingChanged)
 	Q_PROPERTY(bool listingOutputs READ listingOutputs NOTIFY outputsListed)
+	Q_PROPERTY(QString eventFilter MEMBER event_filter_ NOTIFY eventsChanged)
+	Q_PROPERTY(QString eventsText READ eventsText NOTIFY eventsChanged)
 	Q_PROPERTY(QString report READ report NOTIFY reportChanged)
 	Q_PROPERTY(bool reporting READ reporting NOTIFY reportChanged)
 	Q_PROPERTY(QString check READ check NOTIFY checkChanged)
@@ -74,6 +78,10 @@ class Playback : public QObject {
 	Q_PROPERTY(qint64 albumId READ albumId NOTIFY trackChanged)
 	Q_PROPERTY(qint64 trackId READ trackId NOTIFY trackChanged)
 	Q_PROPERTY(QString cover READ cover NOTIFY trackChanged)
+	// While nothing plays: what "play" goes on with and where (the song Arietta was left on),
+	// for Home's "Go on": title, artist, album, cover, trackId, place, seconds, placeText. Empty
+	// while something plays or the queue is empty.
+	Q_PROPERTY(QVariantMap waitingSong READ waitingSong NOTIFY progressChanged)
 	Q_PROPERTY(QString sourceText READ sourceText NOTIFY trackChanged)
 	Q_PROPERTY(QString pathText READ pathText NOTIFY progressChanged)
 	Q_PROPERTY(bool bitPerfect READ bitPerfect NOTIFY progressChanged)
@@ -84,6 +92,8 @@ class Playback : public QObject {
 	// The way to the device in its parts: what Arietta does to the samples, one entry per stage
 	// (none: nothing), and what becomes of them from there.
 	Q_PROPERTY(QStringList pathStages READ pathStages NOTIFY progressChanged)
+	// Arietta's own volume where it changes the samples ("volume -12.0 dB"), else "".
+	Q_PROPERTY(QString ownVolume READ ownVolume NOTIFY progressChanged)
 	// Each stage's kind at the same place (NowPlaying::stage_kinds): what the page "now playing"
 	// leads to from a step ("eq", "resample", "level" ...; "" for none).
 	Q_PROPERTY(QStringList pathKinds READ pathKinds NOTIFY progressChanged)
@@ -124,6 +134,7 @@ class Playback : public QObject {
 	Q_PROPERTY(RowModel* eqBands READ eqBands CONSTANT)
 	Q_PROPERTY(double eqLowered READ eqLowered NOTIFY eqEdited)
 	Q_PROPERTY(bool eqUnkept READ eqUnkept NOTIFY eqEdited)
+	Q_PROPERTY(bool mono READ mono NOTIFY progressChanged)
 	Q_PROPERTY(int crossfeed READ crossfeed NOTIFY progressChanged)          // 0 off, 1 light, 2 medium, 3 strong
 	// How channels are mixed down where the output lacks loudspeakers (engine/downmix.h): the
 	// centre's and the surrounds' levels in dB (-100: left out), and the bass channel mixed in.
@@ -135,6 +146,8 @@ class Playback : public QObject {
 	Q_PROPERTY(int dsdFilter READ dsdFilter NOTIFY progressChanged)
 	Q_PROPERTY(bool dsdUp READ dsdUp NOTIFY progressChanged)
 	Q_PROPERTY(int toDsd READ toDsd NOTIFY progressChanged)                 // 0 off, or 64, 128, 256, 512
+	// DSD made anew as DSD where it would become PCM on the way (Player::set_dsd_stays); kept with the output.
+	Q_PROPERTY(bool dsdStays READ dsdStays NOTIFY progressChanged)
 	Q_PROPERTY(QString toDsdNow READ toDsdNow NOTIFY progressChanged)
 	// What the settings of the Sound part do to what plays now, where they do nothing to it or it
 	// would not be plain (a station plays at its own level and speed and fades into nothing):
@@ -153,6 +166,22 @@ class Playback : public QObject {
 	Q_PROPERTY(RowModel* queue READ queue CONSTANT)
 	Q_PROPERTY(int currentIndex READ currentIndex NOTIFY trackChanged)
 	Q_PROPERTY(QString message READ message NOTIFY messageChanged)
+	// What the message leads to, where it leads somewhere: "report" (the report about the output
+	// in use, where what interrupted the sound is counted); "" for nothing.
+	Q_PROPERTY(QString messageAction READ messageAction NOTIFY messageActionChanged)
+	// Named sets of the output's sound settings, kept for every output and taken by the one in use
+	// (playback_presets.cpp): ReplayGain and its target, the equaliser, the correction filter, crossfeed, the downmix's
+	// levels, DSD made into PCM, the resampling filter, upsampling, everything as DSD with its
+	// modulator, and DSD that stays DSD. What belongs to a device is never part of one: whether its
+	// DAC understands DSD over PCM, its own volume, a receiver's streams, AirPlay's delay. Each:
+	// {name, inUse, changes (words: what using it would change), missing (words: what it names
+	// that is not kept here, and is switched off instead)}.
+	Q_PROPERTY(QVariantList presets READ presets NOTIFY presetsChanged)
+	Q_PROPERTY(QString presetName READ presetName NOTIFY presetsChanged)       // the one the settings are now; "" for none
+	// What interrupted the sound on the output in use, counted since a time it says (Interruption in
+	// player.h): {since (ms since the epoch), sinceText, output, ranDry (times), ranDrySeconds,
+	// underruns, carriedOn, failed, lines (the newest first, at most 20)}.
+	Q_PROPERTY(QVariantMap diagnostics READ diagnostics NOTIFY diagnosticsChanged)
 	Q_PROPERTY(bool opening READ opening NOTIFY openingChanged)
 	// The words of the song that is shown (library/lyrics.h), a moment after the track: each
 	// line with `text` and `at`, the second it is sung at (below 0: nobody says). `lyricLine`
@@ -197,10 +226,12 @@ public:
 	qint64 albumId() const { return album_id_; }
 	qint64 trackId() const { return track_id_; }
 	QString cover() const { return cover_; }
+	QVariantMap waitingSong() const;
 	QString sourceText() const { return source_text_; }
 	QString pathText() const { return QString::fromStdString(state_.now.output_path); }
 	QString notLevelled() const { return state_.playing ? QString::fromStdString(state_.now.not_levelled) : QString(); }
 	QStringList pathStages() const;
+	QString ownVolume() const;
 	QStringList pathKinds() const;
 	QString devicePath() const { return QString::fromStdString(state_.now.device_path); }
 	// What reaches the device is what is in the file (the engine says so, see NowPlaying::exact):
@@ -252,6 +283,10 @@ public:
 	QString eqName() const { return eq_name_; }
 	// Takes a profile's file in and switches it on. False (and a word in `message`) if it holds no filters.
 	Q_INVOKABLE bool importEq(const QUrl& file);
+	// Keeps a profile's text among the profiles under `name` (or "name 2" and so on: never in the
+	// place of one that is kept) and switches it on; the name it is kept under, or "" with a word in
+	// `message`. `passed_over`: lines of filters of no kind known here, which are said.
+	QString keepEqText(const QString& name, const QByteArray& bytes, int passed_over = 0);
 	Q_INVOKABLE void chooseEq(const QString& name);               // "": none
 	Q_INVOKABLE void removeEq(const QString& name);
 	// Another name for a profile (a file called just "ParametricEQ.txt" gets its folder's name,
@@ -263,6 +298,9 @@ public:
 	RowModel* eqBands() { return &eq_bands_; }
 	double eqLowered() const;
 	Q_INVOKABLE QVariantList eqCurve(int points) const;
+	// The curve of a kept profile by its name (the one in use as it is now, changes not kept
+	// included), from 20 Hz to 20 kHz in `points` steps of equal ratio; empty where there is none.
+	Q_INVOKABLE QVariantList eqCurveOf(const QString& name, int points) const;
 	// One filter anew. `hear`: what plays goes through the profile as it is now (heard at once,
 	// with the short gap of a seek); without it only the list and the curve change, for as
 	// long as something is being dragged.
@@ -288,6 +326,8 @@ public:
 	// Crossfeed for headphones (see engine/crossfeed.h). Kept between starts.
 	int crossfeed() const;
 	Q_INVOKABLE void setCrossfeed(int strength);
+	bool mono() const { return mix_levels_.mono; }
+	Q_INVOKABLE void setMono(bool on);
 	double mixCentre() const { return mix_levels_.centre_db; }
 	double mixSurrounds() const { return mix_levels_.surround_db; }
 	bool mixLfe() const { return mix_levels_.lfe; }
@@ -299,6 +339,8 @@ public:
 	// way out. Kept between starts.
 	int toDsd() const { return to_dsd_; }
 	Q_INVOKABLE void setToDsd(int multiple);
+	bool dsdStays() const { return dsd_stays_; }
+	Q_INVOKABLE void setDsdStays(bool on);
 	// What that means for the track that plays, in a sentence (the setting does nothing to DSD
 	// that goes out as it is, and a listener who plays such a file sees the buttons do nothing).
 	// Empty while the setting is off or nothing plays.
@@ -337,6 +379,7 @@ public:
 	QString outputKind() const { return output_.kind; }
 	QString outputId() const { return output_.id; }
 	bool dop() const { return output_.dop; }
+	bool cardVolume() const { return output_.card_volume; }
 	double airplayDelay() const { return output_.delay; }
 	bool listingOutputs() const { return listing_; }
 	// Finds out which outputs there are (in a thread of its own; `outputs` is filled when it is done).
@@ -348,7 +391,10 @@ public:
 	// plays now and how. Made in a thread of its own; `report` holds it when it is done. Names
 	// no music (no titles, no files): the listener reads it before handing it on.
 	Q_INVOKABLE void makeReport();
-	Q_INVOKABLE void copyReport() const;
+	Q_INVOKABLE void copyReport(bool events = false) const;
+	Q_INVOKABLE bool saveReport(const QUrl& file, bool events = false);
+	Q_INVOKABLE void clearEvents();
+	QString eventsText() const;
 	QString report() const { return report_; }
 	bool reporting() const { return reporting_; }
 	// A silent check of the output in use (engine/device_check.h): digital silence in every format
@@ -389,6 +435,7 @@ public:
 	// on: a test or a picture of the app sends nothing out.
 	void setLookForPlayers(bool on) { look_for_players_ = on; }
 	Q_INVOKABLE void setDop(bool dop);
+	Q_INVOKABLE void setCardVolume(bool on);
 	Q_INVOKABLE void setAirplayDelay(double seconds);
 	int currentIndex() const { return state_.playing ? state_.current : state_.resume; }
 	// What "play" begins with while nothing plays (the place kept in the queue), or nothing.
@@ -396,6 +443,24 @@ public:
 		return !state_.playing && state_.resume >= 0 && (size_t)state_.resume < state_.queue.size() ? &state_.queue[(size_t)state_.resume] : nullptr;
 	}
 	QString message() const { return message_; }
+	QString messageAction() const { return message_action_; }
+	QVariantList presets() const { return presets_view_; }
+	QString presetName() const { return preset_in_use_; }
+	QVariantMap diagnostics() const;
+	// A preset of the settings of the output in use: kept as a new one (false, said, where the name
+	// is taken), what is set now kept into one, used, renamed, taken away.
+	Q_INVOKABLE bool keepPreset(const QString& name);
+	Q_INVOKABLE void updatePreset(const QString& name);
+	Q_INVOKABLE void usePreset(const QString& name);
+	Q_INVOKABLE bool renamePreset(const QString& name, const QString& to);
+	Q_INVOKABLE void removePreset(const QString& name);
+	// A preset as a file, to take to another computer: its settings and the equaliser's profile it
+	// names (the correction filter's files are said, not carried); and one taken in from such a
+	// file, its profile kept as any imported one is (never in place of one kept), not used yet.
+	Q_INVOKABLE bool exportPreset(const QString& name, const QUrl& file);
+	Q_INVOKABLE bool importPreset(const QUrl& file);
+	// Count what interrupts the sound on the output in use from now on.
+	Q_INVOKABLE void countAgain();
 
 	// An album from a place in it; with `otherForm` the multichannel form of a disc that has two.
 	Q_INVOKABLE void playAlbum(qint64 album, int index = 0, bool otherForm = false);
@@ -489,7 +554,8 @@ public:
 	Q_INVOKABLE void rateWhatPlays(int marks);
 	Q_INVOKABLE void setRepeat(int repeat);
 	Q_INVOKABLE void stop();
-	void saveState();
+	bool saveState();
+	bool saveForBackup();
 	// The queue's file is written away from the window's thread (it may be a whole library):
 	// this waits until what was handed over is on the disk (tests; the destructor does it too).
 	void waitForQueueFile() { queue_pool_.waitForDone(); }
@@ -497,6 +563,8 @@ public:
 	void tellListener(const QString& text) { say(text); }
 	// Something only worth knowing, from outside this class (it goes by itself).
 	void noteForListener(const QString& text) { note(text); }
+	// What interrupted the sound, as the session says it (also for the tests, which have no device that runs dry).
+	void interruptionHeard(const arietta::Interruption& what) { interrupted(what); }
 	// Into the queue, at its end or behind what is heard, and said in the bar: the queue is
 	// elsewhere on the screen, and without a word nothing seems to have happened.
 	void toQueue(std::vector<arietta::QueueItem> items, bool next);
@@ -529,6 +597,7 @@ signals:
 	void outputChanged();
 	void outputsListed();
 	void reportChanged();
+	void eventsChanged();
 	void checkChanged();
 	void capturesChanged();
 	void eqChanged();
@@ -540,6 +609,9 @@ signals:
 	void lyricLineChanged();
 	void opened(int tracks);
 	void settingChanged(const QString& name);
+	void presetsChanged();
+	void messageActionChanged();
+	void diagnosticsChanged();
 
 protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;
@@ -590,6 +662,30 @@ private:
 	bool busyChecking(bool changing = false);   // says why and is true while the output is checked
 	void note(const QString& text);
 	QTimer message_timer_;
+	QString message_action_;
+	// Presets (playback_presets.cpp): kept as [{name, settings}]; the one last used for the output
+	// in use (kept with its settings as "preset"); what is shown of them, made anew when it changes.
+	QJsonArray presets_;
+	QString preset_taken_, preset_in_use_;
+	QVariantList presets_view_;
+	void refreshPresets();
+	QJsonObject currentPreset() const;
+	QJsonObject presetOf(const QString& name) const;
+	QStringList presetChanges(const QJsonObject& from, const QJsonObject& to) const;
+	QStringList presetMissing(const QJsonObject& settings) const;
+	QString keptEqAs(const QString& name, const QByteArray& bytes);   // keepEqText without choosing it
+	// What interrupted the sound, as the session said it, and since when each output is counted.
+	struct Interrupted {
+		qint64 at = 0;                     // ms since the epoch
+		int kind = 0;                      // Interruption::Kind
+		double seconds = 0;
+		quint64 count = 1;
+		QString why, output;               // the output by outputKey()
+	};
+	std::vector<Interrupted> interrupted_;
+	QHash<QString, qint64> counted_since_;
+	void interrupted(const arietta::Interruption& what);
+	QString interruptionsText() const;   // for the report
 	QTimer together_timer_;
 	QMap<int, QStringList> together_;   // files opened together, by how, not yet handed on
 	QTimer retranslate_;            // another language: the words made here, asked for again
@@ -611,6 +707,10 @@ private:
 	std::thread lister_;
 	std::thread reporter_;
 	QString report_;
+	QString event_filter_;
+	QStringList events_;  // bounded, oldest first, no file names or free-form driver messages
+	void recordEvent(const QString& event);
+	void recordChanges(const arietta::SessionState& was);
 	bool reporting_ = false;
 	std::thread checker_;
 	QString check_;
@@ -644,6 +744,7 @@ private:
 	arietta::MixLevels mix_levels_;
 	arietta::DsdConversion dsd_to_pcm_;
 	int to_dsd_ = 0;
+	bool dsd_stays_ = false;
 	int modulator_ = 0;
 	bool upsampling_ = false;
 	QString upsample_to_ = QStringLiteral("highest");
@@ -676,6 +777,7 @@ private:
 	// file is shown (`lyrics_key_` names the one they are of), and the line being sung is
 	// followed between the session's reports of the position, which come four times a second:
 	// a timer waits for the next line's time, counted on from the last report.
+	void relocateLyrics(const std::string& from, const std::string& to, const std::vector<arietta::TrackRef>& relative);
 	void lookForLyrics(const arietta::TrackRef* ref);
 	void followLyrics();
 	arietta::Lyrics lyrics_;

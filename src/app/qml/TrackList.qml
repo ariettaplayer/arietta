@@ -32,7 +32,7 @@ KeyedList {
                     { text: qsTr("Play next"), act: () => list.queued(id, true) },
                     { text: qsTr("Add to the queue"), act: () => list.queued(id, false) },
                     { text: qsTr("Add to a playlist…"), act: () => list.listed(id) },
-                    { text: qsTr("Show the file"), act: () => library.showFile(id) }].concat((playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, id, 0) }))), over.line)
+                    { text: qsTr("Show the file"), act: () => library.showFile(id) }].concat(ApplicationWindow.window.trackLinks(id, list.withAlbum), (playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, id, 0) }))), over.line)
     }
     onOtherKey: event => {
         if (event.modifiers !== Qt.NoModifier || !currentItem) return
@@ -95,8 +95,9 @@ KeyedList {
         Rectangle {
             id: line
             width: parent.width
-            height: 38
+            height: Theme.compact ? 38 : 44
             color: row.picked ? Theme.chosen : over.hovered ? Theme.raised : "transparent"
+            Behavior on color { ColorAnimation { duration: 90 } }
             Ring { shown: row.ListView.isCurrentItem && list.keysHere }
             Rectangle { visible: row.heard; width: 3; height: parent.height; color: Theme.signal }
             Label2 {
@@ -135,7 +136,7 @@ KeyedList {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 16
                 Label2 {
-                    visible: over.hovered
+                    visible: over.hovered && list.width >= 740
                     text: qsTr("+ playlist")
                     caps: true
                     color: listArea.containsMouse ? Theme.signal : Theme.dim
@@ -149,7 +150,7 @@ KeyedList {
                     }
                 }
                 Label2 {
-                    visible: over.hovered
+                    visible: over.hovered && list.width >= 740
                     text: qsTr("next")
                     caps: true
                     color: nextArea.containsMouse ? Theme.signal : Theme.dim
@@ -163,7 +164,7 @@ KeyedList {
                     }
                 }
                 Label2 {
-                    visible: over.hovered
+                    visible: over.hovered && list.width >= 740
                     text: qsTr("+ queue")
                     caps: true
                     color: queueArea.containsMouse ? Theme.signal : Theme.dim
@@ -181,18 +182,19 @@ KeyedList {
                     keyed: false
                     Accessible.ignored: true
                     anchors.verticalCenter: parent.verticalCenter
+                    visible: list.width >= 410
                     opacity: row.rating > 0 || over.hovered ? 1 : 0
                     value: row.rating
                     onRated: value => library.rate(row.trackId, value)
                 }
                 Label2 {
-                    visible: list.withPlays
+                    visible: list.withPlays && list.width >= 550
                     text: row.plays > 0 ? qsTr("%n play(s)", "", row.plays) : ""
                     width: 70
                     horizontalAlignment: Text.AlignRight
                 }
                 Label2 {
-                    visible: list.withFormat
+                    visible: list.withFormat && list.width >= 470
                     text: row.format
                     width: 86
                     horizontalAlignment: Text.AlignRight

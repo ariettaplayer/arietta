@@ -209,11 +209,13 @@ TEST(Modulator, LookingAheadKeepsItsNoiseFurtherOutOfTheBand) {
 	uint64_t overloads = 0;
 	modulated(ahead_design(), tone(0.7, hz, kDsd64, kStretch), &overloads, false);
 	EXPECT_GT(overloads, 100u);
-	// At DSD128 the converter keeps its noise out of a band of 40 kHz: as little there as DSD64's to 20.
+	// At DSD128 the converter keeps its noise out of a band of 35 kHz: below 20 kHz 7 dB less than a
+	// band of 40 kHz left (-154 dB here), and the stretch from 35 to 40 kHz still well below the music.
 	const double rate = 2 * kDsd64, hz128 = whole_tone(5000, rate);
-	const std::vector<uint8_t> bits = modulated(ahead_design(rate, 40000), tone(0.25, hz128, rate, kStretch), nullptr, true);
-	EXPECT_LT(listen(bits, kLead, rate, hz128, 0, 20000).rest_db, -150.0);
-	EXPECT_LT(listen(bits, kLead, rate, hz128, 0, 40000).rest_db, -145.0);
+	const std::vector<uint8_t> bits = modulated(ahead_design(rate, 35000), tone(0.25, hz128, rate, kStretch), nullptr, true);
+	EXPECT_LT(listen(bits, kLead, rate, hz128, 0, 20000).rest_db, -159.0);
+	EXPECT_LT(listen(bits, kLead, rate, hz128, 0, 35000).rest_db, -155.0);
+	EXPECT_LT(listen(bits, kLead, rate, hz128, 0, 40000).rest_db, -135.0);
 }
 
 TEST(Modulator, LookingAheadItsBitsComeLateAndWhole) {
@@ -314,9 +316,9 @@ TEST(PcmToDsd, ATonesLevelTimingAndLength) {
 		bool ahead;
 	};
 	// Both modulators (the plain one keeps its noise out of 30 kHz at DSD128, the one that looks
-	// ahead out of 40).
+	// ahead out of 35).
 	for (const Case& c : {Case{44100, 2822400, 20000, false}, Case{48000, 2822400, 20000, false}, Case{96000, 2822400, 20000, false}, Case{192000, 5644800, 30000, false}, Case{176400, 2822400, 20000, false},
-	                      Case{44100, 2822400, 20000, true}, Case{96000, 2822400, 20000, true}, Case{192000, 5644800, 40000, true}}) {
+	                      Case{44100, 2822400, 20000, true}, Case{96000, 2822400, 20000, true}, Case{192000, 5644800, 35000, true}}) {
 		PcmToDsd::Options options;
 		options.look_ahead = c.ahead ? PcmToDsd::LookAhead::Always : PcmToDsd::LookAhead::Never;
 		PcmToDsd converter(1, c.pcm, c.dsd, options);
@@ -349,11 +351,11 @@ TEST(PcmToDsd, ATonesLevelTimingAndLength) {
 		EXPECT_NEAR(h.tone_db, 20 * std::log10(0.25), 0.002) << c.pcm;
 		EXPECT_NEAR(h.phase, 0.0, 2 * kPi * hz * 0.02 / c.dsd) << c.pcm;       // within a fiftieth of a sample
 		// (DSD64 plain: the dither's 2 dB, see SilenceStaysSilence.)
-		EXPECT_LT(h.rest_db, c.ahead ? (c.dsd > 2822400 ? -150.0 : -145.0) : c.dsd > 2822400 ? -140.0 : -124.0) << c.pcm << " " << c.ahead;
+		EXPECT_LT(h.rest_db, c.ahead ? (c.dsd > 2822400 ? -159.0 : -145.0) : c.dsd > 2822400 ? -140.0 : -124.0) << c.pcm << " " << c.ahead;
 		if (c.dsd > 2822400) {
 			// The plain modulator keeps the noise of DSD128 out of the band to 30 kHz, so its room goes
 			// into the music's band (-146 dB to 20 kHz, and from there to 30 kHz) where a band of 40 kHz
-			// left -130 dB; the one that looks ahead out of 40 kHz, at -149 dB.
+			// left -130 dB; the one that looks ahead out of 35 kHz.
 			EXPECT_LT(listen(bits, from, c.dsd, 0, 20000, c.band).rest_db, c.ahead ? -145.0 : -140.0) << c.pcm;
 		}
 		EXPECT_EQ(converter.rounded_off(), 0u);

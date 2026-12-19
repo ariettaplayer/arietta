@@ -311,6 +311,28 @@ TEST(Rules, OrderAndLimit) {
 	EXPECT_TRUE(other);
 }
 
+TEST(Rules, ATimeLimitCanIncludeManyShortTracks) {
+	Shelf shelf;
+	shelf.lib.begin();
+	for (int n = 1; n <= 160; ++n) {
+		const std::string title = "Excerpt " + std::to_string(n);
+		shelf.add(0, title + ".flac", Made{.title = title, .album = "Excerpts", .artists = {"Band"}, .seconds = 1, .track = n});
+	}
+	shelf.lib.finish_changes();
+	shelf.lib.commit();
+	const std::string rule = "album is Excerpts order by random limit 2.5 minutes";
+	const Names found = shelf.find(rule);
+	ASSERT_EQ(found.size(), 150u);
+	const Names all = shelf.find("album is Excerpts order by random");
+	ASSERT_EQ(all.size(), 160u);
+	EXPECT_TRUE(std::equal(found.begin(), found.end(), all.begin()));
+	ASSERT_NE(shelf.lib.add_smart_playlist("Short tracks", rule), 0);
+	const auto lists = shelf.lib.playlists();
+	ASSERT_EQ(lists.size(), 1u);
+	EXPECT_EQ(lists.front().entries, 150);
+	EXPECT_EQ(lists.front().seconds, 150);
+}
+
 TEST(Rules, WhatIsNoRuleIsSaidWithItsPlace) {
 	EXPECT_EQ(why("ratng > 3").at, 0u);
 	EXPECT_NE(why("ratng > 3").what.find("\"ratng\" is not something a rule can ask about"), std::string::npos);

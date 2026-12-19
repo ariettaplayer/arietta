@@ -36,7 +36,6 @@ void read_samples(const AudioFormat& f, const uint8_t* p, size_t count, double* 
 	}
 }
 
-size_t sample_bytes(const AudioFormat& f) { return f.pcm == PcmFormat::S16 ? 2 : 4; }
 
 }  // namespace
 
@@ -64,15 +63,14 @@ size_t Crossfader::begin(const AudioFormat& stream, size_t extra) {
 	mixing_ = length_ > 0;
 	const unsigned bits = stream.pcm == PcmFormat::S16 ? 16 : std::clamp(stream.bits ? stream.bits : 24u, 8u, 32u);
 	dither_.reset();
-	if (stream.pcm != PcmFormat::F32 && bits <= 24) dither_ = std::make_unique<Dither>(stream.channels, bits, stream.rate);
+	if (!floating_pcm(stream.pcm) && bits <= 24) dither_ = std::make_unique<Dither>(stream.channels, bits, stream.rate);
 	return length_;
 }
 
 void Crossfader::lay_over(const uint8_t* next, size_t bytes, std::vector<uint8_t>& out) {
 	// `bytes` of the fade from `done_` on, with `next` laid over what is held (or nothing, where
 	// `next` is null).
-	const size_t width = sample_bytes(format_);
-	const size_t frame = width * format_.channels;
+	const size_t frame = format_.frame_bytes();
 	const size_t frames = bytes / frame, count = frames * format_.channels;
 	if (frames == 0) return;
 	a_.resize(count);
@@ -91,7 +89,9 @@ void Crossfader::lay_over(const uint8_t* next, size_t bytes, std::vector<uint8_t
 	const size_t at = out.size();
 	out.resize(at + frames * frame);
 	uint8_t* p = out.data() + at;
-	if (format_.pcm == PcmFormat::F32) {
+	if (format_.pcm == PcmFormat::F64) {
+		std::memcpy(p, a_.data(), count * sizeof(double));
+	} else if (format_.pcm == PcmFormat::F32) {
 		for (size_t i = 0; i < count; ++i) {
 			const float v = (float)a_[i];
 			std::memcpy(p + 4 * i, &v, 4);
@@ -134,7 +134,7 @@ void Crossfader::mix(const uint8_t* data, size_t bytes, std::vector<uint8_t>& ou
 		bytes -= take;
 	}
 	if (bytes == 0) return;
-	const size_t frame = sample_bytes(format_) * format_.channels;
+	const size_t frame = format_.frame_bytes();
 	const size_t over = std::min(bytes - bytes % frame, length_ - done_);
 	lay_over(data, over, out);
 	data += over;

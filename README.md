@@ -8,12 +8,12 @@
 A music player for Linux and Windows that plays your music untouched, from MP3 to hi-res and
 DSD, and shows you what happens to the sound on its way to your speakers.
 
-**Status:** 0.4.0 (December 2026): early, for those who want to try it.
+**Status:** 0.5.0 (December 2026): early, for those who want to try it.
 
 ![Now playing: an album of a made-up collection, bit-perfect to a USB DAC](docs/screenshots/now.png)
 
 More pictures: [the albums](docs/screenshots/albums.png), [every track as a table](docs/screenshots/tracks.png).
-[Measurements](docs/measurements/README.md) of the resampler and of the conversions of DSD, beside SoX.
+[Measurements](docs/measurements/README.md) of resampling, DSD conversion, dither, equalisation and peaks between samples.
 
 ## What it does
 
@@ -27,8 +27,10 @@ More pictures: [the albums](docs/screenshots/albums.png), [every track as a tabl
   that every sample arrives as sent, or what became of it.
 - **Plays what you have:** FLAC, ALAC, WAV, AIFF, WavPack, APE, MP3, AAC, Ogg, Opus and more;
   DSD (DSF, DSDIFF, DST, SACD images) as native DSD, as DSD over PCM, or converted by its own
-  filter where the device takes no DSD; audio CDs; internet radio; your own Jellyfin or
+  filter where the device takes no DSD (and, if you like, made into DSD again where the volume or
+  the equaliser has to change it); audio CDs; internet radio; your own Jellyfin or
   Subsonic server (Navidrome and the like); cue sheets and playlists;
+  audio from some unencrypted DVD images and Blu-ray folders (experimental);
   tracker modules and the music of game consoles (NSF, SPC, VGM and more).
 - **Rips CDs exactly:** checked against AccurateRip and the CUETools database, read again with
   the drive's cache emptied wherever they cannot vouch for a track, the drive's offset found on
@@ -42,10 +44,10 @@ More pictures: [the albums](docs/screenshots/albums.png), [every track as a tabl
   playlists can be taken over from another player. Albums and playlists can be written as FLAC,
   ALAC, WAV, Opus, AAC or MP3 for a phone or a car, with their names and pictures, and a card
   or folder kept in step with a playlist.
-- **More when you want it:** equal loudness, an equaliser that reads AutoEq profiles, crossfeed for
-  headphones, room correction, upsampling, PCM converted to DSD, another speed or pitch,
-  crossfades between tracks. All are experimental, off by default, and named on the line under
-  the seek bar when at work.
+- **More when you want it:** equal loudness, an equaliser that reads AutoEq profiles or looks one
+  up by your headphones' name, crossfeed for headphones, room correction, upsampling, PCM
+  converted to DSD, another speed or pitch, crossfades between tracks. All are experimental, off
+  by default, and named on the line under the seek bar when at work.
 - **To the rest of the house:** a network player (UPnP/DLNA), a Chromecast or anything with
   Google Cast built in, an AirPlay receiver: Arietta plays, the device sounds. Or an endpoint of
   Arietta's own (`arietta-endpoint`) on a computer beside a DAC: bit-perfect over the network,
@@ -56,9 +58,11 @@ More pictures: [the albums](docs/screenshots/albums.png), [every track as a tabl
 ## Privacy
 
 No account, no telemetry. Arietta goes online only for something you do: looking an album up
-(MusicBrainz), putting in a CD (to find its names), ripping a CD (AccurateRip and the CUETools
+(MusicBrainz), asking for missing covers (album titles and artists go to MusicBrainz,
+release IDs to the Cover Art Archive), putting in a CD (to find its names), ripping a CD (AccurateRip and the CUETools
 database are asked by its table of contents), playing or searching for a radio station, looking
-up the words of a song (LRCLIB, by its title, artist, album and length), playing from a server of
+up the words of a song (LRCLIB, by its title, artist, album and length), looking up a profile for
+your headphones (the AutoEq project's list on GitHub, searched on your computer), playing from a server of
 your own once you add it, sending what you listen to your own ListenBrainz account once you
 connect it, and asking GitHub whether a newer Arietta is out once you switch that on (Settings,
 General) or press "Look now".
@@ -134,7 +138,10 @@ arietta-play --endpoint HOST --pair 123456 FILE...   # play to it (its figures, 
 arietta-play --asio DRIVER FILE...       # Windows: through an ASIO driver (--outputs lists them)
 ```
 For scripts and other programs, [docs/control.md](docs/control.md) has every command and its
-answers.
+answers. **Settings → Library** can [back up and restore](docs/backup.md)
+your profile with Python 3 and SQLite. Use Ctrl+F in Settings to find a
+control. Select a year or genre on an album, or open a track’s menu to
+browse its credits. Alt+Left takes you back.
 
 Keys in the window: Space plays and pauses, Ctrl+Left/Right previous and next, Shift+Left/Right
 ten seconds back and on, Ctrl+Up/Down louder and quieter, Ctrl+Shift+Down silent and back,
@@ -162,7 +169,10 @@ Good to know:
   and the signal path says so. Not fully tested yet.
 - Something wrong with your sound device? Settings, Output, "report about the one in use" gives a
   report to put into your bug report. It names your system and your sound devices, never your
-  music or your computer. Below it are a silent check of the device and the bit-perfect
+  music or your computer. **Live events** shows the last 200 playback changes across outputs
+  since opening Arietta. Filter by a rate or event, then copy or save the matching lines.
+  **Make it again** refreshes the full report including the unfiltered history.
+  Below it are a silent check of the device and the bit-perfect
   self-test (`arietta-play --self-test` on the command line), which is heard: turn the volume
   down first.
 

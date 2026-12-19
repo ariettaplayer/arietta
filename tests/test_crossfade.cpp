@@ -56,6 +56,24 @@ TEST(Crossfade, WhatIsHeldGoesOutAsItIsWithoutANextTrack) {
 	EXPECT_TRUE(x.idle());
 }
 
+TEST(Crossfade, KeepsDoublesUntilDeviceConversion) {
+	const AudioFormat f = pcm(PcmFormat::F64, 64, 1);
+	const size_t frames = 1000;
+	std::vector<double> a(frames, 0.75 + 1e-10), b(frames, -0.25);
+	Crossfader x;
+	x.hold(reinterpret_cast<const uint8_t*>(a.data()), frames * sizeof(double));
+	ASSERT_EQ(x.begin(f, 0), frames * sizeof(double));
+	std::vector<uint8_t> out;
+	x.mix(reinterpret_cast<const uint8_t*>(b.data()), frames * sizeof(double), out);
+	ASSERT_EQ(out.size(), frames * sizeof(double));
+	for (size_t i = 0; i < frames; ++i) {
+		double v;
+		std::memcpy(&v, out.data() + i * sizeof(double), sizeof(double));
+		const double in = gain_in(i, frames);
+		ASSERT_NEAR(v, a[i] * (1 - in) + b[i] * in, 1e-14) << i;
+	}
+}
+
 TEST(Crossfade, TheGainsAddUpToOneAndFloatsAreExact) {
 	const AudioFormat f = pcm(PcmFormat::F32, 24, 1);
 	const size_t frames = 1000;

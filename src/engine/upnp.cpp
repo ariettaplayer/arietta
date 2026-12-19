@@ -248,6 +248,44 @@ std::vector<UpnpPlayer> upnp_find(int wait_ms, uint16_t from_port) {
 	return out;
 }
 
+bool upnp_asked(const std::string& address, UpnpPlayer& player, int wait_ms, uint16_t port) {
+	// The answer to a question put to one device comes back the way the question went, which a
+	// firewall that keeps track of connections lets in.
+	net::Packets packets;
+	if (!packets.open(0)) return false;
+	packets.send(address, port, question(kPlayerKind));
+	packets.send(address, port, question("ssdp:all"));
+	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+	for (;;) {
+		const int left = (int)std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+		std::string packet, from;
+		if (left <= 0 || !packets.receive(packet, from, left)) return false;
+		const std::string at = line_of(packet, "location");
+		if (!at.empty() && upnp_names_itself(at, from) && upnp_describe(at, player, nullptr)) return true;
+	}
+}
+
+void upnp_ask_also(std::vector<UpnpPlayer>& players, const std::vector<std::string>& addresses) {
+	const auto listed = [&](const std::string& address) {
+		return std::any_of(players.begin(), players.end(), [&](const UpnpPlayer& p) {
+			return p.description.find("//" + address + ":") != std::string::npos || p.description.find("//" + address + "/") != std::string::npos;
+		});
+	};
+	std::vector<std::string> ask;
+	for (const std::string& a : addresses)
+		if (!a.empty() && ask.size() < 16 && !listed(a) && std::find(ask.begin(), ask.end(), a) == ask.end()) ask.push_back(a);
+	std::vector<UpnpPlayer> asked(ask.size());
+	std::vector<char> found(ask.size(), 0);
+	std::vector<std::thread> askers;
+	for (size_t i = 0; i < ask.size(); ++i) askers.emplace_back([&, i] { found[i] = upnp_asked(ask[i], asked[i]); });
+	for (std::thread& t : askers) t.join();
+	for (size_t i = 0; i < ask.size(); ++i) {
+		if (!found[i] || std::any_of(players.begin(), players.end(), [&](const UpnpPlayer& p) { return p.description == asked[i].description; })) continue;
+		upnp_remember(asked[i].description);
+		players.push_back(asked[i]);
+	}
+}
+
 bool upnp_at(const std::string& where_in, UpnpPlayer& player, std::string* error) {
 	std::string where = where_in;
 	while (!where.empty() && std::isspace((unsigned char)where.back())) where.pop_back();
@@ -261,22 +299,7 @@ bool upnp_at(const std::string& where_in, UpnpPlayer& player, std::string* error
 		say(error, "\"" + where + "\" is no address of a device on the network (it would look like 192.168.1.20)");
 		return false;
 	}
-	// Asked directly: the answer to a question put to one device comes back the way the question went.
-	{
-		net::Packets packets;
-		if (packets.open(0)) {
-			packets.send(where, kEverybodyPort, question(kPlayerKind));
-			packets.send(where, kEverybodyPort, question("ssdp:all"));
-			const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
-			for (;;) {
-				const int left = (int)std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
-				std::string packet, from;
-				if (left <= 0 || !packets.receive(packet, from, left)) break;
-				const std::string at = line_of(packet, "location");
-				if (!at.empty() && upnp_names_itself(at, from) && upnp_describe(at, player, nullptr)) return true;
-			}
-		}
-	}
+	if (upnp_asked(where, player)) return true;
 	// Where players of the common makes keep their descriptions.
 	static const std::pair<uint16_t, const char*> places[] = {
 		{60006, "/upnp/desc/aios_device/aios_device.xml"},      // Denon and Marantz receivers and players (HEOS)

@@ -16,11 +16,15 @@ KeyedList {
     onChosen: index => { if (currentItem) list.opened(currentItem.albumId) }
     onMenuAsked: (index, over) => {
         const id = over.albumId
+        const person = ApplicationWindow.window.artistId(over.artist)
         list.offer([{ text: qsTr("Open"), act: () => list.opened(id) },
                     { text: qsTr("Play"), act: () => list.played(id) },
                     { text: qsTr("Play next"), act: () => list.queued(id, true) },
                     { text: qsTr("Add to the queue"), act: () => list.queued(id, false) },
-                    { text: qsTr("Show the folder"), act: () => library.showFolder(id) }].concat((playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, 0, id) }))), over)
+                    { text: qsTr("Show the folder"), act: () => library.showFolder(id) }].concat(
+                        over.year > 0 ? [{ text: qsTr("Year: %1").arg(over.year), act: () => ApplicationWindow.window.related("year", over.year) }] : [],
+                        person ? [{ text: qsTr("Open the artist"), act: () => ApplicationWindow.window.openArtist(person) }] : [],
+                        (playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, 0, id) }))), over)
     }
     signal sortAsked(string key)
     property string sortedBy
@@ -28,7 +32,7 @@ KeyedList {
 
     readonly property int gap: 16
     readonly property int yearWidth: 52
-    readonly property int tracksWidth: 54
+    readonly property int tracksWidth: 80
     readonly property int lengthWidth: 70
     readonly property int kindWidth: width > 900 ? 130 : 0
     readonly property real rest: width - 12 - 40 - yearWidth - tracksWidth - lengthWidth - kindWidth - 7 * gap
@@ -54,9 +58,9 @@ KeyedList {
             SortHeading { width: list.titleWidth; text: qsTr("Title"); key: "title"; sortedBy: list.sortedBy; down: list.down; onAsked: key => list.sortAsked(key) }
             SortHeading { width: list.artistWidth; text: qsTr("Artist"); key: "artist"; sortedBy: list.sortedBy; down: list.down; onAsked: key => list.sortAsked(key) }
             SortHeading { width: list.yearWidth; text: qsTr("Year"); key: "year"; sortedBy: list.sortedBy; down: list.down; atEnd: true; onAsked: key => list.sortAsked(key) }
-            SortHeading { width: list.tracksWidth; text: qsTr("Tracks"); atEnd: true }
+            SortHeading { width: list.tracksWidth; text: qsTr("Tracks"); key: "tracks"; sortedBy: list.sortedBy; down: list.down; atEnd: true; onAsked: key => list.sortAsked(key) }
             SortHeading { width: list.lengthWidth; text: qsTr("Length"); key: "length"; sortedBy: list.sortedBy; down: list.down; atEnd: true; onAsked: key => list.sortAsked(key) }
-            SortHeading { visible: list.kindWidth > 0; width: list.kindWidth; text: qsTr("Kind") }
+            SortHeading { visible: list.kindWidth > 0; width: list.kindWidth; text: qsTr("Kind"); key: "format"; sortedBy: list.sortedBy; down: list.down; onAsked: key => list.sortAsked(key) }
         }
     }
 
@@ -74,7 +78,7 @@ KeyedList {
         required property int index
         readonly property bool heard: playback.playing && playback.albumId === line.albumId
         width: list.width
-        height: 52
+        height: Theme.compact ? 48 : 56
         color: area.containsMouse ? Theme.raised : "transparent"
         Accessible.role: Accessible.ListItem
         Accessible.name: [line.title, line.artist].concat(line.year > 0 ? [line.year] : []).concat([qsTr("%n track(s)", "", line.tracks), library.timeText(line.seconds)])
@@ -86,12 +90,13 @@ KeyedList {
         Rectangle { visible: line.heard; width: 3; height: parent.height; color: Theme.signal }
 
         Row {
+            z: 1
             x: 12
             anchors.verticalCenter: parent.verticalCenter
             spacing: list.gap
             Cover {
                 width: 40
-                height: 40
+                height: width
                 source: line.cover
                 name: line.title
             }
@@ -104,12 +109,11 @@ KeyedList {
                 font.pixelSize: Theme.normal
                 elide: Text.ElideRight
             }
-            Text {
-                textFormat: Text.PlainText
+            ArtistLink {
                 width: list.artistWidth
                 anchors.verticalCenter: parent.verticalCenter
                 text: line.artist
-                color: Theme.dim
+                keyed: false
                 font.pixelSize: Theme.normal
                 elide: Text.ElideRight
             }
@@ -118,6 +122,14 @@ KeyedList {
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 text: line.year > 0 ? line.year : ""
+                font.underline: yearLink.containsMouse
+                color: yearLink.containsMouse ? Theme.signal : Theme.dim
+                Press {
+                    id: yearLink
+                    keyed: false
+                    enabled: line.year > 0
+                    onActivated: ApplicationWindow.window.related("year", line.year)
+                }
                 font.pixelSize: Theme.normal
             }
             Label2 {

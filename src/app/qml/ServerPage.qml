@@ -50,6 +50,7 @@ Item {
             width: 300
             visible: servers.shown !== ""
             hint: qsTr("Words of a name on the server")
+            clearable: true
             onAccepted: page.look()
         }
         TextButton { text: qsTr("Look"); name: qsTr("Look on the server"); visible: servers.shown !== ""; onClicked: page.look() }

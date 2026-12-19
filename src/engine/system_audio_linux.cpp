@@ -101,6 +101,7 @@ std::unique_ptr<Output> open_output(Route route, const std::string& id, const Ou
 		direct->set_trust_plugins(options.trust_virtual);
 		direct->set_lead_in(options.lead_in);
 		direct->set_trust_clock(options.trust_clock);
+		direct->set_card_volume_for_dsd(options.card_volume_for_dsd);
 		return direct;
 	}
 	// The system's default where PipeWire offers nothing: ALSA's default device, as a device that

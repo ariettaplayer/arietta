@@ -28,7 +28,7 @@ Column {
         else library.tracksView = v
         const kept = Object.assign({}, v)
         delete kept.words
-        playback.setSetting(which + "View", kept)
+        playback.setSetting(which === "albums" ? "albumsView" : "tracksView", kept)
     }
     function clear() {
         words.text = ""
@@ -44,7 +44,7 @@ Column {
     }
     // What was chosen before, when the page is first made; the tracks are read only then.
     Component.onCompleted: {
-        const kept = playback.setting(which + "View", {})
+        const kept = playback.setting(which === "albums" ? "albumsView" : "tracksView", {})
         if (which === "albums") library.albumsView = kept
         else {
             library.tracksView = kept
@@ -59,8 +59,9 @@ Column {
         spacing: 8
         Field {
             id: words
-            width: 200
-            hint: qsTr("Filter")
+            width: 156
+            hint: bar.which === "albums" ? qsTr("Filter albums") : qsTr("Filter tracks")
+            clearable: true
             text: bar.view.words ?? ""
             onTextChanged: soon.restart()
             Timer {
@@ -69,36 +70,11 @@ Column {
                 onTriggered: if ((bar.view.words ?? "") !== words.text) bar.set({ words: words.text })
             }
         }
-        Choice {
-            name: qsTr("Kind")
-            value: bar.view.kind ?? ""
-            options: {
-                const o = [{ value: "", text: qsTr("All kinds") }, { value: "dsd", text: "DSD" }, { value: "hires", text: qsTr("Hi-res PCM"), note: qsTr("above 16 bits or 48 kHz") },
-                           { value: "cd", text: qsTr("CD quality"), note: qsTr("16 bits, 44.1 or 48 kHz") }, { value: "lossless", text: qsTr("Lossless") }, { value: "lossy", text: qsTr("Lossy") }]
-                for (const f of bar.made.formats ?? []) o.push({ value: "format:" + f.name, text: f.name, note: qsTr("%n track(s)", "", f.tracks) })
-                return o
-            }
-            onChosen: value => bar.set({ kind: value })
-        }
-        Choice {
-            name: qsTr("Channels")
-            value: bar.view.channels ?? ""
-            options: [{ value: "", text: qsTr("Any channels") }, { value: "stereo", text: qsTr("Stereo") }, { value: "multichannel", text: qsTr("Multichannel") }]
-            onChosen: value => bar.set({ channels: value })
-        }
-        Choice {
-            name: qsTr("Genre")
-            visible: (bar.made.genres ?? []).length > 0
-            value: bar.view.genre ?? ""
-            options: [{ value: "", text: qsTr("All genres") }].concat((bar.made.genres ?? []).map(g => ({ value: g, text: g })))
-            onChosen: value => bar.set({ genre: value })
-        }
-        Choice {
-            name: qsTr("Decade")
-            visible: (bar.made.decades ?? []).length > 1
-            value: bar.view.decade ?? 0
-            options: [{ value: 0, text: qsTr("Any decade") }].concat((bar.made.decades ?? []).map(d => ({ value: d, text: qsTr("%1s", "a decade: 1970s").arg(d) })))
-            onChosen: value => bar.set({ decade: value })
+        TextButton {
+            choice: true
+            text: qsTr("Filters")
+            lit: bar.expanded
+            onClicked: bar.expanded = !bar.expanded
         }
         // The order, and which way it runs (or, at random, another draw).
         Choice {
@@ -138,24 +114,24 @@ Column {
             text: qsTr("Again")
             onClicked: library.shuffleAlbums()
         }
-    }
-    // How the list is shown, what to do with it and what it holds, on a line of their own.
-    Flow {
-        width: bar.width
-        spacing: 8
         Row {
             visible: bar.offersList
             TextButton { choice: true; text: qsTr("Tiles"); lit: !(bar.view.list ?? false); onClicked: bar.set({ list: false }) }
             TextButton { choice: true; text: qsTr("List"); lit: bar.view.list ?? false; onClicked: bar.set({ list: true }) }
         }
         Item { width: 8; height: 34; visible: bar.offersList }
-        Repeater {
-            model: bar.plays
-            TextButton {
-                required property var modelData
-                text: modelData.text
-                onClicked: bar.played(modelData.how)
-            }
+        TextButton {
+            visible: bar.plays.length > 0
+            text: bar.plays[0]?.text ?? ""
+            onClicked: bar.played(bar.plays[0].how)
+        }
+        TextButton {
+            visible: bar.plays.length > 1
+            id: shuffleButton
+            name: qsTr("Shuffle")
+            text: qsTr("Shuffle") + " ▾"
+            onClicked: randomMenu.offer(bar.plays.slice(1).map(p => ({ text: p.text, act: () => bar.played(p.how) })), shuffleButton)
+            RowMenu { id: randomMenu }
         }
         Item { width: 8; height: 34; visible: bar.plays.length > 0 }
         Label2 {
@@ -163,6 +139,69 @@ Column {
             verticalAlignment: Text.AlignVCenter
             text: bar.count
             color: bar.narrowed ? Theme.paper : Theme.dim
+        }
+    }
+    property bool expanded: false
+    Flow {
+        width: bar.width
+        visible: bar.expanded
+        spacing: 8
+        Choice {
+            name: qsTr("Kind")
+            id: kindChoice
+            value: bar.view.kind ?? ""
+            options: {
+                const o = [{ value: "", text: qsTr("All kinds") }, { value: "dsd", text: "DSD" }, { value: "hires", text: qsTr("Hi-res PCM"), note: qsTr("above 16 bits or 48 kHz") },
+                           { value: "cd", text: qsTr("CD quality"), note: qsTr("16 bits, 44.1 or 48 kHz") }, { value: "lossless", text: qsTr("Lossless") }, { value: "lossy", text: qsTr("Lossy") }]
+                for (const f of bar.made.formats ?? []) o.push({ value: "format:" + f.name, text: f.name, note: qsTr("%n track(s)", "", f.tracks) })
+                return o
+            }
+            onChosen: value => bar.set({ kind: value })
+        }
+        Choice {
+            name: qsTr("Channels")
+            id: channelsChoice
+            value: bar.view.channels ?? ""
+            options: [{ value: "", text: qsTr("Any channels") }, { value: "stereo", text: qsTr("Stereo") }, { value: "multichannel", text: qsTr("Multichannel") }]
+            onChosen: value => bar.set({ channels: value })
+        }
+        Choice {
+            name: qsTr("Genre")
+            visible: (bar.made.genres ?? []).length > 0
+            id: genreChoice
+            value: bar.view.genre ?? ""
+            options: [{ value: "", text: qsTr("All genres") }].concat((bar.made.genres ?? []).map(g => ({ value: g, text: g })))
+            onChosen: value => bar.set({ genre: value })
+        }
+        Choice {
+            name: qsTr("Decade")
+            visible: (bar.made.decades ?? []).length > 1
+            id: decadeChoice
+            value: bar.view.decade ?? 0
+            options: [{ value: 0, text: qsTr("Any decade") }].concat((bar.made.decades ?? []).map(d => ({ value: d, text: qsTr("%1s", "a decade: 1970s").arg(d) })))
+            onChosen: value => bar.set({ decade: value })
+        }
+    }
+    Flow {
+        width: bar.width
+        spacing: 8
+        Repeater {
+            model: [kindChoice, channelsChoice, genreChoice, decadeChoice]
+            TextButton {
+                required property var modelData
+                required property int index
+                visible: modelData.value !== modelData.options[0].value
+                choice: true
+                lit: true
+                readonly property string label: modelData.at ? modelData.options[modelData.at].text : String(modelData.value)
+                text: (label.length > 26 ? label.slice(0, 25) + "…" : label) + "  ×"
+                name: qsTr("Remove filter %1").arg(label)
+                onClicked: {
+                    const change = {}
+                    change[["kind", "channels", "genre", "decade"][index]] = modelData.options[0].value
+                    bar.set(change)
+                }
+            }
         }
         TextButton {
             visible: bar.narrowed

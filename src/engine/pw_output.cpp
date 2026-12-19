@@ -172,6 +172,9 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 		dop_packer_ = DopPacker(fmt.channels);
 	}
 	negotiated_ = failed_ = paused_ = started_ = draining_ = false;
+	last_sink_ = 0;
+	moved_ = false;
+	route_changed_ = false;
 	hold_ = false;
 	stream_active_ = true;
 	dop_ok_ = dop_armed_ = dop_lost_ = false;
@@ -390,6 +393,17 @@ void PwOutput::state_changed(int state, const char* error) {
 }
 
 void PwOutput::graph_changed() {
+	// A default stream can move without failing. Node ids can be reused and
+	// descriptions can match. Keep the last known serial across a missing link.
+	if (watch_ && target_.empty() && transport_ == Transport::Pcm) {
+		if (const uint64_t sink = watch_->sink_serial()) {
+			if (last_sink_ && sink != last_sink_) {
+				moved_ = true;
+				if (started_.load() && !paused_.load() && rpos_.load() > 0) route_changed_ = true;
+			}
+			last_sink_ = sink;
+		}
+	}
 	// The volume stage brings the samples to the bits the device takes; the sound system itself
 	// carries 24 exactly, so more than that is of no use here.
 	if (transport_ == Transport::Pcm) {
@@ -505,12 +519,24 @@ void PwOutput::param_changed(uint32_t id, const spa_pod* param) {
 	pw_thread_loop_signal(loop_, false);
 }
 
+int64_t pw_playback_delay_us(const pw_time& t, uint32_t stream_rate, bool native_dsd, uint32_t frames) {
+	// The path delay uses graph ticks. The queue and the raw audio
+	// converter use stream frames, even when the graph runs at another rate.
+	double delay = t.rate.denom ? (double)std::max<int64_t>(t.delay, 0) * t.rate.num / t.rate.denom : 0;
+	if (stream_rate) {
+		delay += ((double)t.queued + frames) / stream_rate;
+		if (!native_dsd) delay += (double)t.buffered / stream_rate;
+	}
+	return (int64_t)(delay * 1e6);
+}
+
 void PwOutput::process() {
 	pw_buffer* b = pw_stream_dequeue_buffer(stream_);
 	if (!b) return;
 	spa_data& d = b->buffer->datas[0];
 	auto* dst = static_cast<uint8_t*>(d.data);
 	if (!dst || stride_ == 0) {
+		b->size = 0;
 		pw_stream_queue_buffer(stream_, b);
 		return;
 	}
@@ -526,11 +552,6 @@ void PwOutput::process() {
 	if (pw_stream_get_time_n(stream_, &t, sizeof t) == 0 && t.rate.denom) {
 		graph_rate = t.rate.denom;
 		graph_rate_.store(graph_rate, std::memory_order_relaxed);
-		// How far the device is behind us: the delay of the path, plus what waits in the stream.
-		const double per_second = ring_per_second() > 0 ? (double)carrier_rate_for_delay() * (double)stride_ : 0.0;
-		double delay = (double)std::max<int64_t>(t.delay, 0) * t.rate.num / t.rate.denom;
-		if (per_second > 0) delay += (double)t.queued / per_second;
-		device_delay_us_.store((int64_t)(delay * 1e6), std::memory_order_relaxed);
 	}
 	const bool dop = transport_ == Transport::Dop;
 	// DoP cannot survive resampling: no words in a cycle that does not run at the carrier's rate,
@@ -553,13 +574,22 @@ void PwOutput::process() {
 	const uint64_t w = wpos_.load(std::memory_order_acquire);
 	// DoP that may not be sent leaves the queue alone as well: the player then carries on, in
 	// another form, exactly where the DoP words stopped.
-	size_t take = hold || (dop && !dop_ok) || relayout_.load(std::memory_order_acquire) ? 0 : std::min<size_t>((size_t)(w - r), want - lead);
+	const bool can_read = !hold && (!dop || dop_ok) && !relayout_.load(std::memory_order_acquire);
+	size_t take = can_read ? std::min<size_t>((size_t)(w - r), want - lead) : 0;
 	take -= take % stride_;
 	if (take > 0) {
 		const size_t at = (size_t)(r % ring_.size());
 		const size_t first = std::min(take, ring_.size() - at);
 		std::memcpy(dst + lead, ring_.data() + at, first);
 		std::memcpy(dst + lead + first, ring_.data(), take - first);
+		// pw_time describes the start of this buffer. Count through the last
+		// audio frame, excluding trailing silence. Publish before the ring can
+		// appear empty and keep this delay across subsequent silent cycles.
+		if (graph_rate) {
+			const auto frames = (uint32_t)((lead + take) / stride_);
+			const auto delay = pw_playback_delay_us(t, carrier_rate_for_delay(), transport_ == Transport::NativeDsd, frames);
+			device_delay_us_.store(delay, std::memory_order_relaxed);
+		}
 		rpos_.store(r + take, std::memory_order_release);
 	}
 	// The listener's volume, on what leaves now (PCM only; DSD has none). At full volume this does nothing.
@@ -581,8 +611,8 @@ void PwOutput::process() {
 			take = preview;      // for the filling with silence below; nothing was taken from the queue
 		}
 	}
-	// Audio is missing although the stream is in full flow: the decoder did not keep up.
-	if (!hold && (!dop || dop_ok) && lead + take < want && started_.load(std::memory_order_relaxed) &&
+	// Silence while waiting for a new DSD layout is deliberate, just like a pause.
+	if (can_read && lead + take < want && started_.load(std::memory_order_relaxed) &&
 	    !draining_.load(std::memory_order_relaxed)) {
 		underruns_.fetch_add(1, std::memory_order_relaxed);
 		starved_bytes_.fetch_add(want - lead - take, std::memory_order_relaxed);
@@ -617,6 +647,7 @@ void PwOutput::process() {
 	d.chunk->offset = 0;
 	d.chunk->stride = (int32_t)stride_;
 	d.chunk->size = (uint32_t)want;
+	b->size = want / stride_;   // pw_time.queued sums this field across pending buffers
 	pw_stream_queue_buffer(stream_, b);
 
 	last_process_ms_.store(now_ms(), std::memory_order_relaxed);
@@ -744,6 +775,9 @@ void PwOutput::finish() {
 
 bool PwOutput::finished() const {
 	if (!stream_ || failed_.load()) return true;
+	// A write cancels the previous drain. A whole short block can leave the
+	// ring between polls, so an empty ring alone cannot identify that end.
+	if (!draining_.load()) return false;
 	const uint64_t r = rpos_.load();
 	if (r < wpos_.load()) {
 		empty_seen_ = false;
@@ -778,12 +812,24 @@ bool PwOutput::finished() const {
 
 OutputPath PwOutput::path() const { return describe_path(facts()); }
 
+bool PwOutput::needs_layout_update() const {
+	if (!moved_) return false;
+	const PathFacts f = facts();
+	if (!f.have_device_format || !f.device_channels || f.device_channels > kMaxChannels) return false;
+	if (f.device_channels != carrier_.channels) return true;
+	// Unnamed ports alone are no reason to interrupt gapless playback.
+	const auto speakers = carrier_.speakers();
+	for (uint32_t i = 0; i < f.device_channels; ++i)
+		if (speakers[i] == Channel::Unknown || f.device_layout[i] == Channel::Unknown) return false;
+	return !same_speakers(speakers, f.device_layout, f.device_channels);
+}
+
 DeviceCaps PwOutput::capabilities() const {
 	// Asked at every stream the player opens, and more than once for one. Each asking is a
 	// PipeWire client of its own (a few hundredths of a second, three seconds where the sound
-	// system does not answer); what an output takes does not change within two seconds.
+	// system does not answer). A move can invalidate even a recent answer.
 	const auto now = std::chrono::steady_clock::now();
-	if (caps_asked_ != std::chrono::steady_clock::time_point{} && now - caps_asked_ < std::chrono::seconds(2)) return last_caps_;
+	if (!moved_ && caps_asked_ != std::chrono::steady_clock::time_point{} && now - caps_asked_ < std::chrono::seconds(2)) return last_caps_;
 	last_caps_ = find_pipewire_output(target_);
 	caps_asked_ = now;
 	return last_caps_;

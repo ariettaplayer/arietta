@@ -65,6 +65,19 @@ std::vector<UpnpPlayer> upnp_remembered(int timeout_ms);
 // Remembers a player's description as a search does (tests).
 void upnp_remember(const std::string& description);
 
+// Whether the device at `address` (a number on the network) is a player, asked directly: no
+// search, so its answer comes back the way the question went and a firewall here lets it in.
+// The app asks every AirPlay receiver it finds this way, since many (AV receivers, HEOS) are
+// network players too, which a firewall that drops the answers to a search would hide (seen
+// 2026-12-18: after a new router, a firewall rule still for the old network).
+// `port`: the search's own port (tests give another).
+bool upnp_asked(const std::string& address, UpnpPlayer& player, int wait_ms = 1200, uint16_t port = 1900);
+
+// Each of `addresses` (AirPlay receivers found by multicast DNS) not among `players` is asked
+// directly, all at once (sixteen at most, a little over a second), and a player found so is
+// added and remembered as a search's are.
+void upnp_ask_also(std::vector<UpnpPlayer>& players, const std::vector<std::string>& addresses);
+
 // A player at an address the listener names: the address of its description, or its name or
 // number on the network. For the latter it is asked directly, and then looked for at the
 // places where players of the common makes keep their descriptions.

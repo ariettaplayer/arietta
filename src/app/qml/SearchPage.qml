@@ -5,17 +5,19 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
 // What the words found: artists, albums, tracks.
-Item {
+BrowsePage {
     id: page
+    navigationViews: [tiles, tracks]
     signal albumOpened(var albumId)
     signal artistOpened(var personId)
     readonly property string heading: qsTr("Search")
     readonly property bool isSearch: true      // (the heading is in the listener's language)
+    required property bool pending
     readonly property bool nothing: library.foundArtists.count + library.foundAlbums.count + library.foundTracks.count === 0
 
     Label2 {
         anchors.centerIn: parent
-        visible: page.nothing
+        visible: !page.pending && page.nothing
         text: qsTr("Nothing found")
         font.pixelSize: Theme.large
         font.weight: Font.Light
@@ -24,7 +26,7 @@ Item {
         anchors.fill: parent
         anchors.margins: 16
         spacing: 10
-        visible: !page.nothing
+        visible: !page.pending && !page.nothing
 
         Flow {
             Layout.fillWidth: true
@@ -41,6 +43,7 @@ Item {
             }
         }
         AlbumGrid {
+            id: tiles
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(cellHeight * Math.ceil(count / columns), cellHeight)
             visible: count > 0

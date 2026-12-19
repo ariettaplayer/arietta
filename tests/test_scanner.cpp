@@ -16,6 +16,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -25,6 +26,8 @@
 #include <unistd.h>
 
 #include "engine/version.h"
+#include "engine/dvd_image.h"
+#include "library/bluray.h"
 #include "engine/game_music.h"
 #include "engine/helper_process.h"
 #include "engine/m3u.h"
@@ -35,6 +38,7 @@
 #include "library/loudness_job.h"
 #include "library/names_job.h"
 #include "library/db.h"
+#include "library/file_signature.h"
 #include "library/guess.h"
 #include "engine/ffmpeg_source.h"
 #include "library/probe.h"
@@ -58,6 +62,32 @@ Bytes song(const std::string& title, const std::string& artist, const std::strin
 	test_files::Fields fields = {{"TITLE", title}, {"ARTIST", artist}, {"ALBUM", album}, {"TRACKNUMBER", std::to_string(track)}, {"ALBUMARTIST", artist}, {"DATE", "1980"}};
 	if (!extra.empty()) fields.emplace_back("COMMENT", extra);
 	return test_files::flac_tagged(fields);
+}
+
+// Three seconds of a mono recording that begins and ends in 100 KiB of digital silence, its middle
+// a sound of its own for each take: two takes are the same length and alike at both ends. With
+// `info`, the texts recording programs write at its end (title INAM, artist IART, album IPRD).
+Bytes recording(int take, const test_files::Fields& info = {}) {
+	Bytes samples(2 * 44100 * 3, 0);
+	std::mt19937 noise((unsigned)take);
+	for (size_t i = 100 * 1024; i + 100 * 1024 < samples.size(); ++i) samples[i] = (uint8_t)noise();
+	Bytes f = test_files::wav(1, 44100, 16, samples);
+	if (info.empty()) return f;
+	Bytes list;
+	test_files::put_text(list, "INFO");
+	for (const auto& [id, value] : info) {
+		test_files::put_text(list, id.c_str());
+		test_files::put_le(list, value.size() + 1, 4);
+		list.insert(list.end(), value.begin(), value.end());
+		list.push_back(0);
+		if ((value.size() + 1) & 1) list.push_back(0);
+	}
+	test_files::put_text(f, "LIST");
+	test_files::put_le(f, list.size(), 4);
+	f.insert(f.end(), list.begin(), list.end());
+	const uint32_t riff = (uint32_t)f.size() - 8;
+	for (int i = 0; i < 4; ++i) f[4 + i] = (uint8_t)(riff >> (8 * i));
+	return f;
 }
 
 // A folder of the test's own, with a library beside it.
@@ -114,6 +144,212 @@ struct Tree {
 
 }  // namespace
 
+// Minimal ISO 9660 directory records with the same title data split across two
+// extents. A chapter may cross the split, but never the end of the media.
+TEST(Probe, DvdTracksStayInsideTheTitleSet) {
+	constexpr size_t block = 2048;
+	for (const bool audio : {true, false}) {
+		Bytes bytes(40 * block);
+		const auto put = [&](size_t p, std::string_view text) { std::copy(text.begin(), text.end(), bytes.begin() + p); };
+		const auto number = [&](size_t p, unsigned value, int width = 4) {
+			for (int i = 0; i < width; ++i) bytes[p + width - 1 - i] = (uint8_t)(value >> (8 * i));
+		};
+		const auto row = [&](size_t p, const std::string& name, unsigned at, unsigned blocks, uint8_t flags) {
+			bytes[p] = 64;
+			number(p + 6, at);
+			number(p + 14, blocks * block);
+			bytes[p + 25] = flags;
+			bytes[p + 32] = (uint8_t)name.size();
+			put(p + 33, name);
+		};
+		put(16 * block, "\1CD001\1");
+		number(16 * block + 130, block, 2);
+		row(16 * block + 156, ".", 18, 1, 2);
+		row(18 * block, audio ? "AUDIO_TS" : "VIDEO_TS", 19, 1, 2);
+		row(19 * block, audio ? "ATS_01_0.IFO;1" : "VTS_01_0.IFO;1", 20, 2, 0);
+		const std::string name = audio ? "ATS_01_1.AOB;1" : "VTS_01_1.VOB;1";
+		row(19 * block + 64, name, 22, 3, 128);
+		row(19 * block + 128, name, 25, 5, 0);
+		put(20 * block, audio ? "DVDAUDIO-ATS" : "DVDVIDEO-VTS");
+		number(20 * block + 0xcc, 1);
+		const size_t table = 21 * block;
+		size_t last = 0;
+		if (audio) {
+			number(table, 2, 2);
+			for (size_t i = 0; i < 2; ++i) {
+				const size_t title = table + 24 + i * 64;
+				number(table + 12 + i * 8, (unsigned)(title - table));
+				bytes[title + 2] = bytes[title + 3] = 1;
+				number(title + 12, 36, 2);
+				number(title + 40, (unsigned)i * 4);
+				last = title + 44;
+				number(last, (unsigned)i * 4 + 3);
+			}
+		} else {
+			number(table, 1, 2);
+			number(table + 12, 16);
+			const size_t pgc = table + 16;
+			bytes[pgc + 2] = bytes[pgc + 3] = 2;
+			number(pgc + 230, 236, 2);
+			number(pgc + 232, 240, 2);
+			bytes[pgc + 236] = 1;
+			bytes[pgc + 237] = 2;
+			number(pgc + 260, 3);
+			number(pgc + 272, 4);
+			last = pgc + 284;
+			number(last, 7);
+		}
+		const auto path = test_files::write_file("titles.iso", bytes);
+		const auto parts = dvd_parts(path);
+		ASSERT_EQ(parts.size(), 2u);
+		EXPECT_EQ(parts[0].start, 22 * block);
+		EXPECT_EQ(parts[0].end, 26 * block);
+		EXPECT_EQ(parts[1].start, parts[0].end);
+		EXPECT_EQ(parts[1].end, 30 * block);
+		EXPECT_EQ(expand_path(path).size(), 2u);
+		number(last, 8);
+		EXPECT_TRUE(dvd_parts(test_files::write_file("overrun.iso", bytes)).empty());
+		number(last, 7);
+		number(table + 12, 0xffffffffu);
+		EXPECT_TRUE(dvd_parts(test_files::write_file("bad-pointer.iso", bytes)).empty());
+	}
+}
+
+// A DVD-Video title set whose VOB is a program stream of LPCM, as a disc has it: two programs
+// of 100 packs each. Each plays as its own track, every sample in order, and the second begins
+// where the first ended. Nothing else decodes a DVD part, and FFmpeg needs its subfile protocol
+// and its program stream reader for it (packaging/ffmpeg/configure.sh carries both).
+// The same packs in a DVD-Audio title set are LPCM with DVD-Video's header, which is what
+// FFmpeg before 9 takes every DVD-Audio LPCM for: refused, never played as noise.
+TEST(Probe, DvdChaptersPlayEverySample) {
+	constexpr size_t block = 2048, packs = 200, per_pack = 480;
+	for (const bool audio : {false, true}) {
+		Bytes bytes((22 + packs) * block);
+		const auto put = [&](size_t p, std::string_view text) { std::copy(text.begin(), text.end(), bytes.begin() + p); };
+		const auto number = [&](size_t p, unsigned value, int width = 4) {
+			for (int i = 0; i < width; ++i) bytes[p + width - 1 - i] = (uint8_t)(value >> (8 * i));
+		};
+		const auto row = [&](size_t p, const std::string& name, unsigned at, unsigned blocks, uint8_t flags) {
+			bytes[p] = 64;
+			number(p + 6, at);
+			number(p + 14, blocks * block);
+			bytes[p + 25] = flags;
+			bytes[p + 32] = (uint8_t)name.size();
+			put(p + 33, name);
+		};
+		put(16 * block, "\1CD001\1");
+		number(16 * block + 130, block, 2);
+		row(16 * block + 156, ".", 18, 1, 2);
+		row(18 * block, audio ? "AUDIO_TS" : "VIDEO_TS", 19, 1, 2);
+		row(19 * block, audio ? "ATS_01_0.IFO;1" : "VTS_01_0.IFO;1", 20, 2, 0);
+		row(19 * block + 64, audio ? "ATS_01_1.AOB;1" : "VTS_01_1.VOB;1", 22, packs, 0);
+		put(20 * block, audio ? "DVDAUDIO-ATS" : "DVDVIDEO-VTS");
+		number(20 * block + 0xcc, 1);
+		const size_t table = 21 * block;
+		if (audio) {
+			number(table, 2, 2);
+			for (unsigned i = 0; i < 2; ++i) {
+				const size_t title = table + 24 + i * 64;
+				number(table + 12 + i * 8, (unsigned)(title - table));
+				bytes[title + 2] = bytes[title + 3] = 1;
+				number(title + 12, 36, 2);
+				number(title + 40, i * (unsigned)packs / 2);
+				number(title + 44, (i + 1) * (unsigned)packs / 2 - 1);
+			}
+		} else {
+			const size_t pgc = table + 16;
+			number(table, 1, 2);
+			number(table + 12, 16);
+			bytes[pgc + 2] = bytes[pgc + 3] = 2;
+			number(pgc + 230, 236, 2);
+			number(pgc + 232, 240, 2);
+			bytes[pgc + 236] = 1;
+			bytes[pgc + 237] = 2;
+			number(pgc + 240 + 8, 0);
+			number(pgc + 240 + 20, packs / 2 - 1);
+			number(pgc + 264 + 8, packs / 2);
+			number(pgc + 264 + 20, packs - 1);
+		}
+		// Each pack: an MPEG-2 pack header, then private stream 1 with substream 0xA0 (LPCM),
+		// 16 bits, 48 kHz, two channels, big-endian samples counting up on the left, down on the right.
+		for (size_t k = 0; k < packs; ++k) {
+			const size_t at = (22 + k) * block;
+			const uint8_t head[] = {0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 0x01, 0x89, 0xC3, 0xF8};
+			std::copy(std::begin(head), std::end(head), bytes.begin() + at);
+			const uint64_t pts = 90000 + 900 * k;
+			const uint8_t pes[] = {0, 0, 1, 0xBD, 0, 0, 0x81, 0x80, 5,
+			                       (uint8_t)(0x21 | ((pts >> 29) & 0x0E)), (uint8_t)(pts >> 22), (uint8_t)(0x01 | ((pts >> 14) & 0xFE)),
+			                       (uint8_t)(pts >> 7), (uint8_t)(0x01 | ((pts << 1) & 0xFE)),
+			                       0xA0, 1, 0, 4, 0x00, 0x01, 0x80};
+			std::copy(std::begin(pes), std::end(pes), bytes.begin() + at + 14);
+			number(at + 14 + 4, (unsigned)(sizeof pes - 6 + per_pack * 4), 2);
+			for (size_t i = 0; i < per_pack; ++i) {
+				const unsigned n = (unsigned)(k * per_pack + i) % 30000;
+				number(at + 14 + sizeof pes + 4 * i, n, 2);
+				number(at + 14 + sizeof pes + 4 * i + 2, (unsigned)(uint16_t)-(int)n, 2);
+			}
+		}
+		const auto path = test_files::write_file(audio ? "audio-chapters.iso" : "chapters.iso", bytes);
+		const auto parts = dvd_parts(path);
+		ASSERT_EQ(parts.size(), 2u);
+		if (audio) {
+			EXPECT_THROW(open_source({path, 0}), SourceError);
+			continue;
+		}
+		size_t next = 0;
+		for (int part = 0; part < 2; ++part) {
+			std::unique_ptr<Source> source;
+			ASSERT_NO_THROW(source = open_source({path, part}));
+			ASSERT_EQ(source->format().rate, 48000u);
+			ASSERT_EQ(source->format().channels, 2u);
+			ASSERT_EQ(source->format().bits, 16u);
+			std::vector<uint8_t> all, piece(65536);
+			while (const size_t n = source->read(piece.data(), piece.size())) all.insert(all.end(), piece.begin(), piece.begin() + n);
+			ASSERT_EQ(all.size(), packs / 2 * per_pack * 4) << "part " << part;
+			for (size_t i = 0; i < all.size() / 4; ++i, ++next) {
+				const int16_t left = (int16_t)(all[4 * i] | all[4 * i + 1] << 8), right = (int16_t)(all[4 * i + 2] | all[4 * i + 3] << 8);
+				ASSERT_EQ(left, (int16_t)(next % 30000)) << "part " << part << ", frame " << i;
+				ASSERT_EQ(right, (int16_t)-(int)(next % 30000)) << "part " << part << ", frame " << i;
+			}
+		}
+	}
+}
+
+TEST(Scanner, BluRayAlbumFollowsThePlaylistAndOmitsTheMenu) {
+	Tree tree("scan-bluray");
+	const std::string base = "Band - Concert (2020)/BDMV/";
+	for (const char* name : {"00001", "00002", "00003"})
+		tree.put(base + "STREAM/" + name + ".m2ts", test_files::wav(1, 8000, 16, Bytes(16000)));
+	Bytes list(140);
+	const auto put = [&](size_t p, std::string_view text) { std::copy(text.begin(), text.end(), list.begin() + p); };
+	put(0, "MPLS0200");
+	list[11] = 40;
+	list[15] = 100;
+	list[47] = 2;
+	list[51] = list[73] = 20;
+	put(52, "00002M2TS");
+	put(74, "00001M2TS");
+	list[71] = list[93] = 1;
+	list[105] = 2;
+	list[107] = list[121] = list[123] = 1;
+	tree.put(base + "PLAYLIST/00001.mpls", list);
+	put(74, "00002M2TS");          // a looping menu
+	tree.put(base + "PLAYLIST/00002.mpls", list);
+	list[8] = 255;                  // an offset beyond the file
+	tree.put(base + "PLAYLIST/00003.mpls", list);
+	const auto clips = bluray_tracks(tree.root / base / "STREAM");
+	ASSERT_EQ(clips.size(), 2u);
+	const auto ordered = ordered_bluray_tracks(tree.root / base / "STREAM/");
+	ASSERT_EQ(ordered.size(), 2u);
+	EXPECT_TRUE(ordered.front().ends_with("00002.m2ts"));
+	EXPECT_EQ(clips.at("00002.m2ts").number, 1);
+	EXPECT_EQ(clips.at("00001.m2ts").number, 2);
+	EXPECT_EQ(tree.scan().found, 2u);
+	ASSERT_EQ(tree.lib.albums().size(), 1u);
+	EXPECT_EQ(tree.lib.albums().front().title, "Concert [Blu-ray 00001]");
+	EXPECT_EQ(tree.scan().unchanged, 2u);
+}
+
 TEST(Probe, ReadsEveryKindOfFile) {
 	using namespace test_files;
 	FileRecord r = probe_file(write_file("probe.flac", flac_with({{4, vorbis_comments({{"TITLE", "A"}, {"ARTIST", "B"}, {"ALBUM", "C"}})}, {6, flac_picture(3, "image/png", "", {1, 2, 3})}})));
@@ -143,7 +379,7 @@ TEST(Probe, ReadsEveryKindOfFile) {
 	EXPECT_FALSE(r.problem.empty());
 	r = probe_file(write_file("data.iso", Bytes(3000000, 1)));
 	EXPECT_TRUE(r.tracks.empty());
-	EXPECT_EQ(r.problem, "not an SACD image");
+	EXPECT_EQ(r.problem, "not an SACD image or a supported DVD title set");
 	r = probe_file((temp_dir() / "nothing-here.flac").generic_string());
 	EXPECT_FALSE(r.problem.empty());
 
@@ -547,10 +783,101 @@ TEST(Scanner, FirstScanAndNothingToDoAfterwards) {
 	EXPECT_TRUE(r.unreadable.empty());
 }
 
-// A file is taken for one that went away by its size and time alone only where its name or its
-// folder is the same: two different files of one size and time (equal tracks of silence, files
-// copied in one second to a drive that keeps times to the second) are not one moved. The other
-// file's names, rating and counts were given to it, and it was never read.
+TEST(Scanner, ASharedNameOrFolderDoesNotProveAMove) {
+	for (const std::string path : {"b/01.flac", "a/02.flac"}) {
+		SCOPED_TRACE(path);
+		Tree tree("scan-collision");
+		const Bytes first = song("One", "Band", "Album", 1), other = song("Two", "Duo!", "Other", 2);
+		ASSERT_EQ(first.size(), other.size());
+		tree.put("a/01.flac", first);
+		tree.scan();
+		const int64_t old = tree.track_id("One");
+		ASSERT_NE(old, 0);
+		tree.lib.set_rating(old, 9);
+		tree.lib.count_play(old);
+		tree.lib.correct(old, "title", "Edited");
+		tree.scan();
+		const int64_t list = tree.lib.add_playlist("Keep");
+		tree.lib.add_to_playlist(list, {PlaylistAddition{old, {}, {}, {}, {}, 0}});
+		const auto when = fs::last_write_time(tree.root / "a/01.flac");
+		fs::remove(tree.root / "a/01.flac");
+		tree.put(path, other);
+		fs::last_write_time(tree.root / path, when);
+		const ScanResult r = tree.scan();
+		EXPECT_EQ(r.moved, 0u);
+		EXPECT_EQ(r.added, 1u);
+		EXPECT_EQ(r.missing, 1u);
+		EXPECT_EQ(tree.scan().unchanged, 1u);
+		TrackRow t;
+		ASSERT_TRUE(tree.lib.track(old, t));
+		EXPECT_FALSE(t.present);
+		EXPECT_EQ(t.title, "Edited");
+		EXPECT_EQ(t.rating, 9);
+		EXPECT_EQ(t.play_count, 1);
+		const auto entries = tree.lib.playlist_entries(list);
+		ASSERT_EQ(entries.size(), 1u);
+		EXPECT_FALSE(entries.front().there);
+		EXPECT_EQ(entries.front().track.id, old);
+		EXPECT_EQ(tree.track_titles(), Names{"Two"});
+		ASSERT_TRUE(tree.lib.track(tree.track_id("Two"), t));
+		EXPECT_NE(t.id, old);
+		EXPECT_EQ(t.rating, 0);
+		EXPECT_EQ(t.play_count, 0);
+	}
+}
+
+TEST(Scanner, ARecordingMustBeUniqueOnBothSidesOfAMove) {
+	for (const int originals : {1, 2}) {
+		SCOPED_TRACE(originals);
+		Tree tree("scan-ambiguous");
+		const Bytes track = song("One", "Band", "Album", 1);
+		tree.put("old/01.flac", track);
+		if (originals == 2) tree.put("old/02.flac", track);
+		tree.scan();
+		const int64_t old = tree.track_id("One");
+		ASSERT_NE(old, 0);
+		tree.lib.set_rating(old, 9);
+		fs::remove_all(tree.root / "old");
+		tree.put("new/01.flac", track);
+		if (originals == 1) tree.put("new/02.flac", track);
+
+		ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		options.workers = 1;
+		options.step_seconds = 0;  // separate writes even for two quick probes
+		const ScanResult r = scan(tree.lib, options);
+		EXPECT_EQ(r.moved, 0u);
+		EXPECT_EQ(r.added, 3 - originals);
+		EXPECT_EQ(r.missing, originals);
+		EXPECT_EQ(tree.scan().unchanged, 3 - originals);
+		TrackRow row;
+		ASSERT_TRUE(tree.lib.track(old, row));
+		EXPECT_FALSE(row.present);
+		EXPECT_EQ(row.rating, 9);
+	}
+}
+
+TEST(Scanner, CancellationBeforeMatchingLeavesTheMoveForTheNextScan) {
+	Tree tree("scan-pending");
+	tree.put("old.flac", song("One", "Band", "Album", 1));
+	tree.scan();
+	const int64_t old = tree.track_id("One");
+	ASSERT_NE(old, 0);
+	// Tagged anew as it moved: its bytes are another file's, what it says of its music the same.
+	fs::remove(tree.root / "old.flac");
+	tree.put("new.flac", song("One", "Band", "Album", 1, "tagged anew"));
+	ScanOptions options;
+	options.helper = ARIETTA_PROBE_PATH;
+	bool stop = false;
+	options.progress = [&](const ScanProgress& p) { if (p.read) stop = true; };
+	options.cancelled = [&] { return stop; };
+	const ScanResult r = scan(tree.lib, options);
+	EXPECT_TRUE(r.cancelled);
+	EXPECT_EQ(r.moved + r.missing + r.added, 0u);
+	EXPECT_EQ(tree.scan().moved, 1u);
+	EXPECT_EQ(tree.track_id("One"), old);
+}
+
 TEST(Scanner, AFileOfTheSameSizeAndTimeElsewhereIsNoMove) {
 	Tree tree("scan-same-stat");
 	const Bytes one = song("One", "Band", "Album", 1), two = song("Two", "Band", "Other", 1);
@@ -573,7 +900,7 @@ TEST(Scanner, AFileOfTheSameSizeAndTimeElsewhereIsNoMove) {
 	ASSERT_TRUE(tree.lib.track(tree.track_id("Two"), t));
 	EXPECT_EQ(t.rating, 0);
 	EXPECT_EQ(t.play_count, 0);
-	// A file renamed in its folder is still a move, by its size and time alone.
+	// A file renamed in its folder is still a move.
 	fs::rename(tree.root / "b/two.flac", tree.root / "b/02 two.flac");
 	r = tree.scan();
 	EXPECT_EQ(r.moved, 1u);
@@ -1547,7 +1874,7 @@ TEST(Loudness, WhatTheOldMeterMeasuredIsMeasuredAgain) {
 	}
 	{
 		Db old(db);
-		old.exec("ALTER TABLE tracks DROP COLUMN measured_by; PRAGMA user_version = 16");
+		old.exec("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; PRAGMA user_version = 16");
 	}
 	Library lib(db);
 	ASSERT_EQ(lib.loudness_work().size(), 1u) << "the album is to be measured again";
@@ -1734,9 +2061,15 @@ TEST(Convert, AlbumsAndAPlaylistInAnotherKindOfFile) {
 	// Again: what is there is left alone, unless asked. (Let go of first: on Windows a file that is
 	// open cannot be replaced.)
 	source.reset();
+	const auto moved = tree.root.parent_path() / "converted-source-moved";
+	fs::remove_all(moved);
+	fs::rename(tree.root, moved);
+	ASSERT_TRUE(tree.lib.relocate_root(tree.lib.look_at_relocation(tree.id, moved.generic_string())));
 	r = convert_tracks(tree.lib, job);
 	EXPECT_EQ(r.made, 0u);
 	EXPECT_EQ(r.kept, 3u);
+	fs::rename(moved, tree.root);
+	ASSERT_TRUE(tree.lib.relocate_root(tree.lib.look_at_relocation(tree.id, tree.root.generic_string())));
 	job.replace = true;
 	r = convert_tracks(tree.lib, job);
 	EXPECT_EQ(r.made, 3u);
@@ -2286,6 +2619,12 @@ TEST(Scanner, AnotherConnectionWritesWhileAScanRuns) {
 	size_t added = 0;
 	for (size_t round = 0; !done.load() || round < ids.size(); ++round) {
 		const int64_t t = ids[round % ids.size()];
+		// A breath between rounds, as between a listener's clicks: without it this loop takes the
+		// write lock again within microseconds of letting go of it, and SQLite's busy handler, which
+		// looks again only after 1 to 100 ms, starved the scan for its five seconds on GitHub's
+		// runner (the first public CI run, 2026-12-15). Rounds still meet the scan's writes hundreds
+		// of times.
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
 		try {
 			const int rating = 1 + (int)(round % 10);
 			b.set_rating(t, rating);
@@ -3012,4 +3351,461 @@ TEST(Corrections, AnAlbumPutRightIsAsOldInTheLibraryAsItWas) {
 	EXPECT_EQ(lib.albums()[0].title, "Record");
 	EXPECT_NE(lib.albums()[0].id, album);
 	EXPECT_EQ(lib.albums()[0].added, 1000000);
+}
+
+// What a file's signature looks at: its size and the music between its first and last 64 KiB, where
+// tags are kept; a small file whole.
+TEST(FileSignature, WhatItLooksAt) {
+	Bytes big(600 * 1024);
+	for (size_t i = 0; i < big.size(); ++i) big[i] = (uint8_t)(i * 7 + i / 300);
+	const auto signature = [](const Bytes& bytes) { return file_signature(test_files::write_file("signature.bin", bytes)); };
+	const std::string first = signature(big);
+	ASSERT_EQ(first.rfind("s1:", 0), 0u);
+	EXPECT_EQ(first.size(), 35u);
+	Bytes other = big;
+	other[100] ^= 1;                                  // a tag at the beginning, changed in its room
+	other[big.size() - 100] ^= 1;                     // and one at the end
+	EXPECT_EQ(signature(other), first);
+	other = big;
+	other[64 * 1024 + 2] ^= 1;                        // the music
+	EXPECT_NE(signature(other), first);
+	other = big;
+	other.push_back(0);
+	EXPECT_NE(signature(other), first);
+	Bytes small(1000, 7);
+	const std::string tiny = signature(small);
+	small[0] = 8;
+	EXPECT_NE(signature(small), tiny);
+	EXPECT_EQ(file_signature((test_files::temp_dir() / "not-there.bin").generic_string()), "");
+}
+
+// A folder of untagged recordings renamed: the same bytes, so the same tracks, with what the
+// listener put right. Moved without being read.
+TEST(Scanner, AnUntaggedFolderRenamedKeepsItsTracks) {
+	Tree tree("scan-untagged-rename");
+	tree.put("A/01 - Original.wav", recording(1));
+	tree.scan();
+	const int64_t old = tree.track_id("Original");
+	ASSERT_NE(old, 0);
+	tree.lib.correct(old, "title", "Edited");
+	tree.lib.set_rating(old, 8);
+	tree.scan();
+	fs::rename(tree.root / "A", tree.root / "B");
+	const ScanResult r = tree.scan();
+	EXPECT_EQ(r.moved, 1u);
+	EXPECT_EQ(r.added + r.missing + r.changed, 0u);
+	TrackRow t;
+	ASSERT_TRUE(tree.lib.track(old, t));
+	EXPECT_TRUE(t.present);
+	EXPECT_EQ(t.title, "Edited");
+	EXPECT_EQ(t.rating, 8);
+	EXPECT_EQ(tree.track_titles(), Names{"Edited"});
+	EXPECT_EQ(tree.scan().unchanged, 1u);
+}
+
+// Another recording of the same length, size, time and name, without tags, where one went away: two
+// tracks, what was put right staying with the one it was put right for.
+TEST(Scanner, AnotherRecordingOfTheSameSizeTimeAndNameIsNoMove) {
+	for (const std::string path : {"B/01 - Original.wav", "A/02 - Other.wav"}) {
+		SCOPED_TRACE(path);
+		Tree tree("scan-untagged-other");
+		const Bytes one = recording(1), two = recording(2);
+		ASSERT_EQ(one.size(), two.size());
+		tree.put("A/01 - Original.wav", one);
+		tree.scan();
+		const int64_t old = tree.track_id("Original");
+		ASSERT_NE(old, 0);
+		tree.lib.correct(old, "title", "Edited");
+		tree.scan();
+		const auto when = fs::last_write_time(tree.root / "A/01 - Original.wav");
+		fs::remove(tree.root / "A/01 - Original.wav");
+		tree.put(path, two);
+		fs::last_write_time(tree.root / path, when);
+		const ScanResult r = tree.scan();
+		EXPECT_EQ(r.moved, 0u);
+		EXPECT_EQ(r.added, 1u);
+		EXPECT_EQ(r.missing, 1u);
+		TrackRow t;
+		ASSERT_TRUE(tree.lib.track(old, t));
+		EXPECT_FALSE(t.present);
+		EXPECT_EQ(t.title, "Edited");
+		const Names titles = tree.track_titles();
+		ASSERT_EQ(titles.size(), 1u);
+		EXPECT_NE(titles.front(), "Edited");
+	}
+}
+
+// A file copied to another folder without its time (a copy that does not keep times) is the same
+// bytes under the same name: moved, and read, since it may have been written to. Copied and
+// renamed at once without tags, nothing says it is the same: a new track.
+TEST(Scanner, AFileCopiedWithoutItsTime) {
+	Tree tree("scan-copied");
+	tree.put("A/01 - One.wav", recording(1));
+	tree.put("A/02 - Two.wav", recording(2));
+	tree.scan();
+	const int64_t one = tree.track_id("One"), two = tree.track_id("Two");
+	ASSERT_NE(one, 0);
+	ASSERT_NE(two, 0);
+	tree.lib.set_rating(one, 6);
+	tree.lib.set_rating(two, 4);
+	fs::remove_all(tree.root / "A");
+	tree.put("B/01 - One.wav", recording(1));
+	tree.put("B/Second.wav", recording(2));
+	const ScanResult r = tree.scan();
+	EXPECT_EQ(r.moved, 1u);
+	EXPECT_EQ(r.added, 1u);
+	EXPECT_EQ(r.missing, 1u);
+	TrackRow t;
+	ASSERT_TRUE(tree.lib.track(one, t));
+	EXPECT_TRUE(t.present);
+	EXPECT_EQ(t.rating, 6);
+	ASSERT_TRUE(tree.lib.track(two, t));
+	EXPECT_FALSE(t.present);
+	EXPECT_EQ(tree.scan().unchanged, 2u);
+}
+
+// What a file says of its music is all the library knows of a recording: another recording with
+// the same title, artist, album, number and length to the second, where one went away, is taken for
+// it (a rip replaced by a better one keeps its rating and its places in playlists).
+TEST(Scanner, TheSameTagsAndLengthAreTakenForTheSameSong) {
+	Tree tree("scan-same-tags");
+	const test_files::Fields tags = {{"INAM", "Song"}, {"IART", "Band"}, {"IPRD", "Album"}};
+	tree.put("A/01.wav", recording(1, tags));
+	tree.scan();
+	const int64_t old = tree.track_id("Song");
+	ASSERT_NE(old, 0);
+	tree.lib.set_rating(old, 9);
+	fs::remove_all(tree.root / "A");
+	tree.put("B/01.wav", recording(2, tags));
+	const ScanResult r = tree.scan();
+	EXPECT_EQ(r.moved, 1u);
+	EXPECT_EQ(r.added + r.missing, 0u);
+	TrackRow t;
+	ASSERT_TRUE(tree.lib.track(old, t));
+	EXPECT_TRUE(t.present);
+	EXPECT_EQ(t.rating, 9);
+}
+
+// A library from before there were signatures: untagged files are found again by size, time and the
+// same name or folder, but only where the new file says nothing of its music either; tagged ones by
+// what they say. Two different files of one size and time are still no move.
+TEST(Scanner, FilesReadBeforeThereWereSignatures) {
+	const fs::path dir = test_files::temp_dir() / "scan-legacy";
+	fs::remove_all(dir);
+	fs::create_directories(dir / "music");
+	const std::string db = (dir / "library.db").generic_string();
+	const auto write = [&](const std::string& inside, const Bytes& data, fs::file_time_type when) {
+		const fs::path path = dir / "music" / inside;
+		fs::create_directories(path.parent_path());
+		std::FILE* f = std::fopen(path.generic_string().c_str(), "wb");
+		ASSERT_NE(f, nullptr);
+		std::fwrite(data.data(), 1, data.size(), f);
+		std::fclose(f);
+		fs::last_write_time(path, when);
+	};
+	const auto when = fs::file_time_type::clock::now() - std::chrono::hours(24 * 30);
+	const Bytes first = song("One", "Band", "Album", 1), other = song("Two", "Duo!", "Other", 2);
+	ASSERT_EQ(first.size(), other.size());
+	write("A/01 - Untagged.wav", recording(1), when);
+	write("b/01.flac", first, when + std::chrono::seconds(10));
+	write("c/03.flac", song("Three", "Band", "Album", 3), when + std::chrono::seconds(20));
+	ScanOptions options;
+	options.helper = ARIETTA_PROBE_PATH;
+	int64_t untagged = 0, tagged = 0, three = 0;
+	{
+		Library lib(db);
+		lib.add_root((dir / "music").generic_string());
+		scan(lib, options);
+		for (const TrackRow& t : lib.search("Untagged").tracks) untagged = t.id;
+		for (const TrackRow& t : lib.search("One").tracks) tagged = t.id;
+		for (const TrackRow& t : lib.search("Three").tracks) three = t.id;
+		ASSERT_NE(untagged, 0);
+		ASSERT_NE(tagged, 0);
+		ASSERT_NE(three, 0);
+		lib.correct(untagged, "title", "Edited");
+		lib.correct(tagged, "title", "Also edited");
+		lib.set_rating(three, 7);
+		scan(lib, options);
+	}
+	{
+		Db raw(db);
+		raw.exec("UPDATE files SET signature = NULL");
+	}
+	fs::rename(dir / "music/A", dir / "music/D");
+	fs::remove(dir / "music/b/01.flac");
+	write("e/01.flac", other, when + std::chrono::seconds(10));
+	fs::rename(dir / "music/c", dir / "music/f");
+	Library lib(db);
+	const ScanResult r = scan(lib, options);
+	EXPECT_EQ(r.moved, 2u);
+	EXPECT_EQ(r.added, 1u);
+	EXPECT_EQ(r.missing, 1u);
+	TrackRow t;
+	ASSERT_TRUE(lib.track(untagged, t));
+	EXPECT_TRUE(t.present);
+	EXPECT_EQ(t.title, "Edited");
+	ASSERT_TRUE(lib.track(three, t));
+	EXPECT_TRUE(t.present);
+	EXPECT_EQ(t.rating, 7);
+	ASSERT_TRUE(lib.track(tagged, t));
+	EXPECT_FALSE(t.present);
+	EXPECT_EQ(t.title, "Also edited");
+	// Read now, they have signatures: the next move goes by those.
+	EXPECT_EQ(scan(lib, options).unchanged, 3u);
+	fs::rename(dir / "music/D", dir / "music/G");
+	EXPECT_EQ(scan(lib, options).moved, 1u);
+	ASSERT_TRUE(lib.track(untagged, t));
+	EXPECT_TRUE(t.present);
+}
+
+// A library folder found again elsewhere (a drive mounted at another place, a collection copied to a
+// new disk): looked at first, with nothing changed; then moved with everything known of its tracks,
+// the full paths a playlist's entries and an album's picture keep with it; the scan after it reads
+// what changed and counts what is not there as gone. Never onto another library folder.
+TEST(Scanner, ALibraryFolderFoundElsewhere) {
+	const fs::path dir = test_files::temp_dir() / "scan-relocate";
+	fs::remove_all(dir);
+	const fs::path old_place = dir / "old", new_place = dir / "new";
+	const auto write = [&](const fs::path& path, const Bytes& data) {
+		fs::create_directories(path.parent_path());
+		std::FILE* f = std::fopen(path.generic_string().c_str(), "wb");
+		ASSERT_NE(f, nullptr);
+		std::fwrite(data.data(), 1, data.size(), f);
+		std::fclose(f);
+	};
+	write(old_place / "Band/Album/01.flac", song("One", "Band", "Album", 1));
+	write(old_place / "Band/Album/02.flac", song("Two", "Band", "Album", 2));
+	write(old_place / "Band/Album/03.flac", song("Three", "Band", "Album", 3));
+	write(old_place / "Band/Album/cover.jpg", {1, 2, 3});
+	fs::create_directories(dir / "other");
+	const std::string db = (dir / "library.db").generic_string();
+	ScanOptions options;
+	options.helper = ARIETTA_PROBE_PATH;
+	Library lib(db);
+	const int64_t root = lib.add_root(old_place.generic_string());
+	lib.add_root((dir / "other").generic_string());
+	scan(lib, options);
+	const auto id = [&](const std::string& title) {
+		for (const TrackRow& t : lib.search(title).tracks)
+			if (t.title == title) return t.id;
+		return (int64_t)0;
+	};
+	const int64_t one = id("One"), two = id("Two"), three = id("Three");
+	ASSERT_NE(one * two * three, 0);
+	lib.set_rating(one, 9);
+	lib.correct(two, "title", "Second");
+	const int64_t list = lib.add_playlist("Keep");
+	lib.add_to_playlist(list, {PlaylistAddition{one, {}, {}, {}, {}, 0}, PlaylistAddition{three, {}, {}, {}, {}, 0}});
+	scan(lib, options);
+
+	fs::copy(old_place, new_place, fs::copy_options::recursive);
+	fs::remove_all(old_place);
+	fs::remove(new_place / "Band/Album/03.flac");
+	write(new_place / "Band/Album/02.flac", song("Two", "Band", "Album", 2, "tagged anew"));
+	const Library::Relocation look = lib.look_at_relocation(root, new_place.generic_string() + "/");
+	EXPECT_EQ(look.known, 3);
+	EXPECT_EQ(look.there, 1);
+	EXPECT_EQ(look.reread.size(), 1u);
+	EXPECT_EQ(look.not_there, 1);
+	EXPECT_EQ(look.not_there_first, (Names{"Band/Album/03.flac"}));
+	EXPECT_EQ(lib.roots().front().path, old_place.generic_string());   // looking changes nothing
+	EXPECT_TRUE(lib.look_at_relocation(root, new_place.generic_string(), [] { return true; }).cancelled);
+
+	ASSERT_FALSE(lib.relocate_root(lib.look_at_relocation(root, (dir / "other").generic_string())));
+	fs::copy(new_place / "Band", dir / "other/Band", fs::copy_options::recursive);
+	const auto taken = lib.look_at_relocation(root, (dir / "other").generic_string());
+	ASSERT_GT(taken.there, 0);
+	EXPECT_FALSE(lib.relocate_root(taken));
+	fs::rename(dir / "other/Band", dir / "aside");
+	ASSERT_TRUE(lib.relocate_root(look));
+	bool found = false;
+	for (const Library::Root& r : lib.roots()) found = found || (r.id == root && r.path == new_place.generic_string());
+	EXPECT_TRUE(found);
+	{
+		Db raw(db);
+		Statement paths = raw.prepare("SELECT path FROM playlist_items ORDER BY position");
+		Names kept;
+		while (paths.step()) kept.push_back(paths.text(0));
+		EXPECT_EQ(kept, (Names{(new_place / "Band/Album/01.flac").generic_string(), (new_place / "Band/Album/03.flac").generic_string()}));
+	}
+	ASSERT_EQ(lib.albums().size(), 1u);
+	EXPECT_EQ(lib.albums().front().cover, (new_place / "Band/Album/cover.jpg").generic_string());
+
+	const ScanResult r = scan(lib, options);
+	EXPECT_EQ(r.missing, 1u);
+	EXPECT_EQ(r.added, 0u);
+	TrackRow t;
+	ASSERT_TRUE(lib.track(one, t));
+	EXPECT_TRUE(t.present);
+	EXPECT_EQ(t.rating, 9);
+	ASSERT_TRUE(lib.track(two, t));
+	EXPECT_TRUE(t.present);
+	EXPECT_EQ(t.title, "Second");
+	ASSERT_TRUE(lib.track(three, t));
+	EXPECT_FALSE(t.present);
+	const auto entries = lib.playlist_entries(list);
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_TRUE(entries[0].there);
+	EXPECT_EQ(entries[0].track.id, one);
+}
+
+TEST(Scanner, RelocationDetectsAReplacementOfTheSameSizeAndTime) {
+	Tree tree("scan-relocation-signature");
+	tree.put("old/01.flac", song("One", "Band", "Album", 1));
+	tree.scan();
+	const auto original = tree.root / "old/01.flac";
+	const auto to = tree.root / "destination";
+	tree.put("destination/old/01.flac", song("Two", "Pair", "Other", 2));
+	const auto replacement = to / "old/01.flac";
+	ASSERT_EQ(fs::file_size(original), fs::file_size(replacement));
+	fs::last_write_time(replacement, fs::last_write_time(original));
+	fs::remove(original);
+	const auto preview = tree.lib.look_at_relocation(tree.id, to.generic_string());
+	EXPECT_EQ(preview.there, 0);
+	EXPECT_EQ(preview.reread.size(), 1u);
+	EXPECT_EQ(tree.track_titles(), Names{"One"});
+	ASSERT_TRUE(tree.lib.relocate_root(preview));
+	EXPECT_EQ(tree.scan().changed, 1u);
+	EXPECT_EQ(tree.track_titles(), Names{"Two"});
+}
+
+// Editions of one album, grouped by the listener: each stays an album of its own, the family
+// outlives a new name for one of them and every scan, is shown as one where asked, and is taken
+// apart again. Albums of the same title are never grouped by themselves; those whose files name
+// the same MusicBrainz release group are only offered.
+TEST(Scanner, EditionsOfOneAlbumAreGroupedByTheListener) {
+	using namespace test_files;
+	Tree tree("scan-editions");
+	const auto edition = [](const std::string& title, const std::string& album, int track, const std::string& group) {
+		Fields fields = {{"TITLE", title}, {"ARTIST", "Band"}, {"ALBUM", album}, {"ALBUMARTIST", "Band"}, {"TRACKNUMBER", std::to_string(track)}};
+		if (!group.empty()) fields.emplace_back("MUSICBRAINZ_RELEASEGROUPID", group);
+		return flac_tagged(fields);
+	};
+	tree.put("Band/Album (CD)/01.flac", edition("One", "Album", 1, "rg-1"));
+	tree.put("Band/Album (CD)/02.flac", edition("Two", "Album", 2, "rg-1"));
+	tree.put("Band/Album (SACD)/01.flac", edition("One", "Album", 1, "rg-1"));
+	tree.put("Band/Album (Remaster)/01.flac", edition("One", "Album (Remastered)", 1, ""));
+	tree.put("Band/Other/01.flac", edition("Else", "Other", 1, "rg-2"));
+	tree.scan();
+	const auto id_of = [&](const std::string& folder) {
+		for (const AlbumRow& a : tree.lib.albums())
+			for (const TrackRow& t : tree.lib.album_tracks(a.id))
+				if (t.path.find("/" + folder + "/") != std::string::npos) return a.id;
+		return (int64_t)0;
+	};
+	const int64_t cd = id_of("Album (CD)"), sacd = id_of("Album (SACD)"), remaster = id_of("Album (Remaster)"), other = id_of("Other");
+	ASSERT_TRUE(cd && sacd && remaster && other);
+	ASSERT_NE(cd, sacd);                                          // two folders: two albums, whatever their names
+	// Nothing is grouped by itself; the release group is offered, the remaster without one is not.
+	EXPECT_TRUE(tree.lib.editions().empty());
+	ASSERT_EQ(tree.lib.release_group_editions(cd).size(), 1u);
+	EXPECT_EQ(tree.lib.release_group_editions(cd)[0].id, sacd);
+	EXPECT_TRUE(tree.lib.release_group_editions(remaster).empty());
+	EXPECT_EQ(tree.lib.summary().album_families, 4);
+
+	tree.lib.group_editions(cd, sacd);
+	tree.lib.group_editions(remaster, cd);                        // into the same family
+	EXPECT_TRUE(tree.lib.release_group_editions(cd).empty());     // grouped already
+	ASSERT_EQ(tree.lib.editions_of(cd).size(), 2u);
+	EXPECT_EQ(tree.lib.summary().albums, 4);
+	EXPECT_EQ(tree.lib.summary().album_families, 2);
+	AlbumRow row;
+	ASSERT_TRUE(tree.lib.album(sacd, row));
+	EXPECT_EQ(row.editions, 3);
+	EXPECT_EQ(tree.lib.album_tracks(cd).size(), 2u);              // each still an album of its own
+	// Together: one tile for the family, the one preferred where the listener said which.
+	AlbumQuery together;
+	together.editions_together = true;
+	together.order = AlbumQuery::Order::Title;
+	EXPECT_EQ(tree.lib.albums(together).size(), 2u);
+	tree.lib.prefer_edition(sacd);
+	std::vector<int64_t> shown;
+	for (const AlbumRow& a : tree.lib.albums(together)) shown.push_back(a.id);
+	EXPECT_EQ(shown, (std::vector<int64_t>{sacd, other}));
+	together.limit = 1;
+	together.offset = 1;
+	ASSERT_EQ(tree.lib.albums(together).size(), 1u);
+	EXPECT_EQ(tree.lib.albums(together)[0].id, other);
+	EXPECT_EQ(tree.lib.albums().size(), 4u);                      // apart unless asked
+
+	// A new name for one of them (another album row, as names make albums): the family follows its tracks.
+	ASSERT_TRUE(tree.lib.correct(tree.lib.album_tracks(remaster)[0].id, "album", "Album (2011 Remaster)"));
+	tree.scan();
+	const int64_t renamed = id_of("Album (Remaster)");
+	ASSERT_TRUE(tree.lib.album(renamed, row));
+	EXPECT_EQ(row.title, "Album (2011 Remaster)");
+	EXPECT_EQ(row.editions, 3);
+	tree.scan();
+	EXPECT_EQ(tree.lib.editions_of(cd).size(), 2u);
+
+	// Taken apart: the remaster leaves; then the SACD, and a family of one is none.
+	tree.lib.ungroup_edition(renamed);
+	EXPECT_EQ(tree.lib.editions_of(cd).size(), 1u);
+	tree.lib.ungroup_edition(sacd);
+	EXPECT_TRUE(tree.lib.editions().empty());
+	EXPECT_EQ(tree.lib.summary().album_families, 4);
+
+	// Two families, each with an edition preferred, grouped into one: one edition stays preferred,
+	// the one of the family the listener began from (both stayed so, and "together" showed two tiles).
+	tree.lib.group_editions(cd, sacd);
+	tree.lib.prefer_edition(sacd);
+	tree.lib.group_editions(renamed, other);
+	tree.lib.prefer_edition(other);
+	tree.lib.group_editions(cd, renamed);
+	const auto all = tree.lib.editions();
+	ASSERT_EQ(all.size(), 4u);
+	int preferred = 0;
+	for (const auto& [album, e] : all) {
+		EXPECT_EQ(e.family, all.at(cd).family);
+		EXPECT_EQ(e.albums, 4);
+		preferred += e.preferred;
+	}
+	EXPECT_EQ(preferred, 1);
+	EXPECT_TRUE(all.at(sacd).preferred);
+	together.limit = 0;
+	together.offset = 0;
+	shown.clear();
+	for (const AlbumRow& a : tree.lib.albums(together)) shown.push_back(a.id);
+	EXPECT_EQ(shown, (std::vector<int64_t>{sacd}));
+	// Begun from a family with none preferred, the other's choice stays.
+	tree.lib.ungroup_edition(renamed);
+	tree.lib.ungroup_edition(other);
+	tree.lib.group_editions(renamed, other);
+	tree.lib.group_editions(renamed, cd);
+	int kept = 0;
+	for (const auto& [album, e] : tree.lib.editions()) kept += e.preferred;
+	EXPECT_EQ(kept, 1);
+	EXPECT_TRUE(tree.lib.editions().at(sacd).preferred);
+}
+
+// The booklets of an album: documents in its folders, or in a folder below the one above all of
+// them where no other album's music lies; a booklet by name first.
+TEST(Scanner, AnAlbumsBooklets) {
+	using namespace test_files;
+	Tree tree("scan-booklets");
+	tree.put("Band/Album/CD1/01.flac", song("One", "Band", "Album", 1));
+	tree.put("Band/Album/CD2/01.flac", song("Two", "Band", "Album", 2));
+	tree.put("Band/Album/Artwork/notes.PDF", Bytes(20, 1));
+	tree.put("Band/Album/Digital Booklet - Album.pdf", Bytes(20, 2));
+	tree.put("Band/Album/cover.jpg", Bytes(20, 3));
+	tree.put("Band/Single/01.flac", song("Lone", "Band", "Single", 1));
+	tree.put("Band/Single/Bonus/01.flac", song("Extra", "Band", "Bonus", 1));
+	tree.put("Band/Single/Bonus/bonus booklet.pdf", Bytes(20, 4));     // another album's
+	tree.put("Loose.flac", song("Loose", "Band", "Loose", 1));
+	tree.put("manual.pdf", Bytes(20, 5));                              // at the top of the library folder: nobody's but its own folder's
+	tree.scan();
+	const auto album = [&](const std::string& title) {
+		for (const AlbumRow& a : tree.lib.albums())
+			if (a.title == title) return a.id;
+		return (int64_t)0;
+	};
+	const std::string base = tree.root.generic_string();
+	EXPECT_EQ(tree.lib.booklets_of(album("Album")), (std::vector<std::string>{base + "/Band/Album/Digital Booklet - Album.pdf", base + "/Band/Album/Artwork/notes.PDF"}));
+	EXPECT_TRUE(tree.lib.booklets_of(album("Single")).empty());
+	EXPECT_EQ(tree.lib.booklets_of(album("Bonus")), (std::vector<std::string>{base + "/Band/Single/Bonus/bonus booklet.pdf"}));
+	EXPECT_EQ(tree.lib.booklets_of(album("Loose")), (std::vector<std::string>{base + "/manual.pdf"}));
+	// Gone with the next scan.
+	fs::remove(tree.root / "Band/Album/Artwork/notes.PDF");
+	tree.scan();
+	EXPECT_EQ(tree.lib.booklets_of(album("Album")).size(), 1u);
 }

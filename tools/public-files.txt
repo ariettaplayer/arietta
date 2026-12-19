@@ -17,6 +17,7 @@ README.md
 docs/screenshots/
 # How other programs and scripts tell the running Arietta what to do (its interface, version 1).
 docs/control.md
+docs/backup.md
 # What the resampler and the conversions of DSD do to a signal, beside SoX, and the script that
 # measures them again (with the program it runs, built with the tests).
 docs/measurements/
@@ -45,6 +46,8 @@ tools/fuzz.sh
 # private repository's own workflow, private.yml, is not public).
 .github/workflows/build.yml
 tools/distro_check.sh
+tools/dev_run.sh
+tools/windows_tests.sh
 
 # What the build puts into the program or installs beside it: the typeface and logo of the
 # window, the icons, the desktop entry, the software centres' text, and on Windows the manifest

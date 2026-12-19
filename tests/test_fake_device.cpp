@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <random>
 #include <thread>
 
 #include "dolby_test_frames.h"
@@ -24,6 +25,7 @@
 #include "engine/player.h"
 #include "engine/self_test.h"
 #include "fake_alsa_device.h"
+#include "resampled_pcm.h"
 #include "test_files.h"
 
 using namespace arietta;
@@ -55,7 +57,7 @@ struct Played {
 	bool ended = false;
 };
 
-Played play(std::unique_ptr<Output> out, const std::string& file, double limit, double volume_db = 0) {
+Played play(std::unique_ptr<Output> out, const std::string& file, double limit, double volume_db = 0, int output_bits = 0) {
 	Played p;
 	std::mutex m;
 	Player player(std::move(out));
@@ -69,6 +71,7 @@ Played play(std::unique_ptr<Output> out, const std::string& file, double limit, 
 		p.notices.push_back(n);
 	};
 	player.set_events(events);
+	player.set_output_bits(output_bits);
 	if (volume_db != 0) player.set_volume_db(volume_db);
 	const auto start = std::chrono::steady_clock::now();
 	std::atomic<bool> done{false};
@@ -158,6 +161,7 @@ void unplugged(const std::string& how) {
 	for (const std::string& e : p.errors) said = said || e.find("gone") != std::string::npos;
 	EXPECT_TRUE(said) << p.errors[0];
 	EXPECT_TRUE(std::filesystem::exists(gone));
+	for (const auto& n : p.notices) EXPECT_EQ(n.find("device underrun"), std::string::npos);
 }
 
 TEST(FakeDevice, UnpluggedWhileItPlays) { unplugged("disconnect"); }
@@ -308,6 +312,64 @@ std::string tone_wav(const std::string& name, uint32_t rate, double hz, double s
 }
 
 }  // namespace
+
+TEST(FakeDevice, VolumePrecedesClippingOfResampledPeaks) {
+	for (const auto& [format, bits] : std::vector<std::pair<std::string, unsigned>>{
+	         {"S32_LE", 32}, {"S24_LE", 24}, {"S24_3BE", 24}, {"S16_LE", 16}}) {
+		SCOPED_TRACE(format);
+		FakeDevices devices("headroom", "");
+		const auto record = devices.path("played.raw");
+		std::ofstream(devices.path("devices.conf"), std::ios::app)
+		    << "pcm.arietta_fake_headroom { type arietta_fake rates [ 48000 ] formats [ " << format << " ] record \"" << record << "\" }\n";
+		auto out = std::make_unique<AlsaOutput>("arietta_fake_headroom");
+		out->set_trust_clock(true);
+		const auto p = play(std::move(out), test_files::write_file("peaks.wav", test_files::intersample_peaks()), 5, -6);
+		ASSERT_TRUE(p.ended);
+		ASSERT_TRUE(p.errors.empty()) << p.errors.front();
+		const auto got = samples_in(read_all(record), format, bits);
+		ASSERT_EQ(got.size(), 24000u);
+		const double peak = std::sqrt(2.0) * (32767.0 / 32768) * std::pow(10.0, -6.0 / 20);
+		const double scale = std::ldexp(1.0, bits - 1);
+		EXPECT_NEAR(got[9601 * 2] / scale, peak, 0.001);
+		EXPECT_NEAR(got[9605 * 2 + 1] / scale, -peak, 0.001);
+	}
+}
+
+TEST(FakeDevice, RequestedDepthIsAppliedAfterVolume) {
+	FakeDevices devices("requested", "");
+	const auto record = devices.path("played.raw");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_requested { type arietta_fake rates [ 48000 ] formats [ S32_LE ] record \"" << record << "\" }\n";
+	auto out = std::make_unique<AlsaOutput>("arietta_fake_requested");
+	out->set_trust_clock(true);
+	const auto p = play(std::move(out), test_files::write_file("requested.wav", test_files::intersample_peaks()), 5, -6, 16);
+	ASSERT_TRUE(p.ended);
+	ASSERT_TRUE(p.errors.empty()) << p.errors.front();
+	const auto got = samples_in(read_all(record), "S32_LE", 32);
+	ASSERT_EQ(got.size(), 24000u);
+	EXPECT_NEAR(got[9601 * 2] / 2147483648.0, 0.708764, 0.001);
+	for (auto v : got) ASSERT_EQ(v & 0xFFFF, 0);
+}
+
+TEST(FakeDevice, ResamplingToS32KeepsTheLowBits) {
+	FakeDevices devices("precision", "");
+	const auto record = devices.path("played.raw");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_precision { type arietta_fake rates [ 96000 ] formats [ S32_LE ] record \"" << record << "\" }\n";
+	const test_files::ResampledPcm tone;
+	auto out = std::make_unique<AlsaOutput>("arietta_fake_precision");
+	out->set_trust_clock(true);
+	const auto p = play(std::move(out), test_files::write_file("precision.wav", tone.wav), 10);
+	ASSERT_TRUE(p.ended);
+	ASSERT_TRUE(p.errors.empty()) << p.errors.front();
+	const auto got = samples_in(read_all(record), "S32_LE", 32);
+	ASSERT_EQ(tone.left.size(), 24000u);
+	ASSERT_EQ(got.size(), 2 * tone.left.size());
+	for (size_t i = 0; i < tone.left.size(); ++i) {
+		ASSERT_EQ(got[2 * i], tone.left[i]) << i;
+		ASSERT_EQ(got[2 * i + 1], -tone.left[i]) << i;
+	}
+}
 
 // Native DSD to a card that takes it only as little-endian words (the kernel lists one such
 // DAC, an Amanero interface with one firmware; every other takes DSD_U32_BE): every DSD byte
@@ -581,6 +643,180 @@ TEST(FakeDevice, ADeviceThatNeverStartsFailsTheOutputSoon) {
 	out.close();
 }
 
+static void open_stereo16(AlsaOutput& out) {
+	out.set_trust_clock(true);
+	AudioFormat format;
+	format.kind = SampleKind::PCM;
+	format.rate = 48000;
+	format.channels = 2;
+	format.pcm = PcmFormat::S16;
+	format.bits = 16;
+	std::string why;
+	ASSERT_TRUE(out.open(format, &why)) << why;
+}
+
+TEST(FakeDevice, EmptyDrainFinishesWithoutStarting) {
+	FakeDevices devices("empty", "pcm.arietta_fake_empty { type arietta_fake rates [ 48000 ] formats [ S16_LE ] }");
+	AlsaOutput out("arietta_fake_empty");
+	ASSERT_NO_FATAL_FAILURE(open_stereo16(out));
+	out.finish();
+	for (int i = 0; i < 100 && !out.finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	EXPECT_TRUE(out.finished());
+	EXPECT_FALSE(out.failed());
+	out.close();
+}
+
+TEST(FakeDevice, PauseBeforeShortStreamStarts) {
+	FakeDevices devices("prepared", "");
+	const auto record = devices.path("played.raw"), gate = devices.path("writing");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_prepared { type arietta_fake rates [ 48000 ] formats [ S16_LE ] record \"" << record << "\" hold_write \"" << gate << "\" }\n";
+	AlsaOutput out("arietta_fake_prepared");
+	ASSERT_NO_FATAL_FAILURE(open_stereo16(out));
+	const std::atomic<bool> abort{false};
+	const test_files::Bytes audio(480 * 4, 1);
+	ASSERT_TRUE(out.write(audio.data(), audio.size(), abort));
+	out.finish();
+	for (int i = 0; i < 2000 && !std::filesystem::exists(gate); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	ASSERT_TRUE(std::filesystem::exists(gate));
+	out.set_paused(true);
+	ASSERT_TRUE(std::filesystem::remove(gate));
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	ASSERT_FALSE(out.finished());
+	EXPECT_TRUE(read_all(record).empty());
+	out.set_paused(false);
+	for (int i = 0; i < 100 && !out.finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	ASSERT_TRUE(out.finished());
+	ASSERT_FALSE(out.failed()) << out.last_error();
+	out.close();
+	EXPECT_EQ(read_all(record), audio);
+}
+
+// A ten millisecond stream is shorter than the device's automatic start threshold.
+static void short_stream(bool retry) {
+	FakeDevices devices("tiny", "");
+	const auto record = devices.path("played.raw");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_tiny { type arietta_fake rates [ 48000 ] formats [ S16_LE ] " << (retry ? "fail_first_start true " : "") << "record \"" << record << "\" }\n";
+	AlsaOutput out("arietta_fake_tiny");
+	ASSERT_NO_FATAL_FAILURE(open_stereo16(out));
+	const std::atomic<bool> abort{false};
+	const test_files::Bytes audio(480 * 4, 1);
+	ASSERT_TRUE(out.write(audio.data(), audio.size(), abort));
+	out.finish();
+	for (int i = 0; i < 400 && !out.finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	ASSERT_TRUE(out.finished());
+	ASSERT_FALSE(out.failed()) << out.last_error();
+	out.close();
+	EXPECT_EQ(read_all(record), audio);
+}
+
+TEST(FakeDevice, ShortStreamPlaysToTheEnd) { short_stream(false); }
+TEST(FakeDevice, ShortStreamSurvivesAFailedStart) { short_stream(true); }
+
+// More music arrives while the feeder is asking the device whether the old
+// music has played out. Its answer belongs to the old end of the queue.
+TEST(FakeDevice, ReopenTheQueueWhileTheDeviceReportsItEmpty) {
+	FakeDevices devices("more", "");
+	const auto record = devices.path("played.raw"), empty = devices.path("empty");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_more { type arietta_fake rates [ 48000 ] formats [ S16_LE ] record \"" << record << "\" hold_empty \"" << empty << "\" }\n";
+	AlsaOutput out("arietta_fake_more");
+	ASSERT_NO_FATAL_FAILURE(open_stereo16(out));
+	const std::atomic<bool> abort{false};
+	test_files::Bytes audio(12000 * 4, 1);
+	ASSERT_TRUE(out.write(audio.data(), audio.size(), abort));
+	out.finish();
+	for (int i = 0; i < 2000 && !std::filesystem::exists(empty); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	ASSERT_TRUE(std::filesystem::exists(empty));
+	const test_files::Bytes more(12000 * 4, 2);
+	ASSERT_TRUE(out.write(more.data(), more.size(), abort));
+	out.finish();
+	ASSERT_TRUE(std::filesystem::remove(empty));
+	for (int i = 0; i < 400 && !out.finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	ASSERT_TRUE(out.finished());
+	ASSERT_FALSE(out.failed()) << out.last_error();
+	EXPECT_EQ(out.played_bytes(), out.written_bytes());
+	out.close();
+	audio.insert(audio.end(), more.begin(), more.end());
+	EXPECT_EQ(read_all(record), audio);
+}
+
+// The device accepts exactly the music and refuses the silence that follows.
+// The player must report the failure without claiming any silence was sent.
+TEST(FakeDevice, RefusedSilenceDoesNotCountAsSent) {
+	FakeDevices devices("refused-silence", "pcm.arietta_fake_refuse_silence { type arietta_fake rates [ 48000 ] formats [ S16_LE ] refuse_after_frames 12000 }");
+	AlsaOutput out("arietta_fake_refuse_silence");
+	ASSERT_NO_FATAL_FAILURE(open_stereo16(out));
+	const test_files::Bytes audio(12000 * 4, 1);
+	const std::atomic<bool> abort{false};
+	ASSERT_TRUE(out.write(audio.data(), audio.size(), abort));
+	for (int i = 0; i < 400 && !out.failed(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	ASSERT_TRUE(out.failed());
+	EXPECT_EQ(out.starved_seconds(), 0);
+}
+
+// Hold the next block until the feeder has had to supply silence. Every
+// stereo frame has a unique nonzero marker so a repeat or a skip is visible.
+TEST(FakeDevice, LateAudioResumesAtTheNextFrame) {
+	FakeDevices devices("late", "");
+	const std::string record = devices.path("played.raw");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_late { type arietta_fake rates [ 48000 ] formats [ S16_LE ] record \"" << record << "\" }\n";
+	AlsaOutput out("arietta_fake_late");
+	ASSERT_NO_FATAL_FAILURE(open_stereo16(out));
+	test_files::Bytes audio;
+	for (unsigned i = 1; i <= 19201; ++i)
+		for (unsigned v : {i, 32768 - i}) {
+			audio.push_back(uint8_t(v));
+			audio.push_back(uint8_t(v >> 8));
+		}
+	const std::atomic<bool> abort{false};
+	const size_t split = 12000 * 4;
+	ASSERT_TRUE(out.write(audio.data(), split, abort));
+	for (int i = 0; i < 400 && out.starved_seconds() < 0.05 && !out.failed(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	ASSERT_GE(out.starved_seconds(), 0.05) << out.last_error();
+	ASSERT_TRUE(out.write(audio.data() + split, audio.size() - split, abort));
+	out.finish();
+	for (int i = 0; i < 400 && !out.finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	ASSERT_TRUE(out.finished());
+	ASSERT_FALSE(out.failed()) << out.last_error();
+	const auto silence = std::llround(out.starved_seconds() * 48000);
+	EXPECT_EQ(out.recovered_underruns(), 0u);
+	EXPECT_EQ(out.played_bytes(), audio.size());
+	out.close();
+	audio.insert(audio.begin() + split, size_t(silence) * 4, 0);
+	EXPECT_EQ(read_all(record), audio);
+}
+
+// A paused output cannot free space. A writer waiting for that space still has
+// to let the player stop, without a resume or a device timeout.
+TEST(FakeDevice, CancelAWriteToAFullPausedQueue) {
+	FakeDevices devices("cancel", "pcm.arietta_fake_cancel { type arietta_fake rates [ 48000 ] formats [ S16_LE ] }");
+	AlsaOutput out("arietta_fake_cancel");
+	ASSERT_NO_FATAL_FAILURE(open_stereo16(out));
+	out.set_paused(true);
+	const test_files::Bytes audio(48000 * 4 * 3, 0);
+	std::atomic<bool> abort{false}, done{false};
+	bool accepted = false;
+	std::thread writer([&] {
+		accepted = out.write(audio.data(), audio.size(), abort);
+		done = true;
+	});
+	for (int i = 0; i < 200 && !out.written_bytes() && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	EXPECT_GT(out.written_bytes(), 0u);
+	EXPECT_LT(out.written_bytes(), audio.size());
+	EXPECT_FALSE(done);
+	abort = true;
+	for (int i = 0; i < 200 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	EXPECT_TRUE(done);
+	if (!done) out.set_paused(false);
+	writer.join();
+	EXPECT_FALSE(accepted);
+	EXPECT_FALSE(out.failed()) << out.last_error();
+	EXPECT_EQ(out.starved_seconds(), 0);
+}
+
 TEST(FakeDevice, AJumpOnADeviceThatHoldsMoreThanASecondLosesNothingOfTheNewPlace) {
 	FakeDevices devices("long-buffer", "");
 	const std::string record = devices.path("played.raw");
@@ -719,6 +955,28 @@ TEST(FakeDevice, AnOutputThatTakesEvenChannelCountsOnlyAndNamesNone) {
 	EXPECT_NEAR(double(v[at + 1000]), double(v[at + 1001]), 2.0) << "left and right differ";
 }
 
+static void recover_underrun(double lead) {
+	FakeDevices devices("recover", "");
+	const std::string record = devices.path("played.raw");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_recover { type arietta_fake rates [ 48000 ] formats [ S16_LE ] xrun_after 0.2 record \"" << record << "\" }\n";
+	test_files::Bytes bytes(48000 * 4, 0);
+	std::fill(bytes.end() - 4800 * 4, bytes.end(), 0x12);
+	const std::string file = test_files::write_file("recover.wav", test_files::wav(2, 48000, 16, bytes));
+	auto out = std::make_unique<AlsaOutput>("arietta_fake_recover");
+	out->set_lead_in(lead);
+	out->set_trust_clock(true);
+	const Played p = play(std::move(out), file, 5);
+	ASSERT_TRUE(p.ended);
+	ASSERT_TRUE(p.errors.empty()) << p.errors.front();
+	const auto played = read_all(record);
+	EXPECT_EQ(std::count(played.begin(), played.end(), 0x12), 4800 * 4);
+	EXPECT_EQ(std::count(p.notices.begin(), p.notices.end(), "recovered from 1 device underrun"), 1);
+}
+
+TEST(FakeDevice, ReportsOneRecoveredUnderrunAndPlaysTheTail) { recover_underrun(0); }
+TEST(FakeDevice, ReportsOneRecoveredUnderrunWithLeadIn) { recover_underrun(0.05); }
+
 // A device whose first start fails with "broken pipe" (a USB device whose feedback is not
 // running yet): it is made ready again and every sample is played, the first ones too.
 TEST(FakeDevice, AFirstStartThatFails) {
@@ -738,6 +996,7 @@ TEST(FakeDevice, AFirstStartThatFails) {
 	const Played p = play(std::move(out), file, 10);
 	ASSERT_TRUE(p.ended);
 	EXPECT_TRUE(p.errors.empty()) << (p.errors.empty() ? "" : p.errors[0]);
+	for (const auto& n : p.notices) EXPECT_EQ(n.find("device underrun"), std::string::npos);
 	const std::vector<int32_t> got = samples_in(read_all(record), "S32_LE", 24);
 	ASSERT_GE(got.size(), frames * 2);
 	size_t first = 0;
@@ -926,7 +1185,7 @@ TEST(WithoutPipeWire, TheSharedWayIsAlsasDefaultDeviceThroughDmix) {
 	const PlayedWithPath p = play_shared(tone_file("dmix-tone.wav", 44100, 1.5));
 	ASSERT_TRUE(p.played.ended);
 	EXPECT_TRUE(p.played.errors.empty()) << (p.played.errors.empty() ? "" : p.played.errors[0]);
-	EXPECT_EQ(p.path.find("bit-perfect"), std::string::npos) << p.path;
+	EXPECT_NE(p.path.find("not bit-perfect: reduced to 16 bits"), std::string::npos) << p.path;
 	EXPECT_NE(p.path.find("dmix"), std::string::npos) << p.path;
 	EXPECT_NE(p.path.find("48.0 kHz"), std::string::npos) << p.path;
 	EXPECT_NE(p.path.find("44.1 kHz resampled to 48.0 kHz by Arietta"), std::string::npos) << p.path;
@@ -1116,6 +1375,93 @@ TEST(FakeDevice, ACodedStreamKeepsTheReceiverThroughPausesAndJumps) {
 // nothing of the music in the card to fade (only the silence of the jump before it) stopped the
 // card until 2026-12-13, and what came next began behind the whole lead again: an AV receiver over
 // HDMI had to find the signal anew, and the first half second of the song was not heard.
+// Clicks on songs at any moment, as a listener makes them: the player throws away what it
+// queued and writes the new song as fast as the output takes it, the next click coming anywhere
+// from at once to a second later. A receiver's device must run on through every one of them.
+TEST(FakeDevice, AReceiversSignalIsKeptThroughClicksAtAnyMoment) {
+	FakeDevices devices("any-clicks", "");
+	const std::string starts = devices.path("starts");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_screen { type arietta_fake  rates [ 44100 ]  formats [ S32_LE ]  starts \"" << starts << "\" }\n";
+	AudioFormat format;
+	format.kind = SampleKind::PCM;
+	format.rate = 44100;
+	format.channels = 2;
+	format.pcm = PcmFormat::S16;
+	format.bits = 16;
+	AlsaOutput out("arietta_fake_screen");
+	out.set_trust_plugins(true);
+	out.set_trust_clock(true);
+	out.set_lead_in(0.3);
+	std::string why;
+	ASSERT_TRUE(out.open(format, &why)) << why;
+	const std::atomic<bool> abort{false};
+	std::vector<uint8_t> piece(441 * 4 * 2, 0);   // 20 ms of 16-bit stereo
+	for (size_t i = 0; i < piece.size(); i += 2) piece[i] = 0x40;
+	std::mt19937 chance(7);
+	const auto play_for = [&](int ms) {
+		const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+		while (std::chrono::steady_clock::now() < until) ASSERT_TRUE(out.write(piece.data(), piece.size(), abort));
+	};
+	play_for(800);
+	for (int click = 0; click < 40; ++click) {
+		out.discard();
+		play_for((int)(chance() % 600));
+	}
+	out.discard();
+	out.close();
+	const test_files::Bytes said = read_all(starts);
+	EXPECT_EQ(std::count(said.begin(), said.end(), uint8_t('\n')), 1) << "the card was stopped and started again";
+	EXPECT_EQ(out.recovered_underruns(), 0u);
+}
+
+// The silence that keeps a receiver's signal is not digital zero: an AV receiver over HDMI mutes on
+// zero and unmutes with a fade of its own once it hears something, and lost a quarter second of a
+// song so. It is the lowest bit of 24 going up and down (-138 dB), and the music after it is whole.
+TEST(FakeDevice, TheSilenceForAReceiverIsNotDigitalZero) {
+	FakeDevices devices("faint-lead", "");
+	const std::string record = devices.path("played.raw");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_screen { type arietta_fake  rates [ 48000 ]  formats [ S32_LE ]  record \"" << record << "\" }\n";
+	AudioFormat format;
+	format.kind = SampleKind::PCM;
+	format.rate = 48000;
+	format.channels = 2;
+	format.pcm = PcmFormat::S32;
+	format.bits = 24;
+	std::vector<uint8_t> music;
+	for (size_t i = 0; i < 4800; ++i)
+		for (int c = 0; c < 2; ++c) {
+			const uint32_t v = uint32_t(1000 + int32_t(i)) << 8;
+			for (int b = 0; b < 4; ++b) music.push_back(uint8_t(v >> (8 * b)));
+		}
+	AlsaOutput out("arietta_fake_screen");
+	out.set_trust_plugins(true);
+	out.set_trust_clock(true);
+	out.set_lead_in(0.2);
+	std::string why;
+	ASSERT_TRUE(out.open(format, &why)) << why;
+	const std::atomic<bool> abort{false};
+	ASSERT_TRUE(out.write(music.data(), music.size(), abort));
+	out.finish();
+	const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (!out.finished() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	ASSERT_TRUE(out.finished());
+	out.close();
+	std::ifstream in(record, std::ios::binary);
+	const std::vector<uint8_t> got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	const size_t lead = 9600, frame = 8;
+	ASSERT_GE(got.size(), (lead + 4800) * frame);
+	const auto sample = [&](size_t f, int c) {
+		int32_t v;
+		std::memcpy(&v, got.data() + f * frame + c * 4, 4);
+		return v;
+	};
+	for (size_t f = 0; f < lead; ++f)
+		for (int c = 0; c < 2; ++c) ASSERT_EQ(sample(f, c), f % 2 == 0 ? 256 : -256) << "frame " << f;
+	EXPECT_TRUE(std::equal(music.begin(), music.end(), got.begin() + lead * frame)) << "the music after it as it was";
+}
+
 TEST(FakeDevice, AReceiversSignalIsKeptThroughJumpsOneAfterTheOther) {
 	FakeDevices devices("quick-jumps", "");
 	const std::string record = devices.path("played.raw"), starts = devices.path("starts");

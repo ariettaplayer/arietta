@@ -26,6 +26,7 @@ struct OutputPath {
 	// so for audio decoded from a lossy codec, which has no samples of its own to keep.
 	bool exact = false;
 	bool shaped = false;      // the output's own volume stage dithers with noise shaping (dither.h)
+	double own_gain = 1.0;    // the output's own volume stage (Arietta's volume), 1 where it does nothing
 };
 
 class Output {
@@ -34,6 +35,11 @@ public:
 
 	// Start a stream for `fmt`. On failure returns false and a reason a person can read.
 	virtual bool open(const AudioFormat& fmt, std::string* error) = 0;
+	// Can the final DSP stage leave rounding to this output?
+	virtual bool accepts_double_pcm() const { return false; }
+	// Before open, for outputs converting floats after live gain. Same
+	// convention as Player::set_output_bits (auto, off or a requested depth).
+	void set_float_bits(int bits) { float_bits_ = bits; }
 	virtual void close() = 0;
 	virtual bool is_open() const = 0;
 	virtual const AudioFormat& format() const = 0;
@@ -54,9 +60,17 @@ public:
 	virtual uint64_t written_bytes() const = 0;
 	virtual uint64_t played_bytes() const = 0;
 
-	// How long the output had to send silence in this stream because no audio was ready in time
-	// (a computer too busy to decode fast enough). Pauses, seeks and the end of a stream do not count.
+	// How long the output had to send silence in this stream because no audio was ready in time.
+	// Pauses, seeks and the end of a stream do not count.
 	virtual double starved_seconds() const { return 0.0; }
+	// Device underruns recovered during playback since open(), where reported. Their duration is unknown.
+	virtual uint64_t recovered_underruns() const { return 0; }
+	// The sound system moved a playing stream without a reopen. Report once
+	// even if several changes came before the next player update.
+	virtual bool take_route_change() { return false; }
+	// Before reusing a stream for another track, check whether a move
+	// requires new channel placement or downmixing.
+	virtual bool needs_layout_update() const { return false; }
 
 	// What the device behind this output can do, as far as the output can tell before a stream is
 	// opened. Nothing known: an empty answer.
@@ -92,6 +106,17 @@ public:
 		double at = 0, length = 0;
 	};
 	virtual void now_heard(const Heard&) {}
+
+protected:
+	bool allow_float_to_16() const { return float_bits_ == 0 || (float_bits_ > 0 && float_bits_ <= 16); }
+	unsigned conversion_bits(PcmFormat format, unsigned device_bits) const {
+		if (floating_pcm(format) && float_bits_ >= 8 && float_bits_ <= 24 && unsigned(float_bits_) < device_bits)
+			return unsigned(float_bits_);
+		return device_bits;
+	}
+
+private:
+	int float_bits_ = 0;
 };
 
 }  // namespace arietta

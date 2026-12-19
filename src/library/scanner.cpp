@@ -3,16 +3,20 @@
 #include "library/scanner.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <map>
 #include <set>
+#include <thread>
 #include <unordered_map>
 
 #include "engine/game_music.h"
 #include "engine/m3u.h"
+#include "library/file_signature.h"
 #include "library/playlist_file.h"
 #include "library/probe.h"
+#include "library/bluray.h"
 #include "library/probe_pool.h"
 #include "library/walk.h"
 
@@ -30,9 +34,10 @@ struct Found {
 // Every audio file under a folder (walk.h says which folders are gone into), and the images and
 // playlist files beside them.
 void list_files(const fs::path& root, const std::set<std::string>& other_roots, std::vector<Found>& out, std::vector<Library::FolderImage>& images,
-                std::vector<FoundPlaylistFile>& playlists, std::vector<std::string>& unlisted, const std::function<bool(const std::string&)>& tick) {
+                std::vector<Library::FolderImage>& documents, std::vector<FoundPlaylistFile>& playlists, std::vector<std::string>& unlisted, const std::function<bool(const std::string&)>& tick) {
 	walk_folders(root, other_roots, [&](const WalkedFolder& folder) {
 		if (!tick(folder.inside)) return false;
+		const auto clips = bluray_tracks(folder.dir);
 		const size_t first_here = out.size();
 		uint64_t sheets = 0;               // the cue sheets of this folder, as a number that changes when one of them does
 		std::map<std::string, uint64_t> lists;   // the same for the lists of a game's songs, by the name before the ending
@@ -41,13 +46,17 @@ void list_files(const fs::path& root, const std::set<std::string>& other_roots, 
 			const std::string name = entry.path().filename().generic_string();
 			std::error_code e;
 			if (!entry.is_regular_file(e)) continue;
-			if (is_audio_file(name)) {
+			if (is_audio_file(name) || clips.contains(name)) {
 				Found f;
 				f.path = folder.inside.empty() ? name : folder.inside + "/" + name;
 				f.size = (int64_t)entry.file_size(e);
 				if (e) continue;
 				f.mtime = (int64_t)entry.last_write_time(e).time_since_epoch().count();
 				if (e) continue;
+				if (const auto clip = clips.find(name); clip != clips.end()) {
+					const auto& t = clip->second;
+					f.mtime ^= (std::stoll(t.playlist) << 16) | (t.number << 8) | t.total;
+				}
 				out.push_back(std::move(f));
 			} else if (is_cue_file(name)) {
 				const uint64_t size = (uint64_t)entry.file_size(e);
@@ -66,6 +75,12 @@ void list_files(const fs::path& root, const std::set<std::string>& other_roots, 
 				if (e) continue;
 				const int64_t time = (int64_t)entry.last_write_time(e).time_since_epoch().count();
 				if (!e) images.push_back({folder.inside, name, size, time});
+			} else if (name.size() > 4 && (name.ends_with(".pdf") || name.ends_with(".PDF") || name.ends_with(".Pdf"))) {
+				// A booklet beside the music, opened only when the listener asks (Library::booklets_of).
+				const int64_t size = (int64_t)entry.file_size(e);
+				if (e) continue;
+				const int64_t time = (int64_t)entry.last_write_time(e).time_since_epoch().count();
+				if (!e) documents.push_back({folder.inside, name, size, time});
 			}
 		}
 		// A cue sheet says which tracks an audio file beside it holds: when a sheet comes, goes or
@@ -110,11 +125,24 @@ std::string folder_of(const std::string& path) {
 // A file the library knows and that is not where it was.
 struct Lost {
 	int64_t id = 0, size = 0, mtime = 0;
-	std::string name, fingerprint;
+	std::string name;
 	int64_t root = 0;
 	std::string folder;                // inside its root
+	std::string fingerprint;           // Library::fingerprint()
+	std::string signature;             // file_signature(); empty for a file read before there were any
 	bool was_missing = false;          // before this scan already
-	bool claimed = false;
+	bool claimed = false;              // found elsewhere
+};
+
+// A path the library does not know.
+struct New {
+	int64_t root = 0;
+	Found file;
+	std::string full;
+	std::string signature;             // only where a gone file of its size has one
+	Lost* moved = nullptr;             // the same bytes: moved, and read because it was written to since
+	Lost* unread_alike = nullptr;      // see "Files read before" in scan()
+	bool done = false;                 // moved without being read
 };
 
 }  // namespace
@@ -138,9 +166,12 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		std::string full;
 		int64_t size, mtime;
 		bool is_new;
+		Lost* moved = nullptr;
+		Lost* unread_alike = nullptr;
 	};
 	std::vector<ToRead> to_read;
 	std::vector<Lost> lost;
+	std::vector<New> fresh;
 	std::vector<int64_t> scanned_roots;
 	struct FoundLists {
 		std::string root_path;
@@ -148,12 +179,6 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		std::vector<std::string> unlisted;   // folders that could not be listed: the lists in them are kept as they are
 	};
 	std::map<int64_t, FoundLists> found_lists;   // by root
-	struct NewFile {
-		int64_t root;
-		Found file;
-		std::string full;
-	};
-	std::vector<NewFile> fresh;
 
 	// --- What is there -----------------------------------------------------------------------------
 	for (const Library::Root& root : all_roots) {
@@ -164,13 +189,13 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 			continue;
 		}
 		std::vector<Found> found;
-		std::vector<Library::FolderImage> images;
+		std::vector<Library::FolderImage> images, documents;
 		std::vector<FoundPlaylistFile> lists;
 		std::set<std::string> others = root_paths;
 		others.erase(root.path);
 		bool go_on = true;
 		std::vector<std::string> unlisted;
-		list_files(root.path, others, found, images, lists, unlisted, [&](const std::string& folder) {
+		list_files(root.path, others, found, images, documents, lists, unlisted, [&](const std::string& folder) {
 			progress.current = folder;
 			progress.found = result.found + found.size();
 			report();
@@ -193,12 +218,13 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		result.found += found.size();
 		scanned_roots.push_back(root.id);
 		library.set_folder_images(root.id, images);
+		library.set_folder_documents(root.id, documents);
 		found_lists[root.id] = {root.path, std::move(lists), unlisted};
 		const std::string base = root.path == "/" ? std::string() : root.path;
 		for (Found& f : found) {
 			const auto it = known.find(f.path);
 			if (it == known.end()) {
-				fresh.push_back({root.id, f, base + "/" + f.path});
+				fresh.push_back({root.id, f, base + "/" + f.path, {}, nullptr, nullptr, false});
 				continue;
 			}
 			const Library::KnownFile& k = it->second;
@@ -237,6 +263,7 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 			l.root = root.id;
 			l.folder = folder_of(path);
 			l.fingerprint = k.fingerprint;
+			l.signature = k.signature;
 			l.was_missing = k.missing;
 			lost.push_back(std::move(l));
 		}
@@ -246,46 +273,96 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		std::set<int64_t> have;
 		for (const Lost& l : lost) have.insert(l.id);
 		for (const Library::MissingFile& m : library.missing_files())
-			if (!have.count(m.id)) lost.push_back({m.id, m.size, m.mtime, m.name, m.fingerprint, m.root, m.folder, true, false});
+			if (!have.count(m.id)) lost.push_back({m.id, m.size, m.mtime, m.name, m.root, m.folder, m.fingerprint, m.signature, true, false});
 	}
 
-	// --- Moved and renamed files: by size and time ----------------------------------------------------
-	// Size and time alone take a file for one that went away only where its name or its folder is
-	// the same: two different files can agree in both (tracks of silence cut alike, files copied in
-	// one second to a drive that keeps times to the second), and a file taken for another keeps that
-	// one's names, rating and counts and is not read. A file moved and renamed at once is read, and
-	// found again by what it says about its music (below).
-	if (!result.cancelled) {
-		std::map<std::pair<int64_t, int64_t>, std::vector<Lost*>> by_stat;
-		for (Lost& l : lost) by_stat[{l.size, l.mtime}].push_back(&l);
+	// --- Moved and renamed files ----------------------------------------------------------------------
+	// A new path is taken for a file that went away only where nothing else in the whole scan could
+	// be either of them: one gone file, one new path. Different recordings can share a size, a time
+	// and a name like 01.flac, and a file taken for another keeps that one's names, rating, counts
+	// and places in playlists. Three ways, each only for what the one before left:
+	// - The same bytes (file_signature.h) and size, and the same time or name. Moved as it is, unread;
+	//   a file with another time was written to since and is read too.
+	// - Files read before there were signatures that say nothing of their music (no tags): the same
+	//   size and time and the same name or folder, once reading shows that the new path says nothing
+	//   of its music either.
+	// - After reading: the same fingerprint, what a file says of its music (in the reading below).
+	if (!result.cancelled && !lost.empty() && !fresh.empty()) {
+		std::set<int64_t> sizes;
+		for (const Lost& l : lost)
+			if (!l.signature.empty()) sizes.insert(l.size);
+		// Four at a time: on a share each piece is a question over the network.
+		std::vector<New*> to_sign;
+		for (New& n : fresh)
+			if (sizes.count(n.file.size)) to_sign.push_back(&n);
+		std::atomic<size_t> next{0};
+		std::atomic<bool> stop{false};
+		const size_t threads = std::min<size_t>(4, to_sign.size());
+		std::atomic<size_t> working{threads};
+		std::vector<std::thread> workers;
+		for (size_t i = 0; i < threads; ++i)
+			workers.emplace_back([&] {
+				for (size_t k; !stop && (k = next++) < to_sign.size();) to_sign[k]->signature = file_signature(to_sign[k]->full);
+				--working;
+			});
+		while (working > 0) {
+			if (cancelled()) stop = true;
+			if (const size_t at = std::min(next.load(), to_sign.size())) {
+				progress.current = to_sign[at - 1]->full;
+				report();
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		for (std::thread& w : workers) w.join();
+		if (stop) result.cancelled = true;
+	}
+	if (!result.cancelled && !lost.empty() && !fresh.empty()) {
+		using Bytes = std::pair<int64_t, std::string>;
+		std::map<Bytes, std::vector<Lost*>> gone;
+		std::map<Bytes, std::vector<New*>> come;
+		for (Lost& l : lost)
+			if (!l.signature.empty()) gone[{l.size, l.signature}].push_back(&l);
+		for (New& n : fresh)
+			if (!n.signature.empty()) come[{n.file.size, n.signature}].push_back(&n);
 		Library::Together change(library);
-		for (NewFile& n : fresh) {
-			const auto candidates = by_stat.find({n.file.size, n.file.mtime});
-			Lost* match = nullptr;
-			if (candidates != by_stat.end()) {
-				// One candidate, or among several the one of the same name.
-				std::vector<Lost*> open;
-				const std::string name = name_of(n.file.path), folder = folder_of(n.file.path);
-				for (Lost* l : candidates->second)
-					if (!l->claimed && (l->name == name || (l->root == n.root && l->folder == folder))) open.push_back(l);
-				if (open.size() == 1) match = open[0];
-				else
-					for (Lost* l : open)
-						if (l->name == name) {
-							match = match ? nullptr : l;
-							if (!match) break;
-						}
+		for (const auto& [bytes, news] : come) {
+			const auto old = gone.find(bytes);
+			if (old == gone.end() || old->second.size() != 1 || news.size() != 1) continue;
+			Lost& l = *old->second.front();
+			New& n = *news.front();
+			if (l.mtime != n.file.mtime && l.name != name_of(n.file.path)) continue;
+			l.claimed = true;
+			if (l.mtime != n.file.mtime) {
+				n.moved = &l;
+				continue;
 			}
-			if (match) {
-				match->claimed = true;
-				library.move_file(match->id, n.root, n.file.path);
-				++result.moved;
-			} else {
-				to_read.push_back({n.root, n.file.path, n.full, n.file.size, n.file.mtime, true});
-			}
+			library.move_file(l.id, n.root, n.file.path);
+			++result.moved;
+			n.done = true;
 		}
 		change.done();
+
+		// Files read before: by size and time, and the same name or folder, one on either side.
+		std::map<std::pair<int64_t, int64_t>, std::vector<Lost*>> by_stat;
+		for (Lost& l : lost)
+			if (!l.claimed && l.signature.empty() && l.fingerprint.empty()) by_stat[{l.size, l.mtime}].push_back(&l);
+		std::map<Lost*, int> asked;
+		std::vector<std::pair<New*, std::vector<Lost*>>> could;
+		for (New& n : fresh) {
+			if (n.done || n.moved) continue;
+			const auto same = by_stat.find({n.file.size, n.file.mtime});
+			if (same == by_stat.end()) continue;
+			std::vector<Lost*> these;
+			for (Lost* l : same->second)
+				if (l->name == name_of(n.file.path) || (l->root == n.root && l->folder == folder_of(n.file.path))) these.push_back(l);
+			for (Lost* l : these) ++asked[l];
+			if (!these.empty()) could.emplace_back(&n, std::move(these));
+		}
+		for (auto& [n, these] : could)
+			if (these.size() == 1 && asked[these.front()] == 1) n->unread_alike = these.front();
 	}
+	for (New& n : fresh)
+		if (!n.done) to_read.push_back({n.root, n.file.path, n.full, n.file.size, n.file.mtime, true, n.moved, n.unread_alike});
 
 	// --- Reading ------------------------------------------------------------------------------------
 	if (!result.cancelled && !to_read.empty()) {
@@ -303,40 +380,40 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		std::vector<std::string> paths;
 		paths.reserve(to_read.size());
 		for (const ToRead& t : to_read) paths.push_back(t.full);
-		std::unordered_map<std::string, std::vector<Lost*>> by_print;
-		for (Lost& l : lost)
-			if (!l.fingerprint.empty()) by_print[l.fingerprint].push_back(&l);
+		// What a file says of its music, among the gone files not found by their bytes. A fingerprint
+		// two gone files share is no one's.
+		std::unordered_map<std::string, Lost*> by_print;
+		for (Lost& l : lost) {
+			if (l.fingerprint.empty() || l.claimed) continue;
+			auto [it, inserted] = by_print.emplace(l.fingerprint, &l);
+			if (!inserted) it->second = nullptr;
+		}
 		size_t in_step = 0;
 		auto step_began = std::chrono::steady_clock::now();
 		// What the helpers have read waits here and goes into the library a hundred files at a time,
 		// or a quarter of a second after the first of them came: the library is never held for
 		// writing while a helper is waited for (a file can keep one busy for seconds_per_file), so
 		// what the window writes meanwhile (a rating, a play) goes in at once.
-		std::vector<std::pair<size_t, FileRecord>> waiting;
+		struct Read {
+			size_t index;
+			FileRecord record;
+			Lost* move;
+		};
+		std::vector<Read> waiting;
+		std::unordered_map<Lost*, Read> pending;
 		auto first_waiting = std::chrono::steady_clock::now();
 		const auto store_waiting = [&] {
 			if (waiting.empty()) return;
 			Library::Together change(library);
-			for (auto& [index, record] : waiting) {
+			for (auto& [index, record, move] : waiting) {
 				const ToRead& t = to_read[index];
-				bool moved = false;
-				if (t.is_new && record.problem.empty()) {
-					// Tagged anew and renamed in one go: the same music as a file that is gone.
-					const auto same = by_print.find(Library::fingerprint(record));
-					if (same != by_print.end()) {
-						std::vector<Lost*> open;
-						for (Lost* l : same->second)
-							if (!l->claimed) open.push_back(l);
-						if (open.size() == 1) {
-							open[0]->claimed = true;
-							library.move_file(open[0]->id, t.root, t.path);
-							moved = true;
-						}
-					}
+				if (move) {
+					library.move_file(move->id, t.root, t.path);
+					move->claimed = true;
 				}
 				library.store(t.root, t.path, record);
 				if (!record.problem.empty()) result.unreadable.emplace_back(t.full, record.problem);
-				if (moved) ++result.moved;
+				if (move) ++result.moved;
 				else if (t.is_new) ++result.added;
 				else ++result.changed;
 			}
@@ -355,6 +432,12 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 				step_began = std::chrono::steady_clock::now();
 			}
 		};
+		const auto enqueue = [&](Read&& item) {
+			const auto now = std::chrono::steady_clock::now();
+			if (waiting.empty()) first_waiting = now;
+			waiting.push_back(std::move(item));
+			if (waiting.size() >= 100 || options.step_seconds <= 0 || std::chrono::duration<double>(now - first_waiting).count() >= 0.25) store_waiting();
+		};
 		const bool complete = pool.run(paths, [&](size_t index, FileRecord&& record) {
 			const ToRead& t = to_read[index];
 			record.size = t.size;
@@ -362,13 +445,47 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 			++progress.read;
 			progress.current = t.full;
 			report();
-			const auto now = std::chrono::steady_clock::now();
-			if (waiting.empty()) first_waiting = now;
-			waiting.emplace_back(index, std::move(record));
-			if (waiting.size() >= 100 || options.step_seconds <= 0 || std::chrono::duration<double>(now - first_waiting).count() >= 0.25) store_waiting();
+			if (t.moved) {
+				enqueue({index, std::move(record), t.moved});
+				return;
+			}
+			if (t.unread_alike && record.problem.empty() && Library::fingerprint(record).empty()) {
+				enqueue({index, std::move(record), t.unread_alike});
+				return;
+			}
+			// A second new copy can arrive in a later batch. Hold only possible moves
+			// until all probes finish. On a tie, release both as new files and rule
+			// out the same fingerprint for the rest of the scan.
+			if (t.is_new && record.problem.empty() && !by_print.empty()) {
+				const auto same = by_print.find(Library::fingerprint(record));
+				if (same != by_print.end() && same->second) {
+					Lost* old = same->second;
+					const auto first = pending.find(old);
+					if (first == pending.end()) {
+						pending.emplace(old, Read{index, std::move(record), old});
+						return;
+					}
+					same->second = nullptr;
+					first->second.move = nullptr;
+					enqueue(std::move(first->second));
+					pending.erase(first);
+				}
+			}
+			enqueue({index, std::move(record), nullptr});
 		}, options.cancelled);
 		store_waiting();
-		if (!complete) result.cancelled = true;
+		result.cancelled = !complete || cancelled();
+		if (!result.cancelled) {
+			for (auto& [old, item] : pending) {
+				if (cancelled()) {
+					result.cancelled = true;
+					break;
+				}
+				enqueue(std::move(item));
+			}
+			store_waiting();
+			if (cancelled()) result.cancelled = true;
+		}
 	}
 
 	// --- What is gone --------------------------------------------------------------------------------

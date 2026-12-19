@@ -109,6 +109,9 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 	on.on_notice = [this](const std::string& what) {
 		if (events_.on_notice) events_.on_notice(what);
 	};
+	on.on_interruption = [this](const Interruption& what) {
+		if (events_.on_interruption) events_.on_interruption(what);
+	};
 	on.on_output_path = [this](const std::string& path) {
 		std::lock_guard lock(mutex_);
 		now_.output_path = path;
@@ -117,9 +120,14 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 		{
 			std::lock_guard lock(mutex_);
 			now_.stages = np.stages;
+			now_.stage_kinds = np.stage_kinds;
+			now_.stream_rate = np.stream_rate;
+			now_.system_rate = np.system_rate;
+			now_.system_resampled = np.system_resampled;
 			now_.device_path = np.device_path;
 			now_.exact = np.exact;
 			now_.shaped = np.shaped;
+			now_.own_gain = np.own_gain;
 			now_.not_levelled = np.not_levelled;
 		}
 		if (events_.on_progress) events_.on_progress();
@@ -364,6 +372,24 @@ size_t Session::remove(const std::vector<uint64_t>& ids) {
 	return went;
 }
 
+void Session::relocate(const std::string& from, const std::string& to) {
+	const std::string old_base = from == "/" ? std::string() : from, new_base = to == "/" ? std::string() : to;
+	const auto move = [&](TrackRef& ref) {
+		if (ref.path.size() <= old_base.size() + 1 || ref.path.compare(0, old_base.size(), old_base) != 0 || ref.path[old_base.size()] != '/') return false;
+		ref.path = new_base + ref.path.substr(old_base.size());
+		return true;
+	};
+	{
+		std::lock_guard lock(mutex_);
+		bool any = false;
+		for (Entry& e : entries_) any = move(e.item.ref) || any;
+		if (!any) return;
+		move(current_item_.ref);
+		push_queue(SIZE_MAX);
+	}
+	if (events_.on_queue) events_.on_queue();
+}
+
 void Session::rename(const std::function<bool(QueueItem&)>& change) {
 	{
 		std::lock_guard lock(mutex_);
@@ -603,7 +629,7 @@ std::function<void(Player&)> Session::configuration() const {
 	std::lock_guard lock(mutex_);
 	return [equaliser = equaliser_, correction = correction_, crossfeed = crossfeed_, levels = downmix_levels_, dsd_to_pcm = dsd_to_pcm_,
 	        deemphasis = deemphasis_, crossfade = crossfade_, speed = speed_, talk_speed = talk_speed_, to_dsd = to_dsd_, order = to_dsd_order_, upsampling = upsampling_, upsample_to = upsample_to_,
-	        filter = filter_, streams = streams_, level = level_, target = level_target_, volume = volume_db_](Player& player) {
+	        filter = filter_, streams = streams_, stays = dsd_stays_, level = level_, target = level_target_, volume = volume_db_](Player& player) {
 		if (equaliser) player.set_equaliser(equaliser);
 		if (correction) player.set_correction(correction);
 		if (crossfeed.on()) player.set_crossfeed(crossfeed);
@@ -613,7 +639,8 @@ std::function<void(Player&)> Session::configuration() const {
 		if (crossfade.on()) player.set_crossfade(crossfade);
 		if (speed.on()) player.set_speed(speed);
 		if (talk_speed.on()) player.set_speed(talk_speed, true);
-		if (to_dsd != 0) player.set_dsd_output(to_dsd, order);
+		if (to_dsd != 0 || order != 0) player.set_dsd_output(to_dsd, order);
+		if (stays) player.set_dsd_stays(true);
 		if (upsampling) player.set_upsampling(true);
 		if (!upsample_to.usual()) player.set_upsample_to(upsample_to);
 		if (filter != ResampleFilter::Sharp) player.set_resample_filter(filter);
@@ -656,6 +683,16 @@ void Session::set_dsd_output(uint32_t dsd_rate, unsigned order) {
 		to_dsd_order_ = order;
 	}
 	player_.set_dsd_output(dsd_rate, order);
+	if (events_.on_progress) events_.on_progress();
+}
+
+void Session::set_dsd_stays(bool on) {
+	{
+		std::lock_guard lock(mutex_);
+		if (on == dsd_stays_) return;
+		dsd_stays_ = on;
+	}
+	player_.set_dsd_stays(on);
 	if (events_.on_progress) events_.on_progress();
 }
 

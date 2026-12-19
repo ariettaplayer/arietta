@@ -5,7 +5,7 @@
 // front cover (from the Cover Art Archive beside it): the part that goes out on the network.
 // What an answer means for the listener's album is decided in library/lookup.h.
 //
-// - **Nothing is asked unless the listener asks**, for one album. What is sent then: the
+// - **Nothing is asked unless the listener asks**, for one album or a batch of missing covers. What is sent then: the
 //   album's title and artist, as a question of the catalogue's search; after that only the
 //   catalogue's own name for the edition that is looked at. Nothing about the listener, the
 //   library or the files. Every request says that it comes from Arietta and which version.
@@ -37,6 +37,8 @@ arietta::LookupRelease release_from(const QJsonObject& entry);
 class Lookup : public QObject {
 	Q_OBJECT
 	Q_PROPERTY(bool busy READ busy NOTIFY changed)
+	Q_PROPERTY(bool fetchingPictures READ fetchingPictures NOTIFY picturesChanged)
+	Q_PROPERTY(QString pictureProgress READ pictureProgress NOTIFY picturesChanged)
 	// What it is doing, what it found, or what went wrong (`failed`), in a sentence.
 	Q_PROPERTY(QString said READ said NOTIFY changed)
 	Q_PROPERTY(bool failed READ failed NOTIFY changed)
@@ -63,6 +65,13 @@ public:
 	// which ask a catalogue of their own making.
 	void setAddresses(const QString& catalogue, const QString& covers);
 	void setPause(int ms);
+
+	// The batch owns a separate lookup. Opening an album or leaving Settings cannot
+	// replace its current question or take the picture of a different album.
+	bool fetchingPictures() const { return batch_ != nullptr; }
+	QString pictureProgress() const { return progress_; }
+	Q_INVOKABLE void fetchMissingPictures();
+	Q_INVOKABLE void stopPictures();
 
 	bool busy() const { return waiting_ > 0; }
 	QString said() const { return said_; }
@@ -91,6 +100,7 @@ public:
 
 signals:
 	void changed();
+	void picturesChanged();
 
 private:
 	// `needed`: without an answer the lookup has failed (false: the asker makes do without).
@@ -102,6 +112,14 @@ private:
 	void lookAtNext(int index, int of);
 	void show(size_t index);
 	void settle();
+
+	void nextPicture();
+	void finishPictures(const QString& outcome);
+	Lookup* batch_ = nullptr;
+	std::vector<qint64> albums_;
+	size_t started_ = 0, saved_ = 0, failures_ = 0;
+	QString progress_;
+	bool missing_only_ = false;
 
 	LibraryStore* library_;
 	QString kept_;

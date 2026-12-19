@@ -32,6 +32,8 @@ public:
 	}
 	int count() const { return (int)rows_.size(); }
 
+	QVector<QVariantList> snapshot() const { return rows_; }
+
 	void reset(QVector<QVariantList> rows) {
 		beginResetModel();
 		rows_ = std::move(rows);

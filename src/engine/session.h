@@ -102,6 +102,7 @@ struct SessionEvents {
 	std::function<void()> on_progress;                        // position, pause, the way to the device, volume
 	std::function<void(const std::string&)> on_error;
 	std::function<void(const std::string&)> on_notice;
+	std::function<void(const Interruption&)> on_interruption;   // PlayerEvents::on_interruption, as it comes
 	// A track of the library was heard (half of it or four minutes), or left early for another one.
 	std::function<void(int64_t library_track, bool heard)> on_heard;
 	// Any entry was left after something of it was heard (see Listened).
@@ -132,6 +133,9 @@ public:
 	// New names for entries already in the queue (a disc's, looked up after it was queued):
 	// `change` is given each entry and says whether it changed it. Only what is shown changes.
 	void rename(const std::function<bool(QueueItem&)>& change);
+	// The entries whose files lie under the folder `from` lie under `to` now (a library folder found
+	// again elsewhere): their paths are changed, and the player is handed the queue again.
+	void relocate(const std::string& from, const std::string& to);
 	// The queue of an earlier session, and the place the listener was at: nothing plays (no device
 	// is opened) until resume() is called. `shuffle`: how it was being shuffled; the order stays
 	// as it is given (it is the order the listener had), and what is added later is mixed in.
@@ -177,6 +181,8 @@ public:
 	// Everything as DSD (Player::set_dsd_output); 0: off. `order`: 0 the modulator that looks
 	// ahead where this computer keeps up with it (else the plain one of order 7), or 7 or 5.
 	void set_dsd_output(uint32_t dsd_rate, unsigned order = 0);
+	// DSD stays DSD where it would be made into PCM on the way (Player::set_dsd_stays).
+	void set_dsd_stays(bool on);
 	// Upsampling and the filter that does it (Player::set_upsampling, set_resample_filter).
 	void set_upsampling(bool on);
 	void set_upsample_to(const UpsampleTo& to);
@@ -222,6 +228,7 @@ private:
 	CrossfadeSetting crossfade_;
 	uint32_t to_dsd_ = 0;
 	unsigned to_dsd_order_ = 0;
+	bool dsd_stays_ = false;
 	bool upsampling_ = false;
 	UpsampleTo upsample_to_;
 	bool streams_ = true;

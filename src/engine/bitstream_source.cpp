@@ -54,7 +54,7 @@ public:
 			throw SourceError(why + ": " + path);
 		};
 		if ((r = avformat_find_stream_info(fmt_, nullptr)) < 0) fail("cannot read stream info (" + av_err(r) + ")");
-		stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+		stream_ = audio_stream(fmt_, nullptr);
 		if (stream_ < 0) fail("no audio stream");
 		const AVCodecID id = fmt_->streams[stream_]->codecpar->codec_id;
 		const AVCodecID wanted = as == Coding::Ac3 ? AV_CODEC_ID_AC3 : as == Coding::Eac3 ? AV_CODEC_ID_EAC3 : as == Coding::TrueHd ? AV_CODEC_ID_TRUEHD : AV_CODEC_ID_DTS;

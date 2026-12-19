@@ -38,6 +38,8 @@ Rectangle {
          : area.containsMouse ? Qt.tint(Theme.raised, Theme.light ? "#14000000" : "#14FFFFFF") : Theme.raised
     border.color: strong ? "transparent" : lit || saidWord.length > 0 ? Theme.signal : chooses ? Theme.line : "transparent"
     border.width: 1
+    Behavior on color { ColorAnimation { duration: 100 } }
+    Behavior on border.color { ColorAnimation { duration: 100 } }
     opacity: enabledNow ? 1 : 0.4
 
     Text {

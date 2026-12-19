@@ -32,6 +32,7 @@
 #include "engine/player.h"
 #include "engine/system_audio.h"
 #include "test_files.h"
+#include "resampled_pcm.h"
 #endif
 
 using namespace arietta;
@@ -556,6 +557,43 @@ TEST(Asio, DsdToADriverThatTakesNoneIsMadeIntoPcm) {
 }
 
 // A rate the driver does not take: played at one it does, by Arietta's resampler.
+TEST(Asio, ResamplingToS32KeepsTheLowBits) {
+	FakeAsio fake("precision", "type Int32LSB\nrates 96000\npace 4");
+	NEEDS_THE_STAND_IN(fake);
+	const test_files::ResampledPcm tone;
+	const Played p = play(test_files::write_file("precision.wav", tone.wav), 20);
+	ASSERT_TRUE(p.ended);
+	ASSERT_TRUE(p.errors.empty()) << p.errors.front();
+	ASSERT_EQ(tone.left.size(), 24000u);
+	for (int ch = 0; ch < 2; ++ch) {
+		size_t inexact = 0;
+		const auto got = values_of(fake.played(ch), AsioSample::Int32LSB, 2147483648.0, &inexact);
+		// The driver may clock silence before the first block arrives.
+		auto it = std::find_if(got.begin(), got.end(), [](auto v) { return v != 0; });
+		ASSERT_GE(size_t(got.end() - it), tone.left.size());
+		for (size_t i = 0; i < tone.left.size(); ++i)
+			ASSERT_EQ(it[i], ch ? -tone.left[i] : tone.left[i]) << i;
+	}
+}
+
+TEST(Asio, VolumePrecedesClippingOfResampledPeaks) {
+	FakeAsio fake("headroom", "type Int32LSB\nrates 48000\npace 4");
+	NEEDS_THE_STAND_IN(fake);
+	const auto file = test_files::write_file("peaks.wav", test_files::intersample_peaks());
+	const Played p = play(file, 20, plain(), {}, -6);
+	ASSERT_TRUE(p.ended);
+	ASSERT_TRUE(p.errors.empty()) << p.errors.front();
+	const double peak = std::sqrt(2.0) * (32767.0 / 32768) * std::pow(10.0, -6.0 / 20);
+	for (int ch = 0; ch < 2; ++ch) {
+		size_t inexact = 0;
+		const auto got = values_of(fake.played(ch), AsioSample::Int32LSB, 2147483648.0, &inexact);
+		auto it = std::find_if(got.begin(), got.end(), [](auto v) { return v != 0; });
+		ASSERT_GE(size_t(got.end() - it), 12000u);
+		EXPECT_NEAR(it[9601] / 2147483648.0, peak, 0.001);
+		EXPECT_NEAR(it[9605] / 2147483648.0, -peak, 0.001);
+	}
+}
+
 TEST(Asio, ARateTheDriverDoesNotTakeIsResampled) {
 	FakeAsio fake("rate", "rates 44100,48000\npace 4");
 	NEEDS_THE_STAND_IN(fake);
@@ -585,6 +623,23 @@ TEST(Asio, ADriverThatAsksToBeOpenedAgain) {
 	EXPECT_EQ(parts.back().last, int64_t(frames)) << seen(parts);
 	for (size_t i = 0; i + 1 < parts.size(); ++i) EXPECT_LE(parts[i + 1].first, parts[i].last + 1) << "frames lost: " << seen(parts);
 	EXPECT_EQ(fake.faults(), std::vector<std::string>{});
+}
+
+TEST(Asio, AClockChangeReopensWithTheReportedReason) {
+	for (int rate : {44100, 0, 48000}) {
+		SCOPED_TRACE(rate);
+		FakeAsio fake("clock-" + std::to_string(rate), "rate_after_ms 200 " + std::to_string(rate));
+		NEEDS_THE_STAND_IN(fake);
+		const Played p = play(counting_wav("asio-clock.wav", 48000, 24, 48000), 10);
+		ASSERT_TRUE(p.ended);
+		ASSERT_TRUE(p.errors.empty()) << p.errors.front();
+		EXPECT_EQ(fake.count("says its rate changed"), 1u) << fake.said();
+		EXPECT_EQ(fake.count("start"), rate == 48000 ? 1u : 2u) << fake.said();
+		if (rate != 48000) {
+			const auto reason = rate ? "now runs at 44.1 kHz" : "lost its clock";
+			EXPECT_EQ(std::count_if(p.notices.begin(), p.notices.end(), [&](const auto& n) { return n.find(reason) != std::string::npos; }), 1);
+		}
+	}
 }
 
 // A driver that stops calling back (its device unplugged): the output fails within seconds,
@@ -652,6 +707,40 @@ TEST(Asio, TheVolumeIsInTheSamples) {
 	for (size_t n = 1; n <= frames; ++n)
 		if (std::llabs(start[ptrdiff_t(n - 1)] - int64_t(n) * 32) > 2) ++off;
 	EXPECT_EQ(off, 0u) << "samples not halved";
+}
+
+// A player can append another track after finish(), on the same stream.
+// Wait for each end, then check exactly what reached the driver's left channel.
+TEST(Asio, MoreAudioAfterFinish) {
+	FakeAsio fake("more", "type Int32LSB");
+	NEEDS_THE_STAND_IN(fake);
+	AudioFormat f;
+	f.kind = SampleKind::PCM;
+	f.rate = 48000;
+	f.channels = 2;
+	f.pcm = PcmFormat::S32;
+	f.bits = 24;
+	std::string why;
+	auto out = open_output(Route::Asio, kName, plain(), &why);
+	ASSERT_TRUE(out && out->open(f, &why)) << why;
+	const std::atomic<bool> abort{false};
+	for (int marker : {1, 2}) {
+		const std::vector<int32_t> samples(12000 * 2, marker * 256);
+		ASSERT_TRUE(out->write(reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(int32_t), abort));
+		EXPECT_FALSE(out->finished());
+		out->finish();
+		for (int i = 0; i < 500 && !out->finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		ASSERT_TRUE(out->finished());
+		ASSERT_FALSE(out->failed()) << out->last_error();
+	}
+	out->close();
+	size_t inexact = 0;
+	auto got = values_of(fake.played(0), AsioSample::Int32LSB, 8388608.0, &inexact);
+	got.erase(std::remove(got.begin(), got.end(), 0), got.end());
+	ASSERT_EQ(got.size(), 24000u);
+	EXPECT_EQ(inexact, 0u);
+	EXPECT_EQ(std::count(got.begin(), got.begin() + 12000, 1), 12000);
+	EXPECT_EQ(std::count(got.begin() + 12000, got.end(), 2), 12000);
 }
 
 // One driver at a time in a program, as ASIO has it: a second output is refused with words.

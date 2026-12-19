@@ -18,6 +18,7 @@
 #include <atomic>
 #include <memory>
 #include <chrono>
+#include <cstdlib>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -29,7 +30,7 @@
 #include "engine/dsd_util.h"
 #include "engine/alsa_reserve.h"
 #include "engine/output.h"
-#include "engine/volume.h"
+#include "engine/output_ring.h"
 
 typedef struct _snd_pcm snd_pcm_t;
 typedef struct _snd_ctl snd_ctl_t;
@@ -53,6 +54,11 @@ public:
 	~AlsaOutput() override;
 	// Allow DSD over PCM when the device does not take native DSD. Only for DACs that understand DoP.
 	void set_allow_dop(bool allow) { allow_dop_ = allow; }
+	// Arietta's volume for DSD with the card's own volume control, where it is certain which that
+	// is (own_volume_control): lowered from where it stands by as much as asked, never raised, and
+	// put back as it was when the stream ends (unless it was changed meanwhile). Whether the DAC
+	// lowers DSD with it is the DAC's matter. Off unless asked; never for PCM.
+	void set_card_volume_for_dsd(bool on) { card_volume_dsd_ = on; }
 	// Do not try native DSD at all.
 	void set_dop_only(bool only) { dop_only_ = only; }
 	// For tests against ALSA's file plugin: treat a device that is not hardware as if it were.
@@ -70,6 +76,7 @@ public:
 	static constexpr double kLeadInHdmi = 1.0;
 	double lead_in_seconds() const { return device_rate_ ? (double)lead_frames_ / device_rate_ : 0.0; }
 
+	bool accepts_double_pcm() const override { return true; }
 	bool open(const AudioFormat& fmt, std::string* error) override;
 	void close() override;
 	bool is_open() const override { return pcm_ != nullptr; }
@@ -85,6 +92,7 @@ public:
 	uint64_t written_bytes() const override { return given(wpos_.load()); }
 	uint64_t played_bytes() const override;
 	double starved_seconds() const override;
+	uint64_t recovered_underruns() const override { return recovered_underruns_.load(); }
 	DeviceCaps capabilities() const override;
 	bool failed() const override { return failed_.load(); }
 	std::string last_error() const override;
@@ -114,6 +122,7 @@ private:
 	double lead_in_ = -1;
 	bool trust_clock_ = false;
 	size_t lead_frames_ = 0;             // of the stream that is open
+	void whisper(uint8_t* out, size_t frames);
 	size_t pause_frames_ = 1;            // a coded stream: frames from one pause burst to the next
 	std::vector<uint8_t> pause_words_;   // feeder: pause bursts in 16-bit words, before they are laid out
 	snd_pcm_t* pcm_ = nullptr;
@@ -144,28 +153,35 @@ private:
 	unsigned own_volume_numid_ = 0, own_switch_numid_ = 0;
 	void find_own_volume(snd_pcm_t* pcm);
 	void read_own_volume(PathFacts& f) const;
+	bool card_volume_dsd_ = false;
+	// What the card's control was found at and set to while Arietta lowers DSD with it.
+	bool card_lowered_ = false;
+	std::vector<long> card_found_, card_set_;
+	bool lower_card(double gain);        // true where the card's own control now does it
+	void put_card_back();
 	size_t stride_ = 0;                  // bytes per device frame
 	size_t sample_bytes_ = 0;            // bytes per sample at the device
 	size_t in_group_ = 0;                // source bytes that make one device frame
 	unsigned long period_frames_ = 0, buffer_frames_ = 0;
 	DsdPacker packer_;
 	DopPacker dop_packer_;
-	std::unique_ptr<Dither> dither_;     // float to 24 bits
 	std::vector<uint8_t> carry_, scratch_, packed_;
-	std::vector<double> doubles_;
-	std::vector<int32_t> ints_;
 
 	// Single-producer / single-consumer ring of device frames (player thread writes, feeder reads).
-	std::vector<uint8_t> ring_;
+	OutputRing ring_;
 	std::atomic<uint64_t> wpos_{0}, rpos_{0};
 	size_t fill_limit_ = 0;
 
 	std::thread feeder_;
 	std::atomic<bool> quit_{false}, failed_{false}, paused_{false}, discard_req_{false};
 	std::atomic<uint64_t> discard_to_{0};   // where the ring stood when the jump was asked for: the new place begins there
-	std::atomic<bool> started_{false}, draining_{false}, drained_{false};
+	std::atomic<bool> started_{false}, draining_{false};
+	// A delay query can return after another write and finish(). Its answer
+	// only covers the ring position at which the feeder made the query.
+	std::atomic<uint64_t> drained_to_{UINT64_MAX};
 	std::atomic<int64_t> delay_frames_{0};          // what the device still holds, as last measured
 	std::atomic<uint64_t> starved_bytes_{0};
+	std::atomic<uint64_t> recovered_underruns_{0};
 	std::atomic<int64_t> last_fed_ms_{0};
 	uint64_t dop_frames_ = 0;                        // feeder: frames sent, for the marker
 	mutable std::mutex text_mutex_;
@@ -209,6 +225,12 @@ struct OwnVolume {
 // volume of its own). An onboard card names many (Master, PCM, Headphone, Speaker...), and
 // which of them a device goes through is not said anywhere: none then.
 OwnVolume own_volume_control(const std::vector<CardControl>& controls, unsigned playback_devices);
+
+// The values of a card's volume control that lower it by `gain` (0 to 1) from the values found
+// (one a channel), by its dB scale (`tlv` as the card gives it; `min` and `max` its range): as
+// near as its steps allow, never above what was found and never below its lowest value; a gain
+// of 0 is its lowest value. Empty where the scale says nothing in dB.
+std::vector<long> card_values_lowered(const std::vector<unsigned>& tlv, long min, long max, const std::vector<long>& found, double gain);
 
 // --- A device that is no card: ALSA's plugins on the way --------------------------------------
 //

@@ -585,14 +585,14 @@ void quiet_alsa() {
 
 AlsaOutput::AlsaOutput(std::string device) : device_(std::move(device)) {
 	quiet_alsa();
-	ring_.resize(kRingBytes);
-	mlock(ring_.data(), ring_.size());   // best effort: the feeding thread should never wait for a page
+	ring_.storage.resize(kRingBytes);
+	mlock(ring_.storage.data(), ring_.storage.size());   // best effort: the feeding thread should never wait for a page
 }
 
 AlsaOutput::~AlsaOutput() {
 	close();
 	if (card_ctl_) snd_ctl_close(card_ctl_);   // also where an open failed after finding it
-	munlock(ring_.data(), ring_.size());
+	munlock(ring_.storage.data(), ring_.storage.size());
 }
 
 std::string AlsaOutput::last_error() const {
@@ -610,6 +610,10 @@ void AlsaOutput::fail(const std::string& text) {
 
 bool AlsaOutput::open(const AudioFormat& fmt, std::string* error) {
 	close();
+	if (fmt.channels == 0 || fmt.channels > kMaxChannels) {
+		if (error) *error = "the audio has " + std::to_string(fmt.channels) + " channels";
+		return false;
+	}
 	fmt_ = fmt;
 	if (fmt.kind == SampleKind::Coded) return open_device(Transport::Coded, error);
 	if (fmt.kind != SampleKind::DSD) return open_device(Transport::Pcm, error);
@@ -682,7 +686,7 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 		// stage then has the device's full word to work in when the listener turns the volume down.
 		// (S24_LE too: some cards take nothing else, and refused every 16-bit file until 2026-12-06.)
 		// Big-endian ones come after their little-endian twins (see little_endian_twin).
-		if (fmt_.pcm == PcmFormat::S16)
+		if (fmt_.pcm == PcmFormat::S16 || (floating_pcm(fmt_.pcm) && allow_float_to_16()))
 			candidates = {SND_PCM_FORMAT_S32_LE, SND_PCM_FORMAT_S24_3LE, SND_PCM_FORMAT_S24_LE, SND_PCM_FORMAT_S24_3BE, SND_PCM_FORMAT_S16_LE, SND_PCM_FORMAT_S16_BE};
 		else if (fmt_.pcm == PcmFormat::S32 && fmt_.bits > 24) candidates = {SND_PCM_FORMAT_S32_LE};
 		else candidates = {SND_PCM_FORMAT_S32_LE, SND_PCM_FORMAT_S24_3LE, SND_PCM_FORMAT_S24_LE, SND_PCM_FORMAT_S24_3BE};
@@ -827,7 +831,6 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 	}
 	period_frames_ = period;
 	buffer_frames_ = buffer;
-	dither_.reset();
 	if (transport == Transport::NativeDsd) {
 		packer_.configure(fmt_.channels, dsd_interleave, false);
 		sample_bytes_ = packer_.group_size();
@@ -836,13 +839,9 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 		dop_packer_ = DopPacker(fmt_.channels);
 		sample_bytes_ = pcm_format_bytes(format);
 		in_group_ = 2 * (size_t)fmt_.channels;
-	} else if (transport == Transport::Coded) {
-		sample_bytes_ = pcm_format_bytes(format);
-		in_group_ = fmt_.frame_bytes();
 	} else {
 		sample_bytes_ = pcm_format_bytes(format);
 		in_group_ = fmt_.frame_bytes();
-		if (fmt_.pcm == PcmFormat::F32 && pcm_format_bits(format) < 32) dither_ = std::make_unique<Dither>(fmt_.channels, pcm_format_bits(format), fmt_.rate);
 	}
 	stride_ = sample_bytes_ * fmt_.channels;
 	pause_frames_ = transport == Transport::Coded ? pause_period(fmt_.coding) : 1;
@@ -853,23 +852,25 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 		                                        : in_ring == SND_PCM_FORMAT_S24_3LE ? VolumeKernel::Container::S24_3
 		                                        : in_ring == SND_PCM_FORMAT_S24_LE ? VolumeKernel::Container::S24_LOW : VolumeKernel::Container::S32;
 		const unsigned bits = (unsigned)pcm_format_bits(format);
-		// What arrives here has the audio's bits, or the device's if those are fewer (float was brought to them above).
-		volume_.configure(fmt_.channels, rate, container, fmt_.pcm == PcmFormat::F32 ? bits : std::min<unsigned>(fmt_.bits, bits));
-		volume_.set_device_bits(bits);
+		volume_.configure(fmt_.channels, rate, container, floating_pcm(fmt_.pcm) ? 32u : std::min<unsigned>(fmt_.bits, bits));
+		volume_.set_device_bits(conversion_bits(fmt_.pcm, bits));
 	}
 	volume_.set_gain(transport == Transport::Pcm ? gain_.load() : 1.0);
 	volume_.settle();                              // a stream starts at the volume that is set, without a glide
 	// Two seconds of audio wait in our buffer, but never so much that what was handed to the device
 	// last is overwritten: a pause or a seek takes that back out of the device (see soft_stop).
+	ring_.configure(stride_, fmt_, transport == Transport::Pcm);
 	const size_t behind = (size_t)(buffer + 2 * period) * stride_;
 	fill_limit_ = std::min(ring_.size() > 2 * behind ? ring_.size() - behind : ring_.size() / 2, (size_t)(ring_per_second() * 2.0));
 	fill_limit_ -= fill_limit_ % stride_;
 
 	quit_ = failed_ = paused_ = discard_req_ = false;
-	started_ = draining_ = drained_ = false;
+	started_ = draining_ = false;
+	drained_to_ = UINT64_MAX;
 	wpos_ = rpos_ = 0;
 	delay_frames_ = 0;
 	starved_bytes_ = 0;
+	recovered_underruns_ = 0;
 	dop_frames_ = 0;
 	last_fed_ms_ = now_ms();
 	carry_.clear();
@@ -896,6 +897,7 @@ void AlsaOutput::close() {
 	snd_pcm_close(pcm_);
 	pcm_ = nullptr;
 	unmark(mark_);        // the output carries sound again
+	put_card_back();      // the card's own volume as it was, where Arietta lowered DSD with it
 	if (card_ctl_) snd_ctl_close(card_ctl_);
 	card_ctl_ = nullptr;
 	own_volume_numid_ = own_switch_numid_ = 0;
@@ -977,28 +979,7 @@ void AlsaOutput::convert(const uint8_t* in, size_t bytes) {
 		}
 		break;
 	case PcmFormat::F32:
-		if (dither_) {
-			// Fewer than 32 bits at the device: rounding needs dither.
-			doubles_.resize(samples);
-			ints_.resize(samples);
-			for (size_t i = 0; i < samples; ++i) {
-				float v;
-				std::memcpy(&v, in + i * 4, 4);
-				doubles_[i] = v;
-			}
-			dither_->process(doubles_.data(), samples / fmt_.channels, ints_.data());
-			const unsigned shift = 32 - dither_->bits();
-			for (size_t i = 0; i < samples; ++i) put(i, (int32_t)((uint32_t)ints_[i] << shift));
-		} else {
-			for (size_t i = 0; i < samples; ++i) {
-				float v;
-				std::memcpy(&v, in + i * 4, 4);
-				const double scaled = std::nearbyint((double)v * 2147483648.0);
-				put(i, (int32_t)std::clamp(scaled, -2147483648.0, 2147483647.0));
-			}
-		}
-		break;
-	case PcmFormat::F64: break;   // never given to an output: only between two of Arietta's own stages
+	case PcmFormat::F64: break;   // queued as-is in write() and converted at playback
 	}
 }
 
@@ -1026,12 +1007,8 @@ bool AlsaOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>
 			continue;
 		}
 		const size_t n = std::min(space, bytes);
-		const size_t at = (size_t)(w % ring_.size());
-		const size_t first = std::min(n, ring_.size() - at);
-		std::memcpy(ring_.data() + at, data, first);
-		std::memcpy(ring_.data(), data + first, n - first);
+		data += ring_.write(w, data, n);
 		wpos_.store(w + n, std::memory_order_release);
-		data += n;
 		bytes -= n;
 		started_ = true;
 	}
@@ -1041,13 +1018,16 @@ bool AlsaOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>
 bool AlsaOutput::write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) {
 	if (!pcm_ || failed_) return false;
 	draining_ = false;
-	drained_ = false;
 	carry_.insert(carry_.end(), data, data + bytes);
 	const size_t whole = carry_.size() - carry_.size() % in_group_;
 	if (whole == 0) return true;
-	convert(carry_.data(), whole);
+	// Queue floating samples before integer conversion. Gain can still
+	// change between this write and the instant the samples are heard.
+	if (!ring_.stores_float()) convert(carry_.data(), whole);
+	const bool ok = ring_.stores_float() ? push(carry_.data(), whole / in_group_ * stride_, abort)
+	                                     : push(scratch_.data(), scratch_.size(), abort);
 	carry_.erase(carry_.begin(), carry_.begin() + (ptrdiff_t)whole);
-	return push(scratch_.data(), scratch_.size(), abort);
+	return ok;
 }
 
 void AlsaOutput::finish() {
@@ -1059,9 +1039,7 @@ void AlsaOutput::finish() {
 		convert(carry_.data(), carry_.size());
 		const uint64_t w = wpos_.load(), r = rpos_.load();
 		if (ring_.size() - (size_t)(w - r) >= scratch_.size()) {
-			const size_t at = (size_t)(w % ring_.size()), first = std::min(scratch_.size(), ring_.size() - at);
-			std::memcpy(ring_.data() + at, scratch_.data(), first);
-			std::memcpy(ring_.data(), scratch_.data() + first, scratch_.size() - first);
+			ring_.write(w, scratch_.data(), scratch_.size());
 			wpos_.store(w + scratch_.size());
 		}
 	}
@@ -1069,7 +1047,7 @@ void AlsaOutput::finish() {
 	draining_ = true;
 }
 
-bool AlsaOutput::finished() const { return !pcm_ || failed_.load() || drained_.load(); }
+bool AlsaOutput::finished() const { return !pcm_ || failed_.load() || (draining_.load() && drained_to_.load() == wpos_.load()); }
 
 void AlsaOutput::discard() {
 	carry_.clear();
@@ -1092,6 +1070,14 @@ void AlsaOutput::set_paused(bool paused) {
 bool AlsaOutput::set_gain(double linear) {
 	gain_ = linear;
 	if (!pcm_) return true;                        // it is there for the stream to come
+	if (transport_ == Transport::NativeDsd || transport_ == Transport::Dop) {
+		// DSD: the card's own volume, where the listener asked for it; else none but full.
+		if (linear == 1.0) {
+			put_card_back();
+			return true;
+		}
+		return lower_card(linear);
+	}
 	if (transport_ != Transport::Pcm) return linear == 1.0;
 	volume_.set_gain(linear);
 	return true;
@@ -1107,6 +1093,29 @@ uint64_t AlsaOutput::played_bytes() const {
 double AlsaOutput::starved_seconds() const {
 	const double per_second = ring_per_second();
 	return per_second > 0 ? (double)starved_bytes_.load() / per_second : 0.0;
+}
+
+// Silence that keeps a receiver's signal (the lead, a pause, the gap of a jump) as the lowest bit
+// of 24 going up and down at every frame: -138 dB, at half the rate, instead of digital zero. An
+// AV receiver over HDMI mutes on digital zero and unmutes only once it hears something, with a
+// fade-in of its own, so a quarter second of a song after a change of format was lost however long
+// the silence of zeros before it was; with this it was not (heard 2026-12-18). Not on a device
+// in front of which nothing waits (hold_signal), never in the music.
+void AlsaOutput::whisper(uint8_t* out, size_t frames) {
+	if (transport_ != Transport::Pcm) return;
+	const snd_pcm_format_t f = (snd_pcm_format_t)device_format_;
+	for (size_t i = 0; i < frames; ++i) {
+		const bool up = (i & 1) == 0;
+		for (unsigned c = 0; c < fmt_.channels; ++c) {
+			uint8_t* s = out + i * stride_ + c * sample_bytes_;
+			int32_t v = 0;
+			if (f == SND_PCM_FORMAT_S32_LE) v = up ? 256 : -256;
+			else if (f == SND_PCM_FORMAT_S24_LE || f == SND_PCM_FORMAT_S24_3LE || f == SND_PCM_FORMAT_S16_LE) v = up ? 1 : -1;
+			else return;
+			const uint32_t u = (uint32_t)v;
+			for (size_t b = 0; b < sample_bytes_; ++b) s[b] = (uint8_t)(u >> (8 * b));
+		}
+	}
 }
 
 void AlsaOutput::fill_idle(uint8_t* out, size_t frames) {
@@ -1142,7 +1151,7 @@ bool AlsaOutput::burst_at(uint64_t pos) const {
 	// The first two samples of the frame at that place (it may lie across the ring's end).
 	uint8_t frame[8];
 	const size_t n = std::min<size_t>(2 * sample_bytes_, sizeof frame);
-	for (size_t i = 0; i < n; ++i) frame[i] = ring_[(size_t)((pos + i) % ring_.size())];
+	for (size_t i = 0; i < n; ++i) frame[i] = ring_.storage[(size_t)((pos + i) % ring_.size())];
 	return n == 2 * sample_bytes_ && burst_begins(frame, sample_bytes_);
 }
 
@@ -1183,6 +1192,7 @@ void AlsaOutput::run() {
 	// a decoder that needs a moment for its second piece must not be heard as a gap.
 	const size_t head_start = std::min<size_t>(fill_limit_, (size_t)(device_rate_ * 0.15) * stride_);
 	bool primed = false;
+	bool playing_audio = false;   // the device ran with audio since the last pause, cut or recovery
 	// Silence still to go before the audio (set_lead_in): whenever the device starts.
 	size_t lead_left = lead_frames_;
 	// An output that needs such a lead (a receiver or a screen behind it) is kept running through
@@ -1208,6 +1218,12 @@ void AlsaOutput::run() {
 	// of a second is written again, fading out. The read position goes back with it: after a pause
 	// that same audio is played again, fading in, and nothing is lost.
 	const size_t fade_frames = (size_t)(device_rate_ * 0.015) + 2;
+	// What is left in the device when audio is taken back, so that it does not run dry before the
+	// fade is in it: a period at least. With 5 ms (until 2026-12-18) a click on a song while another
+	// played often found the device dry before the fade was written; it started again straight
+	// into the new song, and a receiver over HDMI lost the signal and the first second of the song
+	// (FakeDevice.AReceiversSignalIsKeptThroughClicksAtAnyMoment: 26 restarts in 40 clicks).
+	const snd_pcm_sframes_t margin = std::max<snd_pcm_sframes_t>((snd_pcm_sframes_t)(device_rate_ / 200), (snd_pcm_sframes_t)period_frames_);
 	std::vector<uint8_t> fade(fade_frames * stride_);
 	uint64_t real_run = 0;     // frames of audio handed to the device in a row, with no silence of ours between
 	bool pause_cut = false;    // this pause has been carried out at the device
@@ -1220,12 +1236,29 @@ void AlsaOutput::run() {
 	// is not taken from the queue (after a pause it comes again, fading in). So the cut is heard
 	// when the device has played what it held, a fifth of a second late, but without a click.
 	const bool fade_behind = !is_hardware_;
+	// A file records every frame written, including any padding meant for a sound server.
+	const bool pad_end = fade_behind && snd_pcm_type(pcm_) != SND_PCM_TYPE_FILE;
 	const size_t tail_frames = (size_t)(device_rate_ * 0.06);
 	size_t end_pad = 0;        // frames of silence written behind the end of the stream (a device that is no card)
 	snd_pcm_sframes_t drain_held = -1;   // while the end plays out: what the device held when it last took some
 	int64_t drain_moved_ms = 0;          // ... and when that was
 	uint64_t unstarted = 0;    // audio frames handed over since the device was last made ready, before it ran
 	int failed_starts = 0;     // starts that failed since the device last ran
+	// A failed start (often USB feedback not running yet) leaves none of
+	// the prepared audio in the device after recovery. Replay it, whether
+	// the start was automatic in writei or explicit for a short stream.
+	const auto retry_start = [&](int code, size_t played_in_chunk) {
+		if (debug) std::fprintf(stderr, "[alsa] the device failed to start, retrying\n");
+		rpos_.store(rpos_.load(std::memory_order_relaxed) + played_in_chunk * stride_ - unstarted * stride_, std::memory_order_release);
+		unstarted = 0;
+		real_run = idle_run = 0;
+		if (++failed_starts >= 5) {
+			fail(std::string("the device does not start (") + snd_strerror(code) + ")");
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		return true;
+	};
 	std::vector<uint8_t> quiet(fade_behind ? tail_frames * stride_ : 0);
 	// A coded stream is cut between two bursts: where the pause bursts begin, the burst before
 	// them must be whole (the first pause burst comes where the next burst would have; a burst cut
@@ -1264,9 +1297,7 @@ void AlsaOutput::run() {
 		bool dry = false;
 		while (done < frames && !quit_.load() && !dry) {
 			const size_t n = std::min<size_t>(frames - done, period_frames_);
-			const size_t bytes = n * stride_, at = (size_t)((r + done * stride_) % ring_.size()), first = std::min(bytes, ring_.size() - at);
-			std::memcpy(rest.data(), ring_.data() + at, first);
-			std::memcpy(rest.data() + first, ring_.data(), bytes - first);
+			ring_.read(r + done * stride_, rest.data(), n, nullptr);
 			size_t put = 0;
 			int64_t took_at = now_ms();
 			while (put < n && !quit_.load()) {
@@ -1306,7 +1337,7 @@ void AlsaOutput::run() {
 		} else {
 			const snd_pcm_sframes_t can = snd_pcm_rewindable(pcm_);
 			// Stay clear of what the device is about to fetch (5 ms).
-			const snd_pcm_sframes_t take = std::min<snd_pcm_sframes_t>(can - (snd_pcm_sframes_t)(device_rate_ / 200), (snd_pcm_sframes_t)real_run);
+			const snd_pcm_sframes_t take = std::min<snd_pcm_sframes_t>(can - margin, (snd_pcm_sframes_t)real_run);
 			if (debug) std::fprintf(stderr, "[alsa] soft stop: %ld frames can be taken back, %llu are audio in a row, taking %ld (a fade needs %zu)\n",
 			                        (long)can, (unsigned long long)real_run, (long)take, fade_frames);
 			if (take < (snd_pcm_sframes_t)fade_frames) return false;
@@ -1317,11 +1348,8 @@ void AlsaOutput::run() {
 			real_run -= (uint64_t)back;
 			frames = std::min<size_t>(fade_frames, (size_t)back);
 		}
-		const size_t bytes = frames * stride_, at = (size_t)(r % ring_.size()), first = std::min(bytes, ring_.size() - at);
-		std::memcpy(fade.data(), ring_.data() + at, first);
-		std::memcpy(fade.data() + first, ring_.data(), bytes - first);
 		volume_.fade_out();
-		volume_.process(fade.data(), frames);
+		ring_.read(r, fade.data(), frames, &volume_);
 		to_device_order(fade.data(), frames);
 		size_t done = 0;
 		for (int tries = 0; done < frames && tries < 50; ++tries) {
@@ -1333,6 +1361,9 @@ void AlsaOutput::run() {
 			if (n < 0) break;          // the device ran dry meanwhile: the cut has happened, there is nothing to soften
 			done += (size_t)n;
 		}
+		// Dry before any of the fade was in it: no soft stop. The jump then starts the device
+		// again behind the lead, so that a receiver finds the signal in silence, not in the music.
+		if (done == 0 && snd_pcm_state(pcm_) != SND_PCM_STATE_RUNNING) return false;
 		idle_run += done;              // heard, but not audio that counts as played: it comes again
 		if (fade_behind && done == frames) {
 			// Silence behind the fade, so that the device can be stopped once it has got into
@@ -1377,6 +1408,7 @@ void AlsaOutput::run() {
 
 	while (!quit_.load()) {
 		if (discard_req_.load()) {
+			playing_audio = false;
 			// A seek, a skip or a stop: what plays now ends with a fade where that is possible, and
 			// the fade is given the moment it needs before the rest is thrown away.
 			// An output that keeps its signal runs on: the fade plays, and silence follows it until
@@ -1388,7 +1420,7 @@ void AlsaOutput::run() {
 				// what a device that is no card holds, as long as that lasts.
 				if (!kept) fade_heard("jump");
 			} else if (hold_signal && !device_paused && snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING &&
-			           (paused_.load() || real_run < fade_frames || snd_pcm_rewindable(pcm_) < (snd_pcm_sframes_t)(fade_frames + device_rate_ / 200))) {
+			           (paused_.load() || real_run < fade_frames || snd_pcm_rewindable(pcm_) < (snd_pcm_sframes_t)fade_frames + margin)) {
 				// Nothing of the music there to fade: the device holds silence of ours (a jump's
 				// a moment before, the lead), or the first milliseconds of music behind it, or is
 				// about to run dry. It runs on all the same, so that the receiver keeps the
@@ -1399,7 +1431,7 @@ void AlsaOutput::run() {
 				kept = true;
 				if (real_run > 0 && !paused_.load()) {
 					const snd_pcm_sframes_t can = snd_pcm_rewindable(pcm_);
-					const snd_pcm_sframes_t take = std::min<snd_pcm_sframes_t>(can - (snd_pcm_sframes_t)(device_rate_ / 200), (snd_pcm_sframes_t)real_run);
+					const snd_pcm_sframes_t take = std::min<snd_pcm_sframes_t>(can - margin, (snd_pcm_sframes_t)real_run);
 					if (take > 0 && snd_pcm_rewind(pcm_, (snd_pcm_uframes_t)take) > 0) real_run = 0;
 				}
 			}
@@ -1429,12 +1461,19 @@ void AlsaOutput::run() {
 		}
 		bool keep_alive = false;
 		if (paused_.load()) {
+			playing_audio = false;
 			if (paused_since == 0) {
 				paused_since = now_ms();
 				pause_cut = false;
 			}
 			// DoP: DSD silence with markers keeps the DAC in DSD mode for ten minutes. Everything
 			// else: stop the device where it can be stopped, or let what it holds play out.
+			// A paused short stream can be entirely inside a prepared PCM.
+			// Don't clock it out with silence or mark it played before start.
+			if (unstarted && snd_pcm_state(pcm_) == SND_PCM_STATE_PREPARED) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+				continue;
+			}
 			keep_alive = (transport_ == Transport::Dop || hold_signal) && now_ms() - paused_since < 600'000 &&
 			             (started_.load() || (hold_signal && snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING));
 			if (hold_signal && keep_alive && draining_.load() && rpos_.load() == wpos_.load()) {
@@ -1443,7 +1482,7 @@ void AlsaOutput::run() {
 				snd_pcm_sframes_t delay = 0;
 				if (snd_pcm_delay(pcm_, &delay) < 0 || delay <= (snd_pcm_sframes_t)idle_run) {
 					delay_frames_ = 0;
-					drained_ = true;
+					drained_to_ = rpos_.load();
 				}
 			}
 			if (hold_signal && keep_alive && !pause_cut) {
@@ -1479,7 +1518,7 @@ void AlsaOutput::run() {
 					snd_pcm_sframes_t delay = 0;
 					if (snd_pcm_state(pcm_) != SND_PCM_STATE_RUNNING || snd_pcm_delay(pcm_, &delay) < 0 || delay <= (snd_pcm_sframes_t)idle_run) {
 						delay_frames_ = 0;
-						drained_ = true;
+						drained_to_ = rpos_.load();
 					}
 				}
 				std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1508,7 +1547,8 @@ void AlsaOutput::run() {
 				// starts again, behind the lead. (Not a stream that has played to its end: that
 				// device was started again with the lead until the output was closed, which pause
 				// bursts made visible.)
-				snd_pcm_prepare(pcm_);
+				if (snd_pcm_prepare(pcm_) == 0 && playing_audio) ++recovered_underruns_;
+				playing_audio = false;
 				lead_left = lead_frames_;
 				idle_run = 0;
 				real_run = 0;
@@ -1539,18 +1579,40 @@ void AlsaOutput::run() {
 			continue;
 		}
 		size_t frames = keep_alive || lead || gap ? 0 : std::min<size_t>((size_t)(w - r) / stride_, period_frames_);
-		bool idle = false;
+		bool idle = false, starving = false;
 		if (lead || gap) {
 			frames = whole_pauses(lead ? lead : period_frames_);
 			idle = true;
 			fill_idle(chunk.data(), frames);
+			if (hold_signal) whisper(chunk.data(), frames);
 			lead_left -= std::min<size_t>(lead_left, frames);
 		} else if (frames == 0) {
-			if (!keep_alive && !started_.load()) {
+			if (!keep_alive && !started_.load() && !draining_.load()) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
 				continue;
 			}
-			if (!keep_alive && draining_.load() && fade_behind && end_pad < tail_frames && snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING) {
+			// The producer may have published the last block and called finish()
+			// since we saw an empty queue. Check again after reading its end flag.
+			const bool draining = !keep_alive && draining_.load();
+			if (!keep_alive && wpos_.load(std::memory_order_acquire) != r) continue;
+			// A short stream can end below ALSA's automatic start threshold.
+			// PREPARED then means all its music is still waiting to be heard.
+			if (draining && unstarted && snd_pcm_state(pcm_) == SND_PCM_STATE_PREPARED) {
+				const int code = snd_pcm_start(pcm_);
+				if (code < 0) {
+					const int again = snd_pcm_recover(pcm_, code, 1);
+					if (again < 0) {
+						fail(std::string("the device does not start: ") + snd_strerror(again));
+						break;
+					}
+					if (!retry_start(code, 0)) break;
+					continue;
+				}
+				unstarted = 0;
+				failed_starts = 0;
+				playing_audio = true;
+			}
+			if (draining && pad_end && end_pad < tail_frames && snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING) {
 				// The stream has ended, on a device that is no card: silence after the last audio
 				// carries it through what a sound server keeps and never counts as played (seen:
 				// PulseAudio's plugin held the last 48 frames back, and its delay never came to 0).
@@ -1558,13 +1620,13 @@ void AlsaOutput::run() {
 				end_pad += frames;
 				idle = true;
 				fill_idle(chunk.data(), frames);
-			} else if (!keep_alive && draining_.load()) {
+			} else if (draining) {
 				// The stream has ended: the device plays what it holds.
 				snd_pcm_sframes_t delay = 0;
-				const snd_pcm_sframes_t enough = (snd_pcm_sframes_t)idle_run - (fade_behind ? (snd_pcm_sframes_t)(tail_frames / 4) : 0);
+				const snd_pcm_sframes_t enough = (snd_pcm_sframes_t)idle_run - (pad_end ? (snd_pcm_sframes_t)(tail_frames / 4) : 0);
 				if (snd_pcm_state(pcm_) != SND_PCM_STATE_RUNNING || snd_pcm_delay(pcm_, &delay) < 0 || delay <= enough) {
 					delay_frames_ = 0;
-					drained_ = true;
+					drained_to_ = r;
 				} else {
 					delay_frames_.store(std::max<int64_t>(0, (int64_t)delay - (int64_t)idle_run));
 					// A device that says it runs and takes nothing for eight seconds hangs, as push()
@@ -1598,14 +1660,11 @@ void AlsaOutput::run() {
 				frames = whole_pauses(period_frames_);
 				idle = true;
 				fill_idle(chunk.data(), frames);
-				if (!keep_alive) starved_bytes_.fetch_add(frames * stride_);
+				if (hold_signal) whisper(chunk.data(), frames);
+				starving = !keep_alive;
 			}
 		} else {
-			const size_t bytes = frames * stride_, at = (size_t)(r % ring_.size()), first = std::min(bytes, ring_.size() - at);
-			std::memcpy(chunk.data(), ring_.data() + at, first);
-			std::memcpy(chunk.data() + first, ring_.data(), bytes - first);
-			// The listener's volume, on what leaves now. At full volume this does nothing.
-			if (transport_ == Transport::Pcm) volume_.process(chunk.data(), frames);
+			ring_.read(r, chunk.data(), frames, transport_ == Transport::Pcm ? &volume_ : nullptr);
 			to_device_order(chunk.data(), frames);
 		}
 		if (transport_ == Transport::Dop) stamp_markers(chunk.data(), frames);
@@ -1631,30 +1690,23 @@ void AlsaOutput::run() {
 					fail(gone ? "the device is gone (unplugged or switched off?)" : std::string("the device reported: ") + snd_strerror(again));
 					break;
 				}
+				if (code == -EPIPE && !prepared_before && playing_audio) ++recovered_underruns_;
+				playing_audio = false;
 				if (prepared_before && (unstarted > 0 || chunk_unstarted > 0)) {
-					// The device never ran with what it was given since it was last made ready (a
-					// start that failed: USB devices whose feedback is not running yet say "broken
-					// pipe"), and making it ready again threw that away: it is given again.
-					if (debug) std::fprintf(stderr, "[alsa] the device failed to start; %llu frames are given again\n", (unsigned long long)(unstarted + chunk_unstarted));
-					if (!idle) rpos_.store(r - unstarted * stride_ + (done - chunk_unstarted) * stride_, std::memory_order_release);
-					else rpos_.store(rpos_.load(std::memory_order_relaxed) - unstarted * stride_, std::memory_order_release);
-					unstarted = 0;
-					real_run = idle_run = 0;
-					// A device that never starts is not tried at real-time priority as fast as it
-					// refuses: a moment between tries, and the fifth refusal fails the output.
-					if (++failed_starts >= 5) {
-						fail(std::string("the device does not start (") + snd_strerror(code) + ")");
-						break;
-					}
-					std::this_thread::sleep_for(std::chrono::milliseconds(20));
-					restart = true;
+					restart = retry_start(code, idle ? 0 : done - chunk_unstarted);
 					break;
 				}
 				continue;   // an underrun in the device: it is ready again, go on
 			}
+			// Only silence accepted by the device counts, including a partial
+			// write before a cut or a failure.
+			if (starving) starved_bytes_.fetch_add((size_t)n * stride_, std::memory_order_relaxed);
 			done += (size_t)n;
-			if (snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING) unstarted = 0, chunk_unstarted = 0, failed_starts = 0;
-			else chunk_unstarted += (size_t)n;
+			if (snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING) {
+				if (!idle) playing_audio = true;
+				unstarted = chunk_unstarted = 0;
+				failed_starts = 0;
+			} else chunk_unstarted += (size_t)n;
 		}
 		if (failed_.load()) break;
 		if (restart) continue;
@@ -1744,52 +1796,54 @@ void AlsaOutput::reserve_card() const {
 	if (result == DeviceReservation::Result::Refused) reserve_refusal_ = detail;
 }
 
-DeviceCaps AlsaOutput::capabilities() const {
-	if (have_caps_ || pcm_) return caps_;
-	// Whoever asks this output what its device can do is about to play to it: the card is asked for now.
-	const std::string device = device_now(nullptr);
-	if (device.empty()) return {};      // what the output is known by is not connected: nothing known
-	reserve_card();
-	snd_pcm_t* pcm = nullptr;
-	if (open_pcm(&pcm, device, reservation_ != nullptr) < 0) return {};   // busy or gone: nothing known
-	DeviceCaps caps;
-	caps.id = device_;
-	caps.name = name_for_people(pcm, device);
-	caps.hardware = snd_pcm_type(pcm) == SND_PCM_TYPE_HW;
-	probe(pcm, caps);
-	snd_pcm_close(pcm);
-	caps_ = caps;
-	have_caps_ = true;
-	return caps_;
+namespace {
+
+// The card's control `numid` as it stands: its range, its dB scale and its values, one a channel.
+// False where it is no whole-number control with a scale.
+bool read_card_volume(snd_ctl_t* ctl, unsigned numid, long& min, long& max, std::vector<unsigned>& tlv, std::vector<long>& values) {
+	snd_ctl_elem_id_t* id;
+	snd_ctl_elem_id_alloca(&id);
+	snd_ctl_elem_id_set_numid(id, numid);
+	snd_ctl_elem_info_t* info;
+	snd_ctl_elem_info_alloca(&info);
+	snd_ctl_elem_info_set_id(info, id);
+	if (snd_ctl_elem_info(ctl, info) < 0 || snd_ctl_elem_info_get_type(info) != SND_CTL_ELEM_TYPE_INTEGER || !snd_ctl_elem_info_is_tlv_readable(info)) return false;
+	snd_ctl_elem_info_get_id(info, id);
+	min = snd_ctl_elem_info_get_min(info);
+	max = snd_ctl_elem_info_get_max(info);
+	tlv.assign(256, 0);
+	if (snd_ctl_elem_tlv_read(ctl, id, tlv.data(), (unsigned)(tlv.size() * sizeof(unsigned))) < 0) return false;
+	snd_ctl_elem_value_t* value;
+	snd_ctl_elem_value_alloca(&value);
+	snd_ctl_elem_value_set_id(value, id);
+	if (snd_ctl_elem_read(ctl, value) < 0) return false;
+	values.clear();
+	const unsigned channels = std::min(snd_ctl_elem_info_get_count(info), 64u);
+	for (unsigned c = 0; c < channels; ++c) values.push_back(snd_ctl_elem_value_get_integer(value, c));
+	return !values.empty();
 }
 
-OwnVolume own_volume_control(const std::vector<CardControl>& controls, unsigned playback_devices) {
-	OwnVolume own;
-	if (playback_devices != 1) return own;
-	static const std::string kVolume = " Playback Volume", kSwitch = " Playback Switch";
-	const auto ends = [](const std::string& s, const std::string& end) { return s.size() > end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0; };
-	for (size_t i = 0; i < controls.size(); ++i)
-		if (controls[i].mixer && ends(controls[i].name, kVolume)) {
-			if (own.volume >= 0) return {};   // more than one: which is the device's is not certain
-			own.volume = (int)i;
-		}
-	if (own.volume < 0) return own;
-	const CardControl& v = controls[(size_t)own.volume];
-	const std::string onoff = v.name.substr(0, v.name.size() - kVolume.size()) + kSwitch;
-	for (size_t i = 0; i < controls.size(); ++i)
-		if (controls[i].mixer && controls[i].name == onoff && controls[i].index == v.index) own.onoff = (int)i;
-	return own;
+bool write_card_volume(snd_ctl_t* ctl, unsigned numid, const std::vector<long>& values) {
+	snd_ctl_elem_value_t* value;
+	snd_ctl_elem_value_alloca(&value);
+	snd_ctl_elem_value_set_numid(value, numid);
+	if (snd_ctl_elem_read(ctl, value) < 0) return false;
+	for (size_t c = 0; c < values.size(); ++c) snd_ctl_elem_value_set_integer(value, (unsigned)c, values[c]);
+	return snd_ctl_elem_write(ctl, value) >= 0;
 }
 
-void AlsaOutput::find_own_volume(snd_pcm_t* pcm) {
-	own_volume_numid_ = own_switch_numid_ = 0;
-	if (card_ctl_) snd_ctl_close(card_ctl_);
-	card_ctl_ = nullptr;
+// A card's own volume control (own_volume_control), its controls opened: null where there is none.
+struct OwnFound {
+	snd_ctl_t* ctl = nullptr;
+	unsigned volume = 0, onoff = 0;
+};
+OwnFound own_volume_of(snd_pcm_t* pcm) {
+	OwnFound found;
 	int card = -1;
 	unsigned device = 0;
-	if (snd_pcm_type(pcm) != SND_PCM_TYPE_HW || !card_and_device(pcm, card, device)) return;
+	if (snd_pcm_type(pcm) != SND_PCM_TYPE_HW || !card_and_device(pcm, card, device)) return found;
 	snd_ctl_t* ctl = nullptr;
-	if (snd_ctl_open(&ctl, ("hw:" + std::to_string(card)).c_str(), SND_CTL_NONBLOCK) < 0) return;
+	if (snd_ctl_open(&ctl, ("hw:" + std::to_string(card)).c_str(), SND_CTL_NONBLOCK) < 0) return found;
 	unsigned playback = 0;
 	snd_pcm_info_t* info;
 	snd_pcm_info_alloca(&info);
@@ -1816,11 +1870,130 @@ void AlsaOutput::find_own_volume(snd_pcm_t* pcm) {
 	const OwnVolume own = own_volume_control(controls, playback);
 	if (own.volume < 0) {
 		snd_ctl_close(ctl);
-		return;
+		return found;
 	}
-	card_ctl_ = ctl;
-	own_volume_numid_ = numids[(size_t)own.volume];
-	if (own.onoff >= 0) own_switch_numid_ = numids[(size_t)own.onoff];
+	found.ctl = ctl;
+	found.volume = numids[(size_t)own.volume];
+	if (own.onoff >= 0) found.onoff = numids[(size_t)own.onoff];
+	return found;
+}
+
+}  // namespace
+
+DeviceCaps AlsaOutput::capabilities() const {
+	if (have_caps_ || pcm_) return caps_;
+	// Whoever asks this output what its device can do is about to play to it: the card is asked for now.
+	const std::string device = device_now(nullptr);
+	if (device.empty()) return {};      // what the output is known by is not connected: nothing known
+	reserve_card();
+	snd_pcm_t* pcm = nullptr;
+	if (open_pcm(&pcm, device, reservation_ != nullptr) < 0) return {};   // busy or gone: nothing known
+	DeviceCaps caps;
+	caps.id = device_;
+	caps.name = name_for_people(pcm, device);
+	caps.hardware = snd_pcm_type(pcm) == SND_PCM_TYPE_HW;
+	probe(pcm, caps);
+	if (card_volume_dsd_ && (!caps.dsd_rates.empty() || allow_dop_)) {
+		const OwnFound own = own_volume_of(pcm);
+		if (own.ctl) {
+			long min = 0, max = 0;
+			std::vector<unsigned> tlv;
+			std::vector<long> values;
+			caps.dsd_volume = read_card_volume(own.ctl, own.volume, min, max, tlv, values) && !card_values_lowered(tlv, min, max, values, 0.5).empty();
+			snd_ctl_close(own.ctl);
+		}
+	}
+	snd_pcm_close(pcm);
+	caps_ = caps;
+	have_caps_ = true;
+	return caps_;
+}
+
+OwnVolume own_volume_control(const std::vector<CardControl>& controls, unsigned playback_devices) {
+	OwnVolume own;
+	if (playback_devices != 1) return own;
+	static const std::string kVolume = " Playback Volume", kSwitch = " Playback Switch";
+	const auto ends = [](const std::string& s, const std::string& end) { return s.size() > end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0; };
+	for (size_t i = 0; i < controls.size(); ++i)
+		if (controls[i].mixer && ends(controls[i].name, kVolume)) {
+			if (own.volume >= 0) return {};   // more than one: which is the device's is not certain
+			own.volume = (int)i;
+		}
+	if (own.volume < 0) return own;
+	const CardControl& v = controls[(size_t)own.volume];
+	const std::string onoff = v.name.substr(0, v.name.size() - kVolume.size()) + kSwitch;
+	for (size_t i = 0; i < controls.size(); ++i)
+		if (controls[i].mixer && controls[i].name == onoff && controls[i].index == v.index) own.onoff = (int)i;
+	return own;
+}
+
+std::vector<long> card_values_lowered(const std::vector<unsigned>& tlv_given, long min, long max, const std::vector<long>& found, double gain) {
+	if (tlv_given.size() < 2 || max <= min || found.empty()) return {};
+	std::vector<unsigned> tlv = tlv_given;      // alsa-lib's functions take it as not const
+	unsigned* db = nullptr;
+	if (snd_tlv_parse_dB_info(tlv.data(), (unsigned)(tlv.size() * sizeof(unsigned)), &db) <= 0 || !db) return {};
+	const long change = gain > 0 ? std::lround(2000.0 * std::log10(std::min(gain, 1.0))) : 0;   // in hundredths of a dB
+	std::vector<long> out;
+	for (long v : found) {
+		v = std::clamp(v, min, max);
+		if (gain <= 0) {
+			out.push_back(min);
+			continue;
+		}
+		long now = 0;
+		if (snd_tlv_convert_to_dB(db, min, max, v, &now) < 0) return {};
+		if (now <= SND_CTL_TLV_DB_GAIN_MUTE) {
+			out.push_back(v);                    // silent already
+			continue;
+		}
+		const long target = now + change;
+		long down = min, up = min, at_down = 0, at_up = 0;
+		if (snd_tlv_convert_from_dB(db, min, max, target, &down, -1) < 0 || snd_tlv_convert_from_dB(db, min, max, target, &up, 1) < 0) return {};
+		down = std::clamp(down, min, max);
+		up = std::clamp(up, min, max);
+		if (snd_tlv_convert_to_dB(db, min, max, down, &at_down) < 0 || snd_tlv_convert_to_dB(db, min, max, up, &at_up) < 0) return {};
+		const long nearest = std::abs(at_up - target) < std::abs(target - at_down) ? up : down;
+		out.push_back(std::clamp(nearest, min, v));
+	}
+	return out;
+}
+
+void AlsaOutput::find_own_volume(snd_pcm_t* pcm) {
+	own_volume_numid_ = own_switch_numid_ = 0;
+	if (card_ctl_) snd_ctl_close(card_ctl_);
+	card_ctl_ = nullptr;
+	const OwnFound found = own_volume_of(pcm);
+	card_ctl_ = found.ctl;
+	own_volume_numid_ = found.volume;
+	own_switch_numid_ = found.onoff;
+}
+
+bool AlsaOutput::lower_card(double gain) {
+	if (!card_volume_dsd_ || !card_ctl_ || own_volume_numid_ == 0) return false;
+	long min = 0, max = 0;
+	std::vector<unsigned> tlv;
+	std::vector<long> now;
+	if (!read_card_volume(card_ctl_, own_volume_numid_, min, max, tlv, now)) return false;
+	// Changed meanwhile by somebody else (the desktop's mixer, alsamixer): lowered from there now,
+	// and put back there.
+	if (card_lowered_ && now != card_set_) card_lowered_ = false;
+	if (!card_lowered_) card_found_ = now;
+	const std::vector<long> set = card_values_lowered(tlv, min, max, card_found_, gain);
+	if (set.size() != card_found_.size() || !write_card_volume(card_ctl_, own_volume_numid_, set)) return false;
+	card_set_ = set;
+	card_lowered_ = true;
+	return true;
+}
+
+void AlsaOutput::put_card_back() {
+	if (!card_lowered_) return;
+	card_lowered_ = false;
+	if (!card_ctl_ || own_volume_numid_ == 0) return;
+	long min = 0, max = 0;
+	std::vector<unsigned> tlv;
+	std::vector<long> now;
+	// Only where it is still as Arietta set it: a change somebody made meanwhile stays.
+	if (read_card_volume(card_ctl_, own_volume_numid_, min, max, tlv, now) && now == card_set_) write_card_volume(card_ctl_, own_volume_numid_, card_found_);
 }
 
 // What the card's own control does now, in the facts (read only; nothing is set).
@@ -1859,6 +2032,7 @@ void AlsaOutput::read_own_volume(PathFacts& f) const {
 		if (snd_ctl_elem_read(card_ctl_, sw) >= 0 && !snd_ctl_elem_value_get_boolean(sw, 0)) off = true;
 	}
 	f.have_hardware_volume = true;
+	f.hardware_volume_ours = card_lowered_;
 	f.hardware_volume_min = low;
 	f.hardware_volume_max = high;
 	f.hardware_muted = off;

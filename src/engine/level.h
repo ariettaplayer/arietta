@@ -65,6 +65,7 @@ LevelChoice choose_level(LevelMode mode, const LoudnessValues& values, bool amon
 // meter's true peak) is lowered by as much as that lies above full scale and 0.1 dB; one played at a level
 // of its loudness is within its peak already (choose_level), and one whose peak is not known is
 // left as it is (its samples over full scale are counted and said).
-LevelChoice with_room_for_peaks(LevelChoice level, const LoudnessValues& values);
+// For adjacent tracks on an album, use its common peak so their relative levels survive.
+LevelChoice with_room_for_peaks(LevelChoice level, const LoudnessValues& values, bool among_its_album = false);
 
 }  // namespace arietta

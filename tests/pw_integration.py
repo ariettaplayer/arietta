@@ -5,7 +5,7 @@
 
     python3 tests/pw_integration.py [build/arietta-play] [-k WORD] [-v] [--keep]
     python3 tests/pw_integration.py [build/arietta-play] --load     # the tests under load instead
-    python3 tests/pw_integration.py --wine BUILD ROOT               # the Windows output, under Wine
+    python3 tests/pw_integration.py --wine BUILD ROOT [--native-build LINUX_BUILD]
 
 The script starts its own PipeWire and WirePlumber in a temporary directory. That WirePlumber runs
 without its hardware monitors, so the private sound system has no sound device at all: nothing can
@@ -13,17 +13,22 @@ be heard, and the sound system of the desktop is not touched. It is safe to run 
 
 A virtual sink stands in for the DAC. Test files are played into it with arietta-play, what the sink
 received is recorded from its monitor, and the recording is compared with the file sample by sample.
+The direct ALSA precision tests use only a stand-in device. Build arietta-measure and
+asound_module_pcm_arietta_fake alongside arietta-play, or point --native-build at their directory.
 
-With --load the script keeps every processor busy, twice over, and checks that playback has no
-gap. That makes the whole machine slow for about two minutes: do not run it while someone listens.
+With --load the script checks playback while the offscreen window searches and rescans
+a large library, then keeps every processor busy, twice over, and checks for gaps. That makes the whole machine slow for about two minutes: do not run it while someone listens.
 If ARIETTA_TEST_DFF names a DST-compressed DSDIFF file, it is played under load as well.
 
 With --wine the Windows build's arietta-play (BUILD, its libraries in ROOT) plays under Wine through
 tools/windows_tests.sh with ARIETTA_WINE_PIPEWIRE: Wine's ALSA driver reaches the private PipeWire
 through PipeWire's ALSA plugin, and /dev/snd is empty for it (bubblewrap), so it cannot reach a
-sound card either. Needs wine and bwrap besides.
+sound card either. The S24 and S32 tests use stand-in ALSA and ASIO devices in separate Wine
+prefixes. Build fake_asio_driver on Windows and arietta-measure and asound_module_pcm_arietta_fake
+on Linux from the same revision (--native-build, default build). Needs wine and bwrap besides.
 
-Needs: pipewire, wireplumber, pw-cli, pw-dump, pw-record, pw-cat, pw-metadata, wpctl.
+Needs Python 3.10+ for statistics.correlation in the 24-bit tests, plus pipewire, wireplumber,
+pw-cli, pw-dump, pw-record, pw-cat, pw-metadata, pw-top, wpctl.
 """
 import argparse
 import array
@@ -37,6 +42,7 @@ import re
 import shlex
 import shutil
 import signal
+import statistics
 import struct
 import socket
 import subprocess
@@ -44,13 +50,14 @@ import sys
 import tempfile
 import threading
 import time
+import wave
 
 SINK = 'arietta-test-sink'
 SINK_TEXT = 'Arietta test sink'
 SURROUND = 'arietta-test-surround'            # a second sink with six channels, made by the tests that need it
 SURROUND_TEXT = 'Arietta test surround'
 RATES = '[ 44100 48000 88200 96000 176400 192000 352800 384000 ]'
-TOOLS = ['pipewire', 'wireplumber', 'pw-cli', 'pw-dump', 'pw-record', 'pw-cat', 'pw-metadata', 'wpctl']
+TOOLS = ['pipewire', 'wireplumber', 'pw-cli', 'pw-dump', 'pw-record', 'pw-cat', 'pw-metadata', 'pw-top', 'wpctl']
 DSD_BYTES_PER_SECOND = 2822400 // 8 * 2          # stereo DSD64
 DOP_RATE = 176400
 RIGHT = b'\x1b[C'                                 # the "seek 10 s forward" key
@@ -78,9 +85,14 @@ class Instance:
         os.makedirs(os.path.join(work, 'state'))
         # Every rate the tests use must be one the graph may switch to.
         with open(os.path.join(config, 'pipewire', 'pipewire.conf.d', '90-arietta-test.conf'), 'w') as f:
-            f.write('context.properties = {\n    default.clock.allowed-rates = %s\n}\n' % RATES)
+            # A system drop-in can cap the graph below the large-quantum test's request.
+            f.write('context.properties = {\n'
+                    '    default.clock.allowed-rates = %s\n'
+                    '    default.clock.quantum-limit = 8192\n'
+                    '}\n' % RATES)
         self.env = dict(os.environ)
-        for name in ('PIPEWIRE_REMOTE', 'PIPEWIRE_CONFIG_DIR', 'PIPEWIRE_CONFIG_NAME', 'PIPEWIRE_CORE'):
+        for name in ('PIPEWIRE_REMOTE', 'PIPEWIRE_CONFIG_DIR', 'PIPEWIRE_CONFIG_NAME', 'PIPEWIRE_CORE',
+                     'ARIETTA_WINE_S32', 'ARIETTA_WINE_S24', 'ARIETTA_WINE_ASIO'):
             self.env.pop(name, None)
         self.env.update(PIPEWIRE_RUNTIME_DIR=run, XDG_CONFIG_HOME=config, XDG_STATE_HOME=os.path.join(work, 'state'))
         # The player counts plays in the listener's library if it finds one: not in these tests.
@@ -216,7 +228,7 @@ class Instance:
 class Recorder:
     """Records what the test sink receives (its monitor), as 32-bit stereo."""
 
-    def __init__(self, inst, rate, realtime=False, target=SINK, channels=2, channel_map=None, name='capture'):
+    def __init__(self, inst, rate, realtime=False, target=SINK, channels=2, channel_map=None, name='capture', pin=False):
         self.rate = rate
         self.channels = channels
         self.path = os.path.join(inst.work, name + '.raw')
@@ -227,8 +239,10 @@ class Recorder:
         layout = ['--channel-map', channel_map] if channel_map else []
         # Bare samples on its output, not a WAV file: the libsndfile of some systems (Ubuntu 26.04)
         # makes no WAV of more than two channels for it, and the recording was then empty.
+        # A monitor that follows a disappearing sink to the new default would record it twice.
+        fixed = ' node.dont-move=true node.dont-fallback=true node.dont-reconnect=true' if pin else ''
         with open(self.path, 'wb') as out:
-            self.p = subprocess.Popen(prefix + ['pw-record', '--target', target, '-P', '{ stream.capture.sink = true }', '--format', 's32',
+            self.p = subprocess.Popen(prefix + ['pw-record', '--target', target, '-P', '{ stream.capture.sink = true' + fixed + ' }', '--format', 's32',
                                        '--rate', str(rate), '--channels', str(channels), '--raw'] + layout + ['-'],
                                       env=inst.env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL)
         time.sleep(1.2)
@@ -426,20 +440,61 @@ def write_random_dff(path, seconds, seed):
     return audio
 
 
+def write_tone_dff(path, seconds, hz, amplitude):
+    """A DSDIFF file of plain stereo DSD64 with the same tone in both channels (`amplitude` against
+    every bit up), made by a plain modulator of the second order. Returns the audio bytes."""
+    rate = 2822400
+    n = int(seconds * rate) // 8 * 8
+    w = 2 * math.pi * hz / rate
+    sin = math.sin
+    i1 = i2 = 0.0
+    y = 1.0
+    out = bytearray(n // 4)
+    byte = 0
+    for k in range(n):
+        x = amplitude * sin(w * k)
+        i1 += x - y
+        i2 += i1 - y
+        y = 1.0 if i2 >= 0 else -1.0
+        byte = (byte << 1) | (y > 0)
+        if k & 7 == 7:
+            out[k >> 2 & ~1] = byte
+            out[(k >> 2 & ~1) + 1] = byte
+            byte = 0
+    audio = bytes(out)
+
+    def chunk(tag, body):
+        return tag + struct.pack('>Q', len(body)) + body + (b'\0' if len(body) & 1 else b'')
+
+    name = b'not compressed'
+    prop = (b'SND ' + chunk(b'FS  ', struct.pack('>I', rate)) + chunk(b'CHNL', struct.pack('>H', 2) + b'SLFTSRGT') +
+            chunk(b'CMPR', b'DSD ' + bytes([len(name)]) + name))
+    body = b'DSD ' + chunk(b'FVER', bytes([1, 5, 0, 0])) + chunk(b'PROP', prop) + chunk(b'DSD ', audio)
+    with open(path, 'wb') as f:
+        f.write(b'FRM8' + struct.pack('>Q', len(body)) + body)
+    return audio
+
+
 # ---------------------------------------------------------------------------------------------------
 # Reading a recording
 
-def counter_segments(pcm):
+def counter_segments(pcm, channels=2):
     """The counter samples found in a recording, as [first, last, first frame, last frame] per unbroken piece."""
     values = array.array('i')
     values.frombytes(pcm)
     if sys.byteorder == 'big':
         values.byteswap()
     segments, strange = [], 0
-    for f in range(len(values) // 2):
-        left, right = values[2 * f], values[2 * f + 1]
+    for f in range(len(values) // channels):
+        at = f * channels
+        left, right = values[at], values[at + 1]
+        if channels > 2 and any(values[at + 2:at + channels]):
+            strange += 1
+            continue
         if left == 0 and right == 0:
             continue
+        if left == right and abs(left) == 256:
+            continue   # the silence that keeps a receiver's signal: the lowest bit of 24, alike in both (the file's are opposite)
         if left & 0xFF or left < 0 or right != -left:
             strange += 1
             continue
@@ -822,6 +877,45 @@ def the_self_test_says_what_becomes_of_its_pattern(t, inst, exe, files):
         t.expect('24-bit / 44.1 kHz · 2 ch: resampled' in text and 'it came back at 48 kHz, sent at 44.1 kHz' in text, '%s: resampling is not said: %s' % (mode, text[-600:]))
     t.expect('resampled to 48.0 kHz by Arietta' in resampled['auto'][1] or 'by Arietta' in resampled['auto'][1], 'the player\'s words do not say that Arietta resampled')
     t.expect('resampled by the sound system' in resampled['off'][1], 'the player\'s words do not say that the sound system resampled')
+
+
+@scenario
+def drain_waits_for_delayed_sink(t, inst, exe, files):
+    """the player waits for the last frame in a 4096-frame cycle plus the sink's 350 ms delay"""
+    tests = os.path.join(os.path.dirname(exe), 'arietta-tests')
+    if not os.path.isfile(tests):
+        t.note('arietta-tests is not built: nothing to test')
+        return
+    inst.force_rate(48000)
+    try:
+        inst.tool('pw-metadata', '-n', 'settings', '0', 'clock.force-quantum', '4096')
+        result = subprocess.run([tests, '--gtest_filter=PwOutput.WaitsForDelayedSink'],
+                                env=dict(inst.env, ARIETTA_PRIVATE_PW_TEST='1'), timeout=15,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    finally:
+        inst.tool('pw-metadata', '-n', 'settings', '0', 'clock.force-quantum', '0')
+        inst.force_rate(0)
+    measurements = [line for line in result.stdout.splitlines() if line.startswith('Delay after last frame')]
+    t.notes += measurements
+    t.expect(result.returncode == 0 and measurements, result.stdout[-1000:])
+
+
+@scenario
+def more_audio_after_finish(t, inst, exe, files):
+    """the same PipeWire stream takes more music during and after a drain"""
+    tests = os.path.join(os.path.dirname(exe), 'arietta-tests')
+    if not os.path.isfile(tests):
+        t.note('arietta-tests is not built: nothing to test')
+        return
+    rec = Recorder(inst, 48000)
+    try:
+        result = subprocess.run([tests, '--gtest_filter=PwOutput.MoreAudioAfterFinish'],
+                                env=dict(inst.env, ARIETTA_PRIVATE_PW_TEST='1'), timeout=30,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    finally:
+        pcm = rec.stop()
+    t.expect(result.returncode == 0, result.stdout[-1000:])
+    expect_whole_counter(t, pcm, 24480)
 
 
 @scenario
@@ -1632,6 +1726,65 @@ def pcm_is_made_into_dsd(t, inst, exe, files):
     t.expect(code == 0 and len(segments) == 1 and strange == 0, 'without DSD: exit code %s, %d pieces, %d strange frames' % (code, len(segments), strange))
     t.expect(player.said('does not take DSD64 now') and player.said('playing PCM instead'), 'nothing said about playing PCM instead')
     t.expect('made into DSD' not in player.last_path(), 'the path line claims DSD: ' + player.last_path())
+
+
+@scenario
+def dsd_stays_dsd_with_the_volume_down(t, inst, exe, files):
+    """--dsd-stays: DSD with the volume at -6 dB reaches the sink as DSD (inside PCM), made anew 6 dB lower; at full volume it is the file's own"""
+    hz = 1000
+    dff = os.path.join(inst.work, 'stays-tone.dff')
+    audio = write_tone_dff(dff, 3, hz, 0.25)
+
+    def play(more):
+        rec = Recorder(inst, DOP_RATE)
+        player = Player(inst, exe, ['--target', SINK, '--dop', '--dsd-stays'] + more + [dff], trust_virtual=True)
+        code = player.finish(40)
+        return code, rec.stop(), player
+
+    def carried_in(pcm):
+        """The left channel's DSD bytes inside PCM, in order, and frames that were neither that nor silence."""
+        carried, others = bytearray(), 0
+        for f in range(len(pcm) // 8):
+            w = pcm[f * 8:f * 8 + 8]
+            if w[3] == w[7] and w[3] in (0x05, 0xFA) and w[0] == 0 and w[4] == 0:
+                carried.append(w[2])
+                carried.append(w[1])
+            elif w != bytes(8):
+                others += 1
+        return bytes(carried), others
+
+    ones = [bin(v).count('1') for v in range(256)]
+
+    def level_of(carried):
+        """The tone's level in dB against every bit up, over a second from the middle."""
+        rate = DOP_RATE * 2
+        start = len(carried) // 2 - rate // 2
+        w = 2 * math.pi * hz / rate
+        c = s_ = 0.0
+        for i in range(rate):
+            v = (2 * ones[carried[start + i]] - 8) / 8.0
+            c += v * math.cos(w * i)
+            s_ += v * math.sin(w * i)
+        return 20 * math.log10(max(math.hypot(c, s_) * 2 / rate, 1e-30))
+
+    code, pcm, player = play([])
+    full, others = carried_in(pcm)
+    t.note(player.last_path())
+    t.expect(code == 0 and others == 0, 'at full volume: exit code %s, %d frames neither DSD nor silence' % (code, others))
+    left = audio[0::2]
+    if not t.expect(len(full) > 2 * DOP_RATE * 2 and left[100000:104000] in full, 'at full volume the DSD that arrived is not the file\'s own'):
+        return
+    code, pcm, player = play(['--volume', '-6'])
+    path = player.last_path()
+    t.note(path)
+    lowered, others = carried_in(pcm)
+    t.expect(code == 0 and others == 0, 'at -6 dB: exit code %s, %d frames neither DSD nor silence' % (code, others))
+    t.expect('made into DSD64 by Arietta' in path and 'the volume at -6.0 dB by Arietta' in path, 'the path line does not say the DSD was made anew at -6 dB: ' + path)
+    if not t.expect(len(lowered) > 2 * DOP_RATE * 2, 'at -6 dB only %.2f s of DSD arrived' % (len(lowered) / (DOP_RATE * 2))):
+        return
+    a, b = level_of(full), level_of(lowered)
+    t.note('the tone: %.3f dB at full volume, %.3f dB at -6 dB' % (a, b))
+    t.expect(abs((b - a) + 6.0) < 0.1, 'the DSD made anew is %.3f dB from the file\'s own, -6.0 was due' % (b - a))
 
 
 def kept_queue(state):
@@ -2667,8 +2820,9 @@ def upsampling_goes_to_the_highest_rate_through_the_filter_chosen(t, inst, exe, 
         t.note('%-14s tones at %.3f and %.3f dB, everything else at %.1f dB' % (name + ':', levels[0], levels[1], rest))
         t.expect(abs(levels[0] - expected) < 0.002, '%s: the tone at 1 kHz is at %.4f dB, expected %.4f' % (name, levels[0], expected))
         if name == 'gentle':
-            # It lets go from 16 kHz on: the tone at 19 kHz is a little lower, and its copy above 22 kHz is not all gone.
-            t.expect(-0.6 < levels[1] - expected < -0.05, 'gentle: the tone at 19 kHz changed by %.3f dB' % (levels[1] - expected))
+            # It lets go from 16 kHz on: the tone at 19 kHz is a little lower (-0.03 dB since the filters are
+            # designed for 220 dB, -0.33 at 20 kHz), and its copy above 22 kHz is not all gone.
+            t.expect(-0.6 < levels[1] - expected < -0.01, 'gentle: the tone at 19 kHz changed by %.3f dB' % (levels[1] - expected))
         else:
             t.expect(abs(levels[1] - expected) < 0.002, '%s: the tone at 19 kHz is at %.4f dB, expected %.4f' % (name, levels[1], expected))
             t.expect(rest < -125, '%s: what the conversion added is at %.1f dB' % (name, rest))
@@ -3032,19 +3186,371 @@ def direct_output_writes_the_files_samples(t, inst, exe, files):
         t.expect(wrong == 0, '%d frames differ from the file' % wrong)
 
 
+def alsa_capture(t, inst, files, fmt):
+    plugin = os.path.join(files['native_build'], 'libasound_module_pcm_arietta_fake.so')
+    if not t.expect(os.path.isfile(plugin), 'build asound_module_pcm_arietta_fake or set --native-build'):
+        return
+    config = os.path.join(inst.work, fmt + '.conf')
+    capture = os.path.join(inst.work, fmt + '.raw')
+    # Do not include the system configuration. The player can open only this test PCM.
+    with open(config, 'w') as f:
+        f.write('pcm_type.arietta_fake { lib "%s" }\n' % plugin)
+        f.write('pcm.arietta_test { type arietta_fake rates [ 96000 ] formats [ %s ] record "%s" }\n' % (fmt, capture))
+    return ['--alsa', 'arietta_test'], {'ALSA_CONFIG_PATH': config}, capture
+
+
+@scenario
+def alsa_resampling_exact_s32(t, inst, exe, files):
+    """Linux, direct ALSA: 44.1 and 176.4 to 96 kHz, every output word equals the double resampler rounded once"""
+    device = alsa_capture(t, inst, files, 'S32_LE')
+    if not device:
+        return
+    output, env, capture = device
+    for rate in SWEEP_RATES:
+        reference = play_s32_sweep(t, inst, exe, files, output, env, rate)
+        if reference is None:
+            continue
+        with open(capture, 'rb') as f:
+            raw = f.read()
+        # AlsaOutput adds up to 60 ms of silence to drain a plugin. No lead-in was requested.
+        if not t.expect(not raw.startswith(bytes(8)), 'unexpected silence before the ALSA sweep'):
+            continue
+        extra = len(raw) // 8 - len(reference[0])
+        if not t.expect(extra <= 96000 * 60 // 1000, 'ALSA tail exceeds 60 ms (%d frames)' % extra):
+            continue
+        expect_s32_sweep(t, raw, reference)
+
+
+@scenario
+def alsa_resampling_exact_s24(t, inst, exe, files):
+    """Linux, direct ALSA: packed 24-bit samples match the double resampler dithered once"""
+    check_s24_sweep(t, inst, exe, files, alsa_capture(t, inst, files, 'S24_3LE'))
+
+
+@scenario
+def alsa_s24_dither(t, inst, exe, files):
+    """Linux, direct ALSA: packed and sign-extended 24-bit audio is dithered only when attenuated"""
+    for fmt, width, order in [('S24_3LE', 3, 'little'), ('S24_3BE', 3, 'big'), ('S24_LE', 4, 'little')]:
+        device = alsa_capture(t, inst, files, fmt)
+        if not device:
+            return
+        check_s24(t, inst, exe, device, fmt, width, order)
+
+
+def check_s24(t, inst, exe, device, fmt, width=3, order='little', planar=False):
+    output, env, capture = device
+    # Full scale of both signs, then a different pair each frame. At half gain
+    # each channel alternates between whole and half steps of the 24-bit grid.
+    left = [(i * 104729) % (1 << 24) - (1 << 23) for i in range(96000)]
+    source = (left, [~x for x in left])
+    path = os.path.join(inst.work, 'steps24.wav')
+    with wave.open(path, 'wb') as wav:
+        wav.setparams((2, 3, 96000, 0, 'NONE', 'not compressed'))
+        wav.writeframes(b''.join(x.to_bytes(3, 'little', signed=True) for pair in zip(*source) for x in pair))
+    for half in (False, True):
+        gain = ['--volume', str(20 * math.log10(0.5))] if half else []
+        player = Player(inst, exe, output + gain + [path], extra_env=env)
+        code = player.finish(90)
+        if not t.expect(code == 0, '%s: exit %s, %s' % (fmt, code, player.lines[-4:])):
+            return
+        channels = []
+        for filename in ([capture + '.0', capture + '.1'] if planar else [capture]):
+            with open(filename, 'rb') as f:
+                data = f.read()
+            # ASIO appends on the next open. Keep both captures for --keep.
+            os.replace(filename, filename + ('.half' if half else '.unity'))
+            if not t.expect(len(data) % (width if planar else 2 * width) == 0, fmt + ': partial frame'):
+                return
+            words = [int.from_bytes(data[i:i + width], order, signed=True) for i in range(0, len(data), width)]
+            channels.extend([words] if planar else [words[::2], words[1::2]])
+        if not t.expect(len(channels[0]) == len(channels[1]), fmt + ': unequal channel lengths'):
+            return
+        first = next((i for i, pair in enumerate(zip(*channels)) if pair != (0, 0)), len(channels[0]))
+        end = first + len(left)
+        if not t.expect(end <= len(channels[0]) and not any(any(c[end:]) for c in channels), fmt + ': missing or extra audio'):
+            return
+        actual = tuple(c[first:end] for c in channels)
+        if half:
+            expect_s24_dither(t, fmt, source, actual)
+        else:
+            t.expect(actual == source, fmt + ': samples changed at full volume')
+
+
+def expect_s24_dither(t, fmt, source, actual):
+    # With triangular dither, integer targets stay put 3/4 of the time,
+    # moving one step either way 1/8 each. Half steps round either way equally.
+    # Measure in half steps. Each channel has equal numbers of both targets.
+    errors = []
+    for ch in range(2):
+        e = [2 * y - x for x, y in zip(source[ch], actual[ch])]
+        errors.append(e)
+        counts = [e.count(k) for k in range(-2, 3)]
+        if not t.expect(sum(counts) == len(e), '%s channel %d: error exceeds one step' % (fmt, ch)):
+            return
+        expected = (1/16, 1/4, 3/8, 1/4, 1/16)
+        if not t.expect(all(abs(n / len(e) - p) < 0.01 for n, p in zip(counts, expected)),
+                        '%s channel %d: unexpected dither distribution %s' % (fmt, ch, counts)):
+            return
+    cross = statistics.correlation(*errors)
+    t.expect(abs(cross) < 0.02, '%s: correlated channel errors %.4f' % (fmt, cross))
+    t.note('%s: half-gain error correlation %.4f' % (fmt, cross))
+
+
 @scenario
 def chosen_output_disappears(t, inst, exe, files):
     """the chosen output goes away mid-track: reported at once, nothing else is played to"""
-    player = Player(inst, exe, ['--target', SINK, files['count30']])
-    time.sleep(2.0)
-    began = time.monotonic()
-    inst.remove_sink()
-    code = player.finish(10)
-    took = time.monotonic() - began
-    inst.make_sink()
+    spare = 'arietta-test-spare'
+    inst.make_sink(spare, 'Spare output')
+    rec = Recorder(inst, 48000, target=spare, pin=True)
+    try:
+        player = Player(inst, exe, ['--target', SINK, files['count30']])
+        time.sleep(2.0)
+        t.expect(player.says_now(SINK_TEXT), 'the player did not start on the chosen output')
+        began = time.monotonic()
+        inst.remove_sink()
+        code = player.finish(10)
+        took = time.monotonic() - began
+        # A known signal at the end proves the spare monitor really was listening.
+        probe = os.path.join(inst.work, 'spare-check.wav')
+        frames = write_counter_wav(probe, 0.25)
+        check = inst.tool(exe, '--target', spare, probe)
+        t.expect(check.returncode == 0, 'could not check the spare output')
+    finally:
+        pcm = rec.stop()
+        inst.remove_sink(spare)
+        if inst.node_id(SINK) is None:
+            inst.make_sink()
     t.expect(code == 1, 'exit code %s, expected 1' % code)
     t.expect(player.said('the chosen output (%s) is no longer there' % SINK), 'the loss is not reported: %s' % player.lines[-1:])
     t.expect(took < 3, 'it took %.1f s to notice' % took)
+    expect_whole_counter(t, pcm, frames, pieces=1)
+
+
+ROUTE_NOTICE = 'the sound system changed outputs during playback'
+
+
+def replace_default(t, inst, exe, files, seconds, surround=False, follow=False):
+    spare = 'arietta-test-spare'
+    positions = 'FL FR FC LFE RL RR' if surround else 'FL FR'
+    inst.make_sink(spare, 'Spare output', positions)
+    try:
+        # Fix the size of one graph cycle so the boundary can be measured in frames.
+        quantum = 512
+        inst.tool('pw-metadata', '-n', 'settings', '0', 'clock.force-quantum', str(quantum))
+        inst.tool('wpctl', 'set-default', str(inst.node_id(SINK)))
+        first = Recorder(inst, 48000, name='first', pin=True)
+        second = Recorder(inst, 48000, name='second', target=spare, pin=True,
+                          channels=len(positions.split()), channel_map=positions.replace(' ', ','))
+        player = Player(inst, exe, [files['count6']] * (2 if follow else 1))
+        time.sleep(seconds)
+        t.expect(not player.says_now(ROUTE_NOTICE), 'a route change was reported before the move')
+        t.expect(player.says_now(SINK_TEXT), 'the player did not start on the original output')
+        inst.remove_sink()
+        before = first.stop()
+        code = player.finish(20)
+        after = second.stop()
+    finally:
+        inst.remove_sink(spare)
+        if inst.node_id(SINK) is None:
+            inst.make_sink()
+        inst.tool('wpctl', 'clear-default')
+        inst.tool('pw-metadata', '-n', 'settings', '0', 'clock.force-quantum', '0')
+    t.expect(code == 0, 'exit code %s: %s' % (code, player.lines[-3:]))
+    notices = [line for line in player.lines if ROUTE_NOTICE in line]
+    t.expect(len(notices) == 1, 'expected one output change notice, got %r' % notices)
+    a, bad_a = counter_segments(before)
+    if surround:
+        t.note(player.last_path())
+        t.expect('2 channels sent to a 6-channel output' in player.last_path(), 'the new layout was not reported')
+    b, bad_b = counter_segments(after, len(positions.split()))
+    t.expect(bad_a + bad_b == 0, '%d frames differ from the recording' % (bad_a + bad_b))
+    if follow and t.expect(len(b) == 2, 'expected the end of one track and the whole next track'):
+        next_track = b.pop()
+        t.expect(next_track[:2] == [1, files['count6_frames']], 'the next track is incomplete')
+        t.expect(next_track[2] == b[0][3] + 1, 'a gap before the next track on the same layout')
+    if t.expect(len(a) == len(b) == 1, 'unexpected pieces on the two outputs: %s and %s' % (a[:3], b[:3])):
+        gap = b[0][0] - a[0][1] - 1
+        t.note('first: %d..%d, replacement: %d..%d, missing at disconnect: %d frames' %
+               (a[0][0], a[0][1], b[0][0], b[0][1], gap))
+        t.expect(a[0][0] == 1 and b[0][1] == files['count6_frames'], 'the beginning or end was lost')
+        t.expect(gap >= 0, '%d frames were repeated' % -gap)
+        # One cycle can be queued at the old sink and one in progress as it disappears.
+        t.expect(gap <= 2 * quantum, 'more than two graph cycles missing at disconnect: %d frames' % gap)
+
+
+@scenario
+def default_output_returns_on_another_sink(t, inst, exe, files):
+    """the default output disappears mid-track: continue on stereo and keep the next track gapless"""
+    replace_default(t, inst, exe, files, 2.0, follow=True)
+
+
+@scenario
+def default_output_returns_while_draining(t, inst, exe, files):
+    """the output moves after the decoder has queued the final two seconds"""
+    replace_default(t, inst, exe, files, 5.0)
+
+
+@scenario
+def default_output_returns_on_surround(t, inst, exe, files):
+    """a stereo stream moves to 5.1 with the samples intact and the other four speakers silent"""
+    replace_default(t, inst, exe, files, 2.0, surround=True)
+
+
+@scenario
+def default_output_returns_on_stereo(t, inst, exe, files):
+    """a move to stereo preserves the centre and the next 5.1 track uses Arietta's downmix"""
+    check_surround_to_stereo(t, inst, exe, files)
+
+
+@scenario
+def surround_to_stereo_large_quantum(t, inst, exe, files):
+    """the final 4800 frames survive a 4096-frame graph cycle at 48 kHz"""
+    quantum = 4096
+    inst.tool('pw-metadata', '-n', 'settings', '0', 'clock.force-quantum', str(quantum))
+    try:
+        check_surround_to_stereo(t, inst, exe, files, quantum=quantum)
+    finally:
+        inst.tool('pw-metadata', '-n', 'settings', '0', 'clock.force-quantum', '0')
+
+
+def check_surround_to_stereo(t, inst, exe, files, quantum=None):
+    # Same format, distinct centre tone. Reusing the old stream would leave both tracks to PipeWire.
+    # A constant centre-only tail makes even a partial cut at the end
+    # measurable. Work on a copy of the generated 24-bit 5.1 WAV.
+    first_track = os.path.join(inst.work, 'surround-tail.wav')
+    shutil.copyfile(files['tones6'], first_track)
+    tail_frames = 4800
+    marker = bytes(6) + (1 << 20).to_bytes(3, 'little') + bytes(9)
+    with open(first_track, 'r+b') as f:
+        f.seek(-len(marker) * tail_frames, os.SEEK_END)
+        f.write(marker * tail_frames)
+    second = os.path.join(inst.work, 'next-surround.wav')
+    write_channel_tones_wav(second, 5, (0, 0, 1300, 0, 0, 0), mask=0x60F)
+    inst.make_sink(SURROUND, SURROUND_TEXT, 'FL FR FC LFE SL SR')
+    try:
+        inst.tool('wpctl', 'set-default', str(inst.node_id(SURROUND)))
+        rec = Recorder(inst, 48000, target=SINK, pin=True)
+        try:
+            player = Player(inst, exe, [first_track, second])
+            try:
+                wait_for(lambda: player.says_now(SURROUND_TEXT), 3, 'did not start on surround')
+                time.sleep(1)
+                inst.remove_sink(SURROUND)
+                if quantum:
+                    # The settings metadata echoes the request even if the server clamps it.
+                    # pw-top's second sample gives the running sink's quantum and rate.
+                    rows = inst.tool('pw-top', '-b', '-n', '2').stdout.decode('utf-8', 'replace').splitlines()
+                    active = [row[2:4] for row in map(str.split, rows)
+                              if len(row) >= 5 and row[0] == 'R' and row[-1] == SINK]
+                    timing = ' frames at '.join(active[-1]) + ' Hz' if active else 'no running sink'
+                    t.note('stereo sink: ' + timing)
+                    t.expect(active and active[-1] == [str(quantum), '48000'],
+                             'expected %d frames at 48000 Hz, got %s' % (quantum, timing))
+            finally:
+                code = player.finish(15)
+        finally:
+            pcm = rec.stop()
+    finally:
+        if inst.node_id(SURROUND) is not None:
+            inst.remove_sink(SURROUND)
+        inst.tool('wpctl', 'clear-default')
+    t.expect(code == 0, 'exit code %s' % code)
+    t.note(player.last_path())
+    t.expect(SINK_TEXT in player.last_path(), 'the new stereo output was not named')
+    t.expect(player.said('6 channels are mixed to 2'), 'the system downmix was not reported')
+    t.expect('5.1 mixed down to stereo by Arietta' in player.last_path(), 'old downmix kept for the next track')
+    t.expect(sum(ROUTE_NOTICE in line for line in player.lines) == 1, 'expected one output change notice')
+    values = array.array('i')
+    values.frombytes(pcm)
+    if sys.byteorder == 'big':
+        values.byteswap()
+    # Only the centre of tones6 carries 1100 Hz. Check both sides after the move.
+    left, right = values[0::2], values[1::2]
+    sounding = [i for i in range(0, len(left), 64) if left[i] or right[i]]
+    if not t.expect(sounding and sounding[-1] - sounding[0] > 6 * 48000, 'expected both tracks on stereo'):
+        return
+    # Count the steady samples on both sides, independent of the system's
+    # centre gain. Ignore isolated matches elsewhere in the tones.
+    runs = []
+    start = 0
+    for i in range(1, len(left)):
+        if left[i] != left[start] or right[i] != right[start]:
+            if i - start > 100 and left[start] > 0 and right[start] > 0:
+                runs.append((start, i))
+            start = i
+    if t.expect(len(runs) == 1, 'expected one continuous centre marker, got %s' % runs[:3]):
+        begin, end = runs[0]
+        t.expect(end - begin == tail_frames, 'only %d of %d tail frames arrived' % (end - begin, tail_frames))
+        onset = next((i for i in range(end, len(left)) if left[i] or right[i]), len(left))
+        t.note('tail: %d frames, silence before next tone: %.2f ms' % (end - begin, (onset - end) / 48))
+    first = slice(sounding[0], sounding[0] + 3 * 48000)
+    last = slice(sounding[-1] - 3 * 48000, sounding[-1])
+    expected = 20 * math.log10(0.2 * math.sqrt(0.5) / (1 + 2 * math.sqrt(0.5)))
+    for side in (left, right):
+        level = tone_in(side[last], 48000, 1300, seconds=2)
+        t.note('next centre (dBFS): %s' % level)
+        t.expect(level is not None and abs(level - expected) < 0.01, 'wrong centre gain on next track')
+    left, right = left[first], right[first]
+    mono = [(a + b) / 2 for a, b in zip(left, right)]
+    levels = [tone_in(samples, 48000, 1100, seconds=2) for samples in (left, right, mono)]
+    t.note('centre in left, right and mono (dBFS): %s' % levels)
+    # Allow different mixer gains, but the centre must survive a mono fold-down.
+    if t.expect(all(v is not None and v > -40 for v in levels), 'centre missing or too quiet'):
+        t.expect(max(levels) - min(levels) < 0.1, 'centre is off balance or cancels in mono')
+
+
+@scenario
+def default_output_returns_at_another_rate(t, inst, exe, files):
+    """a new default and a 48 to 44.1 kHz graph change: the path names the conversion and clears it on return"""
+    spare = 'arietta-test-rate'
+    inst.force_rate(48000)
+    inst.make_sink(spare, 'Rate test output')
+    try:
+        inst.tool('wpctl', 'set-default', str(inst.node_id(SINK)))
+        player = Player(inst, exe, [files['count30']])
+        try:
+            wait_for(lambda: player.says_now(SINK_TEXT), 5, 'the original output was not named')
+            inst.remove_sink()
+            inst.force_rate(44100)
+            conversion = 'resampled by the sound system, 48.0 kHz to 44.1 kHz'
+            wait_for(lambda: player.says_now(conversion), 5, 'the rate change was not reported')
+            inst.force_rate(48000)
+            time.sleep(1)
+        finally:
+            player.key(b'q')
+            code = player.finish(5)
+        paths = [line for line in player.lines if line.startswith('output:')]
+        t.notes += paths[-3:]
+        t.expect(code == 0, 'exit code %s' % code)
+        t.expect(any('Rate test output' in path and conversion in path for path in paths), 'wrong output for conversion')
+        t.expect('Rate test output' in player.last_path() and 'resampled' not in player.last_path(), 'stale path after rate recovery')
+    finally:
+        inst.remove_sink(spare)
+        if inst.node_id(SINK) is None:
+            inst.make_sink()
+        inst.tool('wpctl', 'clear-default')
+        inst.force_rate(0)
+
+
+@scenario
+def default_output_returns_during_pause(t, inst, exe, files):
+    """the default output goes away during a pause and returns: resume at the same sample"""
+    rec = Recorder(inst, 48000)
+    player = Player(inst, exe, [files['count6']])
+    time.sleep(2.0)
+    player.key(b' ')
+    before = rec.stop()
+    inst.remove_sink()
+    wait_for(lambda: inst.node_id(SINK) is None, 3, 'the old output did not go away')
+    inst.make_sink()
+    rec = Recorder(inst, 48000)
+    player.key(b' ')
+    code = player.finish(15)
+    after = rec.stop()
+    t.expect(code == 0, 'exit code %s: %s' % (code, player.lines[-3:]))
+    t.expect(not player.said(ROUTE_NOTICE), 'a switch during a pause was reported as an interruption')
+    t.expect(any(before) and any(after), 'both instances of the output must have played audio')
+    expect_whole_counter(t, before + after, files['count6_frames'], pieces=2, pauses=True)
 
 
 @scenario
@@ -3064,6 +3570,45 @@ def output_stops_taking_audio(t, inst, exe, files):
 
 def starved(player):
     return [line for line in player.lines if 'ran out of audio' in line]
+
+
+@load_scenario
+def load_library(t, inst, exe, files):
+    """search and rescan 100,000 files in the offscreen window while capturing every PCM sample"""
+    tests = os.path.join(files['native_build'], 'arietta-app-tests')
+    if not os.path.isfile(tests):
+        t.note('arietta-app-tests is not built: nothing to test')
+        return
+    env = dict(inst.env, ARIETTA_TEST_TYPING='5', ARIETTA_CD_DRIVES='', QT_QPA_PLATFORM='offscreen')
+    with tempfile.TemporaryFile(dir=inst.work) as log:
+        def progress():
+            return os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode('utf-8', 'replace')
+
+        with subprocess.Popen([tests, '--gtest_filter=Window.TypingDuringALargeRescan'], env=env,
+                              stdout=log, stderr=subprocess.STDOUT) as window:
+            try:
+                # The first result means the fixture has finished building.
+                wait_for(lambda: 'ms to results' in progress() or window.poll() is not None, 180,
+                         'building the large library timed out')
+                if window.poll() is not None:
+                    raise RuntimeError(progress())
+                rec = Recorder(inst, 48000, realtime=True)
+                player = Player(inst, exe, ['--target', SINK, files['count6']])
+                before = progress().count('ms to results')
+                code = player.finish(20)
+                after = progress().count('ms to results')
+                pcm = rec.stop()
+                t.expect(code == 0, 'exit code %s' % code)
+                t.expect(after > before, 'no scan finished during playback')
+                t.expect(not starved(player), 'the player says: %s' % starved(player))
+                expect_whole_counter(t, pcm, files['count6_frames'], pieces=1)
+                t.expect(window.wait(180) == 0, progress())
+                for line in progress().splitlines():
+                    if 'ms to results' in line:
+                        t.note(line.strip())
+            finally:
+                if window.poll() is None:
+                    window.kill()
 
 
 @load_scenario
@@ -3144,9 +3689,10 @@ def load_real_dst(t, inst, exe, files):
     t.expect(not starved(player), 'the player says: %s' % starved(player))
 
 
-def wasapi_outputs(inst, exe):
+def wasapi_outputs(inst, exe, extra_env=None):
     """What the Windows arietta-play lists, its exit code, and the ids it gives for the exclusive way."""
-    result = subprocess.run([exe, '--outputs'], env=inst.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+    result = subprocess.run([exe, '--outputs'], env=dict(inst.env, **(extra_env or {})), stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=180)
     text = result.stdout.decode('utf-8', 'replace') + result.stderr.decode('utf-8', 'replace')
     return text, result.returncode, re.findall(r'--direct "?([^"\r\n]+?)"?\s*$', text, re.M)
 
@@ -3249,8 +3795,276 @@ def pause_and_seek_on_windows(t, inst, exe, files, args):
 @windows_scenario
 def wasapi_resampling_is_done_by_arietta(t, inst, exe, files):
     """Windows, shared: 44.1 kHz into an engine at 48 kHz is resampled by Arietta; tone levels exact, nothing added"""
+    check_wasapi_resampling(t, inst, exe, files, [])
+
+
+@windows_scenario
+def wasapi_resampling_exclusive(t, inst, exe, files):
+    """Windows, exclusive: doubles from the resampler reach the device at the intended level and rate"""
+    _, _, direct = wasapi_outputs(inst, exe)
+    if t.expect(direct, 'no output to have alone is listed'):
+        check_wasapi_resampling(t, inst, exe, files, ['--direct', direct[0], '--upsample-to', '=48000'])
+
+
+def wasapi_capture(t, inst, exe, files, bits):
+    build = files['native_build']
+    plugin = 'libasound_module_pcm_arietta_fake.so'
+    if not t.expect(os.path.isfile(os.path.join(build, plugin)),
+                    'build asound_module_pcm_arietta_fake in ' + build + ' or set --native-build'):
+        return
+    folder = os.path.join(inst.work, 'wasapi-%d' % bits)
+    if not os.path.isdir(folder):
+        os.mkdir(folder)
+        os.symlink(os.path.join(build, plugin), os.path.join(folder, plugin))
+    env = {'ARIETTA_WINE_S%d' % bits: folder}
+    listed, code, direct = wasapi_outputs(inst, exe, env)
+    if not t.expect(code == 0 and len(direct) == 1, 'expected one stand-in output: ' + listed[-800:]):
+        return
+    return ['--direct', direct[0]], env, os.path.join(folder, 'wasapi.raw')
+
+
+@windows_scenario
+def wasapi_s24_dither(t, inst, exe, files):
+    """Windows, exclusive: packed 24-bit samples are exact at unity and dithered at half gain"""
+    device = wasapi_capture(t, inst, exe, files, 24)
+    if device:
+        check_s24(t, inst, exe, device, 'WASAPI S24_3LE')
+
+
+@windows_scenario
+def wasapi_resampling_exact_s24(t, inst, exe, files):
+    """Windows, exclusive: packed 24-bit samples match the double resampler dithered once"""
+    check_s24_sweep(t, inst, exe, files, wasapi_capture(t, inst, exe, files, 24))
+
+
+@windows_scenario
+def wasapi_resampling_exact_s32(t, inst, exe, files):
+    """Windows, exclusive: 44.1 and 176.4 to 96 kHz, every output word equals the double resampler rounded once"""
+    device = wasapi_capture(t, inst, exe, files, 32)
+    if not device:
+        return
+    output, env, capture = device
+    for rate in SWEEP_RATES:
+        reference = play_s32_sweep(t, inst, exe, files, output, env, rate)
+        if reference is not None:
+            with open(capture, 'rb') as f:
+                expect_s32_sweep(t, f.read(), reference)
+
+
+def asio_capture(inst, fmt):
+    name = "Arietta's stand-in"
+    settings = os.path.join(inst.work, fmt + '.txt')
+    record = os.path.join(inst.work, fmt + '.raw')
+    with open(settings, 'w') as f:
+        f.write('name %s\ntype %s\nrates 96000\nrecord Z:%s\n' % (name, fmt, record))
+    return ['--asio', name], {'ARIETTA_WINE_ASIO': settings}, record
+
+
+@windows_scenario
+def asio_s24_dither(t, inst, exe, files):
+    """Windows, ASIO: packed and sign-extended 24-bit samples are exact at unity and dithered at half gain"""
+    for fmt, width in [('Int24LSB', 3), ('Int32LSB24', 4)]:
+        check_s24(t, inst, exe, asio_capture(inst, fmt), fmt, width, planar=True)
+
+
+@windows_scenario
+def asio_resampling_exact_s24(t, inst, exe, files):
+    """Windows, ASIO: both Int24LSB channels match the double resampler dithered once"""
+    check_s24_sweep(t, inst, exe, files, asio_capture(inst, 'Int24LSB'))
+
+
+@windows_scenario
+def asio_resampling_exact_s32(t, inst, exe, files):
+    """Windows, ASIO: both Int32LSB outputs match the double resampler rounded once at 96 kHz"""
+    output, env, record = asio_capture(inst, 'Int32LSB')
+    # This prefix has no Windows audio endpoints. The ASIO driver must still be discoverable.
+    listed, code, direct = wasapi_outputs(inst, exe, env)
+    if not t.expect(code == 0 and not direct and '--asio "%s"' % output[1] in listed,
+                    'expected an ASIO-only output: ' + listed[-800:]):
+        return
+    for rate in SWEEP_RATES:
+        reference = play_s32_sweep(t, inst, exe, files, output, env, rate)
+        if reference is None:
+            continue
+        # ASIO gives the driver a separate buffer for each channel. Interleave without
+        # trimming or aligning them independently, so a one-frame skew fails too.
+        a, b = read_asio_sweep(record, rate)
+        if not t.expect(len(a) == len(b) and len(a) % 4 == 0, 'unequal or incomplete ASIO channel buffers'):
+            continue
+        stereo = array.array('i', [0]) * (len(a) // 2)
+        stereo[0::2] = array.array('i', a)
+        stereo[1::2] = array.array('i', b)
+        expect_s32_sweep(t, stereo.tobytes(), reference)
+
+
+# Cross rate families in both directions. The second sweep continues well
+# beyond the output Nyquist frequency, through the rejection band.
+SWEEP_RATES = (44100, 176400)
+
+
+def read_asio_sweep(record, rate):
+    # The driver appends on reopen. Keep each rate separately for --keep.
+    channels = []
+    for filename in (record + '.0', record + '.1'):
+        with open(filename, 'rb') as f:
+            channels.append(f.read())
+        os.replace(filename, filename + '.%d' % rate)
+    return channels
+
+
+def s32_sweep(t, inst, build, rate):
+    measure = os.path.join(build, 'arietta-measure')
+    if not t.expect(os.access(measure, os.X_OK), 'build arietta-measure in ' + build + ' or set --native-build'):
+        return
+    # Sweep to Nyquist. Reduce the phase in whole numbers before taking the sine.
+    # Cosine on the right makes frame zero distinct from Wine's silent padding.
+    n = 8 * rate
+    frames = 8 * 96000
+    samples = array.array('i')
+    for i in range(n):
+        phase = math.tau * ((i * i) % (4 * n)) / (4 * n)
+        samples.extend((round(math.sin(phase) * 2**30), round(math.cos(phase) * 2**30)))
+    path = os.path.join(inst.work, 'sweep-%d.wav' % rate)
+    with wave.open(path, 'wb') as wav:
+        wav.setparams((2, 4, rate, 0, 'NONE', 'not compressed'))
+        wav.writeframes(samples.tobytes())
+
+    # Feed the exact integers in the WAV to the standalone stage, one channel at a time.
+    reference, doubles = [], []
+    for ch in range(2):
+        source = os.path.join(inst.work, 'sweep-%d-%d.f64' % (rate, ch))
+        dest = source + '.out'
+        doubles.append(dest)
+        values = array.array('d', (x / 2**31 for x in samples[ch::2]))
+        if sys.byteorder == 'big':
+            values.byteswap()
+        with open(source, 'wb') as f:
+            values.tofile(f)
+        subprocess.run([measure, 'resample', str(rate), '96000', 'sharp', source, dest],
+                       env=inst.env, capture_output=True, check=True, timeout=90)
+        with open(dest, 'rb') as f:
+            channel = array.array('i', (round(x * 2**31) for (x,) in struct.iter_unpack('<d', f.read())))
+        if not t.expect(len(channel) == frames, 'reference has %d frames, expected %d' % (len(channel), frames)):
+            return
+        reference.append(channel)
+
+    return path, reference, doubles
+
+
+def play_s32_sweep(t, inst, exe, files, output, env, rate):
+    if ('s32_sweep', rate) not in files:
+        sweep = s32_sweep(t, inst, files['native_build'], rate)
+        if sweep is None:
+            return
+        files[('s32_sweep', rate)] = sweep
+    path, reference, _ = files[('s32_sweep', rate)]
+    player = Player(inst, exe, output + ['--filter', 'sharp', path], extra_env=env)
+    code = player.finish(90)
+    t.note(player.last_path())
+    if not t.expect(code == 0 and '%.1f kHz resampled to 96.0 kHz by Arietta' % (rate / 1000) in player.last_path(),
+                    'expected direct resampling to 96 kHz, exit %s: %s' % (code, player.lines[-4:])):
+        return
+    return reference
+
+
+def check_s24_sweep(t, inst, exe, files, device):
+    if not device:
+        return
+    for rate in SWEEP_RATES:
+        check_s24_rate(t, inst, exe, files, device, rate)
+
+
+def check_s24_rate(t, inst, exe, files, device, rate):
+    output, env, capture = device
+    if play_s32_sweep(t, inst, exe, files, output, env, rate) is None:
+        return
+    if ('s24_reference', rate) not in files:
+        # Start from the unrounded mono files, never the S32 comparison words.
+        _, _, doubles = files[('s32_sweep', rate)]
+        measure = os.path.join(files['native_build'], 'arietta-measure')
+        dest = os.path.join(inst.work, 'reference-%d.s24' % rate)
+        subprocess.run([measure, 'dither24', *doubles, dest], env=inst.env, check=True, timeout=30)
+        with open(dest, 'rb') as f:
+            files[('s24_reference', rate)] = f.read()
+    expected = files[('s24_reference', rate)]
+    if not t.expect(len(expected) == 768000 * 6, 'wrong 24-bit reference length'):
+        return
+    if output[0] == '--asio':
+        a, b = read_asio_sweep(capture, rate)
+        if not t.expect(len(a) == len(b) and len(a) % 3 == 0, 'unequal or incomplete ASIO channel buffers'):
+            return
+        raw = bytearray(len(a) * 2)
+        for i in range(3):
+            raw[i::6], raw[i + 3::6] = a[i::3], b[i::3]
+    else:
+        with open(capture, 'rb') as f:
+            raw = f.read()
+    if not t.expect(len(raw) % 6 == 0, 'partial 24-bit stereo frame'):
+        return
+    # The right channel starts at a cosine peak, so only device padding can precede it.
+    start = next((i for i in range(0, len(raw), 6) if any(raw[i:i + 6])), len(raw))
+    end = start + len(expected)
+    if not t.expect(end <= len(raw) and not any(raw[end:]), 'missing or extra audio in 24-bit capture'):
+        return
+    if output[0] == '--alsa':
+        t.expect(start == 0 and len(raw) - end <= 5760 * 6, 'unexpected ALSA padding')
+    if raw[start:end] != expected:
+        i = next(i for i, x in enumerate(expected) if x != raw[start + i])
+        t.expect(False, '24-bit mismatch at frame %d, channel %d' % (i // 6, i % 6 // 3))
+        return
+    t.note('all 768000 stereo frames matched after %d silent frames' % (start // 6))
+
+
+def expect_s32_sweep(t, raw, reference):
+    """Only whole, silent stereo frames may surround the exact S32 signal."""
+    frames = len(reference[0])
+    if not t.expect(len(raw) % 8 == 0, 'partial stereo frame in capture'):
+        return
+    data = struct.iter_unpack('<ii', raw)
+    first = next((i for i, pair in enumerate(data) if pair != (0, 0)), len(raw) // 8)
+    if not t.expect(len(raw) // 8 >= first + frames, 'short capture after %d leading silent frames' % first):
+        return
+    for i, expected in enumerate(zip(*reference)):
+        actual = struct.unpack_from('<ii', raw, (first + i) * 8)
+        if actual != expected:
+            t.expect(False, 'frame %d: device %s, expected %s' % (i, actual, expected))
+            return
+    if t.expect(not any(raw[(first + frames) * 8:]), 'extra audio after the sweep'):
+        t.note('all %d stereo frames matched after %d silent frames' % (frames, first))
+
+
+@windows_scenario
+def wasapi_resampling_headroom(t, inst, exe, files):
+    """Windows, exclusive: volume is applied to intersample peaks before rounding to device words"""
+    _, _, direct = wasapi_outputs(inst, exe)
+    if not t.expect(direct, 'no output to have alone is listed'):
+        return
+    path = os.path.join(inst.work, 'peaks.wav')
+    # Two positive then two negative frames. Doubling the rate reconstructs
+    # a 6 kHz tone with peaks sqrt(2) times the original sample values.
+    with wave.open(path, 'wb') as wav:
+        wav.setparams((2, 2, 24000, 0, 'NONE', 'not compressed'))
+        wav.writeframes(struct.pack('<8h', *([32767] * 4 + [-32767] * 4)) * 30000)
     rec = Recorder(inst, 48000)
-    player = Player(inst, exe, [files['tones']])
+    player = Player(inst, exe, ['--direct', direct[0], '--upsample-to', '=48000', '--volume', '-6', path])
+    code = player.finish(90)
+    values = array.array('i')
+    values.frombytes(rec.stop())
+    if sys.byteorder == 'big':
+        values.byteswap()
+    t.expect(code == 0, 'exit code %s' % code)
+    t.note(player.last_path())
+    t.expect('24.0 kHz resampled to 48.0 kHz by Arietta' in player.last_path(), 'the expected resampler was not active')
+    expected = 20 * math.log10(math.sqrt(2) * 32767 / 32768) - 6
+    for ch in range(2):
+        level = tone_in(values[ch::2], 48000, 6000)
+        t.note('channel %d level (dBFS): %s' % (ch, level))
+        t.expect(level is not None and abs(level - expected) < 0.01, 'wrong gain on the reconstructed tone')
+
+
+def check_wasapi_resampling(t, inst, exe, files, args):
+    rec = Recorder(inst, 48000)
+    player = Player(inst, exe, args + [files['tones']])
     code = player.finish(90)
     purity = tone_purity(rec.stop(), 48000)
     t.expect(code == 0, 'exit code %s' % code)
@@ -3386,6 +4200,7 @@ def main():
     parser.add_argument('--load', action='store_true', help='run the tests under load instead (makes the machine slow)')
     parser.add_argument('--wine', nargs=2, metavar=('BUILD', 'ROOT'),
                         help='test the Windows output instead: arietta-play of the Windows build BUILD (libraries in ROOT) under Wine')
+    parser.add_argument('--native-build', help='Linux build with the ALSA stand-in and reference (default: player directory, or build for --wine)')
     args = parser.parse_args()
     exe = os.path.abspath(args.player)
     if args.wine:
@@ -3415,6 +4230,7 @@ def main():
         files['rand6_audio'] = write_random_dff(files['rand6'], 6, 1234)
         files['rand20_audio'] = write_random_dff(files['rand20'], 20, 99)
         inst.start()
+        files['native_build'] = os.path.abspath(args.native_build or ('build' if args.wine else os.path.dirname(exe)))
         if args.wine:
             exe = wine_player(work, os.path.abspath(args.wine[0]), os.path.abspath(args.wine[1]), inst.env['PIPEWIRE_RUNTIME_DIR'])
         for fn in (WINDOWS_SCENARIOS if args.wine else LOAD_SCENARIOS if args.load else SCENARIOS):

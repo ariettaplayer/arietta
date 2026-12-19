@@ -105,10 +105,17 @@ Item {
             Qt.callLater(() => list.currentIndex = Math.min(index, list.count - 1))
         }
         onChosen: index => playback.playEntry(currentItem.entryId)
-        onMenuAsked: (index, over) => offer([{ text: qsTr("Play"), act: () => playback.playEntry(over.entryId) },
-                                             { text: qsTr("Move up"), act: () => list.move(index, -1) },
-                                             { text: qsTr("Move down"), act: () => list.move(index, 1) },
-                                             { text: qsTr("Take out of the queue"), act: () => list.remove(index) }], over)
+        onMenuAsked: (index, over) => {
+            const album = over.trackId ? library.albumOfTrack(over.trackId) : 0
+            const person = ApplicationWindow.window.artistId(over.artist)
+            const actions = [{ text: qsTr("Play"), act: () => playback.playEntry(over.entryId) },
+                             { text: qsTr("Move up"), act: () => list.move(index, -1) },
+                             { text: qsTr("Move down"), act: () => list.move(index, 1) },
+                             { text: qsTr("Take out of the queue"), act: () => list.remove(index) }]
+            if (album) actions.push({ text: qsTr("Open the album"), act: () => ApplicationWindow.window.openAlbum(album) })
+            if (person) actions.push({ text: qsTr("Open the artist"), act: () => ApplicationWindow.window.openArtist(person) })
+            offer(actions.concat(ApplicationWindow.window.trackLinks(over.trackId, false)), over)
+        }
         onOtherKey: event => {
             if (!currentItem) return
             if (event.key === Qt.Key_Delete && event.modifiers === Qt.NoModifier) {

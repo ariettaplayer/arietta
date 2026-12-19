@@ -14,6 +14,7 @@
 
 #include "engine/source.h"
 
+struct AVCodec;
 struct AVFormatContext;
 struct AVCodecContext;
 struct AVPacket;
@@ -42,6 +43,11 @@ bool tracker_modules_play();                           // this FFmpeg can render
 // or one we have no word for).
 ChannelLayout layout_of(const AVChannelLayout& l);
 
+// Shared by the decoding and passthrough readers. Prefer a Blu-ray's lossless
+// stream over the Dolby Digital compatibility stream on the same transport PID.
+int audio_stream(AVFormatContext* format, const AVCodec** codec);
+
+struct DvdPart;
 // A station on the network instead of a file (radio.h): what may be reached, and how long to wait.
 struct NetworkOptions {
 	const std::atomic<bool>* stop = nullptr;   // when set, every wait for the network ends at once
@@ -52,7 +58,7 @@ struct NetworkOptions {
 class FfmpegSource final : public Source {
 public:
 	// `network`: `path` is an http or https address of a station (radio.h checks that first).
-	explicit FfmpegSource(const std::string& path, const NetworkOptions* network = nullptr);
+	explicit FfmpegSource(const std::string& path, const NetworkOptions* network = nullptr, const DvdPart* dvd = nullptr);
 	~FfmpegSource() override;
 	const AudioFormat& format() const override { return format_; }
 	std::string codec() const override { return codec_; }

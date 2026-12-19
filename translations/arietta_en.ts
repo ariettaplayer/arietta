@@ -148,6 +148,16 @@
     </message>
 </context>
 <context>
+    <name>HeadphoneLookup</name>
+    <message numerus="yes">
+        <source>No headphones of that name in the AutoEq project&apos;s list of %n.</source>
+        <translation>
+            <numerusform>No headphones of that name in the AutoEq project&apos;s list of %n.</numerusform>
+            <numerusform>No headphones of that name in the AutoEq project&apos;s list of %n.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>KeyedList</name>
     <message numerus="yes">
         <source>%n track(s) chosen</source>
@@ -698,6 +708,34 @@
             <numerusform>“%1”: %n marks.</numerusform>
         </translation>
     </message>
+    <message numerus="yes">
+        <source>The device ran dry %n time(s), and its driver brought it back.</source>
+        <translation>
+            <numerusform>The device ran dry once, and its driver brought it back.</numerusform>
+            <numerusform>The device ran dry %n times, and its driver brought it back.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>the device ran dry %n time(s), and its driver brought it back</source>
+        <translation>
+            <numerusform>the device ran dry once, and its driver brought it back</numerusform>
+            <numerusform>the device ran dry %n times, and its driver brought it back</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n minute(s)</source>
+        <translation>
+            <numerusform>a minute</numerusform>
+            <numerusform>%n minutes</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n hour(s)</source>
+        <translation>
+            <numerusform>an hour</numerusform>
+            <numerusform>%n hours</numerusform>
+        </translation>
+    </message>
 </context>
 <context>
     <name>PlaylistChooser</name>
@@ -736,6 +774,37 @@
         <translation>
             <numerusform>heard once</numerusform>
             <numerusform>heard %n times</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>ReportPage</name>
+    <message numerus="yes">
+        <source>Nothing came to the output in time, %n time(s): %1 s of silence in all.</source>
+        <translation>
+            <numerusform>Nothing came to the output in time once: %1 s of silence.</numerusform>
+            <numerusform>Nothing came to the output in time, %n times: %1 s of silence in all.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The device ran dry %n time(s), and its driver brought it back.</source>
+        <translation>
+            <numerusform>The device ran dry once, and its driver brought it back.</numerusform>
+            <numerusform>The device ran dry %n times, and its driver brought it back.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The output failed and was opened again where the music was, %n time(s).</source>
+        <translation>
+            <numerusform>The output failed once and was opened again where the music was.</numerusform>
+            <numerusform>The output failed and was opened again where the music was, %n times.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>The output failed and playing stopped, %n time(s).</source>
+        <translation>
+            <numerusform>The output failed and playing stopped, once.</numerusform>
+            <numerusform>The output failed and playing stopped, %n times.</numerusform>
         </translation>
     </message>
 </context>
@@ -908,6 +977,62 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%2 of %n files match in %1.</source>
+        <translation>
+            <numerusform>Matches in %1 — %2 of %n.</numerusform>
+            <numerusform>%2 of %n files match in %1.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Arietta will reread %n changed or unverified file(s). Ratings and edits stay with each file path.</source>
+        <translation>
+            <numerusform>Arietta will reread one changed or unverified file. Ratings and edits stay with each file path.</numerusform>
+            <numerusform>Arietta will reread %n changed or unverified files. Ratings and edits stay with each file path.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n are not there, and count as gone (forgotten after 30 days unless found).</source>
+        <translation>
+            <numerusform>One is not there, and counts as gone (forgotten after 30 days unless found).</numerusform>
+            <numerusform>%n are not there, and count as gone (forgotten after 30 days unless found).</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n library folder(s) could not be reached or read at the last scan. What the library knows in them is kept as it was until they are back.</source>
+        <translation>
+            <numerusform>A library folder could not be reached or read at the last scan. What the library knows in it is kept as it was until it is back.</numerusform>
+            <numerusform>%n library folders could not be reached or read at the last scan. What the library knows in them is kept as it was until they are back.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again.</source>
+        <translation>
+            <numerusform>A file was not found at the last scan. It is forgotten with its ratings and plays 30 days after it went, unless it is found again.</numerusform>
+            <numerusform>%n files were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) could not be read.</source>
+        <translation>
+            <numerusform>A file could not be read.</numerusform>
+            <numerusform>%n files could not be read.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n album(s) have no picture, in their files or beside them. On an album&apos;s page, “Edit tags” and “Look it up” find one online when you ask.</source>
+        <translation>
+            <numerusform>An album has no picture, in its files or beside them. On an album&apos;s page, “Edit tags” and “Look it up” find one online when you ask.</numerusform>
+            <numerusform>%n albums have no picture, in their files or beside them. On an album&apos;s page, “Edit tags” and “Look it up” find one online when you ask.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>and %n more</source>
+        <translation>
+            <numerusform>and one more</numerusform>
+            <numerusform>and %n more</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n file(s) would get the loudness that was measured.</source>
         <translation>
             <numerusform>%n file would get the loudness that was measured.</numerusform>
@@ -919,6 +1044,20 @@
         <translation>
             <numerusform>%n file cannot take it:</numerusform>
             <numerusform>%n files cannot take it:</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>In colour what &quot;%1&quot; does, from 20 Hz to 20 kHz; faint, the other %n profile(s) you keep for the same headphones. Choose one above to hear it and see it in colour.</source>
+        <translation>
+            <numerusform>In colour what &quot;%1&quot; does, from 20 Hz to 20 kHz; faint, the other profile you keep for the same headphones. Choose one above to hear it and see it in colour.</numerusform>
+            <numerusform>In colour what &quot;%1&quot; does, from 20 Hz to 20 kHz; faint, the other %n profiles you keep for the same headphones. Choose one above to hear it and see it in colour.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>And %n more: type more of the name.</source>
+        <translation>
+            <numerusform>And %n more: type more of the name.</numerusform>
+            <numerusform>And %n more: type more of the name.</numerusform>
         </translation>
     </message>
 </context>

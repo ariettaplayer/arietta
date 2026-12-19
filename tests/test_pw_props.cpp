@@ -5,10 +5,16 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <thread>
 #include <vector>
 
+#include <spa/param/audio/format-utils.h>
+#include <spa/param/latency-utils.h>
 #include <spa/param/param.h>
 #include <spa/param/props.h>
 #include <spa/pod/builder.h>
@@ -16,6 +22,7 @@
 
 #include "engine/pw_capture.h"
 #include "engine/pw_graph.h"
+#include "engine/pw_output.h"
 
 #include <pipewire/pipewire.h>
 
@@ -107,6 +114,168 @@ TEST(PwProps, WhatTheCardsOwnControlDoes) {
 }
 
 namespace arietta {
+
+TEST(PwOutput, DelayUsesGraphTicksAndStreamFrames) {
+	pw_time t{};
+	t.rate = {1, 48000};
+	t.delay = 16800;    // 350 ms to a slow device
+	t.queued = 4410;    // 100 ms of 44.1 kHz audio
+	t.buffered = 441;   // 10 ms in the raw converter
+	EXPECT_NEAR(pw_playback_delay_us(t, 44100, false, 0), 460000, 1);
+	EXPECT_NEAR(pw_playback_delay_us(t, 44100, false, 3528), 540000, 1);
+	t.delay = -1;
+	EXPECT_NEAR(pw_playback_delay_us(t, 44100, false, 0), 110000, 1);
+	// Native DSD uses groups of packed samples and has no raw converter.
+	EXPECT_NEAR(pw_playback_delay_us(t, 88200, true, 882), 60000, 1);
+}
+
+// The ordinary null sink refuses ProcessLatency. Publish a sink that tells
+// the graph how long a frame takes to play after it reaches its input.
+TEST(PwOutput, WaitsForDelayedSink) {
+	if (!std::getenv("ARIETTA_PRIVATE_PW_TEST")) GTEST_SKIP() << "needs the private server of pw_integration.py";
+	using Clock = std::chrono::steady_clock;
+	pw_init(nullptr, nullptr);
+	struct Sink {
+		pw_thread_loop* loop = pw_thread_loop_new("arietta-test-delay", nullptr);
+		pw_stream* stream = nullptr;
+		Clock::time_point last{};
+		int32_t frames = 0;
+		uint32_t block = 0;
+		bool exact = true;
+		~Sink() {
+			if (loop) pw_thread_loop_stop(loop);
+			if (stream) pw_stream_destroy(stream);
+			if (loop) pw_thread_loop_destroy(loop);
+		}
+	};
+	pw_stream_events events{};
+	events.version = PW_VERSION_STREAM_EVENTS;
+	events.state_changed = [](void* data, pw_stream_state, pw_stream_state, const char*) {
+		pw_thread_loop_signal(static_cast<Sink*>(data)->loop, false);
+	};
+	events.process = [](void* data) {
+		auto& sink = *static_cast<Sink*>(data);
+		auto* b = pw_stream_dequeue_buffer(sink.stream);
+		if (!b) return;
+		const auto& d = b->buffer->datas[0];
+		if (d.data && d.chunk && d.chunk->offset <= d.maxsize && d.chunk->size <= d.maxsize - d.chunk->offset) {
+			const auto* s = reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(d.data) + d.chunk->offset);
+			uint32_t end = 0;
+			for (uint32_t i = 0; i < d.chunk->size / 8; ++i) {
+				if (!s[2 * i] && !s[2 * i + 1]) continue;
+				end = i + 1;
+				const auto expected = ++sink.frames * 256;
+				if (s[2 * i] != expected || s[2 * i + 1] != -expected) sink.exact = false;
+			}
+			if (end) {
+				sink.block = d.chunk->size / 8;
+				sink.last = Clock::now() + std::chrono::nanoseconds(end * 1000000000LL / 48000);
+			}
+		}
+		pw_stream_queue_buffer(sink.stream, b);
+	};
+	Sink sink;
+	ASSERT_NE(sink.loop, nullptr);
+	const char* name = "arietta-test-delayed";
+	auto* props = pw_properties_new(PW_KEY_MEDIA_CLASS, "Audio/Sink", PW_KEY_NODE_NAME, name, nullptr);
+	sink.stream = pw_stream_new_simple(pw_thread_loop_get_loop(sink.loop), name, props, &events, &sink);
+	ASSERT_NE(sink.stream, nullptr);
+	uint8_t buf[1024];
+	spa_pod_builder builder = SPA_POD_BUILDER_INIT(buf, sizeof buf);
+	spa_audio_info_raw raw{};
+	raw.format = SPA_AUDIO_FORMAT_S32_LE;
+	raw.rate = 48000;
+	raw.channels = 2;
+	raw.position[0] = SPA_AUDIO_CHANNEL_FL;
+	raw.position[1] = SPA_AUDIO_CHANNEL_FR;
+	spa_latency_info latency{};
+	latency.direction = SPA_DIRECTION_INPUT;
+	latency.min_ns = latency.max_ns = 350000000;
+	const spa_pod* params[] = {spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &raw),
+	                           spa_latency_build(&builder, SPA_PARAM_Latency, &latency)};
+	ASSERT_GE(pw_stream_connect(sink.stream, PW_DIRECTION_INPUT, PW_ID_ANY, PW_STREAM_FLAG_MAP_BUFFERS, params, 2), 0);
+	ASSERT_EQ(pw_thread_loop_start(sink.loop), 0);
+	pw_thread_loop_lock(sink.loop);
+	const bool ready = wait_on_loop(sink.loop, [&] { return pw_stream_get_state(sink.stream, nullptr) >= PW_STREAM_STATE_PAUSED; }, 3);
+	pw_thread_loop_unlock(sink.loop);
+	ASSERT_TRUE(ready);
+
+	PwOutput out(name);
+	AudioFormat f;
+	f.kind = SampleKind::PCM;
+	f.pcm = PcmFormat::S32;
+	f.bits = 24;
+	f.channels = 2;
+	f.rate = 48000;
+	std::string why;
+	ASSERT_TRUE(out.open(f, &why)) << why;
+	constexpr int frames = 24000;   // 3520 frames (73 ms) in the final 4096-frame buffer
+	std::vector<int32_t> samples;
+	for (int i = 1; i <= frames; ++i) {
+		samples.push_back(i * 256);
+		samples.push_back(-i * 256);
+	}
+	const std::atomic<bool> abort{false};
+	ASSERT_TRUE(out.write(reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(int32_t), abort));
+	out.finish();
+	const auto deadline = Clock::now() + std::chrono::seconds(5);
+	while (!out.finished() && Clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	const auto finished = Clock::now();
+	ASSERT_FALSE(out.failed()) << out.last_error();
+	ASSERT_LT(finished, deadline);
+	pw_thread_loop_lock(sink.loop);
+	const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(finished - sink.last);
+	EXPECT_TRUE(sink.exact);
+	EXPECT_EQ(sink.frames, frames);
+	EXPECT_EQ(sink.block, 4096u);
+	pw_thread_loop_unlock(sink.loop);
+	std::cout << "Delay after last frame: " << waited.count() << " ms\n";
+	EXPECT_GE(waited.count(), 350);
+}
+
+// Run by pw_integration.py, which records the private sink and checks every frame.
+TEST(PwOutput, MoreAudioAfterFinish) {
+	if (!std::getenv("ARIETTA_PRIVATE_PW_TEST")) GTEST_SKIP() << "needs the private server of pw_integration.py";
+	PwOutput out("arietta-test-sink");
+	AudioFormat f;
+	f.kind = SampleKind::PCM;
+	f.pcm = PcmFormat::S32;
+	f.bits = 24;
+	f.channels = 2;
+	f.rate = 48000;
+	std::string why;
+	ASSERT_TRUE(out.open(f, &why)) << why;
+	const std::atomic<bool> abort{false};
+	int32_t frame = 0;
+	const auto write = [&](int n) {
+		std::vector<int32_t> samples;
+		for (int i = 0; i < n; ++i) {
+			samples.push_back(++frame * 256);
+			samples.push_back(-frame * 256);
+		}
+		return out.write(reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(int32_t), abort);
+	};
+	const auto wait = [&](auto ready) {
+		for (int i = 0; i < 1000 && !ready() && !out.failed(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		return ready() && !out.failed();
+	};
+	ASSERT_TRUE(write(12000));
+	out.finish();
+	ASSERT_TRUE(wait([&] { return out.played_bytes() == out.written_bytes(); })) << out.last_error();
+	EXPECT_FALSE(out.finished());   // the ring just emptied, the device still has its delay
+	ASSERT_TRUE(write(12000));      // more while that delay is being waited out
+	out.finish();
+	ASSERT_TRUE(wait([&] { return out.finished(); })) << out.last_error();
+
+	// A short final block after a completed drain. Let the callback take the
+	// whole block before polling, so no poll sees a nonempty ring.
+	ASSERT_TRUE(write(480));
+	ASSERT_TRUE(wait([&] { return out.played_bytes() == out.written_bytes(); })) << out.last_error();
+	EXPECT_FALSE(out.finished());
+	out.finish();
+	EXPECT_FALSE(out.finished());   // this block has its own delay
+	ASSERT_TRUE(wait([&] { return out.finished(); })) << out.last_error();
+}
 
 // "Three seconds at most" for the monitor to begin recording was thirty: the loop's wait counts
 // whole seconds, and it waited thirty times. A loop of its own, no server needed.

@@ -99,9 +99,10 @@ TEST(Resampler, ResponseOfTheFilter) {
 		std::uniform_real_distribution<double> anywhere(r.stop_hz(), raised / 2.0);
 		for (int i = 0; i < 300; ++i) worst = std::max(worst, r.response_db(anywhere(rng)));
 		for (int i = 0; i <= 200; ++i) worst = std::max(worst, r.response_db(r.stop_hz() * (1.0 + i / 100.0)));
-		// 180 dB: beyond what SoX's "very high" quality promises (175; 150 here until 2026-12-12,
-		// docs/measurements), and further than any converter can carry.
-		EXPECT_LT(worst, -179.0) << pr.in << " to " << pr.out;
+		// 220 dB (one sample here reaches -218.5): beyond what SoX's "very high" quality promises
+		// (175; 150 here until 2026-12-12, 180 until 2026-12-15, docs/measurements), and further
+		// than any converter can carry.
+		EXPECT_LT(worst, -218.0) << pr.in << " to " << pr.out;
 	}
 }
 
@@ -307,7 +308,7 @@ TEST(Resampler, TheFilterWithAllItsRingingBehindASound) {
 		// In level it is the same filter: flat where the other is flat, gone where the other is gone.
 		const double nyquist = std::min(pr.in, pr.out) / 2.0;
 		for (const double part : {0.01, 0.3, 0.6, 0.9}) EXPECT_NEAR(late.response_db(part * nyquist), even.response_db(part * nyquist), 0.0005) << pr.in << " to " << pr.out << " at " << part;
-		for (const double part : {1.0, 1.1, 1.5, 3.0}) EXPECT_LT(late.response_db(part * nyquist), -178.0) << pr.in << " to " << pr.out << " at " << part;
+		for (const double part : {1.0, 1.1, 1.5, 3.0}) EXPECT_LT(late.response_db(part * nyquist), -218.0) << pr.in << " to " << pr.out << " at " << part;
 		// A click in the middle of silence. The symmetric filter rings before it as much as behind
 		// it; this one is silent until the click comes.
 		const size_t frames = pr.in / 10, at = frames / 2;
@@ -357,13 +358,13 @@ TEST(Resampler, TheGentleFilter) {
 	EXPECT_NEAR(gentle.response_db(1000), 0.0, 0.001);
 	EXPECT_NEAR(gentle.response_db(16000), 0.0, 0.01);
 	EXPECT_NEAR(gentle.response_db(22050), -6.02, 0.1);                       // half way down at the old half rate
-	EXPECT_NEAR(gentle.response_db(20000), -0.46, 0.05);                      // the price at the top of the band
-	EXPECT_LT(gentle.response_db(28100), -178.0);
+	EXPECT_NEAR(gentle.response_db(20000), -0.33, 0.05);                      // the price at the top of the band (-0.46 at 180 dB)
+	EXPECT_LT(gentle.response_db(28100), -218.0);
 	// When the rate goes down nothing may be left above the new half rate, so it ends there.
 	Resampler down(1, 96000, 44100, Resampler::options_for(ResampleFilter::Gentle, false));
 	ASSERT_TRUE(down.valid());
 	EXPECT_NEAR(down.stop_hz(), 22050, 1.0);
-	EXPECT_LT(down.response_db(22050), -178.0);
+	EXPECT_LT(down.response_db(22050), -218.0);
 	// Gentle and with its ringing behind: both at once.
 	Resampler both(1, 44100, 176400, Resampler::options_for(ResampleFilter::GentleMinimum, true));
 	ASSERT_TRUE(both.valid());
@@ -405,7 +406,7 @@ TEST(Resampler, TheFilterHalfwayBetween) {
 		EXPECT_EQ(half.stop_hz(), even.stop_hz());
 		const double nyquist = std::min(pr.in, pr.out) / 2.0;
 		for (const double part : {0.01, 0.3, 0.6, 0.9}) EXPECT_NEAR(half.response_db(part * nyquist), even.response_db(part * nyquist), 0.0005) << part;
-		for (const double part : {1.0, 1.1, 1.5, 3.0}) EXPECT_LT(half.response_db(part * nyquist), -170.0) << part;
+		for (const double part : {1.0, 1.1, 1.5, 3.0}) EXPECT_LT(half.response_db(part * nyquist), -218.0) << part;
 		// A click in the middle of silence, as in the test above: what comes before it, and how
 		// long the ringing behind it lasts.
 		const size_t frames = pr.in / 10, at = frames / 2;
@@ -473,12 +474,12 @@ TEST(Resampler, TheApodizingFilter) {
 	EXPECT_NEAR(up.stop_hz(), 0.91 * 22050, 1.0);
 	EXPECT_NEAR(up.response_db(1000), 0.0, 0.001);
 	EXPECT_NEAR(up.response_db(18900), 0.0, 0.001);
-	EXPECT_LT(up.response_db(20100), -178.0);
-	EXPECT_LT(up.response_db(22050), -178.0);
+	EXPECT_LT(up.response_db(20100), -218.0);
+	EXPECT_LT(up.response_db(22050), -218.0);
 	Resampler down(1, 96000, 44100, Resampler::options_for(ResampleFilter::Apodizing, false));
 	ASSERT_TRUE(down.valid());
 	EXPECT_NEAR(down.stop_hz(), 0.91 * 22050, 1.0);
-	EXPECT_LT(down.response_db(20100), -178.0);
+	EXPECT_LT(down.response_db(20100), -218.0);
 	// A recording made with a symmetric filter (a click at 176.4 kHz brought down to 44.1 kHz by
 	// the sharp one: it rings before and behind at 20 to 22 kHz), played upsampled. What comes
 	// more than a millisecond before its peak: the sharp and the minimum-phase filter leave the
@@ -514,8 +515,8 @@ TEST(Resampler, TheApodizingFilter) {
 	EXPECT_EQ(other.steps(), 2u);
 	EXPECT_TRUE(other.minimum_phase());
 	EXPECT_NEAR(other.response_db(18900), 0.0, 0.001);
-	EXPECT_LT(other.response_db(20100), -178.0);
-	EXPECT_LT(other.response_db(30000), -178.0);
+	EXPECT_LT(other.response_db(20100), -218.0);
+	EXPECT_LT(other.response_db(30000), -218.0);
 	const double other_apodizing = before_peak_db(ResampleFilter::Apodizing, 192000);
 	std::printf("    the same to 192 kHz, in two steps: %.1f dB\n", other_apodizing);
 	EXPECT_LT(other_apodizing, -150.0);
@@ -543,25 +544,30 @@ TEST(Resampler, TheApodizingFilter) {
 // filter does not wait for its design (a minimum-phase filter from 44.1 to 192 kHz took three
 // seconds and 645 MiB on the player's thread at every opening, up to three times in one).
 TEST(Resampler, AFilterDesignedOnceIsUsedAgain) {
+	// The cache is process-wide. Use a fresh pair even on repeated runs, with
+	// the same 147:160 ratio as 44.1 to 48 kHz, so test order cannot warm it.
+	static unsigned scale = 300;
+	++scale;
+	const unsigned low = 147 * scale, high = 160 * scale;
 	const Resampler::Options minimum = Resampler::options_for(ResampleFilter::SharpMinimum, true);
 	const uint64_t before = Resampler::designs();
-	Resampler first(2, 44100, 48000, minimum);
+	Resampler first(2, low, high, minimum);
 	ASSERT_TRUE(first.valid());
 	EXPECT_EQ(Resampler::designs(), before + 1);
-	Resampler again(6, 44100, 48000, minimum);
+	Resampler again(6, low, high, minimum);
 	EXPECT_EQ(Resampler::designs(), before + 1);
 	EXPECT_EQ(again.prototype(), first.prototype());
 	EXPECT_TRUE(again.minimum_phase());
 	// Another filter, or other rates, is another design.
-	Resampler gentle(2, 44100, 48000, Resampler::options_for(ResampleFilter::GentleMinimum, true));
+	Resampler gentle(2, low, high, Resampler::options_for(ResampleFilter::GentleMinimum, true));
 	EXPECT_EQ(Resampler::designs(), before + 2);
-	Resampler other(2, 48000, 44100, Resampler::options_for(ResampleFilter::SharpMinimum, false));
+	Resampler other(2, high, low, Resampler::options_for(ResampleFilter::SharpMinimum, false));
 	EXPECT_EQ(Resampler::designs(), before + 3);
 	// The same samples come out of both.
 	std::vector<double> in(4410 * 2);
 	for (size_t i = 0; i < in.size(); ++i) in[i] = std::sin(0.01 * (double)i);
 	std::vector<float> a, b;
-	Resampler one(2, 44100, 48000, minimum), two(2, 44100, 48000, minimum);
+	Resampler one(2, low, high, minimum), two(2, low, high, minimum);
 	one.process(in.data(), in.size() / 2, a);
 	two.process(in.data(), in.size() / 2, b);
 	EXPECT_EQ(a, b);

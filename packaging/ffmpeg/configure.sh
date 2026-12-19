@@ -46,7 +46,8 @@ case " $* " in *" --enable-libopus "*) encoders="$encoders,libopus" ;; esac
 case " $* " in *" --enable-libmp3lame "*) encoders="$encoders,libmp3lame" ;; esac
 muxers=flac,ipod,mp3,ogg,opus,wav
 parsers=aac,aac_latm,ac3,amr,cook,dca,dolby_e,dvaudio,flac,g723_1,g729,gsm,mlp,mpegaudio,opus,sbc,sipr,tak,vorbis,xma
-protocols=file,pipe,http,https,httpproxy,tcp,tls,crypto,data
+# subfile: a chapter of a DVD image is read as a stretch of the image (dvd_image.h).
+protocols=file,pipe,http,https,httpproxy,tcp,tls,crypto,data,subfile
 
 exec "$src/configure" --prefix="$prefix" \
 	--enable-shared --disable-static \

@@ -31,6 +31,14 @@ Item {
         font.weight: Font.Light
     }
 
+    // A uniform tint from the average cover colour. A slow fade bands on wide displays.
+    Image {
+        anchors.fill: parent
+        source: Theme.artTint && page.something && playback.cover.startsWith("image://cover/") ? playback.cover : ""
+        sourceSize: Qt.size(1, 1)
+        asynchronous: true
+        opacity: 0.12
+    }
     RowLayout {
         anchors.fill: parent
         anchors.margins: 28
@@ -40,7 +48,7 @@ Item {
         // The cover, as large as the page allows.
         Cover {
             id: cover
-            readonly property real side: Math.max(160, Math.min(page.height - 56, page.width * 0.42, 560))
+            readonly property real side: Math.max(160, Math.min(page.height - 56, page.width * 0.47, 800))
             Layout.preferredWidth: side
             Layout.preferredHeight: side
             Layout.alignment: Qt.AlignTop
@@ -71,18 +79,18 @@ Item {
                     Layout.fillWidth: true
                     text: playback.title
                     color: Theme.paper
-                    font.pixelSize: Theme.huge - 6
-                    font.weight: Font.Light
+                    font.pixelSize: page.height < 500 ? Theme.large : Theme.huge
+                    font.weight: Font.Medium
                     wrapMode: Text.Wrap
                     maximumLineCount: 3
                     elide: Text.ElideRight
                 }
-                Text {
-                    textFormat: Text.PlainText
+                ArtistLink {
                     Layout.fillWidth: true
                     visible: text.length > 0
                     text: playback.artist
-                    color: Theme.paper
+                    track: playback.trackId
+                    ink: Theme.paper
                     font.pixelSize: Theme.normal + 3
                     elide: Text.ElideRight
                 }
@@ -131,7 +139,7 @@ Item {
                     Layout.bottomMargin: 6
                     spacing: 22
                     Label2 {
-                        text: qsTr("The way to the device")
+                        text: qsTr("Signal path")
                         caps: true
                         color: !page.showWords ? Theme.signal : wayArea.containsMouse ? Theme.paper : Theme.dim
                         Accessible.ignored: true
@@ -207,9 +215,11 @@ Item {
                                     color: Theme.line
                                 }
                                 Rectangle {
-                                    y: 9
-                                    width: 12
-                                    height: step.modelData.kind === "stage" ? 3 : 12
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: 14 - height / 2
+                                    width: step.modelData.kind === "stage" ? 8 : 12
+                                    height: width
+                                    radius: width / 2
                                     color: step.modelData.kind === "device" ? (playback.bitPerfect ? Theme.signal : Theme.faint) : step.modelData.kind === "stage" ? Theme.dim : Theme.paper
                                 }
                             }
@@ -218,7 +228,7 @@ Item {
                                 Layout.topMargin: 5
                                 Layout.bottomMargin: 9
                                 spacing: 2
-                                Label2 { text: step.modelData.label; caps: true; color: Theme.faint }
+                                Label2 { text: step.modelData.label; caps: true; color: Theme.dim }
                                 Text {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
@@ -484,11 +494,14 @@ Item {
         const stages = playback.pathStages
         const kinds = playback.pathKinds
         for (let i = 0; i < stages.length; ++i) list.push({ kind: "stage", stage: kinds[i] || "", label: qsTr("Arietta"), text: stages[i], last: false })
+        // Arietta's own volume, applied as the samples leave for the device: a change it makes too.
+        const volume = playback.ownVolume
+        if (volume.length > 0) list.push({ kind: "stage", stage: "", label: qsTr("Arietta"), text: volume, last: false })
         // "Everything equally loud" on, and this track left at its own level: why (with nothing
         // else done, in the same step; else a step of its own).
         const notLevelled = playback.notLevelled.length > 0 ? qsTr("not levelled: %1").arg(playback.notLevelled) : ""
-        if (stages.length === 0) list.push({ kind: "stage", stage: notLevelled.length > 0 ? "level" : "", label: qsTr("Arietta"), text: notLevelled.length > 0 ? qsTr("changes nothing (%1)").arg(notLevelled) : qsTr("changes nothing"), last: false })
-        else if (notLevelled.length > 0) list.push({ kind: "stage", stage: "level", label: qsTr("Arietta"), text: notLevelled, last: false })
+        if (stages.length === 0 && volume.length === 0) list.push({ kind: "stage", stage: notLevelled.length > 0 ? "level" : "", label: qsTr("Arietta"), text: notLevelled.length > 0 ? qsTr("changes nothing (%1)").arg(notLevelled) : qsTr("changes nothing"), last: false })
+        if ((stages.length > 0 || volume.length > 0) && notLevelled.length > 0) list.push({ kind: "stage", stage: "level", label: qsTr("Arietta"), text: notLevelled, last: false })
         list.push({ kind: "device", stage: "device", label: qsTr("from there"), text: playback.devicePath, last: true })
         return list
     }
@@ -497,7 +510,7 @@ Item {
     function leadOf(stage) {
         if (stage === "file") return playback.albumId > 0 ? "album" : ""
         if (stage === "eq") return "eq"
-        if (["level", "crossfeed", "correction", "speed", "crossfade", "deemphasis", "downmix"].indexOf(stage) >= 0) return "sound"
+        if (["level", "crossfeed", "mono", "correction", "speed", "crossfade", "deemphasis", "downmix"].indexOf(stage) >= 0) return "sound"
         if (["resample", "to-dsd", "dsd-to-pcm", "dither", "arrange", "device"].indexOf(stage) >= 0) return "output"
         return ""
     }

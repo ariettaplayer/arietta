@@ -43,6 +43,9 @@ struct DeviceCaps {
 	// Why it takes no more channels than it does, where that is not for want of loudspeakers
 	// (a receiver with six of them whose network player takes two): words for the listener.
 	std::string channels_why;
+	// The output lowers DSD itself, with the device's own volume control (AlsaOutput::
+	// set_card_volume_for_dsd): DSD may go out as DSD while Arietta's volume is down.
+	bool dsd_volume = false;
 	// Coded audio that a receiver behind this output decodes itself and can be handed as the file
 	// has it (bitstream.h): what the receiver says it takes. Empty: nothing of the kind, or
 	// nothing that would mark such a stream as data and not sound.

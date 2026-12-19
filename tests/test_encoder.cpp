@@ -12,10 +12,6 @@
 #include "engine/source.h"
 #include "test_files.h"
 
-extern "C" {
-#include <libavformat/version.h>
-}
-
 using namespace arietta;
 namespace fs = std::filesystem;
 using test_files::Bytes;
@@ -144,15 +140,7 @@ TEST(Encoder, TheLossyKindsKeepLevelAndLength) {
 		EXPECT_EQ(back.format.rate, f.rate);
 		EXPECT_EQ(back.format.channels, 2u);
 		const size_t got = back.audio.size() / back.format.frame_bytes();
-		// FFmpeg before 9 (Debian 13 has 7.1) leaves the padding of the last AAC frame on when it
-		// reads MP4, though the file says how long the music is (FFmpeg 9 reads one written by 7.1
-		// to the sample).
-		if (as == EncodeAs::Aac && LIBAVFORMAT_VERSION_MAJOR < 63) {
-			EXPECT_GE(got, frames);
-			EXPECT_LT(got, frames + 1024);
-		} else {
-			EXPECT_EQ(got, frames);
-		}
+		EXPECT_EQ(got, frames);
 		EXPECT_NEAR(level_db(back.format, back.audio), level_db(f, audio), 0.05);
 	}
 }

@@ -130,16 +130,17 @@ std::vector<double> intermediate_phase(const std::vector<double>& symmetric) {
 		spectrum[2 * k + 1] = level * std::sin(angle);
 	}
 	fft.inverse(spectrum.data(), time.data());
-	// Cut where what is left before and after is below 1e-19 of its energy (190 dB down), at most
+	// Cut where what is left before and after is below 1e-24 of its energy (240 dB down: 1e-19 left
+	// the stopband at -182 dB once the filters were designed for 220), at most
 	// twice its length.
 	const size_t end_look = (size_t)room + 2 * points;
 	double total = 0;
 	for (size_t n = 0; n < end_look; ++n) total += time[n] * time[n];
 	double left = 0;
 	size_t from = 0, to = end_look;
-	while (from < to && left + time[from] * time[from] < total * 1e-19) left += time[from] * time[from], ++from;
+	while (from < to && left + time[from] * time[from] < total * 1e-24) left += time[from] * time[from], ++from;
 	left = 0;
-	while (to > from && left + time[to - 1] * time[to - 1] < total * 1e-19) left += time[to - 1] * time[to - 1], --to;
+	while (to > from && left + time[to - 1] * time[to - 1] < total * 1e-24) left += time[to - 1] * time[to - 1], --to;
 	to = std::min(to, from + 2 * points);
 	return std::vector<double>(time.begin() + (ptrdiff_t)from, time.begin() + (ptrdiff_t)to);
 }

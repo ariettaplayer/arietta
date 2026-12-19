@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The app without its window: the library and what plays as the window sees them, on the output
 // that plays into nothing. No sound is made and no screen is needed.
+#include "app/profiles.h"
 #include <gtest/gtest.h>
 
 #include <QColor>
@@ -12,6 +13,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -72,6 +74,7 @@
 #endif
 #include "app/lookup_client.h"
 #include "app/lyrics_lookup.h"
+#include "app/headphone_lookup.h"
 #include "app/release_watch.h"
 #include "app/tools.h"
 #include "app/servers.h"
@@ -95,6 +98,7 @@
 
 #include "app/notes.h"
 #endif
+#include "library/profile_backup.h"
 #include "library/scanner.h"
 #include "library/tags.h"
 #include "app/remote.h"
@@ -149,11 +153,11 @@ struct Shelf {
 		arietta::scan(library, options);
 	}
 	// A silent track of that length, in the music folder.
-	void put(const std::string& inside, double seconds) {
+	void put(const std::string& inside, double seconds, unsigned channels = 1) {
 		const fs::path path = dir / "music" / inside;
 		fs::create_directories(path.parent_path());
-		const Bytes pcm((size_t)(seconds * 8000) * 2, 0);
-		const Bytes wav = test_files::wav(1, 8000, 16, pcm);
+		const Bytes pcm((size_t)(seconds * 8000) * 2 * channels, 0);
+		const Bytes wav = test_files::wav(channels, 8000, 16, pcm);
 		std::FILE* f = std::fopen(path.generic_string().c_str(), "wb");
 		std::fwrite(wav.data(), 1, wav.size(), f);
 		std::fclose(f);
@@ -169,6 +173,24 @@ OutputChoice nowhere() {
 
 }  // namespace
 
+TEST(App, NewSearchReplacesOlderResults) {
+	Shelf shelf("search-again");
+	LibraryStore library(shelf.db);
+	int answers = 0;
+	QObject::connect(library.foundTracks(), &RowModel::countChanged, [&] { ++answers; });
+	library.search("First");
+	library.cancelSearch();
+	library.search("Second");
+	ASSERT_TRUE(until([&] { return answers != 0; }));
+	EXPECT_EQ(library.foundTracks()->value(0, "title").toString(), "Second");
+	EXPECT_EQ(answers, 1);
+	library.search("First");
+	library.search("missing");
+	ASSERT_TRUE(until([&] { return answers > 1; }));
+	EXPECT_EQ(library.foundTracks()->count(), 0);
+	EXPECT_EQ(answers, 2);
+}
+
 TEST(App, ShowsTheLibraryAndPlaysFromIt) {
 	Shelf shelf("app-plays");
 	LibraryStore library(shelf.db);
@@ -182,7 +204,7 @@ TEST(App, ShowsTheLibraryAndPlaysFromIt) {
 	ASSERT_EQ(library.albumTracks()->count(), 2);
 	EXPECT_EQ(library.albumTracks()->value(1, "title").toString(), "Second");
 	library.search("sec");
-	EXPECT_EQ(library.foundTracks()->count(), 1);
+	EXPECT_TRUE(until([&] { return library.foundTracks()->count() == 1; }));
 	EXPECT_EQ(LibraryStore::timeText(75), "1:15");
 	EXPECT_EQ(LibraryStore::timeText(3725), "1:02:05");
 
@@ -210,6 +232,31 @@ TEST(App, ShowsTheLibraryAndPlaysFromIt) {
 		arietta::TrackRow t;
 		return check.track(library.albumTracks()->value(1, "trackId").toLongLong(), t) && t.play_count == 1;
 	}));
+}
+
+TEST(App, MonoReachesTheNewSessionEvenWhenItsSettingIsUnchanged) {
+	Shelf shelf("app-mono");
+	shelf.put("App Band - App Album (2020)/01 - First.wav", 8, 2);
+	LibraryStore library(shelf.db);
+	library.rescan();
+	library.waitForScan();
+	Playback playback(&library, shelf.state, nowhere());
+	playback.setMono(true);
+	playback.setMixLevels(-6, -6, true);
+	playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+	const auto mixed = [&] { return playback.playing() && playback.pathText().contains("stereo mixed to mono"); };
+	ASSERT_TRUE(until(mixed)) << playback.pathText().toStdString();
+	playback.setDop(true);  // Reopen the same silent output, with all the same sound settings.
+	ASSERT_TRUE(until([&] { return playback.position() > 0.3 && mixed(); })) << playback.pathText().toStdString();
+	playback.chooseOutput("none", "second");
+	EXPECT_FALSE(playback.mono());
+	ASSERT_TRUE(until([&] { return playback.playing() && !mixed(); }));
+	playback.setMono(true);
+	ASSERT_TRUE(until(mixed));
+	playback.chooseOutput("none", "");
+	ASSERT_TRUE(until([&] { return playback.position() > 0.6 && mixed(); })) << playback.pathText().toStdString();
+	playback.setMono(false);
+	ASSERT_TRUE(until([&] { return playback.playing() && !mixed(); }));
 }
 
 // Another output while music plays: it goes on there, from where it was, with the queue as it was.
@@ -366,6 +413,162 @@ TEST(App, WhatChangesInTheFoldersIsTakenIn) {
 	ASSERT_TRUE(until([&] { return library.albums()->count() == 1; }));
 	EXPECT_EQ(resets, 0);
 	library.waitForScan();
+}
+
+// What needs a look (Settings, Library), in four kinds, each counted and listed with its places and
+// reasons: library folders the last scan could not reach, files gone, files that cannot be read,
+// albums without a picture. A folder that cannot be reached is left as it was: none of its music
+// counts as gone. Nothing of it asks the internet.
+TEST(App, WhatNeedsALookIsListed) {
+	Shelf shelf("app-issues");
+	const fs::path away = shelf.dir / "away";
+	{
+		const Bytes wav = test_files::wav(1, 8000, 16, Bytes(8000 * 2, 0));
+		fs::create_directories(away / "Away Band - Away Album (2019)");
+		std::ofstream(away / "Away Band - Away Album (2019)" / "01 - Far.wav", std::ios::binary).write((const char*)wav.data(), (std::streamsize)wav.size());
+		arietta::Library lib(shelf.db.toStdString());
+		lib.add_root(away.generic_string());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(lib, options);
+	}
+	LibraryStore library(shelf.db);
+	QVariantMap issues = library.issues();
+	EXPECT_EQ(issues["noPicture"].toInt(), 2);
+	EXPECT_EQ(issues["gone"].toInt() + issues["unreadable"].toInt() + issues["unreachable"].toInt(), 0);
+	EXPECT_TRUE(issues["any"].toBool());
+	const QVariantList pictures = library.issueList("noPicture");
+	ASSERT_EQ(pictures.size(), 2);
+	EXPECT_EQ(pictures[0].toMap()["place"].toString(), "App Album by App Band");
+	EXPECT_NE(pictures[0].toMap()["albumId"].toLongLong(), 0);
+
+	fs::remove_all(away);
+	fs::remove(shelf.dir / "music" / "App Band - App Album (2020)" / "02 - Second.wav");
+	std::ofstream(shelf.dir / "music" / "App Band - App Album (2020)" / "03 - Broken.flac", std::ios::binary) << std::string(4096, 'x');
+	std::ofstream(shelf.dir / "music" / "App Band - App Album (2020)" / "cover.jpg", std::ios::binary) << "a picture";
+	int told = 0;
+	QObject::connect(&library, &LibraryStore::issuesChanged, [&] { ++told; });
+	library.rescan();
+	library.waitForScan();
+	EXPECT_GT(told, 0);
+	issues = library.issues();
+	EXPECT_EQ(issues["unreachable"].toInt(), 1);
+	EXPECT_EQ(issues["gone"].toInt(), 1);
+	EXPECT_EQ(issues["unreadable"].toInt(), 1);
+	EXPECT_EQ(issues["noPicture"].toInt(), 1);                     // the picture put beside the album counts
+	const QVariantList unreachable = library.issueList("unreachable");
+	ASSERT_EQ(unreachable.size(), 1);
+	EXPECT_EQ(unreachable[0].toMap()["place"].toString().toStdString(), away.generic_string());
+	EXPECT_TRUE(unreachable[0].toMap()["why"].toString().contains("cannot be reached"));
+	const QVariantList gone = library.issueList("gone");
+	ASSERT_EQ(gone.size(), 1);
+	EXPECT_TRUE(gone[0].toMap()["place"].toString().endsWith("/02 - Second.wav"));
+	EXPECT_TRUE(gone[0].toMap()["why"].toString().startsWith("gone since "));
+	const QVariantList unreadable = library.issueList("unreadable");
+	ASSERT_EQ(unreadable.size(), 1);
+	EXPECT_TRUE(unreadable[0].toMap()["place"].toString().endsWith("/03 - Broken.flac"));
+	EXPECT_FALSE(unreadable[0].toMap()["why"].toString().isEmpty());
+	EXPECT_TRUE(unreadable[0].toMap()["file"].toBool());
+	EXPECT_EQ(library.issueList("noPicture")[0].toMap()["place"].toString(), "Away Album by Away Band");
+	// The album of the folder that cannot be reached is still there, its track with it.
+	bool kept = false;
+	for (int i = 0; i < library.albums()->count(); ++i) kept = kept || library.albums()->value(i, "title").toString() == "Away Album";
+	EXPECT_TRUE(kept);
+	EXPECT_TRUE(library.issueList("nonsense").isEmpty());
+}
+
+// A library folder the last scan could not reach, found again elsewhere through Settings: what is
+// there is said before anything changes; then the folder is looked for there, the queue and the
+// words kept for its tracks follow it, and the scan after it finds every track where it was.
+TEST(App, ALibraryFolderFoundElsewhere) {
+	Shelf shelf("app-relocate");
+	const fs::path old_place = shelf.dir / "music", new_place = shelf.dir / "moved";
+	const QString old_folder = QString::fromStdString(old_place.generic_string()), new_folder = QString::fromStdString(new_place.generic_string());
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		const qint64 album = library.albums()->value(0, "albumId").toLongLong();
+		playback.queueAlbum(album);
+		ASSERT_TRUE(until([&] { return playback.queue()->count() == 2; }));
+		arietta::TrackRef first;
+		first.path = (old_place / "App Band - App Album (2020)" / "01 - First.wav").generic_string();
+		QDir().mkpath(playback.lyricsFolder());
+		arietta::TrackRef second;
+		second.path = (old_place / "App Band - App Album (2020)" / "02 - Second.wav").generic_string();
+		const QVariantMap shifts{{kept_lyrics_name(first), 0.25}, {kept_lyrics_name(second), -0.5}, {"unrelated", 1.0}};
+		playback.setSetting("lyricsShifts", shifts);
+		QFile words(playback.lyricsFolder() + "/" + kept_lyrics_name(first));
+		ASSERT_TRUE(words.open(QIODevice::WriteOnly));
+		words.write("[00:00.50]Words\n");
+		words.close();
+
+		fs::rename(old_place, new_place);
+		library.rescan();
+		library.waitForScan();
+		EXPECT_EQ(library.issues()["unreachable"].toInt(), 1);
+		EXPECT_EQ(library.issues()["unreachableFolders"].toStringList(), QStringList{old_folder});
+		EXPECT_EQ(library.albums()->count(), 1);                  // nothing of it is gone
+
+		library.lookAtRelocation(old_folder, QUrl::fromLocalFile(new_folder));
+		ASSERT_TRUE(until([&] { return library.relocation().value("state").toString() == "ready"; }));
+		QVariantMap found = library.relocation();
+		EXPECT_EQ(found["folder"].toString(), old_folder);
+		EXPECT_EQ(found["to"].toString(), new_folder);
+		EXPECT_EQ(found["known"].toInt(), 2);
+		EXPECT_EQ(found["there"].toInt(), 2);
+		EXPECT_EQ(found["notThere"].toInt(), 0);
+		EXPECT_EQ(library.folders(), QStringList{old_folder});      // looking changes nothing
+		library.forgetRelocation();
+		EXPECT_TRUE(library.relocation().isEmpty());
+		library.relocate();                                       // nothing to carry out
+		EXPECT_EQ(playback.setting("lyricsShifts").toMap(), shifts);
+		EXPECT_EQ(library.folders(), QStringList{old_folder});
+
+		library.lookAtRelocation(old_folder, QUrl::fromLocalFile(new_folder));
+		ASSERT_TRUE(until([&] { return library.relocation().value("state").toString() == "ready"; }));
+		fs::rename(new_place, shelf.dir / "disconnected");
+		library.relocate();
+		EXPECT_TRUE(library.relocation().isEmpty());
+		EXPECT_EQ(library.folders(), QStringList{old_folder});
+		EXPECT_EQ(playback.setting("lyricsShifts").toMap(), shifts);
+		EXPECT_TRUE(QFile::exists(words.fileName()));
+		fs::rename(shelf.dir / "disconnected", new_place);
+		library.lookAtRelocation(old_folder, QUrl::fromLocalFile(new_folder));
+		ASSERT_TRUE(until([&] { return library.relocation().value("state").toString() == "ready"; }));
+		QString from, to;
+		QObject::connect(&library, &LibraryStore::relocated, [&](const QString& f, const QString& t) {
+			from = f;
+			to = t;
+		});
+		library.relocate();
+		EXPECT_EQ(from, old_folder);
+		EXPECT_EQ(to, new_folder);
+		EXPECT_EQ(library.folders(), QStringList{new_folder});
+		library.waitForScan();
+		EXPECT_EQ(library.issues()["unreachable"].toInt(), 0);
+		EXPECT_EQ(library.issues()["gone"].toInt(), 0);
+		EXPECT_EQ(library.albums()->count(), 1);
+		arietta::TrackRef moved = first;
+		moved.path = (new_place / "App Band - App Album (2020)" / "01 - First.wav").generic_string();
+		EXPECT_TRUE(QFile::exists(playback.lyricsFolder() + "/" + kept_lyrics_name(moved)));
+		EXPECT_FALSE(QFile::exists(playback.lyricsFolder() + "/" + kept_lyrics_name(first)));
+		second.path = (new_place / "App Band - App Album (2020)" / "02 - Second.wav").generic_string();
+		const QVariantMap expected{{kept_lyrics_name(moved), 0.25}, {kept_lyrics_name(second), -0.5}, {"unrelated", 1.0}};
+		EXPECT_EQ(playback.setting("lyricsShifts").toMap(), expected);
+		// Another library folder is no place to move one to.
+		const fs::path more = shelf.dir / "more";
+		fs::create_directories(more);
+		library.addFolder(QUrl::fromLocalFile(QString::fromStdString(more.generic_string())));
+		library.waitForScan();
+		library.lookAtRelocation(new_folder, QUrl::fromLocalFile(QString::fromStdString(more.generic_string())));
+		EXPECT_EQ(library.relocation().value("state").toString(), "taken");
+	}
+	// The queue that was kept names the files where they are now.
+	QFile queue(shelf.state + ".queue");
+	ASSERT_TRUE(queue.open(QIODevice::ReadOnly));
+	const QByteArray kept = queue.readAll();
+	EXPECT_TRUE(kept.contains(QFile::encodeName(new_folder + "/App Band - App Album (2020)/01 - First.wav"))) << kept.toStdString();
+	EXPECT_FALSE(kept.contains(QFile::encodeName(old_folder + "/"))) << kept.toStdString();
 }
 
 // What another computer changes in a library folder on a network share, no watch of this one
@@ -971,6 +1174,42 @@ TEST(App, WhatCouldNotBeMeasuredIsLeftUntilAsked) {
 	library.keepMeasured(false);
 }
 
+TEST(App, InterruptedMeasurementResumesWithoutReplayGain) {
+	Shelf shelf("app-resume-loudness");
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		ASSERT_FALSE(library.measuring());
+		library.measureLoudness();
+		ASSERT_TRUE(library.measuring());   // close before processing the completion signal
+	}
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		EXPECT_EQ(playback.levelMode(), 0);
+		ASSERT_TRUE(library.measuring());
+		library.waitForMeasuring();
+		EXPECT_TRUE(library.loudnessText().contains("all 2 tracks")) << library.loudnessText().toStdString();
+	}
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		EXPECT_FALSE(library.measuring());
+		playback.setLevelMode(3);
+		library.stopMeasuring();
+	}
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		EXPECT_EQ(playback.levelMode(), 3);
+		EXPECT_FALSE(library.measuring());
+		library.measureLoudness();
+		EXPECT_TRUE(library.measuring());
+		EXPECT_FALSE(library.measurementStopped());
+		library.waitForMeasuring();
+	}
+}
+
 TEST(App, EverythingEquallyLoud) {
 	Shelf shelf("app-loud");
 	// A tone of 1 kHz at a quarter of full scale in a new album: -12 LUFS by the definition of the measure.
@@ -1158,6 +1397,266 @@ TEST(App, AnEqualiserFromAFile) {
 	ASSERT_TRUE(until([&] { return !playback.pathText().contains("equalised"); }));
 }
 
+// What interrupted the sound on the output in use is said in the bar with the way to the report,
+// counted there since a time it names, written into the report, and counted again from now on asking.
+TEST(App, WhatInterruptedTheSoundIsCounted) {
+	Shelf shelf("app-interruptions");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, {}, nowhere());
+	playback.setNoteTime(60000);
+	EXPECT_FALSE(playback.diagnostics().value("any").toBool());
+	EXPECT_TRUE(playback.diagnostics().value("sinceText").toString().startsWith("Since ")) << playback.diagnostics().value("sinceText").toString().toStdString();
+	playback.interruptionHeard({arietta::Interruption::RanDry, 0.25, 1, {}});
+	EXPECT_TRUE(playback.message().contains("0.25 s")) << playback.message().toStdString();
+	EXPECT_EQ(playback.messageAction(), "report");
+	playback.interruptionHeard({arietta::Interruption::Underruns, 0, 3, {}});
+	playback.interruptionHeard({arietta::Interruption::RanDry, 0.5, 1, {}});
+	playback.interruptionHeard({arietta::Interruption::CarriedOn, 0, 1, "the device went away"});
+	const QVariantMap d = playback.diagnostics();
+	EXPECT_TRUE(d.value("any").toBool());
+	EXPECT_EQ(d.value("ranDry").toInt(), 2);
+	EXPECT_DOUBLE_EQ(d.value("ranDrySeconds").toDouble(), 0.75);
+	EXPECT_EQ(d.value("underruns").toULongLong(), 3u);
+	EXPECT_EQ(d.value("carriedOn").toInt(), 1);
+	EXPECT_EQ(d.value("failed").toInt(), 0);
+	ASSERT_EQ(d.value("lines").toStringList().size(), 4);
+	EXPECT_TRUE(d.value("lines").toStringList()[0].contains("the device went away"));   // the newest first
+	// A message of another kind leads nowhere.
+	playback.noteForListener(QStringLiteral("Something else"));
+	EXPECT_EQ(playback.messageAction(), "");
+	playback.makeReport();
+	ASSERT_TRUE(until([&] { return !playback.reporting(); }));
+	EXPECT_TRUE(playback.report().contains("ran dry 2 times (0.75 s of silence in all), 3 device underruns recovered, carried on after 1 failures"))
+	    << playback.report().toStdString();
+	playback.countAgain();
+	EXPECT_FALSE(playback.diagnostics().value("any").toBool());
+	EXPECT_TRUE(playback.diagnostics().value("lines").toStringList().isEmpty());
+}
+
+TEST(App, PlaybackEventsAreBoundedFilteredAndPrivate) {
+	Shelf shelf("app-events");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, {}, nowhere());
+	for (int i = 0; i < 201; ++i)
+		playback.interruptionHeard({arietta::Interruption::Underruns, 0, 3, {}});
+	playback.interruptionHeard({arietta::Interruption::Failed, 0, 1, "/private/Secret.wav"});
+	EXPECT_EQ(playback.eventsText().count('\n'), 199);
+	ASSERT_TRUE(playback.setProperty("eventFilter", "FAILED"));
+	EXPECT_TRUE(playback.eventsText().contains("failed"));
+	EXPECT_FALSE(playback.eventsText().contains("Secret"));
+	EXPECT_FALSE(playback.eventsText().contains("underruns"));
+	playback.makeReport();
+	ASSERT_TRUE(until([&] { return !playback.reporting(); }));
+	EXPECT_FALSE(playback.report().contains("Secret"));
+	playback.clearEvents();
+	EXPECT_TRUE(playback.eventsText().isEmpty());
+	EXPECT_TRUE(playback.diagnostics().value("any").toBool());
+}
+
+TEST(App, BookletsAndPreviouslyGroupedAlbums) {
+	Shelf shelf("app-editions");
+	shelf.put("App Band - App Album (2020) SACD/01 - First.wav", 1.5);
+	{
+		const fs::path booklet = shelf.dir / "music" / "App Band - App Album (2020)" / "Booklet.pdf";
+		std::FILE* f = std::fopen(booklet.generic_string().c_str(), "wb");
+		std::fputs("%PDF-1.4\n", f);
+		std::fclose(f);
+	}
+	LibraryStore library(shelf.db);
+	library.rescan();
+	library.waitForScan();
+	ASSERT_EQ(library.albums()->count(), 2);
+	qint64 first = 0, second = 0;
+	for (int i = 0; i < 2; ++i) {
+		const qint64 id = library.albums()->value(i, "albumId").toLongLong();
+		library.openAlbum(id);
+		(library.album().value("booklets").toList().isEmpty() ? second : first) = id;
+	}
+	ASSERT_TRUE(first && second);
+	library.openAlbum(first);
+	const QVariantList booklets = library.album().value("booklets").toList();
+	ASSERT_EQ(booklets.size(), 1);
+	EXPECT_EQ(booklets[0].toMap().value("name").toString(), "Booklet");
+	QList<QUrl> opened;
+	library.setUrlOpener([&](const QUrl& url) {
+		opened << url;
+		return true;
+	});
+	library.openBooklet(booklets[0].toMap().value("path").toString());
+	library.openBooklet(QString::fromStdString((shelf.dir / "library.db").generic_string()));   // nothing the page names
+	ASSERT_EQ(opened.size(), 1);
+	EXPECT_TRUE(opened[0].toLocalFile().endsWith("/Booklet.pdf"));
+	// A saved group and the old view preference must never hide an album.
+	arietta::Library saved(shelf.db.toStdString());
+	saved.group_editions(first, second);
+	library.setAlbumsView({{"together", true}});
+	EXPECT_EQ(library.albums()->count(), 2);
+	EXPECT_EQ(saved.editions_of(first).size(), 1u);
+}
+
+TEST(App, PresetsRememberReplayGainModeAndTarget) {
+	Shelf shelf("app-presets-level");
+	const QUrl file = QUrl::fromLocalFile(shelf.state + ".arietta-preset");
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		playback.setLevelMode(3);
+		playback.setLevelTarget(-23);
+		ASSERT_TRUE(playback.keepPreset("Speakers"));
+		ASSERT_TRUE(playback.exportPreset("Speakers", file));
+		playback.setLevelMode(0);
+		playback.setLevelTarget(-18);
+		EXPECT_TRUE(playback.presetName().isEmpty());
+		ASSERT_TRUE(playback.keepPreset("Headphones"));
+		playback.usePreset("Speakers");
+		EXPECT_EQ(playback.levelMode(), 3);
+		EXPECT_EQ(playback.levelTarget(), -23);
+		EXPECT_TRUE(playback.message().contains("ReplayGain: off → automatic"));
+		playback.usePreset("Headphones");
+		EXPECT_EQ(playback.levelMode(), 0);
+		EXPECT_EQ(playback.levelTarget(), -18);
+	}
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	playback.usePreset("Speakers");
+	EXPECT_EQ(playback.levelMode(), 3);
+	EXPECT_EQ(playback.levelTarget(), -23);
+	playback.usePreset("Headphones");
+	ASSERT_TRUE(playback.importPreset(file));
+	playback.usePreset("Speakers 2");
+	EXPECT_EQ(playback.levelMode(), 3);
+	EXPECT_EQ(playback.levelTarget(), -23);
+	QFile old(file.toLocalFile());
+	ASSERT_TRUE(old.open(QIODevice::WriteOnly));
+	old.write(R"({"arietta":"preset","version":1,"name":"Old","settings":{"crossfeed":2}})");
+	old.close();
+	ASSERT_TRUE(playback.importPreset(file));
+	playback.usePreset("Old");
+	EXPECT_FALSE(playback.presets().last().toMap().value("storesLevel").toBool());
+	EXPECT_EQ(playback.crossfeed(), 2);
+	EXPECT_EQ(playback.levelMode(), 3);
+	EXPECT_EQ(playback.levelTarget(), -23);
+	playback.updatePreset("Old");
+	EXPECT_TRUE(playback.presets().last().toMap().value("storesLevel").toBool());
+	playback.usePreset("Headphones");
+	playback.usePreset("Old");
+	EXPECT_EQ(playback.levelMode(), 3);
+}
+
+// Two presets on one output, for headphones and for loudspeakers: each says what choosing it would
+// change, setting by setting, and what it names that is not kept here; what belongs to the device
+// (DSD over PCM, its own volume) is never part of one; a preset with nothing switched on leaves
+// nothing of Arietta's in the way; presets are kept between starts and go to a file and back.
+TEST(App, ListeningPresetsOnOneOutput) {
+	Shelf shelf("app-presets");
+	const fs::path downloads = shelf.dir / "downloads";
+	fs::create_directories(downloads);
+	const QString profile = QString::fromStdString((downloads / "Example HP-1 ParametricEQ.txt").generic_string());
+	{
+		QFile file(profile);
+		ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+		file.write("Preamp: -3 dB\nFilter 1: ON PK Fc 220 Hz Gain 3 dB Q 0.90\n");
+	}
+	const QString exported = QString::fromStdString((shelf.dir / "Headphones.arietta-preset").generic_string());
+	const OutputChoice kept_output = [] {
+		OutputChoice o = nowhere();
+		o.given = false;
+		return o;
+	}();
+	const auto preset = [](Playback& p, const QString& name) {
+		for (const QVariant& v : p.presets())
+			if (v.toMap().value("name").toString() == name) return v.toMap();
+		return QVariantMap{};
+	};
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, kept_output);
+		playback.setNoteTime(60000);
+		playback.setDop(true);                                      // a word about the device, not a sound setting
+		ASSERT_TRUE(playback.importEq(QUrl::fromLocalFile(profile)));
+		const QString eq = playback.eqName();
+		playback.setCrossfeed(2);
+		playback.setFilter(5);
+		ASSERT_TRUE(playback.keepPreset(QStringLiteral("Headphones")));
+		EXPECT_EQ(playback.presetName(), "Headphones");
+		EXPECT_FALSE(playback.keepPreset(QStringLiteral("Headphones")));   // a name taken is said, nothing kept
+		playback.chooseEq({});
+		playback.setCrossfeed(0);
+		playback.setFilter(0);
+		EXPECT_EQ(playback.presetName(), "");
+		ASSERT_TRUE(playback.keepPreset(QStringLiteral("Plain")));
+		ASSERT_EQ(playback.presets().size(), 2);
+		const QStringList changes = preset(playback, "Headphones").value("changes").toStringList();
+		EXPECT_EQ(changes.size(), 3) << changes.join(" | ").toStdString();
+		EXPECT_TRUE(changes.contains(QStringLiteral("Equaliser: off \u2192 \u201c%1\u201d").arg(eq))) << changes.join(" | ").toStdString();
+		EXPECT_TRUE(changes.contains(QStringLiteral("Crossfeed: off \u2192 medium"))) << changes.join(" | ").toStdString();
+		EXPECT_TRUE(changes.contains(QStringLiteral("Resampling filter: sharp \u2192 apodizing"))) << changes.join(" | ").toStdString();
+		EXPECT_TRUE(preset(playback, "Plain").value("inUse").toBool());
+
+		// Headphones: what it says, at once; the device's own settings as they were.
+		playback.usePreset(QStringLiteral("Headphones"));
+		EXPECT_EQ(playback.eqName(), eq);
+		EXPECT_EQ(playback.crossfeed(), 2);
+		playback.setMono(true);
+		EXPECT_EQ(playback.filter(), 5);
+		EXPECT_TRUE(playback.dop());
+		EXPECT_EQ(playback.presetName(), "Headphones");
+		EXPECT_TRUE(playback.message().contains("Crossfeed: off \u2192 medium")) << playback.message().toStdString();
+		// Back to nothing of Arietta's: what plays goes through no stage of its own.
+		playback.usePreset(QStringLiteral("Plain"));
+		EXPECT_EQ(playback.eqName(), "");
+		EXPECT_EQ(playback.crossfeed(), 0);
+		EXPECT_TRUE(playback.mono());
+		playback.setMono(false);
+		EXPECT_TRUE(playback.dop());
+		playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+		ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 0.2; }));
+		EXPECT_TRUE(playback.pathStages().isEmpty()) << playback.pathStages().join(" | ").toStdString();
+		playback.stop();
+
+		// Written to a file; its profile goes with it.
+		ASSERT_TRUE(playback.exportPreset(QStringLiteral("Headphones"), QUrl::fromLocalFile(exported)));
+		// A profile it names that is no longer kept: said, and off instead.
+		playback.removeEq(eq);
+		EXPECT_EQ(preset(playback, "Headphones").value("missing").toStringList().size(), 1);
+		playback.usePreset(QStringLiteral("Headphones"));
+		EXPECT_EQ(playback.eqName(), "");
+		EXPECT_EQ(playback.crossfeed(), 2);
+		EXPECT_TRUE(playback.message().contains("is not kept here")) << playback.message().toStdString();
+		EXPECT_TRUE(playback.renamePreset(QStringLiteral("Headphones"), QStringLiteral("Old headphones")));
+		EXPECT_FALSE(playback.renamePreset(QStringLiteral("Plain"), QStringLiteral("Old headphones")));
+		// Taken in again from the file: under its name, its profile kept again, not used yet.
+		ASSERT_TRUE(playback.importPreset(QUrl::fromLocalFile(exported)));
+		EXPECT_TRUE(playback.eqProfiles().contains(eq));
+		EXPECT_EQ(playback.eqName(), "");
+		EXPECT_TRUE(preset(playback, "Headphones").value("missing").toStringList().isEmpty());
+		playback.removePreset(QStringLiteral("Old headphones"));
+		EXPECT_EQ(playback.presets().size(), 2);
+		playback.usePreset(QStringLiteral("Headphones"));
+		EXPECT_EQ(playback.eqName(), eq);
+	}
+	{
+		// Kept between starts, and which one this output took.
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, kept_output);
+		EXPECT_EQ(playback.presets().size(), 2);
+		EXPECT_EQ(playback.presetName(), "Headphones");
+		EXPECT_TRUE(playback.dop());
+	}
+	// What is no preset is refused, and a file of another kind of thing is no preset.
+	{
+		QFile other(QString::fromStdString((shelf.dir / "other.arietta-preset").generic_string()));
+		ASSERT_TRUE(other.open(QIODevice::WriteOnly));
+		other.write(R"({"arietta":"preset","version":1,"name":"Odd","settings":{"crossfeed":"loud","dop":true,"equaliser":7,"filter":2}})");
+	}
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, kept_output);
+	ASSERT_TRUE(playback.importPreset(QUrl::fromLocalFile(QString::fromStdString((shelf.dir / "other.arietta-preset").generic_string()))));
+	const QStringList odd = preset(playback, "Odd").value("changes").toStringList();
+	EXPECT_EQ(odd.size(), 1) << odd.join(" | ").toStdString();     // only the filter is a setting of the kind it should be
+	EXPECT_FALSE(playback.importPreset(QUrl::fromLocalFile(profile)));
+}
+
 // The equaliser, crossfeed, the correction filter and "everything as DSD" belong to the output
 // in use: another output has its own, and each finds its own again.
 TEST(App, EachOutputKeepsItsOwnSettings) {
@@ -1178,6 +1677,7 @@ TEST(App, EachOutputKeepsItsOwnSettings) {
 		LibraryStore library(shelf.db);
 		Playback playback(&library, shelf.state, kept_output);
 		// The headphones' output: a profile, crossfeed, DSD.
+		playback.setMono(true);
 		ASSERT_TRUE(playback.importEq(QUrl::fromLocalFile(QString::fromStdString((profiles / "Example HP-1 ParametricEQ.txt").generic_string()))));
 		playback.setCrossfeed(2);
 		playback.setMixLevels(-6, -100, true);
@@ -1217,6 +1717,7 @@ TEST(App, EachOutputKeepsItsOwnSettings) {
 		EXPECT_EQ(playback.outputId(), "loudspeakers");
 		EXPECT_EQ(playback.eqName(), "");
 		EXPECT_EQ(playback.crossfeed(), 0);
+		EXPECT_FALSE(playback.mono());
 		EXPECT_EQ(playback.mixCentre(), -3);
 		EXPECT_FALSE(playback.mixLfe());
 		EXPECT_EQ(playback.dsdFilter(), 0);
@@ -1238,6 +1739,7 @@ TEST(App, EachOutputKeepsItsOwnSettings) {
 		playback.chooseOutput("none", "");
 		EXPECT_EQ(playback.eqName(), "Example HP-1");
 		EXPECT_EQ(playback.crossfeed(), 2);
+		EXPECT_TRUE(playback.mono());
 		EXPECT_EQ(playback.toDsd(), 64);
 		EXPECT_EQ(playback.filter(), 3);
 		EXPECT_TRUE(playback.upsampling());
@@ -1250,6 +1752,7 @@ TEST(App, EachOutputKeepsItsOwnSettings) {
 		EXPECT_EQ(playback.upsampleTo(), "4x");
 		playback.chooseOutput("none", "loudspeakers");
 		EXPECT_EQ(playback.crossfeed(), 1);
+		EXPECT_FALSE(playback.mono());
 		EXPECT_EQ(playback.eqName(), "");
 	}
 	{
@@ -1258,12 +1761,14 @@ TEST(App, EachOutputKeepsItsOwnSettings) {
 		Playback playback(&library, shelf.state, {});
 		EXPECT_EQ(playback.outputId(), "loudspeakers");
 		EXPECT_EQ(playback.crossfeed(), 1);
+		EXPECT_FALSE(playback.mono());
 		EXPECT_EQ(playback.filter(), 5);
 		EXPECT_EQ(playback.eqName(), "");
 		EXPECT_FALSE(playback.dop());
 		playback.chooseOutput("none", "");
 		EXPECT_EQ(playback.eqName(), "Example HP-1");
 		EXPECT_EQ(playback.crossfeed(), 2);
+		EXPECT_TRUE(playback.mono());
 		EXPECT_EQ(playback.mixCentre(), -6);
 		EXPECT_EQ(playback.mixSurrounds(), -100);
 		EXPECT_TRUE(playback.mixLfe());
@@ -1558,7 +2063,7 @@ TEST(App, Ratings) {
 		});
 		// Four marks of five; the search's list shows it as well, without being asked again.
 		library.search("First");
-		ASSERT_EQ(library.foundTracks()->count(), 1);
+		ASSERT_TRUE(until([&] { return library.foundTracks()->count() == 1; }));
 		library.rate(first, 8);
 		EXPECT_EQ(said, 1);
 		EXPECT_EQ(library.albumTracks()->value(0, "rating").toInt(), 8);
@@ -1621,6 +2126,18 @@ TEST(App, AProfileImportedUnderAKeptNameReplacesNothing) {
 	ASSERT_TRUE(playback.importEq(QUrl::fromLocalFile(QString::fromStdString((kept / "Phones 2.txt").generic_string()))));
 	EXPECT_EQ(playback.eqName(), "Phones 2");
 	EXPECT_EQ(bytes_of(kept / "Phones 2.txt"), second);
+	// The curve of each kept profile, whichever is in use (Settings draws the others faintly):
+	// "Phones" lowers 1 kHz by 3 dB, "Phones 2" 2 kHz by 4; nothing for a name that is no profile.
+	const auto at = [](const QVariantList& curve, double hz) { return curve[(int)std::lround(std::log(hz / 20.0) / std::log(1000.0) * (double)(curve.size() - 1))].toDouble(); };
+	const QVariantList one = playback.eqCurveOf("Phones", 601), two = playback.eqCurveOf("Phones 2", 601);
+	ASSERT_EQ(one.size(), 601);
+	ASSERT_EQ(two.size(), 601);
+	EXPECT_NEAR(at(one, 1000), -3.0, 0.1);
+	EXPECT_NEAR(at(two, 2000), -4.0, 0.1);
+	EXPECT_NEAR(at(one, 20), 0.0, 0.1);
+	EXPECT_EQ(two, playback.eqCurve(601));
+	EXPECT_TRUE(playback.eqCurveOf("Nothing of the kind", 100).isEmpty());
+	EXPECT_TRUE(playback.eqCurveOf("../equalisers/Phones", 100).isEmpty());
 
 	// A correction filter the same way.
 	std::vector<float> points(400, 0.0f);
@@ -2457,7 +2974,7 @@ TEST(App, NamesPutRightStayInTheLibrary) {
 		EXPECT_EQ(names.value("genre").toString(), "Test Music; Silence");
 		EXPECT_EQ(names.value("tracks").toList()[1].toMap().value("artist").toString(), "App Band; A Guest");       // as it was typed
 		library.search("guest");
-		EXPECT_EQ(library.foundTracks()->count(), 1);
+		EXPECT_TRUE(until([&] { return library.foundTracks()->count() == 1; }));
 	}
 	// The file is what it was, to the byte and the second.
 	EXPECT_EQ(fs::file_size(first), size_before);
@@ -2662,7 +3179,7 @@ TEST(App, EveryAlbumOfAPageIsPlayedInOrderOrAtRandom) {
 TEST(App, TheLibrarysPagesAreNarrowedAndSorted) {
 	Shelf shelf("app-browse");
 	for (const char* album : {"App Band - Blue (2021)", "Other Band - Green (2019)", "Other Band - Red (2022)"})
-		for (const char* track : {"01 - Ay.wav", "02 - Bee.wav", "03 - Cee.wav"}) shelf.put(std::string(album) + "/" + track, 0.4);
+		for (const char* track : {"01 - Ay.wav", "02 - Bee.wav", "03 - Cee.wav"}) shelf.put(std::string(album) + "/" + track, 0.4, std::string(album).find("Blue") != std::string::npos ? 6 : 1);
 	{
 		arietta::Library library(shelf.db.toStdString());
 		arietta::ScanOptions options;
@@ -2678,6 +3195,14 @@ TEST(App, TheLibrarysPagesAreNarrowedAndSorted) {
 	};
 	ASSERT_EQ(library.albums()->count(), 4);
 	EXPECT_EQ(library.albumsAll(), 4);
+	library.setAlbumsView({{"sort", "format"}});
+	EXPECT_EQ(titles(library.albums()).last(), "Blue");     // same WAV format, six channels
+	library.setAlbumsView({{"sort", "format"}, {"down", true}});
+	EXPECT_EQ(titles(library.albums()).first(), "Blue");
+	library.setAlbumsView({{"sort", "tracks"}});
+	EXPECT_EQ(titles(library.albums()).first(), "App Album");
+	library.setAlbumsView({{"sort", "tracks"}, {"down", true}});
+	EXPECT_EQ(titles(library.albums()).last(), "App Album");
 	library.setAlbumsView({{"sort", "year"}, {"down", true}, {"list", true}});
 	EXPECT_EQ(titles(library.albums()), (QStringList{"Red", "Blue", "App Album", "Green"}));
 	EXPECT_TRUE(library.albumsView().value("list").toBool());           // kept as it came
@@ -2721,9 +3246,18 @@ TEST(App, TheLibrarysPagesAreNarrowedAndSorted) {
 	playback.stop();
 
 	// New music is shown as the pages are narrowed.
+	library.setTracksView({{"words", "other"}, {"sort", "title"}});
 	shelf.put("Other Band - Yellow (2023)/01 - Dee.wav", 0.4);
+	// The scan has prepared its rows when it announces completion. A rating
+	// changed by that signal must survive the subsequent model refresh.
+	const auto edit = QObject::connect(&library, &LibraryStore::scanChanged, &library, [&] {
+		if (!library.scanning()) library.rate(library.tracks()->value(0, "trackId").toLongLong(), 8);
+	});
 	library.rescan();
 	library.waitForScan();
+	QObject::disconnect(edit);
+	EXPECT_EQ(library.tracks()->value(0, "rating").toInt(), 8);
+	EXPECT_EQ(library.tracks()->count(), 7);
 	EXPECT_EQ(titles(library.albums()), (QStringList{"Green", "Red", "Yellow"}));
 	EXPECT_EQ(library.albumsAll(), 5);
 	library.setTracksView({{"words", "other"}});
@@ -3707,6 +4241,95 @@ using arietta::LookupRelease;
 
 // An album looked up: asked for by its title and artist, the editions found judged by their
 // tracks, the names of the best taken track for track, and its front cover kept as the album's.
+// How far a scan has got, for the strip every page shows while it runs: unknown (-1) while the
+// folders are listed, then the share of the files read, never going back, and unknown again after.
+TEST(App, AScanSaysHowFarItHasGot) {
+	Shelf shelf("app-scan-progress");
+	for (int a = 0; a < 20; ++a)
+		for (int t = 1; t <= 15; ++t) shelf.put("Band " + std::to_string(a) + " - Album (2020)/" + std::to_string(t) + " - Song.wav", 0.01);
+	LibraryStore library(shelf.db);
+	std::vector<double> seen;
+	QObject::connect(&library, &LibraryStore::scanChanged, [&] { if (library.scanning()) seen.push_back(library.scanProgress()); });
+	library.rescan();
+	EXPECT_TRUE(library.scanning());
+	EXPECT_EQ(library.scanProgress(), -1);
+	library.waitForScan();
+	EXPECT_FALSE(library.scanning());
+	EXPECT_EQ(library.scanProgress(), -1);
+	double last = 0;
+	for (const double p : seen) {
+		EXPECT_TRUE(p == -1 || (p >= 0 && p <= 1)) << p;
+		if (p < 0) continue;
+		EXPECT_GE(p, last);
+		last = p;
+	}
+}
+
+TEST(App, MissingPicturesUseOnlyCloseMatchesAndCanBeStopped) {
+	Shelf shelf("app-missing-pictures");
+	shelf.put("Other Band - Wrong (2020)/01 - Other.wav", 6);
+	shelf.put("Same Band - Has Art (2021)/01 - Cover.wav", 3);
+	const auto folder = shelf.dir / "music" / "Same Band - Has Art (2021)";
+	QFile cover(QString::fromStdString((folder / "cover.png").generic_string()));
+	ASSERT_TRUE(cover.open(QIODevice::WriteOnly));
+	cover.write(a_picture(8));
+	cover.close();
+	LibraryStore library(shelf.db);
+	library.rescan();
+	library.waitForScan();
+	ASSERT_EQ(library.missingPictures().size(), 2u);
+	FakeCatalogue catalogue;
+	catalogue.answer = [&](const QString& path) -> std::pair<int, QByteArray> {
+		if (path.startsWith("/ws/2/release/?")) return {200, R"({"releases":[{"id":"test","title":"App Album","artist-credit":[{"name":"App Band"}],"track-count":2}]})"};
+		if (path.startsWith("/ws/2/release/test?")) return {200, R"({"id":"test","title":"App Album","artist-credit":[{"name":"App Band"}],
+			"cover-art-archive":{"front":true},"media":[{"position":1,"tracks":[{"position":1,"title":"First","length":1500},{"position":2,"title":"Second","length":1000}]}]})"};
+		if (path == "/caa/release/test/front-1200") return {200, a_picture(8)};
+		return {404, {}};
+	};
+	Lookup lookup(&library, QString::fromStdString((shelf.dir / "passing").generic_string()));
+	lookup.setAddresses(catalogue.address() + "/ws/2", catalogue.address() + "/caa");
+	lookup.setPause(20);
+	lookup.fetchMissingPictures();
+	ASSERT_TRUE(lookup.fetchingPictures());
+	lookup.stopPictures();
+	until([] { return false; }, 150);
+	EXPECT_FALSE(lookup.fetchingPictures());
+	EXPECT_EQ(library.missingPictures().size(), 2u);
+	EXPECT_EQ(catalogue.asked_for("/caa/"), 0);
+	lookup.fetchMissingPictures();
+	lookup.clear();   // the individual lookup is independent
+	ASSERT_TRUE(until([&] { return !lookup.fetchingPictures(); }, 10000));
+	library.waitForScan();
+	EXPECT_TRUE(lookup.pictureProgress().contains("1 of 2")) << lookup.pictureProgress().toStdString();
+	EXPECT_EQ(catalogue.asked_for("/caa/"), 1);
+	ASSERT_EQ(library.missingPictures().size(), 1u);
+	EXPECT_EQ(library.lookupAlbum(library.missingPictures().front(), nullptr).title, "Wrong");
+}
+
+TEST(App, CatalogueGatewayFailuresAreRetriedAndExplained) {
+	Shelf shelf("app-lookup-gateway");
+	LibraryStore library(shelf.db);
+	const qint64 album = library.albums()->value(0, "albumId").toLongLong();
+	FakeCatalogue catalogue;
+	int attempts = 0;
+	catalogue.answer = [&](const QString&) -> std::pair<int, QByteArray> {
+		if (++attempts == 2) return {200, R"({"releases":[]})"};
+		return {502, "Bad Gateway"};
+	};
+	Lookup lookup(&library, QString::fromStdString((shelf.dir / "passing").generic_string()));
+	lookup.setAddresses(catalogue.address() + "/ws/2", catalogue.address() + "/caa");
+	lookup.setPause(20);
+	lookup.find(album);
+	ASSERT_TRUE(until([&] { return !lookup.busy(); }, 5000));
+	EXPECT_EQ(attempts, 2);
+	EXPECT_FALSE(lookup.failed());
+	lookup.find(album);
+	ASSERT_TRUE(until([&] { return !lookup.busy(); }, 5000));
+	EXPECT_EQ(attempts, 7);
+	EXPECT_TRUE(lookup.failed());
+	EXPECT_TRUE(lookup.said().contains("HTTP 502"));
+}
+
 // A question the catalogue was too busy for is asked again later; if another lookup has begun by
 // then, it is not asked again at all: its answer belonged to what was looked up before, and was
 // taken as the new one's (a CD taken out and another put in got the first one's names, and kept
@@ -5486,7 +6109,11 @@ int main(int argc, char** argv) {
 	std::setlocale(LC_NUMERIC, "C");                              // as the app does (see main.cpp)
 	Languages english(QStringLiteral("en"));                      // as the app has: English, with its counted words
 	::testing::InitGoogleTest(&argc, argv);
-	return RUN_ALL_TESTS();
+	const int result = RUN_ALL_TESTS();
+	// There is no app.exec() here. Give the last offscreen window's Qt Quick
+	// paint devices their deferred deletion before the application goes away.
+	QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	return result;
 }
 
 // The report about the output in use: made in a thread, with what the app plays and how, and no
@@ -5512,6 +6139,14 @@ TEST(App, AReportAboutTheOutputNamesNoMusic) {
 	EXPECT_TRUE(report.startsWith("Arietta ")) << report.toStdString();
 	EXPECT_TRUE(report.contains("In the app (Qt ")) << report.toStdString();
 	EXPECT_TRUE(report.contains("Playing: ")) << report.toStdString();
+	EXPECT_TRUE(playback.eventsText().contains("source "));
+	EXPECT_TRUE(playback.eventsText().contains("sent "));
+	EXPECT_TRUE(report.contains("Playback events across outputs"));
+	const QString path = QString::fromStdString((shelf.dir / "report.txt").generic_string());
+	ASSERT_TRUE(playback.saveReport(QUrl::fromLocalFile(path)));
+	QFile saved(path);
+	ASSERT_TRUE(saved.open(QIODevice::ReadOnly));
+	EXPECT_EQ(saved.readAll(), report.toUtf8());
 	EXPECT_TRUE(report.contains("The way to the device: ")) << report.toStdString();
 	EXPECT_FALSE(report.contains("Secret Title")) << report.toStdString();
 	EXPECT_FALSE(report.contains("App Album")) << report.toStdString();
@@ -6125,6 +6760,45 @@ TEST(App, EveryProgramWritesUtf8ToAConsole) {
 // which anybody can put into a file's tags, a cue sheet or a station's song titles) made the
 // window fetch that address. Names are shown as plain text; the few lines that are styled on
 // purpose say so and put names in with their < and & made harmless.
+// Every setting the app keeps (Playback::setting, setSetting) is one a backup takes along or one
+// it leaves behind on purpose (profile_backup.h), and every key named there is one the app uses.
+// A backup took a list written once, and settings added after it (rows closer together, the
+// picture's colour behind "now playing") were dropped from every backup without a word.
+TEST(App, EverySettingIsTakenAlongOrLeftBehindOnPurpose) {
+	const fs::path dir = fs::path(ARIETTA_SOURCE_DIR) / "src" / "app";
+	if (!fs::is_directory(dir)) GTEST_SKIP() << "the sources are not here";
+	std::set<std::string> along, behind, used;
+	for (const char* key : arietta::settings_taken_along()) along.insert(key);
+	for (const char* key : arietta::settings_left_behind()) {
+		EXPECT_FALSE(along.count(key)) << key << " is both taken along and left behind";
+		behind.insert(key);
+	}
+	static const std::regex call(R"(\b(setting|setSetting)\(([^,)]*))");
+	static const std::regex word("\"(\\w+)\"");
+	for (const fs::directory_entry& e : fs::recursive_directory_iterator(dir)) {
+		const std::string ext = e.path().extension().string();
+		if (ext != ".cpp" && ext != ".h" && ext != ".qml" && ext != ".js") continue;
+		std::ifstream in(e.path());
+		int number = 0;
+		for (std::string line; std::getline(in, line);) {
+			++number;
+			for (std::sregex_iterator it(line.begin(), line.end(), call), end; it != end; ++it) {
+				std::string first = (*it)[2].str();
+				if (first.find("QString&") != std::string::npos) continue;         // the functions themselves
+				if (const size_t q = first.find('?'); q != std::string::npos) first = first.substr(q);
+				int keys = 0;
+				for (std::sregex_iterator w(first.begin(), first.end(), word), none; w != none; ++w, ++keys) used.insert((*w)[1].str());
+				EXPECT_GT(keys, 0) << e.path().filename().string() << ":" << number << ": a setting whose name is not written out: " << line;
+			}
+		}
+	}
+	ASSERT_GT(used.size(), 20u);
+	for (const std::string& key : used)
+		EXPECT_TRUE(along.count(key) || behind.count(key)) << "the setting \"" << key << "\" is neither taken along by a backup nor left behind on purpose (profile_backup.cpp)";
+	for (const std::string& key : along) EXPECT_TRUE(used.count(key)) << key << " is taken along but no setting of the app";
+	for (const std::string& key : behind) EXPECT_TRUE(used.count(key)) << key << " is left behind but no setting of the app";
+}
+
 TEST(App, NamesAreNeverReadAsMarkup) {
 	const fs::path dir = fs::path(ARIETTA_SOURCE_DIR) / "src" / "app" / "qml";
 	if (!fs::is_directory(dir)) GTEST_SKIP() << "the sources are not here";
@@ -6898,8 +7572,13 @@ TEST(App, AServerIsAskedWhereItIsSafest) {
 	EXPECT_EQ(plain.tls_hellos, 1);
 	// Sent on to HTTPS: kept there, and nothing but the first question went to the plain address.
 	EXPECT_EQ(kept_at(moving.address() + "/music"), (safe.address() + "/music").toStdString());
-	ASSERT_EQ(moving.asked.size(), 1);
-	EXPECT_EQ(moving.asked[0].path, "/music/System/Info/Public");
+	// Only the question anybody may ask (Qt under Wine sometimes sends it twice, where a
+	// connection closes as it goes): never a name, a password or a token.
+	ASSERT_FALSE(moving.asked.empty());
+	for (const FakeCatalogue::Asked& q : moving.asked) {
+		EXPECT_EQ(q.path, "/music/System/Info/Public");
+		EXPECT_TRUE(q.auth.isEmpty() && q.body.isEmpty());
+	}
 #endif
 }
 
@@ -7400,4 +8079,238 @@ TEST(App, ANewerReleaseIsSaidOnlyWhereAsked) {
 	EXPECT_FALSE(later_release("0.3", "0.3.0"));
 	EXPECT_FALSE(later_release("0.3.0", "0.3.1"));
 	EXPECT_FALSE(later_release("nightly", "0.1.0"));
+}
+
+// The AutoEq project's list of headphones, as its INDEX.md has it (lines of its own form, with
+// lines of other forms and lines that would lead elsewhere among them).
+const QByteArray kHeadphoneList =
+    "# Index\n"
+    "This is a list of all equalization profiles.\n"
+    "\n"
+    "- [1MORE Aero (ANC Off)](./HypetheSonics/GRAS%20RA0045%20in-ear/1MORE%20Aero%20(ANC%20Off)) by HypetheSonics on GRAS RA0045\n"
+    "- [Sennheiser HD 650](./crinacle/GRAS%2043AG-7%20over-ear/Sennheiser%20HD%20650) by crinacle on GRAS 43AG-7\n"
+    "- [Sennheiser HD 650](./oratory1990/over-ear/Sennheiser%20HD%20650) by oratory1990\n"
+    "- [Sennheiser HD 650](./Super%20Review/over-ear/Sennheiser%20HD%20650) by Super Review\n"
+    "- [Sennheiser HD 6XX](./oratory1990/over-ear/Sennheiser%20HD%206XX) by oratory1990\n"
+    "- [Sennheiser HD 660 S](./oratory1990/over-ear/Sennheiser%20HD%20660%20S) by oratory1990\n"
+    "- [Other HD 650 Pads](./Rtings/over-ear/Other%20HD%20650%20Pads) by Rtings\n"
+    "- [Elsewhere](./oratory1990/../../Elsewhere) by oratory1990\n"
+    "- [Too deep](./oratory1990/over-ear/x/Too%20deep) by oratory1990\n"
+    "- [Not its name](./oratory1990/over-ear/Something%20else) by oratory1990\n"
+    "- [Someone else](./crinacle/over-ear/Someone%20else) by oratory1990\n"
+    "- [Slash](./oratory1990/over-ear/a%2Fb) by oratory1990\n"
+    "* [Sennheiser HD 600](./oratory1990/over-ear/Sennheiser%20HD%20600) by oratory1990\n";
+
+TEST(HeadphoneLookup, TheListAndWhatIsFoundInIt) {
+	const std::vector<HeadphoneProfile> list = parse_headphone_index(kHeadphoneList);
+	ASSERT_EQ(list.size(), 7u);
+	EXPECT_EQ(list[0].name, "1MORE Aero (ANC Off)");
+	EXPECT_EQ(list[0].measurer, "HypetheSonics");
+	EXPECT_EQ(list[0].rig, "GRAS RA0045 in-ear");
+	EXPECT_EQ(list[0].place, "HypetheSonics/GRAS RA0045 in-ear/1MORE Aero (ANC Off)");
+	EXPECT_EQ(list[2].measurer, "oratory1990");
+	EXPECT_EQ(list[3].measurer, "Super Review");
+	// The address of a profile, each part as an address writes it.
+	EXPECT_EQ(headphone_profile_address("https://x/results", list[0]),
+	          "https://x/results/HypetheSonics/GRAS%20RA0045%20in-ear/1MORE%20Aero%20%28ANC%20Off%29/1MORE%20Aero%20%28ANC%20Off%29%20ParametricEQ.txt");
+
+	const auto names = [&](const QString& words) {
+		QStringList found;
+		for (const int i : find_headphones(list, words, 10)) found << list[i].name + " / " + list[i].measurer;
+		return found;
+	};
+	// The name as typed first, by the measurers AutoEq's page names first; then names that begin or
+	// end so (the model without its maker); then words that begin so; then the rest.
+	EXPECT_EQ(names("hd 650"), QStringList({"Sennheiser HD 650 / oratory1990", "Sennheiser HD 650 / crinacle", "Sennheiser HD 650 / Super Review",
+	                                         "Other HD 650 Pads / Rtings"}));
+	EXPECT_EQ(names("sennheiser hd 650"), QStringList({"Sennheiser HD 650 / oratory1990", "Sennheiser HD 650 / crinacle",
+	                                                    "Sennheiser HD 650 / Super Review"}));
+	// Spaces and capitals aside.
+	EXPECT_EQ(names("HD650").size(), 4);
+	// Numbers as numbers.
+	EXPECT_EQ(names("SENNHEISER"), QStringList({"Sennheiser HD 6XX / oratory1990", "Sennheiser HD 650 / oratory1990", "Sennheiser HD 650 / crinacle",
+	                                             "Sennheiser HD 650 / Super Review", "Sennheiser HD 660 S / oratory1990"}));
+	EXPECT_EQ(names("aero anc"), QStringList({"1MORE Aero (ANC Off) / HypetheSonics"}));
+	EXPECT_TRUE(names("").isEmpty());
+	EXPECT_TRUE(names("nothing like it").isEmpty());
+	int found = 0;
+	EXPECT_EQ(find_headphones(list, "sennheiser", 2, &found).size(), 2u);
+	EXPECT_EQ(found, 5);
+}
+
+TEST(App, HeadphoneProfilesAreLookedUpOnlyWhenAsked) {
+	Shelf shelf("app-headphones");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	FakeCatalogue autoeq;
+	const QByteArray profile = "Preamp: -6.1 dB\nFilter 1: ON LSC Fc 105 Hz Gain 6.4 dB Q 0.70\nFilter 2: ON PK Fc 8800 Hz Gain 5.1 dB Q 1.42\n";
+	QByteArray list = kHeadphoneList, answer_profile = profile;
+	autoeq.answer = [&](const QString& path) -> std::pair<int, QByteArray> {
+		if (path == "/results/INDEX.md") return {200, list};
+		if (path == "/results/oratory1990/over-ear/Sennheiser%20HD%20650/Sennheiser%20HD%20650%20ParametricEQ.txt") return {200, answer_profile};
+		return {404, "not here"};
+	};
+	const QString cache = QString::fromStdString((shelf.dir / "cache").generic_string());
+	{
+		HeadphoneLookup headphones(&playback, cache);
+		headphones.setAddress(autoeq.address() + "/results");
+		// Nothing is asked until the listener looks.
+		idle_for(200);
+		EXPECT_TRUE(autoeq.asked.isEmpty());
+
+		// The list is asked for with nothing but Arietta's name; the words go nowhere.
+		headphones.search("hd 650");
+		ASSERT_TRUE(until([&] { return !headphones.busy(); }, 10000));
+		ASSERT_EQ(autoeq.asked.size(), 1);
+		EXPECT_EQ(autoeq.asked[0].path, "/results/INDEX.md");
+		EXPECT_TRUE(autoeq.asked[0].agent.startsWith("Arietta/")) << autoeq.asked[0].agent.toStdString();
+		ASSERT_EQ(headphones.results().size(), 4);
+		const QVariantMap first = headphones.results()[0].toMap();
+		EXPECT_EQ(first["name"].toString(), "Sennheiser HD 650");
+		EXPECT_EQ(first["measurer"].toString(), "oratory1990");
+		EXPECT_FALSE(headphones.failed());
+
+		// Another search within a day asks nothing.
+		headphones.search("6xx");
+		EXPECT_EQ(headphones.results().size(), 1);
+		headphones.search("nothing like it");
+		EXPECT_TRUE(headphones.results().isEmpty());
+		EXPECT_EQ(headphones.said(), "No headphones of that name in the AutoEq project's list of 7.");
+		EXPECT_EQ(autoeq.asked.size(), 1);
+
+		// The one chosen is fetched, kept among the profiles under its name and its measurer's, and used.
+		headphones.search("hd 650");
+		headphones.take(first["index"].toInt());
+		ASSERT_TRUE(until([&] { return !headphones.busy(); }, 10000));
+		ASSERT_EQ(autoeq.asked.size(), 2);
+		EXPECT_FALSE(headphones.failed()) << headphones.said().toStdString();
+		EXPECT_EQ(playback.eqName(), "Sennheiser HD 650 (oratory1990)");
+		EXPECT_TRUE(playback.eqProfiles().contains("Sennheiser HD 650 (oratory1990)"));
+		QFile kept(QString::fromStdString((shelf.dir / "equalisers" / "Sennheiser HD 650 (oratory1990).txt").generic_string()));
+		ASSERT_TRUE(kept.open(QIODevice::ReadOnly));
+		EXPECT_EQ(kept.readAll(), profile);
+
+		// The same again is that profile; another one of the same name never takes its place.
+		headphones.take(first["index"].toInt());
+		ASSERT_TRUE(until([&] { return !headphones.busy(); }, 10000));
+		EXPECT_EQ(playback.eqName(), "Sennheiser HD 650 (oratory1990)");
+		answer_profile = profile + "Filter 3: ON PK Fc 37 Hz Gain 0.7 dB Q 3.96\n";
+		headphones.take(first["index"].toInt());
+		ASSERT_TRUE(until([&] { return !headphones.busy(); }, 10000));
+		EXPECT_EQ(playback.eqName(), "Sennheiser HD 650 (oratory1990) 2");
+
+		// What is no profile, or none at all, is said and nothing is kept.
+		const QStringList before = playback.eqProfiles();
+		for (const QByteArray& wrong : {QByteArray("<html>not a profile</html>"), QByteArray()}) {
+			answer_profile = wrong;
+			headphones.take(first["index"].toInt());
+			ASSERT_TRUE(until([&] { return !headphones.busy(); }, 10000));
+			EXPECT_TRUE(headphones.failed());
+			EXPECT_EQ(headphones.said(), "The AutoEq project has no profile Arietta can read for Sennheiser HD 650 (200).");
+			EXPECT_EQ(playback.eqProfiles(), before);
+		}
+		// Too long to be a profile: let go of.
+		answer_profile = QByteArray(200 << 10, 'x');
+		headphones.take(first["index"].toInt());
+		ASSERT_TRUE(until([&] { return !headphones.busy(); }, 10000));
+		EXPECT_EQ(headphones.said(), "The AutoEq project's answer was too long to be a profile.");
+		EXPECT_EQ(playback.eqProfiles(), before);
+	}
+	{
+		// The list is kept in the cache: a new start within a day asks nothing for it.
+		HeadphoneLookup headphones(&playback, cache);
+		headphones.setAddress(autoeq.address() + "/results");
+		const qsizetype asked = autoeq.asked.size();
+		headphones.search("660");
+		EXPECT_EQ(headphones.results().size(), 1);
+		EXPECT_EQ((qsizetype)autoeq.asked.size(), asked);
+	}
+	{
+		// A day later it is asked for anew; an answer that is no list is said, and nothing is shown.
+		const QString file = cache + "/autoeq-index.md";
+		QFile f(file);
+		ASSERT_TRUE(f.open(QIODevice::ReadWrite));
+		f.setFileTime(QDateTime::currentDateTime().addDays(-2), QFileDevice::FileModificationTime);
+		f.close();
+		list = "<html>busy</html>";
+		HeadphoneLookup headphones(&playback, cache);
+		headphones.setAddress(autoeq.address() + "/results");
+		const qsizetype asked = autoeq.asked.size();
+		headphones.search("660");
+		ASSERT_TRUE(until([&] { return !headphones.busy(); }, 10000));
+		EXPECT_EQ((qsizetype)autoeq.asked.size(), asked + 1);
+		EXPECT_TRUE(headphones.failed());
+		EXPECT_EQ(headphones.said(), "The AutoEq project gave an answer Arietta does not understand (200).");
+		EXPECT_TRUE(headphones.results().isEmpty());
+	}
+}
+
+TEST(App, RestoreAProfileAndSwitchBack) {
+	Shelf shelf("app-profiles");
+	const QString parent = QString::fromStdString(shelf.dir.generic_string());
+	Profiles profiles(shelf.db, shelf.state);
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	profiles.attach(&playback);
+	playback.setSetting("listenbrainzToken", "private");
+	playback.setSetting("theme", "dark");
+	playback.queueAlbum(library.albums()->value(0, "albumId").toLongLong());
+	ASSERT_TRUE(until([&] { return playback.queue()->count() == 2; }));
+	const auto finished = [&] { return !profiles.status()["busy"].toBool(); };
+	profiles.backup(QUrl::fromLocalFile(parent));
+	ASSERT_TRUE(until(finished));
+	ASSERT_EQ(profiles.status()["stage"].toString(), "saved") << profiles.status()["reason"].toString().toStdString();
+	const auto saved = QUrl::fromLocalFile(profiles.status()["path"].toString());
+	profiles.inspect(saved);
+	ASSERT_TRUE(until(finished));
+	ASSERT_EQ(profiles.status()["stage"].toString(), "preview");
+	EXPECT_EQ(profiles.status()["queue"].toInt(), 2);
+	profiles.cancel();
+	profiles.restore();
+	EXPECT_TRUE(profiles.status().isEmpty());
+	EXPECT_FALSE(profiles.switchProfile(false));
+	EXPECT_FALSE(QFileInfo::exists(shelf.state + ".profile"));
+	profiles.inspect(saved);
+	ASSERT_TRUE(until(finished));
+	profiles.restore();
+	ASSERT_TRUE(until(finished));
+	ASSERT_EQ(profiles.status()["stage"].toString(), "restored") << profiles.status()["reason"].toString().toStdString();
+	EXPECT_EQ(Profiles(shelf.db, shelf.state).current(), shelf.db);
+	ASSERT_TRUE(profiles.switchProfile(false));
+	Profiles restored(shelf.db, shelf.state);
+	EXPECT_NE(restored.current(), shelf.db);
+	LibraryStore copy(restored.current());
+	Playback other(&copy, restored.state(), nowhere());
+	EXPECT_EQ(other.setting("theme").toString(), "dark");
+	EXPECT_TRUE(other.setting("listenbrainzToken").toString().isEmpty());
+	EXPECT_EQ(copy.albums()->count(), 1);
+	EXPECT_TRUE(until([&] { return other.queue()->count() == 2; }));
+	ASSERT_TRUE(restored.canUndo());
+	ASSERT_TRUE(restored.switchProfile(true));
+	Profiles original(shelf.db, shelf.state);
+	EXPECT_EQ(original.current(), shelf.db);
+	EXPECT_EQ(original.state(), shelf.state);
+	EXPECT_TRUE(original.canUndo());
+}
+
+TEST(App, RelatedTracksIncludeCompilationCreditsWithoutChangingFilters) {
+	Shelf shelf("app-related");
+	fs::create_directories(shelf.dir / "music/Collection");
+	test_files::write_file("app-related/music/Collection/one.flac",
+	                       test_files::flac_tagged({{"TITLE","One"}, {"ARTIST","Solo Guest"}, {"ALBUM","Collection"}, {"ALBUMARTIST","Various Artists"},
+	                                                {"DATE","1994"}, {"GENRE","Rock \"and\" Roll"}}));
+	LibraryStore library(shelf.db);
+	library.rescan();
+	library.waitForScan();
+	const auto before = library.tracksView();
+	std::unique_ptr<RowModel> artist(library.relatedTracks("artist", "Solo Guest"));
+	ASSERT_EQ(artist->count(), 1);
+	const auto links = library.trackLinks(artist->value(0, "trackId").toLongLong());
+	EXPECT_EQ(links["artists"].toStringList(), QStringList{"Solo Guest"});
+	EXPECT_EQ(links["year"].toInt(), 1994);
+	std::unique_ptr<RowModel> genre(library.relatedTracks("genre", "Rock \"and\" Roll"));
+	std::unique_ptr<RowModel> year(library.relatedTracks("year", "1994"));
+	EXPECT_EQ(genre->count(), 1);
+	EXPECT_EQ(year->count(), 1);
+	EXPECT_EQ(library.tracksView(), before);
 }

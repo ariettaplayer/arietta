@@ -4,6 +4,7 @@
 // A stage between the decoder and the output that changes the samples. There is none on the
 // bit-perfect path. A processor lives as long as its output stream, across track changes, so that
 // gapless albums stay gapless through it.
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -52,11 +53,8 @@ public:
 	// Whether a dither of this stage moves its hiss where the ear hears least (dither.h): the
 	// listener's noise shaping at work.
 	virtual bool shapes() const { return false; }
-	// Between two of Arietta's own stages a chain carries the doubles they work in as they are
-	// (PcmFormat::F64), so that it rounds to 32-bit float once, at its end, and not behind every
-	// stage. make_chain asks both before anything goes through: a stage that writes float from
-	// doubles may hand them on; one that reads what it takes as doubles (pcm_to_doubles) may take
-	// them. A stage on its own, and the last of a chain, hands on float as ever.
+	// A chain can pass F64 between compatible stages. The player also asks the
+	// last stage to keep doubles when the output can round to the device format.
 	virtual bool can_hand_on_doubles() const { return false; }
 	virtual void hand_on_doubles() {}
 	virtual bool can_take_doubles() const { return false; }
@@ -105,6 +103,10 @@ std::unique_ptr<Processor> make_downmixer(const AudioFormat& pcm, const DeviceLa
 // describes nothing by itself: what it does differs from track to track, and the player says it.
 // In the list of stages it leaves this word where it stands, for the player to put its own in.
 std::unique_ptr<Processor> make_leveller(const AudioFormat& pcm);
+// The listener's volume where the output cannot apply it (DSD made anew, Player::set_dsd_stays):
+// float out, the samples times `gain` (changed while it plays; a glide of 5 ms to each new value)
+// and times `fixed` (DSD made into PCM brought back to its own level before the modulator).
+std::unique_ptr<Processor> make_live_gain(const AudioFormat& pcm, std::shared_ptr<std::atomic<double>> gain, double fixed = 1.0);
 inline constexpr const char* kLevelStage = "(the level)";
 
 // PCM through an equaliser (see eq.h); the output is float. Null for a profile without filters.
@@ -121,6 +123,7 @@ std::unique_ptr<Processor> make_corrector(const AudioFormat& pcm, std::shared_pt
 struct CrossfeedSetting;
 std::unique_ptr<Processor> make_crossfeed(const AudioFormat& pcm, const CrossfeedSetting& setting);
 bool crossfeed_suits(const AudioFormat& audio);
+std::unique_ptr<Processor> make_mono(const AudioFormat& pcm);
 
 // PCM made into DSD at `dsd_rate` (2822400 for DSD64, twice, four and eight times that for
 // DSD128, DSD256 and DSD512) with the modulator that looks ahead where this computer keeps up

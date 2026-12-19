@@ -29,6 +29,7 @@
 #include "engine/version.h"
 #include "library/cover.h"
 #include "library/file_swap.h"
+#include "library/file_signature.h"
 #include "library/library.h"
 #include "library/probe.h"
 #include "library/probe_pool.h"
@@ -589,6 +590,7 @@ Planned plan_job(Library& library, const ConvertJob& job) {
 	std::map<int64_t, int> most_disc;
 	for (const auto& [id, t] : p.rows) most_disc[t.album_id] = std::max(most_disc[t.album_id], t.disc);
 	std::map<int64_t, AlbumRow> albums;
+	std::map<std::string, std::string> pictures;
 	std::set<std::string> taken;               // names given, in capitals (some file systems do not tell them apart)
 	std::map<int64_t, size_t> item_of;
 	for (size_t j = 0; j < job.tracks.size(); ++j) {
@@ -661,14 +663,27 @@ Planned plan_job(Library& library, const ConvertJob& job) {
 		c.picture_inside = album_row->second.cover_embedded;
 		ConvertTrack placed = c;
 		placed.out = rel;
-		item.key = key_of(convert_question(placed, job.options), t.path, c.picture);
+		// Old cards used the absolute source paths. Recognise those keys in place
+		// and upgrade on the next successful sync. Keep the actual helper request
+		// unchanged. Without a signature there is no safe path-independent key.
+		const auto legacy = key_of(convert_question(placed, job.options), t.path, c.picture);
+		item.key = legacy;
+		if (const auto signature = library.signature_of(t.id); !signature.empty()) {
+			placed.ref.path = signature;
+			if (!c.picture.empty()) {
+				auto [it, fresh] = pictures.try_emplace(c.picture);
+				if (fresh) it->second = c.picture == t.path ? signature : file_signature(c.picture);
+				if (!it->second.empty()) placed.picture = it->second;
+			}
+			item.key = "s1:" + key_of(convert_question(placed, job.options), t.path, c.picture);
+		}
 
 		std::error_code e;
 		const bool there = fs::exists(item.out, e);
 		const auto made = p.record.find(rel);
 		if (!there) item.state = State::Fresh;
 		else if (made == p.record.end() || fs::file_size(item.out, e) != made->second.size) item.state = State::Foreign;  // not made here, or changed since
-		else item.state = made->second.key == item.key ? State::Current : State::Outdated;
+		else item.state = (made->second.key == item.key || made->second.key == legacy) ? State::Current : State::Outdated;
 		// A file of the library's own music is never written over, whatever is asked: the place
 		// chosen may be the music folder, laid out as the converter lays its files out, and then
 		// the file a track is made into is the very file it is made from, or another copy of it.
@@ -815,7 +830,8 @@ ConvertReport convert_tracks(Library& library, const ConvertJob& job, const std:
 			if (const auto old = record.find(item.rel); old != record.end()) m.owners = old->second.owners;
 			m.owners.insert(item.owners.begin(), item.owners.end());
 			record[item.rel] = std::move(m);
-		} else if (item.state == State::Current) {
+		} else if (item.state == State::Current && !job.replace) {
+			record[item.rel].key = item.key;
 			record[item.rel].owners.insert(item.owners.begin(), item.owners.end());
 		} else if (item.state == State::Foreign || item.state == State::Library) {
 			record.erase(item.rel);            // not made here, or changed since: not the converter's

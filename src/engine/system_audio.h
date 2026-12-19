@@ -60,6 +60,9 @@ struct OutputOptions {
 	// output of a graphics card with something connected, and nothing on any other.
 	double lead_in = -1;
 	bool trust_clock = false;    // tests only: a device that is a sound server's plugin counts as hardware with a clock
+	// Arietta's volume for DSD with the card's own volume control (direct ALSA output only:
+	// AlsaOutput::set_card_volume_for_dsd). Off unless the listener asks.
+	bool card_volume_for_dsd = false;
 };
 
 // An output to the device `id` of a way (Shared with an empty id: the system's default). Null

@@ -19,6 +19,7 @@
 #include "cd_test_image.h"
 #include "dst_test_encoder.h"
 #include "engine/bitstream.h"
+#include "engine/encoder.h"
 #include "engine/cd_drive.h"
 #include "engine/convolver.h"
 #include "engine/correction.h"
@@ -27,6 +28,7 @@
 #include "engine/pcm_to_dsd.h"
 #include "engine/loudness.h"
 #include "engine/player.h"
+#include "engine/processor.h"
 #include "engine/speed.h"
 #include "library/tag_writer.h"
 #include "fake_output.h"
@@ -90,6 +92,7 @@ struct Rig {
 		bool ended;
 	};
 	std::vector<Left> lefts;                    // on_left, in order
+	std::vector<Interruption> interruptions;    // on_interruption, in order
 	std::atomic<bool> done{false};
 	std::atomic<int> idles{0};                  // on_idle
 	std::atomic<int> stops_after{0};            // on_stopped_after ...
@@ -97,7 +100,9 @@ struct Rig {
 	std::atomic<double> seconds_after_stop{0};  // ... and where in it
 	std::thread thread;
 
-	Rig() {
+	// `interruptions`: whether it hears of them as they happen (on_interruption), or in words at a
+	// stream's end, as the command line does.
+	explicit Rig(bool interruptions = true) {
 		PlayerEvents events{
 			[this](const NowPlaying& np) {
 				std::lock_guard lock(mutex);
@@ -135,6 +140,11 @@ struct Rig {
 			std::lock_guard lock(mutex);
 			lefts.push_back({np.id, position, ended});
 		};
+		if (interruptions)
+			events.on_interruption = [this](const Interruption& what) {
+				std::lock_guard lock(mutex);
+				this->interruptions.push_back(what);
+			};
 		player.set_events(std::move(events));
 	}
 	~Rig() {
@@ -905,11 +915,72 @@ TEST(Player, SaysWhenTheOutputRanOutOfAudio) {
 		rig.run(q);
 		EXPECT_TRUE(rig.notices.empty());
 	}
+	{
+		Rig rig(false);
+		rig.out->starved = 0.25;
+		rig.run(q);
+		ASSERT_EQ(rig.notices.size(), 1u);
+		EXPECT_EQ(rig.notices[0], "the output ran out of audio for 0.25 s in total");
+	}
+	// Who hears of each as it happens has no summary at the end.
 	Rig rig;
 	rig.out->starved = 0.25;
 	rig.run(q);
-	ASSERT_EQ(rig.notices.size(), 1u);
-	EXPECT_NE(rig.notices[0].find("ran out of audio for 0.25 s"), std::string::npos);
+	EXPECT_TRUE(rig.notices.empty());
+	ASSERT_EQ(rig.interruptions.size(), 1u);
+	EXPECT_DOUBLE_EQ(rig.interruptions[0].seconds, 0.25);
+}
+
+// What interrupted the sound is said as it happens, for a count of it: how long the output had
+// nothing to play, the device's own recoveries, an output carried on after a failure, and one that
+// could not be. Each lack of audio once, though the output's sum stays what it was.
+TEST(Player, InterruptionsAreSaidAsTheyHappen) {
+	const std::vector<Track> q = {wav_track("in0.wav", 2, 45)};
+	Rig rig;
+	rig.out->manual = true;
+	rig.start(q);
+	ASSERT_TRUE(Rig::wait_for([&] { return rig.out->snapshot().size() == 1; }));
+	ASSERT_TRUE(rig.written(kSecond / 10));
+	{
+		std::lock_guard lock(rig.out->mutex);
+		rig.out->starved = 0.125;
+		rig.out->recovered = 2;
+	}
+	rig.out->play(kSecond / 4);
+	ASSERT_TRUE(Rig::wait_for([&] {
+		std::lock_guard lock(rig.mutex);
+		return rig.interruptions.size() == 2;
+	}));
+	{
+		std::lock_guard lock(rig.out->mutex);
+		rig.out->starved = 0.375;
+	}
+	rig.out->play(kSecond / 4);
+	ASSERT_TRUE(Rig::wait_for([&] {
+		std::lock_guard lock(rig.mutex);
+		return rig.interruptions.size() == 3;
+	}));
+	{
+		std::lock_guard lock(rig.out->mutex);       // a stream opened anew counts from nothing
+		rig.out->starved = 0;
+		rig.out->recovered = 0;
+	}
+	rig.out->fail_for_now();
+	ASSERT_TRUE(Rig::wait_for([&] { return rig.out->snapshot().size() == 2; }));
+	ASSERT_TRUE(rig.written(kSecond / 10));
+	rig.out->fail_for_good();
+	ASSERT_TRUE(Rig::wait_for([&] { return rig.done.load(); }));
+	std::lock_guard lock(rig.mutex);
+	ASSERT_EQ(rig.interruptions.size(), 5u);
+	EXPECT_EQ(rig.interruptions[0].kind, Interruption::RanDry);
+	EXPECT_DOUBLE_EQ(rig.interruptions[0].seconds, 0.125);
+	EXPECT_EQ(rig.interruptions[1].kind, Interruption::Underruns);
+	EXPECT_EQ(rig.interruptions[1].count, 2u);
+	EXPECT_EQ(rig.interruptions[2].kind, Interruption::RanDry);
+	EXPECT_DOUBLE_EQ(rig.interruptions[2].seconds, 0.25);
+	EXPECT_EQ(rig.interruptions[3].kind, Interruption::CarriedOn);
+	EXPECT_EQ(rig.interruptions[4].kind, Interruption::Failed);
+	EXPECT_FALSE(rig.interruptions[4].why.empty());
 }
 
 // An output that fails again and again right after being reopened is given up after three tries.
@@ -2778,7 +2849,104 @@ Track stereo_track(const std::string& name, double seconds, unsigned seed, unsig
 	return {{test_files::write_file(name, test_files::wav(2, rate, 16, audio))}, audio};
 }
 
+// Separate encodes of one continuous tone. Check the actual output across
+// the join as well as the decoded lengths, with no silent frames inserted.
+TEST(Player, AdjacentLossyTracksKeepTheJoin) {
+	const AudioFormat format{SampleKind::PCM, 44100, 2, PcmFormat::F32, 24};
+	const size_t frames = 44100 + 333;
+	for (const EncodeAs as : {EncodeAs::Mp3, EncodeAs::Aac}) {
+		if (!can_encode(as)) continue;
+		SCOPED_TRACE(encode_kind(as).name);
+		std::vector<Track> tracks;
+		for (size_t piece = 0; piece < 2; ++piece) {
+			const auto file = test_files::temp_dir() / ("join-" + std::to_string(piece) + encode_kind(as).ending);
+			std::vector<float> samples(frames * 2);
+			for (size_t i = 0; i < frames; ++i)
+				samples[2 * i] = samples[2 * i + 1] = (float)(0.5 * std::sin(6.283185307179586 * 997 * (piece * frames + i) / format.rate));
+			Encoder encoder(file.generic_string(), format, {as});
+			encoder.write(reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(float));
+			encoder.finish();
+			tracks.push_back({{file.generic_string()}, {}});
+		}
+		Rig rig;
+		rig.run(tracks);
+		ASSERT_TRUE(rig.errors.empty()) << rig.errors.front();
+		const auto streams = rig.out->snapshot();
+		ASSERT_EQ(streams.size(), 1u);
+		const auto& stream = streams.front();
+		ASSERT_EQ(stream.format.rate, format.rate);
+		ASSERT_EQ(stream.format.channels, 2u);
+		std::vector<double> samples;
+		ASSERT_EQ(pcm_to_doubles(stream.format, stream.heard.data(), stream.heard.size(), samples), frames * 4);
+		// In each 64-frame slice around the boundary the tone is still there.
+		for (size_t start = frames - 1024; start < frames + 1024; start += 64) {
+			double energy = 0;
+			for (size_t i = start; i < start + 64; ++i) energy += samples[2 * i] * samples[2 * i];
+			ASSERT_GT(energy / 64, 0.04) << start;
+		}
+	}
+}
+
 }  // namespace
+
+// Two seconds of stereo, once as one file and once as 100 unequal tracks. Some
+// are shorter than the filter delay. Each pair adds up to exactly 40 ms, but its
+// first track generally ends between two frames at the new rate.
+TEST(Player, GaplessAcrossOneHundredTracks) {
+	const Track whole = stereo_track("whole.wav", 2, 710, 44100);
+	std::vector<Track> split;
+	size_t at = 0;
+	for (size_t pair = 0; pair < 50; ++pair) {
+		const size_t first = 1 + (pair * 317) % 1763;
+		for (size_t frames : {first, 1764 - first}) {
+			const auto audio = part(whole.audio, at, at + frames * 4);
+			const auto name = "piece-" + std::to_string(split.size()) + ".wav";
+			split.push_back({{test_files::write_file(name, test_files::wav(2, 44100, 16, audio))}, audio});
+			at += frames * 4;
+		}
+	}
+	ASSERT_EQ(at, whole.audio.size());
+
+	enum class Mode { Native, Resampled, FiltersAndResampling };
+	for (auto mode : {Mode::Native, Mode::Resampled, Mode::FiltersAndResampling}) {
+		const bool resample = mode != Mode::Native;
+		const bool filters = mode == Mode::FiltersAndResampling;
+		SCOPED_TRACE(filters ? "EQ, convolution and resampling" : resample ? "resampling" : "native");
+		Rig album, tracks;
+		if (resample) album.out->system_rate = tracks.out->system_rate = 48000;
+		if (filters) {
+			const auto eq = std::make_shared<EqProfile>(parse_eq("Filter 1: ON PK Fc 1500 Hz Gain -4 dB Q 1.5\n", "Gapless"));
+			const auto room = correction_from("gapless-room.wav", 44100, {filter_points(4001, 2000, 711)});
+			for (Rig* rig : {&album, &tracks}) {
+				rig->player.set_equaliser(eq);
+				rig->player.set_correction(room);
+			}
+		}
+		album.run({whole});
+		tracks.run(split);
+		const auto order = tracks.track_order();
+		EXPECT_EQ(order.size(), split.size());
+		for (size_t i = 0; i < order.size(); ++i) EXPECT_EQ(order[i], i);
+		for (Rig* rig : {&album, &tracks}) {
+			ASSERT_TRUE(rig->errors.empty()) << rig->errors.front();
+			const auto streams = rig->out->snapshot();
+			ASSERT_EQ(std::count_if(streams.begin(), streams.end(), [](const auto& s) { return !s.heard.empty(); }), 1);
+			ASSERT_EQ(streams.back().format.rate, resample ? 48000u : 44100u);
+			ASSERT_EQ(streams.back().heard.size(), resample ? 96000u * 8 : whole.audio.size());
+			if (filters) {
+				ASSERT_FALSE(rig->now_playing.empty());
+				const auto& path = rig->now_playing.front().output_path;
+				EXPECT_NE(path.find("equalised"), std::string::npos) << path;
+				EXPECT_NE(path.find("correction filter"), std::string::npos) << path;
+			}
+		}
+		const auto expected = album.out->snapshot().back().heard;
+		if (!resample) EXPECT_EQ(expected, whole.audio);
+		const auto actual = tracks.out->snapshot().back().heard;
+		const auto mismatch = std::mismatch(expected.begin(), expected.end(), actual.begin());
+		EXPECT_TRUE(mismatch.first == expected.end()) << "first difference at frame " << (mismatch.first - expected.begin()) / (resample ? 8 : 4);
+	}
+}
 
 TEST(Player, PlaysThroughACorrectionFilter) {
 	const std::vector<Track> q = {wav_track("cv0.wav", 1.0, 290), wav_track("cv1.wav", 1.0, 291)};
@@ -2878,6 +3046,43 @@ TEST(Player, PlaysThroughACorrectionFilter) {
 		for (size_t i = 0; i < heard.size(); ++i) ASSERT_NEAR(heard[i], middle[i], 1e-7) << i;
 		EXPECT_EQ(streams[2].heard, part(track.audio, 2 * quarter));
 	}
+}
+
+TEST(Player, MixesStereoToMonoOnlyWhenAsked) {
+	const auto stereo = stereo_track("mono.wav", 0.25, 490);
+	Rig unchanged;
+	unchanged.run({stereo});
+	EXPECT_EQ(unchanged.heard(), stereo.audio);
+
+	MixLevels levels;
+	levels.mono = true;
+	Rig rig;
+	rig.player.set_downmix_levels(levels);
+	rig.run({stereo});
+	const auto source = as_doubles(stereo.audio);
+	const auto heard = as_floats(rig.heard());
+	ASSERT_EQ(heard.size(), source.size());
+	ASSERT_FALSE(rig.now_playing.empty());
+	const auto& now = rig.now_playing.front();
+	EXPECT_FALSE(now.exact);
+	ASSERT_FALSE(now.stage_kinds.empty());
+	EXPECT_EQ(now.stage_kinds.front(), "mono");
+	EXPECT_NE(now.output_path.find("stereo mixed to mono by Arietta"), std::string::npos);
+	for (size_t i = 0; i < heard.size(); i += 2) {
+		ASSERT_FLOAT_EQ(heard[i], (source[i] + source[i + 1]) / 2);
+		ASSERT_EQ(heard[i], heard[i + 1]);
+	}
+
+	Rig dsd;
+	dsd.player.set_downmix_levels(levels);
+	dsd.run({dsd_track("mono.dff", 30, 491)});
+	const auto streams = dsd.out->snapshot();
+	ASSERT_EQ(streams.size(), 1u);
+	EXPECT_EQ(streams.front().format.kind, SampleKind::PCM);
+	ASSERT_FALSE(dsd.notices.empty());
+	EXPECT_NE(dsd.notices.front().find("the mono mix"), std::string::npos) << dsd.notices.front();
+	ASSERT_FALSE(dsd.now_playing.empty());
+	EXPECT_NE(dsd.now_playing.front().output_path.find("stereo mixed to mono"), std::string::npos);
 }
 
 TEST(Player, GivesHeadphonesCrossfeed) {
@@ -3176,6 +3381,191 @@ Bytes as_dsd(const std::vector<double>& samples, uint32_t channels, uint32_t rat
 
 }  // namespace
 
+// The level of DSD as Arietta's converter hears it, in dB (RMS over all but the first and last tenth).
+double dsd_level_db(const Bytes& dsd, unsigned channels) {
+	AudioFormat f;
+	f.kind = SampleKind::DSD;
+	f.rate = 2822400;
+	f.channels = channels;
+	f.bits = 1;
+	std::unique_ptr<Processor> to_pcm = make_dsd_to_pcm(f);
+	std::vector<uint8_t> pcm;
+	to_pcm->process(dsd.data(), dsd.size(), pcm);
+	to_pcm->finish(pcm);
+	std::vector<double> d;
+	const size_t n = pcm_to_doubles(to_pcm->output_format(), pcm.data(), pcm.size(), d);
+	double sum = 0;
+	size_t count = 0;
+	for (size_t i = n / 10; i < n - n / 10; ++i, ++count) sum += d[i] * d[i];
+	return 10 * std::log10(sum / std::max<size_t>(1, count));
+}
+
+TEST(Player, DsdStaysDsdWhereItWouldBecomePcm) {
+	const auto profile = std::make_shared<EqProfile>(parse_eq("Filter 1: ON PK Fc 1500 Hz Gain -4 dB Q 1.5\n", "Phones"));
+	{
+		// Through an equaliser: PCM for that, and DSD at its own rate again behind it; said.
+		const Track dsd = dsd_track("ts0.dff", 30, 331);
+		Rig rig;
+		rig.player.set_equaliser(profile);
+		rig.player.set_dsd_stays(true);
+		rig.run({dsd});
+		const auto streams = rig.out->snapshot();
+		ASSERT_EQ(streams.size(), 1u);
+		EXPECT_EQ(streams[0].format.kind, SampleKind::DSD);
+		EXPECT_EQ(streams[0].format.rate, 2822400u);
+		EXPECT_EQ(streams[0].heard.size(), dsd.audio.size());     // as long as the file, to the byte
+		EXPECT_NE(streams[0].heard, dsd.audio);
+		ASSERT_FALSE(rig.notices.empty());
+		EXPECT_NE(rig.notices[0].find("the equaliser is on: the DSD is converted to PCM for that and made into DSD64 again"), std::string::npos) << rig.notices[0];
+		const auto& stages = rig.now_playing[0].stages;
+		ASSERT_EQ(stages.size(), 3u);
+		EXPECT_EQ(stages[1].rfind("equalised by Arietta", 0), 0u) << stages[1];
+		EXPECT_EQ(stages[2].rfind("176.4 kHz PCM made into DSD64 by Arietta", 0), 0u) << stages[2];
+		EXPECT_FALSE(rig.now_playing[0].exact);
+	}
+	{
+		// Not asked for: PCM, as before.
+		const Track dsd = dsd_track("ts1.dff", 30, 332);
+		Rig rig;
+		rig.player.set_equaliser(profile);
+		rig.run({dsd});
+		ASSERT_EQ(rig.out->snapshot().size(), 1u);
+		EXPECT_EQ(rig.out->snapshot()[0].format.kind, SampleKind::PCM);
+	}
+	{
+		// Nothing done to it: bit for bit, whatever is asked.
+		const Track dsd = dsd_track("ts2.dff", 30, 333);
+		Rig rig;
+		rig.player.set_dsd_stays(true);
+		rig.run({dsd});
+		ASSERT_EQ(rig.out->snapshot().size(), 1u);
+		EXPECT_EQ(rig.out->snapshot()[0].heard, dsd.audio);
+		EXPECT_TRUE(rig.now_playing[0].stages.empty());
+	}
+	{
+		// The volume: DSD made anew, its volume before the modulator; a change below full goes on in
+		// the same stream (the stage reads it as it plays), full volume is the file's own DSD again.
+		const Track dsd = dsd_track("ts3.dff", 300, 334);
+		Rig rig;
+		rig.out->manual = true;
+		rig.player.set_dsd_stays(true);
+		rig.start(std::vector<Track>{dsd});
+		ASSERT_TRUE(rig.queued(20000));
+		rig.out->play(20000);
+		rig.player.set_volume_db(-6);
+		ASSERT_TRUE(Rig::wait_for([&] { return rig.out->snapshot().size() == 2; }));
+		EXPECT_EQ(rig.out->snapshot()[1].format.kind, SampleKind::DSD);
+		EXPECT_EQ(rig.out->snapshot()[1].format.rate, 2822400u);
+		ASSERT_TRUE(rig.queued(20000));
+		rig.out->play(20000);
+		// The stream opened anew is announced with its way, the volume in it; a later change of the
+		// volume changes the way's words.
+		const auto path_says = [&](const std::string& words) {
+			std::lock_guard lock(rig.mutex);
+			for (const auto& p : rig.paths)
+				if (p.find(words) != std::string::npos) return true;
+			for (const auto& np : rig.now_playing)
+				if (np.output_path.find(words) != std::string::npos) return true;
+			return false;
+		};
+		ASSERT_TRUE(Rig::wait_for([&] { return path_says("the volume at -6.0 dB by Arietta, before the DSD is made anew"); }));
+		rig.player.set_volume_db(-12);
+		ASSERT_TRUE(Rig::wait_for([&] {
+			rig.out->play(2000);
+			return path_says("the volume at -12.0 dB");
+		}));
+		EXPECT_EQ(rig.out->snapshot().size(), 2u);
+		rig.player.set_volume_db(0);
+		ASSERT_TRUE(Rig::wait_for([&] { return rig.out->snapshot().size() == 3; }));
+		EXPECT_EQ(rig.out->snapshot()[2].format.kind, SampleKind::DSD);
+		rig.play_to_the_end();
+		bool said = false;
+		for (const auto& n : rig.notices) said = said || n.find("the volume is turned down, which DSD as DSD cannot follow: the DSD is converted to PCM for that and made into DSD64 again") != std::string::npos;
+		EXPECT_TRUE(said);
+		EXPECT_TRUE(rig.errors.empty());
+	}
+	{
+		// Made anew, DSD is as loud as it was, whatever level its conversion to PCM had: 6 dB down
+		// is 6 dB below the file's own DSD (it was 12 until the level the conversion leaves out was
+		// brought back), also with the conversion at +6 dB or levelling's 0 dB.
+		std::vector<double> tone((size_t)kRate * 3 * 2);
+		for (size_t i = 0; i < tone.size() / 2; ++i) tone[2 * i] = tone[2 * i + 1] = 0.4 * std::sin(2 * M_PI * 500.0 * (double)i / kRate);
+		const Bytes bits = as_dsd(tone, 2, kRate);
+		const Track dsd{{test_files::write_file("ts4.dff", test_files::dsdiff_plain(2, bits))}, bits};
+		const double own = dsd_level_db(bits, 2);
+		for (const double conversion_db : {0.0, kDsdReferenceGainDb}) {
+			Rig rig;
+			rig.player.set_dsd_stays(true);
+			rig.player.set_dsd_to_pcm({DsdFilter::Standard, conversion_db});
+			rig.player.set_volume_db(-6);
+			rig.run({dsd});
+			ASSERT_EQ(rig.out->snapshot().size(), 1u);
+			ASSERT_EQ(rig.out->snapshot()[0].format.kind, SampleKind::DSD);
+			EXPECT_NEAR(dsd_level_db(rig.out->snapshot()[0].heard, 2) - own, -6.0, 0.1) << "converted at " << conversion_db << " dB";
+		}
+		// "Everything as DSD" through an equaliser that does nothing: as loud as the file's own.
+		const auto flat = std::make_shared<EqProfile>(parse_eq("Filter 1: ON PK Fc 1000 Hz Gain 0 dB Q 1.0\nFilter 2: ON PK Fc 3000 Hz Gain -0.01 dB Q 1.0\n", "Flat"));
+		Rig rig;
+		rig.player.set_equaliser(flat);
+		rig.player.set_dsd_output(2822400);
+		rig.run({dsd});
+		ASSERT_EQ(rig.out->snapshot().size(), 1u);
+		ASSERT_EQ(rig.out->snapshot()[0].format.kind, SampleKind::DSD);
+		EXPECT_NEAR(dsd_level_db(rig.out->snapshot()[0].heard, 2) - own, 0.0, 0.1);
+	}
+}
+
+TEST(Player, DsdIsLoweredByTheDevicesOwnVolumeWhereTheOutputSaysItCan) {
+	const Track dsd = dsd_track("tv0.dff", 300, 336);
+	const auto gain = [](Rig& rig) {
+		std::lock_guard lock(rig.out->mutex);
+		return rig.out->gain;
+	};
+	{
+		// The volume down from the start: DSD goes out as it is, and the output lowers it.
+		Rig rig;
+		rig.out->dsd_volume = rig.out->caps.dsd_volume = true;
+		rig.player.set_volume_db(-6);
+		rig.run({dsd});
+		const auto streams = rig.out->snapshot();
+		ASSERT_EQ(streams.size(), 1u);
+		EXPECT_EQ(streams[0].format.kind, SampleKind::DSD);
+		EXPECT_EQ(streams[0].heard, dsd.audio);
+		EXPECT_NEAR(gain(rig), 0.501, 0.001);
+		EXPECT_TRUE(rig.now_playing[0].stages.empty());
+	}
+	{
+		// Turned down and up again while it plays: the same stream, every bit.
+		Rig rig;
+		rig.out->manual = true;
+		rig.out->dsd_volume = rig.out->caps.dsd_volume = true;
+		rig.start(std::vector<Track>{dsd});
+		ASSERT_TRUE(rig.queued(20000));
+		rig.out->play(20000);
+		rig.player.set_volume_db(-12);
+		ASSERT_TRUE(Rig::wait_for([&] { return std::abs(gain(rig) - 0.251) < 0.001; }));
+		rig.player.set_volume_db(0);
+		ASSERT_TRUE(Rig::wait_for([&] { return gain(rig) == 1.0; }));
+		rig.play_to_the_end();
+		const auto streams = rig.out->snapshot();
+		ASSERT_EQ(streams.size(), 1u);
+		EXPECT_EQ(streams[0].heard, dsd.audio);
+	}
+	{
+		// Said it could, and cannot now (its control gone): PCM while the volume is down, and said.
+		Rig rig;
+		rig.out->dsd_volume = rig.out->caps.dsd_volume = rig.out->dsd_gain_fails = true;
+		rig.player.set_volume_db(-6);
+		rig.run({dsd});
+		const auto streams = rig.out->snapshot();
+		ASSERT_FALSE(streams.empty());
+		EXPECT_EQ(streams.back().format.kind, SampleKind::PCM);
+		bool said = false;
+		for (const auto& n : rig.notices) said = said || n.find("the device's own volume cannot follow it now: converting DSD to PCM meanwhile") != std::string::npos;
+		EXPECT_TRUE(said);
+	}
+}
+
 TEST(Player, PlaysEverythingAsDsd) {
 	const std::vector<Track> q = {stereo_track("td0.wav", 0.4, 320), stereo_track("td1.wav", 0.3, 321)};
 	// At 8 kHz, ten frames of PCM are 441 bytes of DSD64 for each channel.
@@ -3371,6 +3761,39 @@ TEST(Player, AnOddRateIsResampledToTheOneTheDeviceTakes) {
 	EXPECT_EQ(rig.now_playing[0].stages[0], "22.3 kHz resampled to 192.0 kHz by Arietta (flat to 10.1 kHz, nothing above 11.1 kHz)");
 }
 
+// The last 128 samples are a quarter-rate tone with its crests between samples.
+// The level, EQ at the tone's frequency and symmetric FIR have known gains.
+// With no measured true peak, the resampled crests can still exceed full scale.
+TEST(Player, PeaksInTheLastSamplesOfTheFilterChain) {
+	Bytes audio(kRate, 0);
+	for (size_t i = 0; i < 128; ++i) {
+		const int16_t v = (i / 2) % 2 ? -32767 : 32767;
+		audio.push_back((uint8_t)v);
+		audio.push_back((uint8_t)(v >> 8));
+	}
+	const Track track{{test_files::write_file("last-crests.wav", test_files::wav(1, kRate, 16, audio))}, audio};
+	Rig rig;
+	rig.out->caps.rates = {48000};
+	rig.player.set_level(LevelMode::Track);
+	rig.player.set_equaliser(std::make_shared<EqProfile>(parse_eq("Filter 1: ON PK Fc 2000 Hz Gain -0.5 dB Q 0.7\n", "Crests")));
+	rig.player.set_correction(correction_from("crests-fir.wav", kRate, {{0.03125, 0.9375, 0.03125}}));
+	auto entries = Rig::entries({track});
+	entries[0].loudness = loudness(-1, -1, "", 0);
+	rig.start(entries);
+	rig.thread.join();
+	ASSERT_TRUE(rig.errors.empty()) << rig.errors.front();
+	const auto heard = as_floats(rig.heard());
+	ASSERT_EQ(heard.size(), (kRate / 2 + 128) * 6);
+	// At a quarter of the input rate the two side taps cancel. Stay away from both edges.
+	const double crest = (32767.0 / 32768) * std::sqrt(2.0) * std::pow(10.0, -1.5 / 20) * 0.9375;
+	EXPECT_NEAR(*std::max_element(heard.end() - 72 * 6, heard.end() - 56 * 6), crest, 0.001);
+	const auto over = std::count_if(heard.begin(), heard.end(), [](float v) { return std::abs(v) > 1; });
+	ASSERT_GT(over, 0);
+	const auto message = ": " + std::to_string(over) + " sample(s) went above full scale after resampling";
+	EXPECT_EQ(std::count_if(rig.notices.begin(), rig.notices.end(), [&](const auto& n) { return n.find(message) != std::string::npos; }), 1)
+	    << message << " in " << testing::PrintToString(rig.notices);
+}
+
 // Where Arietta changes the rate, the peaks between a loud master's samples become samples, above
 // full scale, which the device cuts off. A track whose peak is known (the meter's true peak) is
 // lowered by as much as that lies above full scale; one whose peak is not known is left as it is
@@ -3416,6 +3839,7 @@ TEST(Player, RoomForThePeaksBetweenTheSamplesWhereTheRateIsChanged) {
 		std::vector<QueueEntry> entries = Rig::entries(q);
 		entries[0].loudness = known;
 		entries[1].loudness = quiet;
+		entries[0].loudness.album = "single";
 		rig.start(entries);
 		rig.thread.join();
 		const auto streams = rig.out->snapshot();
@@ -3459,6 +3883,29 @@ TEST(Player, RoomForThePeaksBetweenTheSamplesWhereTheRateIsChanged) {
 		EXPECT_EQ(rig.now_playing[1].level, "");
 		EXPECT_EQ(rig.now_playing[2].level, "");
 		EXPECT_EQ(rig.now_playing[1].output_path.find("lower by Arietta"), std::string::npos) << rig.now_playing[1].output_path;
+	}
+	{
+		// The same quiet track twice, once beside the loud one and once on another album.
+		Rig rig;
+		rig.out->caps.rates = {48000};
+		auto entries = Rig::entries({q[0], q[1], q[1]});
+		known.album = quiet.album = "together";
+		quiet.album_peak = known.album_peak;
+		entries[0].loudness = known;
+		entries[1].loudness = entries[2].loudness = quiet;
+		entries[2].loudness.album = "alone";
+		rig.start(entries);
+		rig.thread.join();
+		ASSERT_EQ(rig.now_playing.size(), 3u);
+		EXPECT_NE(rig.now_playing[0].level.find("album's peaks"), std::string::npos);
+		EXPECT_EQ(rig.now_playing[0].level, rig.now_playing[1].level);
+		EXPECT_TRUE(rig.now_playing[2].level.empty());
+		const auto streams = rig.out->snapshot();
+		ASSERT_EQ(streams.size(), 1u);
+		const auto heard = as_floats(streams[0].heard);
+		ASSERT_EQ(heard.size(), 72000u);
+		const double gain = std::pow(10.0, -lowered / 20);
+		for (size_t i = 2400; i < 21600; ++i) ASSERT_NEAR(heard[24000 + i], gain * heard[48000 + i], 1e-6);
 	}
 	{
 		// The rate as it is: nothing is done, every sample as it came.
@@ -3642,6 +4089,17 @@ TEST(Player, UpsamplesToTheRateChosen) {
 			EXPECT_EQ(as_floats(rig.heard()), want) << c.rate;
 			for (const auto& n : rig.notices) EXPECT_EQ(n.find("cannot run"), std::string::npos) << n;
 		}
+	}
+	{
+		// The source rate is unavailable. The requested 48 kHz still wins
+		// over the automatic conversion to the closest available rate.
+		Rig rig;
+		rig.out->caps.rates = {44100, 48000};
+		rig.player.set_upsampling(true);
+		rig.player.set_upsample_to(exactly);
+		rig.run({track});
+		ASSERT_EQ(rig.out->snapshot().size(), 1u);
+		EXPECT_EQ(rig.out->snapshot()[0].format.rate, 48000u);
 	}
 	{
 		// Changed while it plays: the stream is opened anew at the rate chosen, at the place heard.

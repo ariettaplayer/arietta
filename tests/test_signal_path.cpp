@@ -113,7 +113,7 @@ TEST(SignalPath, EachThingThatChangesTheSamplesIsNamed) {
 		{"\"Equalizer Sink\" is not a sound device", [](PathFacts& f) { f.hardware = false; f.target = "Equalizer Sink"; }},
 		{"Bluetooth", [](PathFacts& f) { f.bluetooth = true; }},
 		{"the device format S16LE carries 16 of the 24 bits", [](PathFacts& f) { f.device_format = "S16LE"; f.device_bits = 16; }},
-		{"2 channels are mixed to 6", [](PathFacts& f) { f.device_channels = 6; }},
+		{"2 channels sent to a 6-channel output", [](PathFacts& f) { f.device_channels = 6; }},
 		{"the sound system keeps 24 of the 32 bits", [](PathFacts& f) { f.stream.bits = 32; }},
 		{"the device is open for DSD", [](PathFacts& f) { f.device_is_dsd = true; }},
 	};
@@ -393,6 +393,11 @@ TEST(SignalPath, TheDevicesOwnVolumeIsNamed) {
 	f.hardware_volume_min = f.hardware_volume_max = 1.0;
 	EXPECT_EQ(describe_path(f).text, "bit-perfect to Test DAC (96.0 kHz, S32LE)");
 	f.hardware_volume_min = f.hardware_volume_max = 0.5;
+	// Set there by Arietta (the volume of DSD by the card's own control): said, the bars still lit.
+	f.hardware_volume_ours = true;
+	EXPECT_TRUE(contains(describe_path(f).text, "; then the device's own volume control at -6.0 dB, set there by Arietta for DSD"));
+	EXPECT_TRUE(describe_path(f).exact);
+	f.hardware_volume_ours = false;
 	f.have_hardware_volume = false;
 	EXPECT_EQ(describe_path(f).text, "bit-perfect to Test DAC (96.0 kHz, S32LE)");
 	// A stream for a receiver to decode: a volume of the card is not what the receiver does.

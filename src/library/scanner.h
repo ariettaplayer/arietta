@@ -7,9 +7,11 @@
 // each file), and reads only the files that are new or changed. So the first scan takes as long as
 // reading every file's tags takes, and later ones as long as listing the folders.
 //
-// - A file that is gone from one place and found in another (moved, renamed, or tagged and renamed
-//   in one go) is recognised: by its size and time, or after reading it by what it says about its
-//   music. Its tracks keep their ratings and play counts.
+// - A file that is gone from one place and found in another (moved, renamed, copied, or tagged and
+//   renamed in one go) keeps its tracks, with their ratings, counts, corrections and places in
+//   playlists, where it is the only one either way: by its bytes (file_signature.h), or after reading
+//   it by what it says about its music (Library::fingerprint). Different recordings can share a size,
+//   a time and a name: those are never enough by themselves (scan() says what is).
 // - A folder that cannot be reached, or that is empty where the library knows files (a drive that
 //   is not mounted), is left alone: nothing in it is marked as missing.
 // - Files are read by helper processes (probe_pool.h).

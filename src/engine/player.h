@@ -38,11 +38,16 @@ struct NowPlaying {
 	std::vector<std::string> stages;
 	std::vector<std::string> stage_kinds;   // each stage's kind (Processor::kind: "eq", "resample", "crossfade" ...), "" for none
 	std::string device_path;
+	uint32_t stream_rate = 0, system_rate = 0;  // format sent and clock observed (zero if unknown)
+	bool system_resampled = false;
 	// What reaches the device is what is in the file, sample for sample (bit for bit, for DSD
 	// that goes out as DSD), and that is checked: Arietta does nothing to it, and nothing does
 	// on the way from there. What a window lights its mark for.
 	bool exact = false;
 	bool shaped = false;           // a dither on the way is noise-shaped (the listener's setting at work: dither.h)
+	// Arietta's own volume as the output applies it (1: full or none; 0: silent). Named in the
+	// path's own words with the device's part; a window shows it as Arietta's step too.
+	double own_gain = 1.0;
 	double duration = 0;
 	double from = 0;                   // where in it it is first heard (further in after a jump, or going on where it was left)
 	bool converted_from_dsd = false;   // the file holds DSD, but PCM made from it is what plays
@@ -72,6 +77,20 @@ struct QueueEntry {
 	LoudnessValues loudness = {};
 };
 
+// Something that interrupted the sound, said as it happens (PlayerEvents::on_interruption), for a
+// count of them over a stretch of time (the app's diagnostics under the report about the output).
+struct Interruption {
+	enum Kind {
+		RanDry,       // the output had nothing to play for `seconds` (the decoder or the source fell behind)
+		Underruns,    // the device ran dry `count` times and was brought back by its driver; how long is not known
+		CarriedOn,    // the output failed and was opened again at the place heard (`why`)
+		Failed,       // the output failed and could not be carried on (`why`): playing stopped there
+	} kind = RanDry;
+	double seconds = 0;
+	uint64_t count = 1;
+	std::string why;
+};
+
 struct PlayerEvents {
 	std::function<void(const NowPlaying&)> on_track;                  // when a track becomes audible
 	std::function<void(double position, double duration, bool paused)> on_progress;
@@ -96,6 +115,9 @@ struct PlayerEvents {
 	// Comes with on_output_path: the same change as its parts, with what goes with them (the
 	// NowPlaying of what is heard: stages, device_path, exact, shaped, not_levelled).
 	std::function<void(const NowPlaying&)> on_path_parts;
+	// What interrupted the sound, as it happens (a stream's lack of audio and its device's
+	// recoveries are looked at with each report of the place, and at its end).
+	std::function<void(const Interruption&)> on_interruption;
 };
 
 class Player {
@@ -173,6 +195,14 @@ public:
 	// Thread-safe; what plays is rebuilt at the place it is at.
 	void set_dsd_output(uint32_t dsd_rate, unsigned order = 0);
 	uint32_t dsd_output() const { return to_dsd_rate_.load(); }
+	// DSD stays DSD (off unless asked): where DSD would be made into PCM for the volume, a filter
+	// (equaliser, correction, crossfeed), levelling or a mix, it is made into PCM for that and into
+	// DSD again at its own rate by Arietta's modulator (the one set_dsd_output names), where the
+	// output takes it; the volume then works before the modulator (make_live_gain), heard as late
+	// as what is queued. Never bit-perfect, and said in the path. DSD that nothing is done to
+	// still goes out as it is. Thread-safe; what plays is rebuilt at the place it is at.
+	void set_dsd_stays(bool on);
+	bool dsd_stays() const { return dsd_stays_.load(); }
 	// Which of Arietta's filters does the work wherever the sample rate is changed here (see
 	// resampler.h); the sharp, symmetric one unless another is asked for.
 	void set_resample_filter(ResampleFilter filter);
@@ -273,6 +303,7 @@ private:
 	std::atomic<double> level_target_{-18.0};
 	std::atomic<bool> level_dsd_{false};
 	std::atomic<uint32_t> to_dsd_rate_{0};
+	std::atomic<bool> dsd_stays_{false};
 	std::atomic<unsigned> to_dsd_order_{0};
 	std::atomic<ResampleFilter> filter_{ResampleFilter::Sharp};
 	std::atomic<bool> upsampling_{false};

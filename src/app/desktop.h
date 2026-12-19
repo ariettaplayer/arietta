@@ -19,6 +19,10 @@
 // what a start opens (the setting "mini"). Each keeps its own size and place ("window",
 // "miniWindow"). The mini player can be kept above other windows where the system lets a
 // program say so (`abovePossible`: X11, Windows, macOS; on Wayland only the desktop decides it).
+//
+// Both windows' frames (the title bar, the edge) take the colours of Arietta's look where the
+// system lets a program say them (frame_colours.h).
+#include <QColor>
 #include <QObject>
 #include <QPointer>
 #include <QRect>
@@ -29,6 +33,8 @@
 
 #include <memory>
 #include <optional>
+
+#include "app/frame_colours.h"
 
 class Playback;
 class QAction;
@@ -94,6 +100,16 @@ public:
 	Q_INVOKABLE void startAgain();
 	bool startsAgain() const { return again_; }
 
+	// The colours of the look in use for the windows' frames (Main.qml, whenever the look
+	// changes): `ground` the title bar, `text` its words, `quiet` its words while the window is
+	// not in front, `edge` the window's edge; `light` a light look, `system` the system's look.
+	// Kept, given to the program and to each window as it is made; nothing in a picture (`live`).
+	Q_INVOKABLE void setFrameColours(const QColor& ground, const QColor& text, const QColor& quiet, const QColor& edge, bool light, bool system);
+	const FrameColours& frameColours() const { return frame_; }
+
+protected:
+	bool eventFilter(QObject* watched, QEvent* event) override;
+
 signals:
 	void changed();
 
@@ -124,4 +140,5 @@ private:
 	QAction* play_ = nullptr;
 	QAction* mini_action_ = nullptr;
 	bool again_ = false;
+	FrameColours frame_;
 };

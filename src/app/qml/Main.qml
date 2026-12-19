@@ -28,7 +28,25 @@ ApplicationWindow {
         property: "light"
         value: window.themeChosen === "light" || (window.themeChosen === "system" && Qt.styleHints.colorScheme === Qt.ColorScheme.Light)
     }
+    // The title bar and the window's edge in the same colours, where the system lets a program
+    // say them (frame_colours.h): the bar is the night (or paper's ground), its words paper.
+    function dressFrames() {
+        desktop.setFrameColours(Theme.night, Theme.paper, Theme.dim, Theme.line, Theme.light, window.themeChosen === "system")
+    }
+    onThemeChosenChanged: dressFrames()
+    Connections {
+        target: Theme
+        function onLightChanged() { window.dressFrames() }
+        function onMoreChanged() { window.dressFrames() }
+    }
 
+    property bool listeningOnly: false
+    readonly property bool focusedPlayer: listeningOnly && place === "now" && stack.depth === 1
+    Shortcut {
+        sequence: "F11"
+        enabled: window.place === "now" && stack.depth === 1
+        onActivated: window.listeningOnly = !window.listeningOnly
+    }
     property string place: "albums"    // which of the rail's pages is shown underneath
     // Where the keys go when they are taken off a control (Escape, a click beside a field):
     // nothing that takes keys, so that the window's own keys (the space bar) have them. Given to
@@ -83,13 +101,14 @@ ApplicationWindow {
     // anew each time.
     property var keptPages: ({})
     function keptPage(name) {
-        const made = { albums: albumsPage, tracks: tracksPage, artists: artistsPage }
+        const made = { albums: albumsPage, tracks: tracksPage, artists: artistsPage, folders: foldersPage }
         if (!made[name]) return null
         if (!keptPages[name]) keptPages[name] = made[name].createObject(pageKeeper)
         return keptPages[name]
     }
     function show(name) {
         leaving(() => {
+            listeningOnly = false
             place = name
             searchField.text = ""
             const kept = keptPage(name)
@@ -97,7 +116,7 @@ ApplicationWindow {
                 stack.pop(null, StackView.Immediate)
                 return
             }
-            const pages = { home: homePage, now: nowPage, disc: discPage, playlists: playlistsPage, server: serverPage, radio: radioPage, folders: foldersPage, queue: queuePage, listening: listeningPage, settings: settingsPage }
+            const pages = { home: homePage, now: nowPage, disc: discPage, playlists: playlistsPage, server: serverPage, radio: radioPage, queue: queuePage, listening: listeningPage, settings: settingsPage }
             stack.replace(null, kept ?? pages[name] ?? keptPage("albums"), StackView.Immediate)
         })
     }
@@ -109,8 +128,9 @@ ApplicationWindow {
     function choosePlaylist(tracks, album, fromQueue) { playlistChooser.ask(tracks, album, fromQueue) }
     function openAlbum(albumId) {
         leaving(() => {
+            if (stack.currentItem?.albumKey === albumId) return
             library.openAlbum(albumId)
-            stack.push(albumPage, {}, StackView.Immediate)
+            stack.push(albumPage, { albumKey: albumId }, StackView.Immediate)
         })
     }
     // The settings at one of their parts ("general", "library", "output", "sound").
@@ -134,9 +154,68 @@ ApplicationWindow {
     function openNames(albumId, asked, lookedUp) { stack.push(namesPage, { albumId: albumId, askAtOnce: asked === true, lookUpAtOnce: lookedUp === true }, StackView.Immediate) }
     // The rule of a playlist that keeps itself: of a new one (no id), or of one that is there.
     function openRule(playlistId, name, rule) { stack.push(rulePage, { playlistId: playlistId, playlistName: name, startRule: rule }, StackView.Immediate) }
+    // Resolve names once per library refresh, including on the kept Tracks page.
+    property var artistIds: new Map()
+    function indexArtists() {
+        const ids = new Map()
+        for (let i = 0; i < library.artists.count; ++i) {
+            const name = library.artists.value(i, "name").trim().toLowerCase()
+            ids.set(name, ids.has(name) ? 0 : library.artists.value(i, "personId"))
+        }
+        artistIds = ids
+    }
+    function artistId(name) { return name ? artistIds.get(name.trim().toLowerCase()) ?? 0 : 0 }
+    Connections {
+        target: library
+        function onContentChanged() { window.indexArtists() }
+    }
+    function related(kind, value) {
+        if (!value) return
+        leaving(() => {
+            if (stack.currentItem?.linkKind === kind && stack.currentItem.linkValue === String(value)) return
+            stack.push(relatedPage, { linkKind: kind, linkValue: String(value) }, StackView.Immediate)
+        })
+    }
+    function trackLinks(id, album) {
+        if (!id) return []
+        const data = library.trackLinks(id)
+        const links = []
+        if (album && data.album > 0)
+            links.push({ text: qsTr("Open the album"), act: () => openAlbum(data.album) })
+        for (const artist of data.artists || [])
+            links.push({ text: qsTr("Tracks by %1").arg(artist), act: () => related("artist", artist) })
+        for (const genre of data.genres || [])
+            links.push({ text: qsTr("Genre: %1").arg(genre), act: () => related("genre", genre) })
+        if (data.year > 0)
+            links.push({ text: qsTr("Year: %1").arg(data.year), act: () => related("year", data.year) })
+        return links
+    }
+    Component {
+        id: relatedPage
+        Item {
+            id: results
+            required property string linkKind
+            required property string linkValue
+            readonly property string heading: linkKind === "artist" ? qsTr("Tracks by %1").arg(linkValue)
+                    : linkKind === "year" ? qsTr("Year: %1").arg(linkValue) : qsTr("Genre: %1").arg(linkValue)
+            TrackList {
+                id: relatedList
+                anchors.fill: parent
+                anchors.margins: 12
+                withAlbum: true
+                model: library.relatedTracks(results.linkKind, results.linkValue)
+                onPlayed: row => playback.playTracks(model.values("trackId"), row)
+                onQueued: (trackId, next) => playback.queueTrack(trackId, next)
+                onListed: trackId => window.choosePlaylist([trackId], 0, false)
+            }
+            Label2 { anchors.centerIn: parent; visible: relatedList.count === 0; text: qsTr("No matching tracks") }
+        }
+    }
     function openArtist(personId) {
-        library.showArtist(personId)
-        stack.push(artistPage, {}, StackView.Immediate)
+        if (!personId || stack.currentItem?.personKey === personId) return
+        leaving(() => {
+            stack.push(artistPage, { personKey: personId }, StackView.Immediate)
+        })
     }
     function openComposer(personId) {
         library.showComposer(personId)
@@ -144,7 +223,11 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        indexArtists()
+        Theme.compact = playback.setting("compactRows", false)
+        Theme.artTint = playback.setting("artTint", false)
         Theme.more = playback.setting("contrast", false) === true
+        dressFrames()
         stack.push(keptPage("albums"), {}, StackView.Immediate)
         // A page named when the app was started (for looking at it without a screen).
         const page = startPage
@@ -196,6 +279,10 @@ ApplicationWindow {
             openRule(0, "", page.slice(5))
         }
         else if (page.startsWith("album:")) openAlbum(parseInt(page.slice(6)))
+        else if (page === "settings:backup") {
+            showSettings("library")
+            Qt.callLater(() => stack.currentItem.showBackups())
+        }
         else if (page === "settings:ratings") {
             // The settings with the library's ratings looked at for writing into the files.
             showSettings("library")
@@ -297,19 +384,32 @@ ApplicationWindow {
         onMiniAsked: desktop.mini = !desktop.mini
         onQuitAsked: window.quitAsked()
     }
-    Shortcut { sequences: ["Ctrl+F", "/"]; onActivated: searchField.forceActiveFocus() }
+    Shortcut {
+        sequences: ["Ctrl+F", "/"]
+        onActivated: {
+            window.listeningOnly = false
+            if (stack.currentItem?.searchSettings) stack.currentItem.searchSettings()
+            else searchField.forceActiveFocus()
+        }
+    }
+    readonly property bool canGoBack: stack.depth > 1 || (stack.currentItem?.canGoUp ?? false)
+    function goBack(keyboard) {
+        if (stack.depth > 1) window.leaving(() => stack.pop(StackView.Immediate))
+        else if (stack.currentItem?.canGoUp) stack.currentItem.goUp(keyboard)
+    }
     // Escape: the search emptied; the keys taken off the control they are
     // on (so that the space bar plays and pauses again); back from a page.
     Shortcut {
         sequence: "Escape"
         onActivated: {
-            if (searchField.text.length > 0) searchField.text = ""
+            if (window.focusedPlayer) window.listeningOnly = false
+            else if (searchField.text.length > 0) searchField.text = ""
             else if (window.keysOnAControl()) window.keysOff()
-            else if (stack.depth > 1) window.leaving(() => stack.pop(StackView.Immediate))
+            else if (window.canGoBack) window.goBack(true)
             searchField.focus = false
         }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: stack.depth > 1; onActivated: window.leaving(() => stack.pop(StackView.Immediate)) }
+    Shortcut { sequence: "Alt+Left"; enabled: window.canGoBack; onActivated: window.goBack(true) }
 
     RowLayout {
         anchors.fill: parent
@@ -318,17 +418,20 @@ ApplicationWindow {
 
         // The rail.
         Rectangle {
+            visible: !window.focusedPlayer
+            id: rail
+            readonly property bool shortRail: height < 660
             Layout.preferredWidth: 200
             Layout.fillHeight: true
             color: Theme.panel
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 20
-                spacing: 4
+                spacing: rail.shortRail ? 1 : 4
                 Image {
                     source: Theme.logotype
                     sourceSize.width: 150
-                    Layout.bottomMargin: 26
+                    Layout.bottomMargin: rail.shortRail ? 10 : 26
                     Layout.topMargin: 4
                 }
                 Repeater {
@@ -339,10 +442,10 @@ ApplicationWindow {
                         textFormat: Text.PlainText
                         Accessible.ignored: true
                         required property var modelData
-                        readonly property bool here: window.place === modelData.name && searchField.text.length === 0
+                        readonly property bool here: (stack.currentItem?.personKey ? "artists" : window.place) === modelData.name && searchField.text.length === 0
                         Layout.fillWidth: true
-                        topPadding: 9
-                        bottomPadding: 9
+                        topPadding: rail.shortRail ? (rail.height < 500 ? 2 : 5) : 9
+                        bottomPadding: topPadding
                         text: modelData.word
                         color: here ? Theme.signal : railArea.containsMouse ? Theme.paper : Theme.dim
                         font.family: Theme.face
@@ -351,13 +454,6 @@ ApplicationWindow {
                     }
                 }
                 Item { Layout.fillHeight: true }
-                Label2 {
-                    Layout.fillWidth: true
-                    visible: library.scanning
-                    text: library.scanText
-                    color: Theme.signal
-                    wrapMode: Text.Wrap
-                }
                 // Music handed over from outside is being read (a large folder takes a moment).
                 Label2 {
                     Layout.fillWidth: true
@@ -368,6 +464,7 @@ ApplicationWindow {
                 }
                 Label2 {
                     Layout.fillWidth: true
+                    visible: !rail.shortRail
                     text: library.summary.split(" · ").join("\n")
                     lineHeight: 1.3
                     wrapMode: Text.Wrap
@@ -394,17 +491,18 @@ ApplicationWindow {
             spacing: 0
             RowLayout {
                 Layout.fillWidth: true
+                visible: !window.focusedPlayer
                 Layout.preferredHeight: 60
                 Layout.leftMargin: 20
                 Layout.rightMargin: 20
                 spacing: 14
                 Label2 {
                     Accessible.ignored: true
-                    visible: stack.depth > 1
+                    visible: window.canGoBack
                     text: qsTr("← back")
                     caps: true
                     color: backArea.containsMouse ? Theme.signal : Theme.dim
-                    Press { id: backArea; anchors.margins: -8; name: qsTr("Back"); onActivated: window.leaving(() => stack.pop(StackView.Immediate)) }
+                    Press { id: backArea; anchors.margins: -8; name: qsTr("Back"); onActivated: window.goBack(activeFocus) }
                 }
                 Text {
                     textFormat: Text.PlainText
@@ -416,6 +514,12 @@ ApplicationWindow {
                     font.weight: Font.Light
                     elide: Text.ElideRight
                 }
+                TextButton {
+                    visible: window.place === "now" && stack.depth === 1
+                    text: qsTr("Focus")
+                    name: qsTr("Hide navigation (F11)")
+                    onClicked: window.listeningOnly = true
+                }
                 Rectangle {
                     Layout.preferredWidth: 280
                     Layout.preferredHeight: 34
@@ -423,14 +527,32 @@ ApplicationWindow {
                     border.color: searchField.activeFocus ? Theme.signal : Theme.line
                     HoverHandler { cursorShape: Qt.IBeamCursor }
                     TapHandler { onTapped: searchField.forceActiveFocus() }
+                    ClearMark {
+                        id: searchClear
+                        z: 1
+                        visible: searchField.text.length > 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        onCleared: {
+                            searchField.text = ""
+                            searchField.forceActiveFocus()
+                        }
+                    }
                     TextInput {
                         id: searchField
+                        property bool pending: false
+                        // showSearch replaces the track model last, even for an empty answer.
+                        Connections {
+                            target: library.foundTracks
+                            function onModelReset() { searchField.pending = false }
+                        }
                         activeFocusOnTab: true
                         Accessible.name: qsTr("Search")
                         selectByMouse: true
                         anchors.fill: parent
                         anchors.leftMargin: 12
-                        anchors.rightMargin: 12
+                        anchors.rightMargin: searchClear.visible ? searchClear.width + 10 : 12
                         verticalAlignment: TextInput.AlignVCenter
                         color: Theme.paper
                         selectionColor: Theme.signal
@@ -439,10 +561,12 @@ ApplicationWindow {
                         clip: true
                         Keys.onPressed: event => searchEdit.keys(event)
                         EditMenu { id: searchEdit }
-                        // The search goes on as one types, once the typing pauses for a quarter of a
-                        // second (a search of a large library takes a tenth of one in this thread);
+                        // The search goes on as one types, once the typing pauses.
+                        // Discard any late answer as soon as the text changes;
                         // with nothing typed, the page from before is back.
                         onTextChanged: {
+                            pending = text.trim().length > 0
+                            library.cancelSearch()
                             if (text.trim().length > 0) {
                                 searchSoon.restart()
                                 if (!(stack.currentItem && stack.currentItem.isSearch === true)) window.leaving(() => stack.push(searchPage, {}, StackView.Immediate))
@@ -453,7 +577,7 @@ ApplicationWindow {
                         }
                         Timer {
                             id: searchSoon
-                            interval: 250
+                            interval: 175
                             onTriggered: if (searchField.text.trim().length > 0) library.search(searchField.text)
                         }
                         Label2 {
@@ -474,6 +598,71 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 clip: true
             }
+            // A scan of the library, on every page while it runs: what it is doing, and how far it has
+            // read the files it has to read (a bar that moves back and forth while that is not known).
+            Rectangle {
+                id: scanStrip
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? scanWords.implicitHeight + 24 : 0
+                visible: library.scanning
+                color: Theme.raised
+                Accessible.role: Accessible.ProgressBar
+                Accessible.name: qsTr("Scanning the library")
+                Accessible.description: library.scanText
+                Rectangle {
+                    id: scanTrack
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    height: 3
+                    color: Theme.line
+                    Rectangle {
+                        readonly property bool known: library.scanProgress >= 0
+                        height: parent.height
+                        color: Theme.signal
+                        width: known ? parent.width * library.scanProgress : parent.width / 5
+                        x: known ? 0 : sweep
+                        property real sweep: 0
+                        SequentialAnimation on sweep {
+                            running: scanStrip.visible && library.scanProgress < 0
+                            loops: Animation.Infinite
+                            NumberAnimation { from: 0; to: scanTrack.width * 4 / 5; duration: 1100; easing.type: Easing.InOutSine }
+                            NumberAnimation { from: scanTrack.width * 4 / 5; to: 0; duration: 1100; easing.type: Easing.InOutSine }
+                        }
+                    }
+                }
+                RowLayout {
+                    id: scanWords
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.margins: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: 1
+                    spacing: 14
+                    Label2 {
+                        Accessible.ignored: true
+                        text: qsTr("Scanning the library")
+                        color: Theme.paper
+                        font.bold: true
+                        font.pixelSize: Theme.small + 1
+                    }
+                    Label2 {
+                        Accessible.ignored: true
+                        Layout.fillWidth: true
+                        text: library.scanText
+                        color: Theme.dim
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.small + 1
+                    }
+                    Label2 {
+                        Accessible.ignored: true
+                        visible: library.scanProgress >= 0
+                        text: qsTr("%1 %").arg(Math.floor(library.scanProgress * 100).toLocaleString(Qt.locale(), "f", 0))
+                        color: Theme.signal
+                        font.pixelSize: Theme.small + 1
+                    }
+                }
+            }
             // Something the player had to say (a file that could not be played, a conversion), or the library.
             Rectangle {
                 Layout.fillWidth: true
@@ -483,7 +672,7 @@ ApplicationWindow {
                 Label2 {
                     id: notice
                     anchors.left: parent.left
-                    anchors.right: dismiss.left
+                    anchors.right: noticeAction.visible ? noticeAction.left : dismiss.left
                     anchors.margins: 16
                     anchors.verticalCenter: parent.verticalCenter
                     // Said to a screen reader as it comes, whatever the keys are on.
@@ -492,6 +681,21 @@ ApplicationWindow {
                     color: Theme.paper
                     wrapMode: Text.Wrap
                     font.pixelSize: Theme.small + 1
+                }
+                // Where what was said leads (the report, where what interrupted the sound is counted).
+                TextButton {
+                    id: noticeAction
+                    z: 1
+                    visible: playback.message.length > 0 && playback.messageAction === "report"
+                    anchors.right: dismiss.left
+                    anchors.rightMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Details")
+                    onClicked: {
+                        playback.dismissMessage()
+                        window.showSettings("output")
+                        window.openReport()
+                    }
                 }
                 Label2 {
                     Accessible.ignored: true
@@ -516,6 +720,9 @@ ApplicationWindow {
 
     NowBar {
         id: nowBar
+        focusedPlayer: window.focusedPlayer
+        onOutputSettingsAsked: window.showSettings("output")
+        onExitFocus: window.listeningOnly = false
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -547,7 +754,14 @@ ApplicationWindow {
     Component { id: artistsPage; ArtistsPage { onArtistOpened: personId => window.openArtist(personId); onComposerOpened: personId => window.openComposer(personId) } }
     Component { id: composerPage; ComposerPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
     Component { id: artistPage; ArtistPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
-    Component { id: searchPage; SearchPage { onAlbumOpened: albumId => window.openAlbum(albumId); onArtistOpened: personId => window.openArtist(personId) } }
+    Component {
+        id: searchPage
+        SearchPage {
+            pending: searchField.pending
+            onAlbumOpened: albumId => window.openAlbum(albumId)
+            onArtistOpened: personId => window.openArtist(personId)
+        }
+    }
     Component { id: radioPage; RadioPage {} }
     Component { id: serverPage; ServerPage {} }
     Component { id: playlistsPage; PlaylistsPage { onPlaylistOpened: playlistId => window.openPlaylist(playlistId); onRuleAsked: window.openRule(0, "", "") } }
@@ -581,6 +795,7 @@ ApplicationWindow {
             // Kept: back to the album, which may be another one now that its name is another.
             onKept: albumId => {
                 stack.pop(StackView.Immediate)
+                if (stack.currentItem?.albumKey !== undefined) stack.currentItem.albumKey = albumId
                 library.openAlbum(albumId)
             }
         }

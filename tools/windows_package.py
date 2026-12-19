@@ -167,7 +167,8 @@ def ffmpeg_configuration(dll):
 # MP3 where the encoders are there), and what only the tests make their material with.
 # What the ripper and the converter write: FLAC, ALAC and AAC (in MP4), WAV, Opus and MP3 (the
 # last two through libopus and LAME: windows-preview-10 was built without them, and offered neither).
-NEEDED = {'encoder': {'flac', 'alac', 'aac', 'pcm_s16le', 'pcm_s24le', 'libopus', 'libmp3lame'}, 'muxer': {'flac', 'ipod', 'wav', 'opus', 'mp3'}}
+NEEDED = {'encoder': {'flac', 'alac', 'aac', 'pcm_s16le', 'pcm_s24le', 'libopus', 'libmp3lame'}, 'muxer': {'flac', 'ipod', 'wav', 'opus', 'mp3'},
+          'protocol': {'subfile'}, 'demuxer': {'mpegps'}}
 FOR_TESTS = {'encoder': {'ac3', 'eac3', 'dca', 'truehd', 'mp2'}, 'muxer': {'spdif', 'matroska'}}
 
 
@@ -182,13 +183,13 @@ def ffmpeg_enables(configuration, kind):
 def check_ffmpeg(configuration):
     """Refuses an FFmpeg the package must not carry: one that cannot write what Arietta writes
     (an FFmpeg configured with an older ffmpeg-configure.sh made a package whose ripper could
-    write no FLAC), or one built with the tests' material."""
-    for kind in ('encoder', 'muxer'):
+    write no FLAC; one without the subfile protocol plays no DVD image), or one built with the tests' material."""
+    for kind in ('encoder', 'muxer', 'protocol', 'demuxer'):
         missing = NEEDED[kind] - ffmpeg_enables(configuration, kind)
         if missing:
             sys.exit('this FFmpeg has no %s %s: configure it anew with packaging/ffmpeg/configure.sh'
                      ' (with --enable-libopus --enable-libmp3lame)' % (kind, ', '.join(sorted(missing))))
-        extra = FOR_TESTS[kind] & ffmpeg_enables(configuration, kind)
+        extra = FOR_TESTS.get(kind, set()) & ffmpeg_enables(configuration, kind)
         if extra:
             sys.exit('this FFmpeg was built --for-tests (%s %s): the package carries one without' % (kind, ', '.join(sorted(extra))))
 

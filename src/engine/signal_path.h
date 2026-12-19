@@ -47,6 +47,7 @@ struct PathFacts {
 	// "bit-perfect" says; it is named so that a lowered level is not a mystery. 1.0: at full.
 	bool have_hardware_volume = false;
 	double hardware_volume_min = 1.0, hardware_volume_max = 1.0;
+	bool hardware_volume_ours = false;   // set there by Arietta, for DSD (AlsaOutput::set_card_volume_for_dsd)
 	bool hardware_muted = false;
 
 	// Arietta's own volume stage in the output (volume.h): the volume it applies (1.0 = none), and the

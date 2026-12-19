@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "library/probe.h"
+#include "library/bluray.h"
+
+#include "library/file_signature.h"
 
 #include <cctype>
 
@@ -11,7 +14,9 @@
 
 #include "engine/cue.h"
 #include "library/cover.h"
+#include "library/guess.h"
 #include "engine/ffmpeg_source.h"
+#include "engine/dvd_image.h"
 #include "engine/game_music.h"
 #include "engine/sacd_text.h"
 #include "engine/source.h"
@@ -35,7 +40,36 @@ FileRecord probe_disc(const std::string& path) {
 	SacdDiscText disc;
 	std::string error;
 	if (!read_sacd_text(path, disc, &error)) {
-		record.problem = "not an SACD image";
+		const auto parts = dvd_parts(path);
+		if (parts.empty()) record.problem = "not an SACD image or a supported DVD title set";
+		// A DVD rip often has a short file name inside an Artist - Album folder.
+		// Use a clearly named parent in preference to the abbreviation.
+		const auto file = std::filesystem::path(path);
+		std::string folder = file.parent_path().filename().generic_string();
+		const auto split = folder.find('_');
+		if (split != std::string::npos && split == folder.rfind('_') && folder.find(" - ") == std::string::npos)
+			folder.replace(split, 1, " - ");
+		const auto names = guess_from_path(folder + "/01 - Track", false);
+		const bool use_folder = file.stem().generic_string().size() <= 4 && !names.album_artist.empty() && !names.album.empty();
+		for (size_t i = 0; i < parts.size(); ++i) {
+			FfmpegSource track(path, nullptr, &parts[i]);
+			TrackRecord t;
+			t.subtrack = (int)i;
+			t.tags.track = (int)i + 1;
+			t.tags.track_total = (int)parts.size();
+			if (use_folder) {
+				t.tags.album = names.album;
+				t.tags.artists = t.tags.album_artists = {names.album_artist};
+				t.tags.date = names.date;
+			}
+			t.audio.format = track.codec();
+			t.audio.lossless = t.audio.format == "MLP" || t.audio.format.starts_with("PCM_");
+			t.audio.seconds = track.duration();
+			t.audio.channels = (int)track.format().channels;
+			t.audio.rate = (int)track.format().rate;
+			t.audio.bits = (int)track.format().bits;
+			record.tracks.push_back(std::move(t));
+		}
 		return record;
 	}
 	const bool has_stereo = disc.find(TrackRef::Area::Stereo) != nullptr;
@@ -182,6 +216,23 @@ FileRecord probe_with_decoder(const std::string& path, const std::string& tag_er
 		t.audio.rate = (int)f.rate;
 		t.audio.channels = (int)f.channels;
 		t.audio.bits = f.kind == SampleKind::DSD ? 1 : (int)f.bits;
+		if (ending == ".m2ts") {
+			const auto file = std::filesystem::path(path);
+			const auto dir = file.parent_path();
+			const auto clips = bluray_tracks(dir);
+			if (const auto clip = clips.find(file.filename().generic_string()); clip != clips.end()) {
+				const auto& entry = clip->second;
+				const auto album = dir.parent_path().parent_path().filename().generic_string();
+				const auto names = guess_from_path(album + "/track.m2ts", false);
+				t.tags.album = (names.album.empty() ? album : names.album) + " [Blu-ray " + entry.playlist + "]";
+				if (!names.album_artist.empty()) t.tags.album_artists = {names.album_artist};
+				if (t.tags.artists.empty() && !names.artist.empty()) t.tags.artists = {names.artist};
+				if (t.tags.date.empty()) t.tags.date = names.date;
+				t.tags.track = entry.number;
+				t.tags.track_total = entry.total;
+				if (t.tags.title.empty()) t.tags.title = "Track " + std::to_string(entry.number);
+			}
+		}
 		// An album in one file that the tag reader does not know (TAK, Matroska with an older
 		// TagLib) is its parts all the same, as where the file is handed over (expand_path).
 		if (!is_video_file(path) && !is_tracker_module(path)) {
@@ -198,7 +249,7 @@ FileRecord probe_with_decoder(const std::string& path, const std::string& tag_er
 
 // --- Records as bytes ----------------------------------------------------------------------------
 
-constexpr char kMagic[4] = {'A', 'R', 'r', '2'};
+constexpr char kMagic[4] = {'A', 'R', 'r', '3'};
 
 struct Writer {
 	std::string out;
@@ -305,7 +356,9 @@ bool is_image_file(std::string_view name) {
 	return e == ".jpg" || e == ".jpeg" || e == ".png" || e == ".webp" || e == ".gif" || e == ".bmp";
 }
 
-FileRecord probe_file(const std::string& path) {
+namespace {
+
+FileRecord probe_contents(const std::string& path) {
 	try {
 		if (lower_ending(path) == ".iso") return probe_disc(path);
 		if (is_game_music(path) && game_music_plays()) return probe_game_music(path);
@@ -351,6 +404,14 @@ FileRecord probe_file(const std::string& path) {
 	}
 }
 
+}  // namespace
+
+FileRecord probe_file(const std::string& path) {
+	FileRecord record = probe_contents(path);
+	if (record.problem.empty()) record.signature = file_signature(path);
+	return record;
+}
+
 std::string pack(const FileRecord& record) {
 	Writer w;
 	w.out.append(kMagic, 4);
@@ -358,6 +419,7 @@ std::string pack(const FileRecord& record) {
 	w.number(record.mtime);
 	w.text(record.problem);
 	w.number(record.has_picture);
+	w.text(record.signature);
 	w.number((int64_t)record.tracks.size());
 	for (const TrackRecord& r : record.tracks) {
 		const Tags& t = r.tags;
@@ -392,6 +454,7 @@ bool unpack(std::string_view bytes, FileRecord& record) {
 	record.mtime = r.number();
 	record.problem = r.text();
 	record.has_picture = r.number() != 0;
+	record.signature = r.text();
 	for (size_t n = r.count(); n > 0 && r.ok; --n) {
 		TrackRecord tr;
 		Tags& t = tr.tags;

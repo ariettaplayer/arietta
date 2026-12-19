@@ -30,7 +30,8 @@ struct MixLevels {
 	double centre_db = -3;             // the centre to left and right, each
 	double surround_db = -3;           // a surround to the front on its side; below -90: left out
 	bool lfe = false;                  // the bass effects channel mixed in where it has no loudspeaker
-	bool usual() const { return centre_db == -3 && surround_db == -3 && !lfe; }
+	bool mono = false;                 // after any downmix to left and right
+	bool usual() const { return !mono && centre_db == -3 && surround_db == -3 && !lfe; }
 	bool operator==(const MixLevels&) const = default;
 };
 

@@ -5,14 +5,21 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
 // One album: its picture, what it is, and its tracks.
-Item {
+BrowsePage {
+    navigationViews: [credit.focusTarget, tracks]
     id: page
+    // The store shares one detail model. Restore it when Back uncovers this page.
+    required property var albumKey
+    StackView.onActivated: if (album.albumId !== albumKey) library.openAlbum(albumKey)
     readonly property var album: library.album
     readonly property string heading: ""
-    readonly property string pageName: album ? album.title : ""   // (the title stands on the page itself, not in the head)
+    readonly property string pageName: album.title ?? ""   // (the title stands on the page itself, not in the head)
     property bool otherForm: false     // the multichannel form of a disc that has two
     // The picture as large as the page allows, within reason.
-    readonly property int side: Math.round(Math.max(260, Math.min(420, (page.width - 48) * 0.3)))
+    readonly property int side: Math.round(Math.max(308, Math.min(420, (page.width - 48) * 0.3)))
+    readonly property bool shortPage: height < 550
+    // What its booklets take below the buttons, so that the picture leaves room for them.
+    readonly property int extraHeight: ((album.booklets ?? []).length > 0 ? 44 : 0)
     // What is done with an album less often: under "More…", a menu as an album tile's.
     function offerMore(over) {
         const id = page.album.albumId
@@ -27,19 +34,37 @@ Item {
 
     RowLayout {
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: page.shortPage ? 14 : 24
         spacing: 28
 
         ColumnLayout {
             Layout.alignment: Qt.AlignTop
             Layout.preferredWidth: page.side
             Layout.maximumWidth: page.side
-            spacing: 10
+            spacing: page.shortPage ? 5 : 10
             Cover {
-                Layout.preferredWidth: page.side
-                Layout.preferredHeight: page.side
+                readonly property int size: Math.max(80, Math.min(page.side, page.height - (page.shortPage ? 200 : 256) - (page.album.otherForm ? 44 : 0) - page.extraHeight))
+                Layout.preferredWidth: size
+                Layout.preferredHeight: size
                 source: page.album.cover ?? ""
                 name: page.album.title ?? ""
+                Press {
+                    id: findCover
+                    visible: parent.source.length === 0 && page.album.albumId > 0
+                    name: qsTr("Find cover online")
+                    tip: qsTr("Search MusicBrainz using the album title and artist")
+                    description: tip
+                    onActivated: ApplicationWindow.window.openNames(page.album.albumId, false, true)
+                    Label2 {
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 8
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: findCover.name
+                        color: findCover.containsMouse || findCover.activeFocus ? Theme.signal : Theme.paper
+                        font.underline: findCover.containsMouse
+                    }
+                }
             }
             Text {
                 textFormat: Text.PlainText
@@ -49,28 +74,50 @@ Item {
                 color: Theme.paper
                 font.pixelSize: Theme.large
                 wrapMode: Text.Wrap
-                maximumLineCount: 3
+                maximumLineCount: page.shortPage ? 2 : 3
                 elide: Text.ElideRight
             }
-            Text {
-                textFormat: Text.PlainText
+            ArtistLink {
+                id: credit
                 Layout.fillWidth: true
                 text: page.album.artist ?? ""
-                color: Theme.signal
+                ink: Theme.signal
                 font.pixelSize: Theme.normal + 1
                 elide: Text.ElideRight
             }
-            Label2 {
+            Flow {
                 Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                text: {
-                    const a = page.album
-                    const parts = []
-                    if (a.year > 0) parts.push(a.year)
-                    parts.push(qsTr("%n track(s)", "", a.tracks))
-                    if (a.discs > 1) parts.push(qsTr("%n disc(s)", "", a.discs))
-                    parts.push(a.duration)
-                    return parts.join("  ·  ")
+                spacing: 10
+                Repeater {
+                    model: (page.album.year > 0 ? [{ kind: "year", word: String(page.album.year) }] : [])
+                        .concat((page.album.genres ?? []).map(g => ({ kind: "genre", word: g })))
+                    Label2 {
+                        required property var modelData
+                        text: modelData.word
+                        width: Math.min(implicitWidth, parent.width)
+                        elide: Text.ElideRight
+                        font.underline: follow.containsMouse
+                        color: follow.containsMouse ? Theme.signal : Theme.paper
+                        Press {
+                            id: follow
+                            role: Accessible.Link
+                            name: modelData.kind === "year" ? qsTr("Year: %1").arg(modelData.word) : qsTr("Genre: %1").arg(modelData.word)
+                            onActivated: ApplicationWindow.window.related(modelData.kind, modelData.word)
+                        }
+                    }
+                }
+                Label2 {
+                    width: Math.min(implicitWidth, parent.width)
+                    wrapMode: Text.Wrap
+                    text: {
+                        const a = page.album
+                        if (!a.albumId) return ""
+                        const parts = []
+                        parts.push(qsTr("%n track(s)", "", a.tracks))
+                        if (a.discs > 1) parts.push(qsTr("%n disc(s)", "", a.discs))
+                        parts.push(a.duration)
+                        return parts.join("  ·  ")
+                    }
                 }
             }
             Label2 {
@@ -78,8 +125,9 @@ Item {
                 text: (page.album.format ?? "") + (page.album.otherForm ? "  ·  " + qsTr("stereo and %1 channels").arg(page.album.channels) : "")
                 color: Theme.paper
             }
-            RowLayout {
-                Layout.topMargin: 10
+            Flow {
+                Layout.fillWidth: true
+                Layout.topMargin: page.shortPage ? 4 : 10
                 spacing: 8
                 TextButton { text: qsTr("Play"); strong: true; onClicked: playback.playAlbum(page.album.albumId, 0, page.otherForm) }
                 TextButton { text: qsTr("Next"); onClicked: { playback.queueAlbum(page.album.albumId, true); said(qsTr("is next")) } }
@@ -98,9 +146,25 @@ Item {
                 lit: page.otherForm
                 onClicked: page.otherForm = !page.otherForm
             }
+            // Its booklets (documents beside the music), opened in the system's program only when pressed.
+            Flow {
+                Layout.fillWidth: true
+                visible: (page.album.booklets ?? []).length > 0
+                spacing: 8
+                Repeater {
+                    model: page.album.booklets ?? []
+                    TextButton {
+                        required property var modelData
+                        text: (page.album.booklets ?? []).length === 1 ? qsTr("Booklet") : modelData.name
+                        name: qsTr("Open the booklet %1").arg(modelData.name)
+                        onClicked: library.openBooklet(modelData.path)
+                    }
+                }
+            }
             Item { Layout.fillHeight: true }
         }
         TrackList {
+            id: tracks
             Layout.fillWidth: true
             Layout.fillHeight: true
             model: library.albumTracks

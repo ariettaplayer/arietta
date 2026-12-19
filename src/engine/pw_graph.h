@@ -57,6 +57,8 @@ public:
 
 	// The node id of our stream, once PipeWire has given it one.
 	void set_own_node(uint32_t id);
+	// On the PipeWire loop only. Zero while unlinked or linked to several targets.
+	uint64_t sink_serial() const;
 	// Writes the target, device format, volumes and other programs into `facts`.
 	void fill(PathFacts& facts) const;
 	// The programs that have a stream into the node of that name (ours left out). For telling who
@@ -78,6 +80,7 @@ private:
 
 	struct NodeGlobal {
 		std::string name, description, application, media_class;
+		uint64_t serial = 0;
 	};
 	struct LinkGlobal {
 		uint32_t out_node, in_node;

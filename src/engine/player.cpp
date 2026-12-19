@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <chrono>
 #include <deque>
+#include <optional>
 #include <thread>
 
 #include "engine/bitstream.h"
@@ -117,6 +118,11 @@ void Player::set_dsd_output(uint32_t dsd_rate, unsigned order) {
 	post({Request::Settings, 0});
 }
 
+void Player::set_dsd_stays(bool on) {
+	dsd_stays_ = on;
+	post({Request::Settings, 0});
+}
+
 void Player::set_resample_filter(ResampleFilter filter) {
 	filter_ = filter;
 	post({Request::Settings, 0});
@@ -179,6 +185,10 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	bool stream_rate_changed = false; // Arietta changes the stream's rate (and so leaves room for its tracks' peaks: with_room_for_peaks)
 	bool stream_deemphasised = false; // the stream has the stage that undoes pre-emphasis (its tracks were mastered with it)
 	bool stream_dsd_native = false;   // DSD goes out as DSD (nothing can be done to its level)
+	bool stream_dsd_stays = false;    // opened while DSD was to stay DSD (set_dsd_stays)
+	// The volume of DSD made anew (set_dsd_stays), which the stage before the modulator reads as it
+	// plays; null where the stream has none.
+	std::shared_ptr<std::atomic<double>> remade_gain;
 	bool stream_coded = false;        // a coded stream goes out as the file has it, for a receiver to decode (nothing can be done to it)
 	bool stream_talk = false;         // its tracks are talk (is_talk), which has a speed of its own
 	SpeedSetting stream_speed;        // the speed and pitch its stage plays at (off: no such stage)
@@ -290,8 +300,14 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		text += device;
 		const bool exact = stages.empty() && path.exact;
 		const bool shaped = path.shaped || (proc && proc->shapes());
-		if (text == np.output_path && stages == np.stages && exact == np.exact && shaped == np.shaped) return false;
+		const uint32_t sent_rate = proc ? proc->output_format().rate : stream_in.rate;
+		const bool same_clock = np.stream_rate == sent_rate && np.system_rate == path.system_rate && np.system_resampled == path.resampled;
+		np.stream_rate = sent_rate;
+		np.system_rate = path.system_rate;
+		np.system_resampled = path.resampled;
+		if (same_clock && text == np.output_path && stages == np.stages && exact == np.exact && shaped == np.shaped && path.own_gain == np.own_gain) return false;
 		np.shaped = shaped;
+		np.own_gain = path.own_gain;
 		np.output_path = std::move(text);
 		np.stages = std::move(stages);
 		np.stage_kinds = std::move(kinds);
@@ -347,10 +363,32 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		}
 		return !pending.empty() ? pending.front().offset : start_at;
 	};
+	const auto report_route_change = [&] {
+		if (events_.on_notice && out_->take_route_change())
+			events_.on_notice("the sound system changed outputs during playback. A brief interruption is possible.");
+	};
+	// What the output in use has lacked or recovered from since it was opened, as far as said.
+	double starved_said = 0;
+	uint64_t recovered_said = 0;
+	const auto say_interruptions = [&] {
+		if (!events_.on_interruption || !out_->is_open()) return;
+		const double starved = out_->starved_seconds();
+		if (starved > starved_said + 1e-6) {
+			events_.on_interruption({Interruption::RanDry, starved - starved_said, 1, {}});
+			starved_said = starved;
+		}
+		const uint64_t recovered = out_->recovered_underruns();
+		if (recovered > recovered_said) {
+			events_.on_interruption({Interruption::Underruns, 0, recovered - recovered_said, {}});
+			recovered_said = recovered;
+		}
+	};
 	const auto progress = [&](bool force) {
 		if (!have_current) return;
 		if (!force && clock::now() - last_progress < std::chrono::milliseconds(250)) return;
 		last_progress = clock::now();
+		say_interruptions();
+		report_route_change();
 		// The output learns about its path as it goes (and the path can change): keep the text current.
 		if (describe_path(current)) {
 			if (events_.on_output_path) events_.on_output_path(current.output_path);
@@ -358,12 +396,23 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		}
 		if (events_.on_progress) events_.on_progress(std::max(0.0, audible_position()), current.duration, paused);
 	};
+	// At decoder EOF the filters may still hold the loudest samples. Wait until
+	// the stream has been flushed or the next track is about to use the same
+	// filters. Never flush between gapless tracks just to read their counters.
+	std::optional<std::string> report_for;
+	const auto report_track = [&] {
+		if (!report_for) return;
+		const std::string note = proc->report();
+		if (!note.empty() && events_.on_notice) events_.on_notice(*report_for + ": " + note);
+		report_for.reset();
+	};
 	// Drop everything that is queued and carry on with track `index` at `seconds`.
 	const auto jump = [&](size_t index, double seconds) {
 		halted = false;
 		// Leaving what is being heard, unless this is a move within it.
 		if (have_current && events_.on_left && !(index < queue.size() && queue[index].id == current.id))
 			events_.on_left(current, std::max(0.0, audible_position()), false);
+		report_track();
 		if (out_->is_open()) out_->discard();
 		if (proc) proc->reset();
 		fader.reset();
@@ -381,22 +430,31 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		// would start with a step.
 		soft_start = seconds > 0;
 	};
-	// Before a stream is closed: say so if it had to send silence because the audio came too late.
+	// Report missing audio and device recoveries separately when the stream closes.
 	const auto close_output = [&] {
+		report_track();
 		if (out_->is_open()) {
 			// Where what is heard had got to when its stream ended.
 			if (have_current && current_stream == stream_number) stream_left_at = std::max(0.0, audible_position());
 			++stream_number;
-			const double starved = out_->starved_seconds();
+			report_route_change();
+			say_interruptions();
+			// In words at the end, for a listener that does not hear of each as it happens.
+			const double starved = events_.on_interruption ? 0.0 : out_->starved_seconds();
 			if (starved > 0 && events_.on_notice) {
 				char text[160];
-				std::snprintf(text, sizeof text, "the output ran out of audio for %.2f s in total: the computer was too busy to decode in time", starved);
+				std::snprintf(text, sizeof text, "the output ran out of audio for %.2f s in total", starved);
 				events_.on_notice(text);
 			}
+			const uint64_t recovered = events_.on_interruption ? 0 : out_->recovered_underruns();
+			if (recovered && events_.on_notice)
+				events_.on_notice("recovered from " + std::to_string(recovered) + " device underrun" + (recovered == 1 ? "" : "s"));
 		}
 		fader.reset();
 		fade_from = fade_to = -1;
 		out_->close();
+		starved_said = 0;
+		recovered_said = 0;
 	};
 	// The volume: what is set, and whether the stream that is open carries DSD converted to PCM only
 	// because the volume is down (at full volume it can be DSD again).
@@ -426,8 +484,9 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		if (!stream_processing) return true;
 		const Processing& was = *stream_processing;
 		if (was.equaliser != now.equaliser || was.correction != now.correction) return true;
-		if (!(was.crossfeed == now.crossfeed) && crossfeed_suits(stream_uses.audio)) return true;
+		if ((was.downmix.mono != now.downmix.mono || !(was.crossfeed == now.crossfeed)) && crossfeed_suits(stream_uses.audio)) return true;
 		if (!(was.dsd_to_pcm == now.dsd_to_pcm) && stream_uses.dsd_to_pcm) return true;
+		if (stream_dsd_stays != dsd_stays_.load() && stream_uses.dsd_to_pcm) return true;
 		if (!(was.downmix == now.downmix) && stream_uses.downmix) return true;
 		if (was.deemphasis != now.deemphasis && stream_uses.emphasised) return true;
 		if (!(stream_speed == wanted_speed(now, stream_talk, stream_uses.station))) return true;
@@ -451,7 +510,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			return processing_;
 		}();
 		if (stream_mode_.load() != stream_streams && stream_uses.coded) return true;
-		if (stream_coded) return now->equaliser || now->correction || now->crossfeed.on() || wanted_speed(*now, stream_talk, false).on();   // it would be decoded here for them
+		if (stream_coded) return now->equaliser || now->correction || now->crossfeed.on() || now->downmix.mono || wanted_speed(*now, stream_talk, false).on();   // it would be decoded here for them
 		if (stream_dsd_native) return dsd_mode_ == DsdMode::Auto && !now->at_work_on(stream_in, stream_talk).empty();
 		return pcm_made_otherwise(*now);
 	};
@@ -617,7 +676,12 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 					jump(at, here);
 					moved = true;
 				};
-				if (out_->is_open() && !out_->set_gain(gain_of(db))) {
+				if (remade_gain && out_->is_open()) {
+					// DSD made anew: its volume is a stage before the modulator. At full volume again,
+					// DSD that was made anew for the volume alone goes out as it is.
+					if (db == 0.0 && converted_for_volume) reopen();
+					else remade_gain->store(gain_of(db));
+				} else if (out_->is_open() && !out_->set_gain(gain_of(db))) {
 					if (stream_coded || dsd_mode_ == DsdMode::Auto) {
 						reopen();          // DSD is converted to PCM while the volume is down, a coded stream decoded here; both are said
 					} else {
@@ -662,6 +726,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			last_recovery = now;
 		}
 		if (events_.on_notice) events_.on_notice(moved.empty() ? out_->last_error() + "; carrying on another way" : moved);
+		if (moved.empty() && events_.on_interruption) events_.on_interruption({Interruption::CarriedOn, 0, 1, out_->last_error()});
 		const size_t at = audible_index();
 		const double position = std::max(0.0, audible_position());
 		close_output();
@@ -675,6 +740,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 	// the player goes on.
 	const auto output_failed = [&]() -> bool {
 		error("output failed: " + out_->last_error());
+		if (events_.on_interruption) events_.on_interruption({Interruption::Failed, 0, 1, out_->last_error()});
 		if (!stay_.load()) {
 			stop_ = true;
 			return false;
@@ -702,6 +768,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		if (proc) {
 			converted.clear();
 			proc->finish(converted);
+			report_track();
 			if (!converted.empty()) out_->write(converted.data(), converted.size(), stop_);
 		}
 		out_->finish();
@@ -758,6 +825,8 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		stream_rate_changed = false;
 		stream_deemphasised = false;
 		stream_dsd_native = false;
+		stream_dsd_stays = false;
+		remade_gain.reset();
 		stream_coded = false;
 		stream_talk = talk;
 		stream_speed = {};
@@ -841,15 +910,23 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 
 		out_->set_gain(gain_of(volume_db));       // kept by the output for the stream it opens next
 		converted_for_volume = false;
-		// Whatever becomes PCM here is to leave as DSD (see set_dsd_output), unless the volume is down.
-		const bool remake = to_dsd != 0 && dsd_mode_ != DsdMode::Pcm && volume_db >= 0.0;
-		const std::string as_dsd = "DSD" + std::to_string(dsd_multiple(to_dsd));
+		// DSD that is to stay DSD (set_dsd_stays) is made anew at its own rate where it has to become
+		// PCM on the way; everything as DSD (set_dsd_output) at the rate asked for.
+		const bool stays = dsd_stays_.load() && dsd_mode_ == DsdMode::Auto;
+		stream_dsd_stays = stays;
+		const uint32_t remake_to = to_dsd != 0 ? to_dsd : f.kind == SampleKind::DSD && stays ? f.rate : 0;
+		// Whatever becomes PCM here is to leave as DSD (see set_dsd_output), unless the volume is
+		// down and DSD is not to stay DSD (only then can the volume be a stage of its own).
+		bool remake = remake_to != 0 && dsd_mode_ != DsdMode::Pcm && (volume_db >= 0.0 || stays);
+		const std::string as_dsd = "DSD" + std::to_string(dsd_multiple(remake_to));
 		if (f.kind == SampleKind::DSD && mixing && dsd_mode_ != DsdMode::Native) {
 			// Channels can only be mixed as PCM: no attempt at DSD as DSD.
-		} else if (f.kind == SampleKind::DSD && dsd_mode_ == DsdMode::Auto && volume_db < 0.0) {
-			// DSD as DSD has no volume. The listener turned it down, so the DSD is converted.
+		} else if (f.kind == SampleKind::DSD && dsd_mode_ == DsdMode::Auto && volume_db < 0.0 && !caps.dsd_volume) {
+			// DSD as DSD has no volume. The listener turned it down, so the DSD is converted (and
+			// made into DSD again where it is to stay DSD).
 			converted_for_volume = true;
-			notice("the volume is turned down, which DSD as DSD cannot follow: converting DSD to PCM meanwhile");
+			notice(remake ? "the volume is turned down, which DSD as DSD cannot follow: the DSD is converted to PCM for that and made into " + as_dsd + " again"
+			              : "the volume is turned down, which DSD as DSD cannot follow: converting DSD to PCM meanwhile");
 		} else if (f.kind == SampleKind::DSD && dsd_mode_ == DsdMode::Auto && !at_work.empty()) {
 			// Filters work on PCM. The listener switched them on, so the DSD is converted.
 			notice(named_with_verb(at_work, "is", "are") +
@@ -860,7 +937,14 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		} else if (f.kind == SampleKind::DSD && dsd_mode_ != DsdMode::Pcm) {
 			std::unique_ptr<Processor> chain;
 			const AudioFormat dsd = seated(chain, f);
-			if (out_->open(dsd, &why)) {
+			const bool opened = out_->open(dsd, &why);
+			if (opened && volume_db < 0.0 && dsd_mode_ == DsdMode::Auto && !out_->set_gain(gain_of(volume_db))) {
+				// The output said it lowers DSD itself (its device's own volume) and cannot now.
+				out_->close();
+				converted_for_volume = true;
+				notice(remake ? "the volume is turned down, and the device's own volume cannot follow it now: the DSD is converted to PCM for that and made into " + as_dsd + " again"
+				              : "the volume is turned down, and the device's own volume cannot follow it now: converting DSD to PCM meanwhile");
+			} else if (opened) {
 				proc = std::move(chain);
 				stream_dsd_native = true;
 				if (!at_work.empty()) notice(named_with_verb(at_work, "does", "do") + " not reach DSD that goes out as DSD");
@@ -870,12 +954,15 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 					out_->set_gain(1.0);
 				}
 				return true;
+			} else {
+				if (dsd_mode_ == DsdMode::Native) {
+					error(ref.label() + ": " + why);
+					return false;
+				}
+				// DSD that was to stay DSD at its own rate: the output does not take that, so PCM.
+				if (to_dsd == 0) remake = false;
+				notice("this output does not take native DSD now (" + why + "); converting DSD to PCM instead" + (remake ? ", and that to " + as_dsd : ""));
 			}
-			if (dsd_mode_ == DsdMode::Native) {
-				error(ref.label() + ": " + why);
-				return false;
-			}
-			notice("this output does not take native DSD now (" + why + "); converting DSD to PCM instead" + (remake ? ", and that to " + as_dsd : ""));
 		}
 
 		const bool may_resample = resample_mode_ != ResampleMode::Off;
@@ -883,15 +970,19 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		uint32_t rate = may_resample ? plan.rate : 0;                 // the PCM rate to send; 0: as it comes
 		unsigned bits = output_bits_ > 0 ? (unsigned)output_bits_ : output_bits_ == 0 ? plan.bits : 0;
 		enum class Why { Device, System, Asked } rate_why = Why::Device;
-		// Upsampling asked for: PCM the device takes as it is goes out at the rate chosen (as it is
-		// made: the highest rate the device has that is a power of two times its own).
-		if (upsampling && may_resample && f.kind == SampleKind::PCM && rate == 0) {
-			if (const uint32_t up = upsample_target(f.rate, caps.rates, upsample_to)) {
-				rate = up;
-				rate_why = Why::Asked;
-			} else if (upsample_to.exactly_hz > f.rate && !caps.rates.empty()) {
-				notice("upsampling to " + khz(upsample_to.exactly_hz) + " was asked for, which this output does not take: " + khz(f.rate) + " goes out as it is");
-			}
+		// An explicit higher rate takes precedence over the fallback for a
+		// device that cannot play the source rate. Other upsampling rules
+		// apply only where the device would play the track as it came.
+		const auto requested_rate = [&](const DeviceCaps& device, uint32_t fallback) -> uint32_t {
+			if (!upsampling || !may_resample || f.kind != SampleKind::PCM || (fallback && !upsample_to.exactly_hz)) return 0;
+			return upsample_target(f.rate, device.rates, upsample_to);
+		};
+		if (const uint32_t up = requested_rate(caps, rate)) {
+			rate = up;
+			rate_why = Why::Asked;
+		} else if (upsampling && may_resample && f.kind == SampleKind::PCM && rate == 0 &&
+		           upsample_to.exactly_hz > f.rate && !caps.rates.empty()) {
+			notice("upsampling to " + khz(upsample_to.exactly_hz) + " was asked for, which this output does not take: " + khz(f.rate) + " goes out as it is");
 		}
 		AudioFormat before_rate, before_bits;                         // the audio as it is before those stages
 		uint32_t opened_rate = 0;                                     // the rate the output was last asked to open at
@@ -934,6 +1025,11 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 					proc = make_chain(std::move(proc), std::move(stage));
 					stream_uses.downmix = true;
 				}
+			// Mix before room correction so each loudspeaker keeps its own filter.
+			if (auto stage = wanted->downmix.mono ? make_mono(fmt) : nullptr) {
+				fmt = stage->output_format();
+				proc = make_chain(std::move(proc), std::move(stage));
+			}
 			stream_levelled = false;
 			if (want_level || (rate_after && rate != 0 && rate != fmt.rate))
 				if (auto stage = make_leveller(fmt)) {
@@ -972,13 +1068,30 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		};
 
 		// Everything as DSD: the same stages, a modulator behind them, and the output is asked for DSD.
-		if (to_dsd != 0 && dsd_mode_ != DsdMode::Pcm && volume_db < 0.0) {
+		if (to_dsd != 0 && dsd_mode_ != DsdMode::Pcm && volume_db < 0.0 && !stays) {
 			if (!converted_for_volume) notice("the volume is turned down, which DSD cannot follow: playing PCM meanwhile");
 			converted_for_volume = true;
 		} else if (remake) {
 			AudioFormat fmt;
 			if (common_stages(fmt, 0, false)) {
-				if (auto stage = make_pcm_to_dsd(fmt, to_dsd, to_dsd_order, filter)) {
+				// DSD made into PCM by Arietta's converter keeps the DSD reference level at half of
+				// PCM full scale (at 0 dB), and the modulator puts PCM full scale at that level: made
+				// anew, DSD is as loud as it was, so what the conversion left out is brought back
+				// before the modulator (in float: nothing is cut there).
+				double back = 1.0;
+				if (f.kind == SampleKind::DSD) {
+					const double used = want_level ? 0.0 : wanted->dsd_to_pcm.gain_db;
+					back = used == 0 ? 2.0 : std::abs(used - kDsdReferenceGainDb) < 1e-6 ? 1.0 : 2.0 / std::pow(10.0, used / 20.0);
+				}
+				// The listener's volume, where it cannot be the output's: there too.
+				if (stays) remade_gain = std::make_shared<std::atomic<double>>(gain_of(volume_db));
+				if (stays || back != 1.0) {
+					if (auto stage = make_live_gain(fmt, remade_gain ? remade_gain : std::make_shared<std::atomic<double>>(1.0), back)) {
+						fmt = stage->output_format();
+						proc = make_chain(std::move(proc), std::move(stage));
+					}
+				}
+				if (auto stage = make_pcm_to_dsd(fmt, remake_to, to_dsd_order, filter)) {
 					AudioFormat dsd = stage->output_format();
 					proc = make_chain(std::move(proc), std::move(stage));
 					dsd = seated(proc, dsd);
@@ -993,6 +1106,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 				}
 			}
 			proc.reset();
+			remade_gain.reset();
 			stream_levelled = false;
 			stream_rate_changed = false;
 			stream_deemphasised = false;
@@ -1014,12 +1128,23 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 				}
 			before_bits = fmt;
 			reducing = false;
-			if (bits != 0)
+			// On direct outputs, apply live gain before reducing floating
+			// samples, even when the listener chose a particular bit depth.
+			const bool reduce_at_output = floating_pcm(fmt.pcm) && out_->accepts_double_pcm();
+			out_->set_float_bits(output_bits_);
+			if (reduce_at_output) {
+				reducing = bits > 0 && bits <= 24;
+			} else if (bits != 0)
 				if (auto stage = make_bit_reducer(fmt, bits)) {
 					fmt = stage->output_format();
 					proc = make_chain(std::move(proc), std::move(stage));
 					reducing = true;
 				}
+			// Keep the low bits until the output knows the device's sample format.
+			if (proc && fmt.pcm == PcmFormat::F32 && proc->can_hand_on_doubles() && out_->accepts_double_pcm()) {
+				proc->hand_on_doubles();
+				fmt = proc->output_format();
+			}
 			// Last, so that channels that stay silent stay digital silence (no dither in them).
 			fmt = seated(proc, fmt);
 			opened_rate = fmt.rate;
@@ -1035,10 +1160,9 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			if (now.rates.empty() || std::find(now.rates.begin(), now.rates.end(), opened_rate) != now.rates.end()) break;
 			notice(why);
 			plan = plan_playback(f, now);
-			rate = plan.rate;
-			if (upsampling && f.kind == SampleKind::PCM && rate == 0)
-				if (const uint32_t up = upsample_target(f.rate, now.rates, upsample_to)) rate = up;
-			rate_why = rate != 0 && upsampling && f.kind == SampleKind::PCM && plan.rate == 0 ? Why::Asked : Why::Device;
+			const uint32_t up = requested_rate(now, plan.rate);
+			rate = up ? up : plan.rate;
+			rate_why = up ? Why::Asked : Why::Device;
 			opened = open_with();
 		}
 		if (!opened) {
@@ -1280,7 +1404,8 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			// The same for the speed: music and talk have each their own, and a station none.
 			const bool speed_fits = stream_coded || stream_dsd_native || stream_speed == wanted_speed(*processing_now, talk, is_stream_url(queue[di].ref.path));
 			bool kept = true;                  // the track goes on in the stream that is open
-			if (!out_->is_open() || !stream_in.same_stream_format(f) || !level_fits || !deemphasis_fits || !processing_fits || !speed_fits) {
+			if (!out_->is_open() || !stream_in.same_stream_format(f) || !level_fits || !deemphasis_fits || !processing_fits || !speed_fits ||
+			    out_->needs_layout_update()) {
 				kept = false;
 				if (out_->is_open()) {
 					// A different format: what is queued in the old stream plays out first. After a
@@ -1331,10 +1456,11 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			}
 			// A stream that had been told it gets no more: its stages have given out their last
 			// samples and begin anew with this track.
+			report_track();
 			if (stream_ended && proc) proc->reset();
 			// Music that runs on from the track before (a stream with audio in it) glides to the
 			// new level; a stream's first track has it from its first sample.
-			if (stream_rate_changed) level = with_room_for_peaks(level, known);
+			if (stream_rate_changed) level = with_room_for_peaks(level, known, among_its_album);
 			if (stream_levelled && proc) proc->set_level(level.linear(), stream_has_audio && !stream_ended);
 			// What the stream holds now, for settings changed while it plays (made_otherwise).
 			if (opened->emphasised() && f.kind == SampleKind::PCM && f.rate >= 32000) stream_uses.emphasised = true;
@@ -1442,10 +1568,7 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 			if (src->damaged_frames() > 0)
 				error(queue[di].ref.label() + ": " + std::to_string(src->damaged_frames()) +
 				      " piece(s) of audio are damaged or missing (skipped or played as silence)");
-			if (proc) {
-				const std::string note = proc->report();
-				if (!note.empty() && events_.on_notice) events_.on_notice(queue[di].ref.label() + ": " + note);
-			}
+			if (proc) report_for = queue[di].ref.label();
 			// Another kind of audio from here on: a recording that changes its rate goes on in a
 			// stream of the new kind, at the same place; a station that came back with another kind
 			// is opened again as it is now. Neither moves the queue on.

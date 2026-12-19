@@ -10,6 +10,7 @@
 #include <random>
 #include <vector>
 
+#include "engine/output_ring.h"
 #include "engine/volume.h"
 
 using namespace arietta;
@@ -56,6 +57,54 @@ void run(VolumeKernel& k, std::vector<uint8_t>& b, size_t frame_bytes, size_t pi
 }
 
 }  // namespace
+
+TEST(Volume, QueuedPeaksKeepTheirHeadroomAcrossWrapAndGainChanges) {
+	AudioFormat f;
+	f.pcm = PcmFormat::F64;
+	f.channels = 2;
+	f.bits = 64;
+	OutputRing ring;
+	ring.configure(8, f, true, 7);
+	ASSERT_EQ(ring.size(), 7u * 8);
+	const std::vector<double> in = {1.25, -1.25, 0.75, -0.75, 0.5, -0.5, 1.5, -1.5};
+	const uint64_t start = 6 * 8;
+	ASSERT_EQ(ring.write(start, reinterpret_cast<const uint8_t*>(in.data()), 4 * 8), in.size() * sizeof(double));
+	VolumeKernel k;
+	k.configure(2, kRate, Container::S32, 32);
+	k.set_device_bits(32);
+	std::vector<uint8_t> out(4 * 8);
+	ring.read(start, out.data(), 4, &k);
+	EXPECT_EQ(at32(out, 0), INT32_MAX);
+	EXPECT_EQ(at32(out, 1), INT32_MIN);
+	// The same queued audio after a pause. Only the rendered copy was clipped.
+	k.set_gain(0.5);
+	k.settle();
+	ring.read(start, out.data(), 4, &k);
+	for (size_t i = 0; i < in.size(); ++i) EXPECT_EQ(at32(out, i), int32_t(in[i] * 1073741824.0));
+}
+
+TEST(Volume, FloatToPackedIntegerAppliesGainBeforeDither) {
+	AudioFormat f;
+	f.pcm = PcmFormat::F32;
+	f.channels = 1;
+	f.bits = 32;
+	OutputRing ring;
+	ring.configure(3, f, true, 5);
+	const float in[] = {1.25f, -1.25f, 0.25f, -0.25f};
+	ASSERT_EQ(ring.write(12, reinterpret_cast<const uint8_t*>(in), 12), sizeof(in));
+	VolumeKernel k;
+	k.configure(1, kRate, Container::S24_3, 32);
+	k.set_device_bits(24);
+	k.set_gain(0.5);
+	k.settle();
+	uint8_t out[12];
+	ring.read(12, out, 4, &k);
+	for (size_t i = 0; i < 4; ++i) {
+		const auto* p = out + 3 * i;
+		const int32_t v = int32_t(uint32_t(p[0]) << 8 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 24);
+		EXPECT_NEAR(v / 2147483648.0, in[i] * 0.5, 0.00001);
+	}
+}
 
 TEST(Volume, FullVolumeTouchesNothing) {
 	std::mt19937 rng(1);

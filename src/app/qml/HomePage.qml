@@ -24,7 +24,14 @@ Item {
     }
     Timer { id: refresh; interval: 1500; onTriggered: page.home = library.home() }
 
-    readonly property bool nothing: (home.goOn || []).length === 0 && (home.played || []).length === 0 && (home.added || []).length === 0
+    // What "play" goes on with first (the song Arietta was left on), then long tracks left in
+    // the middle; the waiting one is not listed twice.
+    readonly property var goOn: {
+        const w = playback.waitingSong
+        const rest = (home.goOn || []).filter(g => !w.trackId || g.trackId !== w.trackId)
+        return w.title ? [w].concat(rest) : rest
+    }
+    readonly property bool nothing: goOn.length === 0 && (home.played || []).length === 0 && (home.added || []).length === 0
 
     // One row of albums: as many as fit the width.
     component AlbumRow: ColumnLayout {
@@ -105,16 +112,16 @@ Item {
             width: flick.width - 12
             spacing: 8
 
-            // Long tracks left in the middle: started here, each goes on where it was left.
+            // The song Arietta was left on, then long tracks left in the middle: each goes on where it was left.
             Label2 {
-                visible: (page.home.goOn || []).length > 0
+                visible: page.goOn.length > 0
                 text: qsTr("Go on")
                 caps: true
                 color: Theme.signal
                 font.pixelSize: Theme.normal
             }
             Repeater {
-                model: page.home.goOn || []
+                model: page.goOn
                 Item {
                     id: going
                     required property var modelData
@@ -171,7 +178,7 @@ Item {
                     Press {
                         id: goArea
                         name: qsTr("Go on with %1 at %2").arg(going.modelData.title).arg(going.modelData.placeText)
-                        onActivated: playback.playTracks([going.modelData.trackId], 0)
+                        onActivated: going.modelData.waiting ? playback.togglePause() : playback.playTracks([going.modelData.trackId], 0)
                     }
                 }
             }

@@ -15,6 +15,10 @@
 //                                  "clock not valid", EBUSY a rate held by its other direction)
 //   actual_rate 48000              the rate its clock really runs at, whatever was set
 //   clock 1.05                     its clock that much fast (or slow)
+//   hold_write "/tmp/write"        hold the first transfer until this file is removed
+//   hold_empty "/tmp/empty"        on first running dry, make this file and wait for its removal
+//   refuse_after_frames 12000      writes fail with EIO after this many frames
+//   xrun_after 0.2                 one recoverable underrun after so many seconds of playing
 //   vanish_after 0.5               gone after so many seconds of playing, as if unplugged
 //   vanish_as "xrun"               how it goes: "disconnect" (the default; the kernel's way for a
 //                                  USB device: every call then says "no such device") or "xrun"
@@ -68,6 +72,7 @@ using Clock = std::chrono::steady_clock;
 
 struct Fake {
 	snd_pcm_ioplug_t io{};
+	snd_pcm_ioplug_callback_t callbacks{};
 	// What it was told to be.
 	std::vector<unsigned> rates{44100, 48000, 88200, 96000, 176400, 192000};
 	std::vector<unsigned> formats{SND_PCM_FORMAT_S16_LE, SND_PCM_FORMAT_S32_LE};
@@ -83,8 +88,10 @@ struct Fake {
 	unsigned actual_rate = 0;
 	double clock = 1.0;
 	double vanish_after = -1;
+	double xrun_after = -1;
+	long refuse_after_frames = -1;
 	bool vanish_as_xrun = false;
-	std::string record, gone_file, listen, starts;
+	std::string record, gone_file, listen, starts, hold_empty, hold_write;
 	std::string calls_itself = "Arietta stand-in device";
 	// What it is doing.
 	int timer = -1;
@@ -187,6 +194,10 @@ int fake_stop(snd_pcm_ioplug_t* io) {
 snd_pcm_sframes_t fake_pointer(snd_pcm_ioplug_t* io) {
 	Fake* f = of(io);
 	if (f->gone) return -EPIPE;
+	if (f->running && f->xrun_after >= 0 && f->ran + f->seconds_running() > f->xrun_after) {
+		f->xrun_after = -1;
+		return -EPIPE;
+	}
 	if (f->running && f->vanish_after >= 0 && f->ran + f->seconds_running() > f->vanish_after) {
 		f->go();
 		if (f->vanish_as_xrun) return -EPIPE;
@@ -215,6 +226,22 @@ snd_pcm_sframes_t fake_pointer(snd_pcm_ioplug_t* io) {
 	return snd_pcm_sframes_t(f->played % io->buffer_size);
 }
 
+void hold_once(std::string& path) {
+	if (path.empty()) return;
+	if (FILE* mark = std::fopen(path.c_str(), "w")) std::fclose(mark);
+	for (int i = 0; i < 3000 && access(path.c_str(), F_OK) == 0; ++i) usleep(1000);
+	path.clear();
+}
+
+// Keep the first empty delay query in flight until the test has queued more.
+int delayed_answer(snd_pcm_ioplug_t* io, snd_pcm_sframes_t* delay) {
+	Fake* f = of(io);
+	fake_pointer(io);
+	*delay = snd_pcm_sframes_t(io->appl_ptr - f->played);
+	if (f->running && *delay == 0) hold_once(f->hold_empty);
+	return 0;
+}
+
 snd_pcm_sframes_t fake_transfer(snd_pcm_ioplug_t* io, const snd_pcm_channel_area_t* areas, snd_pcm_uframes_t offset, snd_pcm_uframes_t size) {
 	Fake* f = of(io);
 	if (f->gone) return -ENODEV;
@@ -224,6 +251,12 @@ snd_pcm_sframes_t fake_transfer(snd_pcm_ioplug_t* io, const snd_pcm_channel_area
 		const ssize_t got = ::pread(f->in, to, bytes, f->heard_from + off_t(io->appl_ptr * f->frame));
 		if (got < ssize_t(bytes)) std::memset(to + std::max<ssize_t>(got, 0), 0, bytes - size_t(std::max<ssize_t>(got, 0)));
 		return snd_pcm_sframes_t(size);
+	}
+	hold_once(f->hold_write);
+	if (f->refuse_after_frames == 0) return -EIO;
+	if (f->refuse_after_frames > 0) {
+		size = std::min(size, snd_pcm_uframes_t(f->refuse_after_frames));
+		f->refuse_after_frames -= long(size);
 	}
 	// Interleaved: one area's start is the frame's start.
 	const uint8_t* from = static_cast<const uint8_t*>(areas[0].addr) + (areas[0].first + offset * areas[0].step) / 8;
@@ -417,6 +450,10 @@ extern "C" SND_PCM_PLUGIN_DEFINE_FUNC(arietta_fake) {
 			f->actual_rate = unsigned(v);
 		} else if (key == "clock") {
 			ok = snd_config_get_ireal(n, &f->clock) == 0;
+		} else if (key == "refuse_after_frames") {
+			ok = snd_config_get_integer(n, &f->refuse_after_frames) == 0 && f->refuse_after_frames >= 0;
+		} else if (key == "xrun_after") {
+			ok = snd_config_get_ireal(n, &f->xrun_after) == 0;
 		} else if (key == "vanish_after") {
 			ok = snd_config_get_ireal(n, &f->vanish_after) == 0;
 		} else if (key == "steps_ms") {
@@ -449,6 +486,10 @@ extern "C" SND_PCM_PLUGIN_DEFINE_FUNC(arietta_fake) {
 			const char* s = nullptr;
 			ok = snd_config_get_string(n, &s) == 0 && (std::strcmp(s, "xrun") == 0 || std::strcmp(s, "disconnect") == 0);
 			if (ok) f->vanish_as_xrun = std::strcmp(s, "xrun") == 0;
+		} else if (key == "hold_empty" || key == "hold_write") {
+			const char* s = nullptr;
+			ok = snd_config_get_string(n, &s) == 0;
+			if (ok) (key == "hold_empty" ? f->hold_empty : f->hold_write) = s;
 		} else if (key == "record" || key == "gone_file" || key == "calls_itself" || key == "listen" || key == "starts") {
 			const char* s = nullptr;
 			ok = snd_config_get_string(n, &s) == 0;
@@ -487,7 +528,9 @@ extern "C" SND_PCM_PLUGIN_DEFINE_FUNC(arietta_fake) {
 	}
 	f->io.version = SND_PCM_IOPLUG_VERSION;
 	f->io.name = f->calls_itself.c_str();
-	f->io.callback = can_pause ? &kWithPause : &kWithoutPause;
+	f->callbacks = can_pause ? kWithPause : kWithoutPause;
+	if (!f->hold_empty.empty()) f->callbacks.delay = delayed_answer;
+	f->io.callback = &f->callbacks;
 	f->io.private_data = f;
 	f->io.poll_fd = f->timer;
 	f->io.poll_events = POLLIN;

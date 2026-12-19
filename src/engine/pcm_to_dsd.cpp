@@ -215,11 +215,13 @@ PcmToDsd::PcmToDsd(unsigned channels, uint32_t pcm_rate, uint32_t dsd_rate, cons
 	// dB everywhere below it, little more than DSD64's -125: measured with the modulator's dither, a
 	// tone of 0.25), at the price of -108 dB from 30 to 40 kHz (DSD64 has -55 there), the ceiling at
 	// 0.72; from DSD256 on 50 kHz (-161 dB below 20 kHz). The one that looks ahead: 20 kHz at DSD64
-	// (-149 dB), 40 at DSD128 (-154 dB below 20 kHz, -149 to 40 kHz; 30 kHz would leave -165 to 20
-	// kHz and -130 from 30 to 40), on the same scale.
+	// (-149 dB), 35 at DSD128 (-161 dB below 20 kHz, -158 to 35 kHz, -137 to 40, on the same scale;
+	// 40 kHz left -154 below 20 kHz and -149 to 40, 30 kHz would leave -165 to 20 kHz and -130 from
+	// 30 to 40). Measured as tools/measure.py measures it: -168 dB below 20 kHz, -167 from 20 to 30
+	// kHz, -140 from 30 to 40, where a band of 40 kHz left -161, -159 and -156.
 	const double band = options.band_hz > 0 ? options.band_hz
 	                    : multiple == 1    ? 20000.0
-	                    : multiple == 2    ? (looks_ahead_ ? 40000.0 : 30000.0)
+	                    : multiple == 2    ? (looks_ahead_ ? 35000.0 : 30000.0)
 	                                       : 50000.0;
 	design_ = looks_ahead_ ? ModulatorDesign::make(8, dsd_rate, band, kLookAheadGain) : ModulatorDesign::make(options.order, dsd_rate, band, options.peak_gain);
 	if (!design_.valid()) return;

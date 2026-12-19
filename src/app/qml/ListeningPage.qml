@@ -12,6 +12,7 @@ Item {
     signal albumOpened(var albumId)
     signal artistOpened(var personId)
     readonly property string heading: qsTr("Listening")
+    RowMenu { id: heardMenu }
 
     property int period: playback.setting("listeningPeriod", 1)
     property var numbers: ({})
@@ -298,6 +299,7 @@ Item {
                     Layout.preferredWidth: 1
                     title: qsTr("Genres, by time")
                     rows: page.numbers.genreList ?? []
+                    onChosen: row => ApplicationWindow.window.related("genre", row.name)
                 }
             }
 
@@ -381,13 +383,24 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         text: heard.modelData.text
                     }
+                    // A song played before is played again by a click, as in other players' histories;
+                    // its album and the queue are in its menu. One no longer in the library opens its
+                    // album where that is still known.
                     Press {
                         id: heardArea
-                        enabled: heard.modelData.albumId > 0
-                        role: heard.modelData.albumId > 0 ? Accessible.Button : Accessible.StaticText
+                        readonly property bool playable: heard.modelData.trackId > 0 && heard.modelData.there
+                        enabled: playable || heard.modelData.albumId > 0
+                        role: enabled ? Accessible.Button : Accessible.StaticText
                         name: [heard.modelData.when, heard.modelData.title, heard.modelData.artist, heard.modelData.album].filter(w => (w ?? "").length > 0).join(", ")
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onActivated: page.albumOpened(heard.modelData.albumId)
+                        description: playable ? qsTr("Plays it; its menu opens the album or adds it to the queue") : qsTr("Opens its album")
+                        tip: playable ? qsTr("Play it") : ""
+                        offersMenu: playable
+                        onActivated: playable ? playback.playTracks([heard.modelData.trackId], 0) : page.albumOpened(heard.modelData.albumId)
+                        onMenuAsked: heardMenu.offer([
+                            { text: qsTr("Play"), act: () => playback.playTracks([heard.modelData.trackId], 0) },
+                            { text: qsTr("Play next"), act: () => playback.queueTracks([heard.modelData.trackId], true) },
+                            { text: qsTr("Add to the queue"), act: () => playback.queueTracks([heard.modelData.trackId], false) },
+                            { text: qsTr("Open the album"), enabled: heard.modelData.albumId > 0, act: () => page.albumOpened(heard.modelData.albumId) }], heard)
                     }
                 }
             }

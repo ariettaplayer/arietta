@@ -27,6 +27,7 @@
 
 struct pw_thread_loop;
 struct pw_stream;
+struct pw_time;
 struct spa_pod;
 
 struct spa_source;
@@ -34,6 +35,9 @@ struct spa_source;
 namespace arietta {
 
 class PwGraphWatch;
+
+// Time to the device through the last audio frame of the buffer being filled.
+int64_t pw_playback_delay_us(const pw_time& time, uint32_t stream_rate, bool native_dsd, uint32_t frames);
 
 class PwOutput final : public Output {
 public:
@@ -73,6 +77,8 @@ public:
 	uint32_t graph_rate() const { return graph_rate_.load(); }      // frames/s the PipeWire graph runs at
 	uint64_t underruns() const { return underruns_.load(); }
 	double starved_seconds() const override;
+	bool take_route_change() override { return route_changed_.exchange(false); }
+	bool needs_layout_update() const override;
 	DeviceCaps capabilities() const override;
 	bool failed() const override { return failed_.load(); }
 	std::string last_error() const override;
@@ -107,6 +113,9 @@ private:
 	Transport transport_ = Transport::Pcm;
 	bool allow_dop_ = false, dop_only_ = false, dop_trust_virtual_ = false;
 	std::unique_ptr<PwGraphWatch> watch_;
+	uint64_t last_sink_ = 0;   // PipeWire loop only while connected
+	std::atomic<bool> route_changed_{false};
+	std::atomic<bool> moved_{false};   // persists after the notice, including moves during pause
 	DsdPacker packer_;
 	DopPacker dop_packer_;
 	size_t stride_ = 0;                 // bytes per output frame (device layout)
@@ -146,8 +155,7 @@ private:
 	bool stream_active_ = true;         // guarded by the loop lock
 	spa_source* pause_timer_ = nullptr;
 	std::atomic<uint32_t> graph_rate_{0};
-	// The time the sound system says a sample needs from here to the device, in microseconds
-	// (-1: not known yet). finished() waits that long after the last sample has left.
+	// Delay through the last frame taken from the ring, in microseconds (-1 if unknown).
 	std::atomic<int64_t> device_delay_us_{-1};
 	std::atomic<uint64_t> underruns_{0};     // cycles in which audio was missing
 	std::atomic<uint64_t> starved_bytes_{0}; // how much silence that came to
