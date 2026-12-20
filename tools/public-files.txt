@@ -28,6 +28,8 @@ CHANGELOG.md
 SECURITY.md
 CONTRIBUTING.md
 .github/ISSUE_TEMPLATE/
+# The "Sponsor" button on the repository's page (Liberapay).
+.github/FUNDING.yml
 
 # The sources and how they are built.
 CMakeLists.txt

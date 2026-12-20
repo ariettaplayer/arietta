@@ -15,6 +15,9 @@ DSD, and shows you what happens to the sound on its way to your speakers.
 More pictures: [the albums](docs/screenshots/albums.png), [every track as a table](docs/screenshots/tracks.png).
 [Measurements](docs/measurements/README.md) of resampling, DSD conversion, dither, equalisation and peaks between samples.
 
+Arietta is free and made by one person. If it is worth something to you,
+[support it on Liberapay](https://liberapay.com/aposhtol/donate).
+
 ## What it does
 
 - **Plays your music untouched.** With the volume at full and nothing switched on, your DAC or
