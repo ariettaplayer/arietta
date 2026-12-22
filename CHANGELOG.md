@@ -4,6 +4,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Changes
 
+## 0.6.1 (2026-12-22)
+
+- **Ripping to Opus works.** Until now every rip of a CD to Opus stopped after its first track
+  ("the encoder libopus would not start"). Rips to the other kinds of file were not affected.
+- **A rip tries its files first.** If they cannot be written (a folder that takes no files, for
+  one), Arietta says so before it reads the disc.
+- **Croatian** corrected: the playback speed, which said "faster" of slower playback too, and the
+  wording in several places.
+
 ## 0.6.0 (2026-12-22)
 
 - **Visuals.** Pictures of the music as you hear it: the stereo picture (Vectorscope and

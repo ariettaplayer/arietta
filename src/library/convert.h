@@ -126,4 +126,9 @@ class Library;
 ConvertPlan convert_plan(Library& library, const ConvertJob& job);
 ConvertReport convert_tracks(Library& library, const ConvertJob& job, const std::function<void(const ConvertProgress&)>& progress = {});
 
+// The rate a file is written at: the music's if it is among those `allowed` (encode_rates(); empty:
+// any) and not above the ceiling, else half of it, a quarter ... (88.2 kHz becomes 44.1, not 48),
+// else the highest allowed under the ceiling.
+uint32_t rate_for(uint32_t rate, uint32_t ceiling, const std::vector<uint32_t>& allowed);
+
 }  // namespace arietta

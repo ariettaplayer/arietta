@@ -1881,7 +1881,8 @@ def the_app_answers_the_desktop_and_remembers(t, inst, exe, files):
     album = os.path.join(music, 'Desk Band - Desk Album (2022)')
     os.makedirs(album)
     shutil.copy(files['count30'], os.path.join(album, '01 - First Desk Song.wav'))
-    shutil.copy(files['count6'], os.path.join(album, '02 - Second Desk Song.wav'))
+    # (Long enough that "play" in the second run does not reach its end however slowly the app starts.)
+    shutil.copy(files['count30'], os.path.join(album, '02 - Second Desk Song.wav'))
     # The first song has words, in a file beside it; the second has none.
     with open(os.path.join(album, '01 - First Desk Song.lrc'), 'w') as f:
         f.write('[00:01.00]a line for the desk\n[00:04.00]and one more\n')

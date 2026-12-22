@@ -39,6 +39,20 @@ namespace arietta {
 
 namespace fs = std::filesystem;
 
+uint32_t rate_for(uint32_t rate, uint32_t ceiling, const std::vector<uint32_t>& allowed) {
+	const auto fits = [&](uint32_t r) { return r <= ceiling && (allowed.empty() || std::find(allowed.begin(), allowed.end(), r) != allowed.end()); };
+	if (fits(rate)) return rate;
+	for (uint32_t r = rate; r % 2 == 0 && r / 2 >= 8000;) {
+		r /= 2;
+		if (fits(r)) return r;
+	}
+	if (allowed.empty()) return std::min(rate, ceiling);
+	uint32_t best = 0;
+	for (const uint32_t r : allowed)
+		if (r <= ceiling) best = std::max(best, r);
+	return best != 0 ? best : allowed.front();
+}
+
 namespace {
 
 // What the stages make of the music: the shape the encoder is given.
@@ -52,22 +66,6 @@ struct Target {
 uint32_t ceiling_of(const ConvertOptions& o) {
 	if (o.highest_rate > 0) return o.highest_rate;
 	return encode_kind(o.as).lossless ? UINT32_MAX : 48000;
-}
-
-// The music's rate if the kind takes it, else half of it, a quarter ... (88.2 kHz becomes 44.1, not
-// 48), else the highest rate the encoder takes under the ceiling.
-uint32_t rate_for(uint32_t rate, uint32_t ceiling, const std::vector<uint32_t>& allowed) {
-	const auto fits = [&](uint32_t r) { return r <= ceiling && (allowed.empty() || std::find(allowed.begin(), allowed.end(), r) != allowed.end()); };
-	if (fits(rate)) return rate;
-	for (uint32_t r = rate; r % 2 == 0 && r / 2 >= 8000;) {
-		r /= 2;
-		if (fits(r)) return r;
-	}
-	if (allowed.empty()) return std::min(rate, ceiling);
-	uint32_t best = 0;
-	for (const uint32_t r : allowed)
-		if (r <= ceiling) best = std::max(best, r);
-	return best != 0 ? best : allowed.front();
 }
 
 Target target_of(const AudioFormat& music, const ConvertOptions& o) {

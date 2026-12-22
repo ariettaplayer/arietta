@@ -13,6 +13,7 @@
 #include "engine/ctdb.h"
 #include "engine/ctdb_repair.h"
 #include "engine/rip_drive.h"
+#include "engine/processor.h"
 #include "engine/secure_read.h"
 #include "fake_rip_drive.h"
 #include "library/rip_drives.h"
@@ -1215,6 +1216,90 @@ TEST(RipJob, ARipNeverReplacesWhatIsThere) {
 	for (const auto& [file, bytes] : before) EXPECT_EQ(contents(file), bytes) << file;   // the first rip as it was
 	EXPECT_EQ(second.files.size(), 4u);
 	for (const std::string& f : second.files) EXPECT_EQ(fs::path(f).parent_path().generic_string(), second.folder);
+}
+
+// Every kind of file a rip can be written as, each track by itself and the disc in one file: Opus
+// takes no 44.1 kHz, and until 0.6.0 every rip to it failed once its first track had been read.
+TEST(RipJob, EveryKindOfFileIsWritten) {
+	for (const EncodeKind& kind : encode_kinds()) {
+		if (!can_encode(kind.as)) continue;
+		for (const bool one_file : {false, true}) {
+			SCOPED_TRACE(std::string(kind.name) + (one_file ? ", one file" : ", a file per track"));
+			fake::RipDrive d(fake::make_disc({300, 400}, {}, 0, 27));
+			Databases db = databases_for(d);
+			RipOptions o;
+			o.folder = rip_folder("rip-kind");
+			o.fetch = fetch_from(db);
+			o.as = kind.as;
+			o.one_file = one_file;
+			const RipReport r = rip_disc(d, traits_of(d), names_for(2), o);
+			ASSERT_TRUE(r.ok) << r.problem;
+			ASSERT_EQ(r.tracks.size(), 2u);
+			EXPECT_EQ(r.files.size(), one_file ? 3u : 4u);
+			const std::vector<int> sectors = one_file ? std::vector<int>{700} : std::vector<int>{300, 400};
+			for (size_t i = 0; i < sectors.size(); ++i) {
+				const std::unique_ptr<Source> s = open_source(TrackRef{r.tracks[i].file, -1});
+				const uint32_t rate = kind.as == EncodeAs::Opus ? 48000 : 44100;
+				ASSERT_EQ(s->format().rate, rate);
+				uint64_t bytes = 0;
+				std::vector<uint8_t> block(65536);
+				while (const size_t n = s->read(block.data(), block.size())) bytes += n;
+				const double frames = (double)(bytes / s->format().frame_bytes());
+				// To the frame, but AAC's last where FFmpeg is older than 9 (test_encoder.cpp).
+				const double due = sectors[i] / 75.0 * rate;
+				EXPECT_NEAR(frames, due, kind.as == EncodeAs::Aac ? 1024 : 1);
+				if (kind.as != EncodeAs::Opus) continue;
+				// The disc's own music at its place and level: against the CD's samples resampled here.
+				AudioFormat cd;
+				cd.kind = SampleKind::PCM;
+				cd.rate = 44100;
+				cd.channels = 2;
+				cd.bits = 16;
+				cd.pcm = PcmFormat::S16;
+				const std::unique_ptr<Processor> up = make_resampler(cd, 48000);
+				const int from = i == 0 ? 0 : 300;
+				const std::vector<uint8_t> truth = d.truth((int64_t)from * 588, (int64_t)(from + sectors[i]) * 588);
+				std::vector<uint8_t> want;
+				up->process(truth.data(), truth.size(), want);
+				up->finish(want);
+				const std::vector<uint8_t> got = decoded(r.tracks[i].file);
+				ASSERT_EQ(up->output_format().pcm, PcmFormat::F32);
+				ASSERT_EQ(s->format().pcm, PcmFormat::F32);
+				double ab = 0, aa = 0, bb = 0;
+				for (size_t at = 0; at + 4 <= std::min(got.size(), want.size()); at += 4) {
+					float a, b;
+					std::memcpy(&a, want.data() + at, 4);
+					std::memcpy(&b, got.data() + at, 4);
+					ab += (double)a * b, aa += (double)a * a, bb += (double)b * b;
+				}
+				EXPECT_GT(ab / std::sqrt(aa * bb), 0.8);
+				EXPECT_NEAR(10 * std::log10(bb / aa), 0, 1);
+			}
+		}
+	}
+}
+
+// What stands in the way of the files is said before the disc is read for an hour, not after.
+TEST(RipJob, FilesThatCannotBeWrittenAreSaidBeforeTheDiscIsRead) {
+#ifdef _WIN32
+	GTEST_SKIP() << "a folder is not closed to writing by its permissions there";
+#endif
+	fake::RipDrive d(fake::make_disc({900, 900}, {}, 0, 27));
+	Databases db = databases_for(d);
+	RipOptions o;
+	o.folder = rip_folder("rip-closed");
+	o.fetch = fetch_from(db);
+	const fs::path album = fs::path(o.folder) / rip_folder_name(names_for(2));
+	fs::create_directories(album);
+	fs::permissions(album, fs::perms::owner_read | fs::perms::owner_exec);
+	if (std::ofstream(album / "try").good()) GTEST_SKIP() << "this user may write anywhere";
+	const RipReport r = rip_disc(d, traits_of(d), names_for(2), o);
+	fs::permissions(album, fs::perms::owner_all);
+	EXPECT_FALSE(r.ok);
+	EXPECT_NE(r.problem.find("nothing was read"), std::string::npos) << r.problem;
+	EXPECT_TRUE(r.tracks.empty());
+	EXPECT_LT(d.disc_sectors, 300);
+	EXPECT_TRUE(fs::is_empty(album));
 }
 
 TEST(RipJob, TheDiscAsOneFileWithItsCueSheet) {

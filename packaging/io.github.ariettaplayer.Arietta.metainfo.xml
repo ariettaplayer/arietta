@@ -41,15 +41,15 @@
   <screenshots>
     <screenshot type="default">
       <caption>An album playing bit-perfect, with the way from the file to the device</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.0/docs/screenshots/now.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.1/docs/screenshots/now.png</image>
     </screenshot>
     <screenshot>
       <caption>The albums of a library</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.0/docs/screenshots/albums.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.1/docs/screenshots/albums.png</image>
     </screenshot>
     <screenshot>
       <caption>Tracks narrowed by kind of file and sorted</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.0/docs/screenshots/tracks.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.1/docs/screenshots/tracks.png</image>
     </screenshot>
   </screenshots>
   <categories>
@@ -79,6 +79,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.1" date="2026-12-22" type="stable">
+      <description>
+        <p>Ripping a CD to Opus works, a rip tries its files before it reads the disc, and corrections to the Croatian.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-22" type="stable">
       <description>
         <p>Visuals that follow the music as you hear it, your own notes on albums and tracks, a word before a playlist gets a track twice, Last.fm scrobbling, Croatian, exclusive mode for more USB interfaces on Windows, and fixes.</p>

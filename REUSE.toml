@@ -49,6 +49,13 @@ path = ["docs/screenshots/**"]
 SPDX-FileCopyrightText = "2026 Arietta contributors"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
+# The website's film, with music made for it, and its pictures: the app with the made-up
+# collection, in part set into generated scenes.
+[[annotations]]
+path = ["website/card.jpg", "website/film.mp4", "website/film.jpg", "website/vinyl.png"]
+SPDX-FileCopyrightText = "2026 Arietta contributors"
+SPDX-License-Identifier = "CC-BY-SA-4.0"
+
 # Graphs drawn by tools/measure.py.
 [[annotations]]
 path = ["docs/measurements/*.png"]

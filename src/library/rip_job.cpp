@@ -18,6 +18,7 @@
 
 #include "engine/ctdb_repair.h"
 #include "engine/output_report.h"
+#include "engine/processor.h"
 #include "engine/version.h"
 #include "library/convert.h"
 #include "library/cover.h"
@@ -189,19 +190,48 @@ struct Writer {
 	unsigned kbps;
 	std::string path, work;
 	std::unique_ptr<Encoder> encoder;
+	std::unique_ptr<Processor> resampler;   // for a kind that takes no 44.1 kHz (Opus: 48)
+	std::vector<uint8_t> resampled;
 
 	void open(const std::string& out) {
 		path = out;
 		work = working_copy_name(out);
-		encoder = std::make_unique<Encoder>(work, cd_format(), EncodeOptions{as, kbps});
+		AudioFormat in = cd_format();
+		if (const uint32_t rate = rate_for(in.rate, UINT32_MAX, encode_rates(as)); rate != in.rate) {
+			resampler = make_resampler(in, rate);
+			if (!resampler) throw std::runtime_error("the CD's audio cannot be resampled to " + std::to_string(rate) + " Hz");
+			in = resampler->output_format();
+		}
+		encoder = std::make_unique<Encoder>(work, in, EncodeOptions{as, kbps});
 	}
 	void write(const std::vector<uint8_t>& audio) {
-		if (!audio.empty()) encoder->write(audio.data(), audio.size());
+		if (audio.empty()) return;
+		if (!resampler) return encoder->write(audio.data(), audio.size());
+		resampled.clear();
+		resampler->process(audio.data(), audio.size(), resampled);
+		if (!resampled.empty()) encoder->write(resampled.data(), resampled.size());
+	}
+	void finish() {
+		if (resampler) {
+			resampled.clear();
+			resampler->finish(resampled);
+			if (!resampled.empty()) encoder->write(resampled.data(), resampled.size());
+		}
+		encoder->finish();
+		encoder.reset();
+	}
+	// A second of silence written as the rip's files will be, and taken away again: what stands in
+	// the way of them is said before a disc is read for an hour, not after. Throws the reason.
+	void try_out(const fs::path& folder) {
+		open((folder / (std::string("trial") + encode_kind(as).ending)).generic_string());
+		write(std::vector<uint8_t>((size_t)kCdRate * 4));
+		finish();
+		std::error_code e;
+		fs::remove(work, e);
 	}
 	// The file whole, with its names, in its place.
 	void close(const TagLib::PropertyMap& tags, const Picture* picture) {
-		encoder->finish();
-		encoder.reset();
+		finish();
 		{
 			TagLib::FileRef ref(work.c_str(), false);
 			if (ref.isNull()) throw std::runtime_error("the new file cannot be read for its tags");
@@ -479,9 +509,16 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 	report.folder = folder.generic_string();
 	if (folder != meant) report.folder_meant = meant.generic_string();
 	std::error_code made;
-	fs::create_directories(folder, made);
+	const bool new_folder = fs::create_directories(folder, made);
 	if (made) {
 		report.problem = "the folder " + report.folder + " could not be made: " + made.message();
+		return report;
+	}
+	try {
+		Writer{options.as, options.kbps, {}, {}, {}, {}, {}}.try_out(folder);
+	} catch (const std::exception& e) {
+		report.problem = std::string("nothing was read, since the files could not be written: ") + e.what();
+		if (new_folder) fs::remove(folder, made);   // (only where it is empty)
 		return report;
 	}
 
@@ -500,7 +537,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 	std::vector<CtdbDoubt> doubtful;   // samples of unproved tracks the reading doubted, for the repair
 	Spool unproved;   // the samples of tracks the databases did not prove, by place in report.tracks
 	unproved.place(folder / ".arietta-rip-repair.samples");
-	Writer one{options.as, options.kbps, {}, {}, {}};
+	Writer one{options.as, options.kbps, {}, {}, {}, {}, {}};
 	bool one_open = false;
 	const double share = 1.0 / (double)plan.size();
 	// For the time left: what the tracks have taken so far.
@@ -665,7 +702,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 				one.write(samples);
 				t.file = one.path;
 			} else {
-				Writer w{options.as, options.kbps, {}, {}, {}};
+				Writer w{options.as, options.kbps, {}, {}, {}, {}, {}};
 				w.open((folder / (rip_file_name(names, t, various) + ending)).generic_string());
 				w.write(samples);
 				w.close(tags_for(t), have_picture ? &picture : nullptr);
@@ -876,7 +913,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 						rr.unproven += t.repaired;
 						++unproven;
 					}
-					Writer w{options.as, options.kbps, {}, {}, {}};
+					Writer w{options.as, options.kbps, {}, {}, {}, {}, {}};
 					w.open(t.file);
 					w.write(s);
 					w.close(tags_for(t), have_picture ? &picture : nullptr);

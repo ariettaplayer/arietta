@@ -688,7 +688,7 @@
     </message>
     <message>
         <source>16 bits, 44.1 or 48 kHz</source>
-        <translation>16 bita, 44.1 ili 48 kHz</translation>
+        <translation>16 bita, 44,1 ili 48 kHz</translation>
     </message>
     <message>
         <source>Lossless</source>
@@ -870,7 +870,7 @@
     </message>
     <message>
         <source>As the music has it</source>
-        <translation>Kako je glazba ima</translation>
+        <translation>Kao u izvorniku</translation>
     </message>
     <message>
         <source>%1 kHz</source>
@@ -882,7 +882,7 @@
     </message>
     <message>
         <source>As the music has them</source>
-        <translation>Kako ih glazba ima</translation>
+        <translation>Kao u izvorniku</translation>
     </message>
     <message>
         <source>%1 bits</source>
@@ -894,7 +894,7 @@
     </message>
     <message>
         <source>Mixed down to stereo</source>
-        <translation>Smiješano u stereo</translation>
+        <translation>Pretvoreno u stereo</translation>
     </message>
     <message>
         <source>A lower rate is reached by halving where it can (88.2 kHz becomes 44.1); fewer bits are made with dither. DSD becomes PCM at 88.2 kHz from DSD64, with Arietta&apos;s own filter.</source>
@@ -1151,7 +1151,7 @@
     </message>
     <message>
         <source>CD  ·  16 bits, 44.1 kHz</source>
-        <translation>CD  ·  16 bita, 44.1 kHz</translation>
+        <translation>CD  ·  16 bita, 44,1 kHz</translation>
     </message>
     <message>
         <source>Play</source>
@@ -1642,11 +1642,11 @@
     </message>
     <message>
         <source>Asking Last.fm.</source>
-        <translation>Pita se Last.fm.</translation>
+        <translation>Povezivanje s Last.fm-om…</translation>
     </message>
     <message>
         <source>Last.fm could not be asked (%1). Try again later.</source>
-        <translation>Last.fm se nije moglo pitati (%1). Pokušajte ponovno kasnije.</translation>
+        <translation>Povezivanje s Last.fm-om nije uspjelo (%1). Pokušajte ponovno kasnije.</translation>
     </message>
     <message>
         <source>No browser could be opened for Last.fm&apos;s page.</source>
@@ -1973,7 +1973,7 @@
     </message>
     <message>
         <source>%1, mixed down to stereo</source>
-        <translation>%1, smiješano u stereo</translation>
+        <translation>%1, pretvoreno u stereo</translation>
     </message>
     <message>
         <source>%1 becomes %2</source>
@@ -3137,7 +3137,7 @@
     </message>
     <message>
         <source>As the files say</source>
-        <translation>Kako kažu datoteke</translation>
+        <translation>Vrati podatke iz datoteka</translation>
     </message>
     <message>
         <source>Look it up</source>
@@ -3154,9 +3154,9 @@
     <message numerus="yes">
         <source>; &quot;As the files say&quot; takes back what was put right for this album (%n track(s)).</source>
         <translation>
-            <numerusform>; „Kako kažu datoteke“ vraća ono što je ispravljeno za ovaj album (%n pjesma).</numerusform>
-            <numerusform>; „Kako kažu datoteke“ vraća ono što je ispravljeno za ovaj album (%n pjesme).</numerusform>
-            <numerusform>; „Kako kažu datoteke“ vraća ono što je ispravljeno za ovaj album (%n pjesama).</numerusform>
+            <numerusform>; „Vrati podatke iz datoteka“ vraća ono što je ispravljeno za ovaj album (%n pjesma).</numerusform>
+            <numerusform>; „Vrati podatke iz datoteka“ vraća ono što je ispravljeno za ovaj album (%n pjesme).</numerusform>
+            <numerusform>; „Vrati podatke iz datoteka“ vraća ono što je ispravljeno za ovaj album (%n pjesama).</numerusform>
         </translation>
     </message>
     <message>
@@ -3431,7 +3431,7 @@
     </message>
     <message>
         <source>play goes on from here</source>
-        <translation>reprodukcija se nastavlja odavde</translation>
+        <translation>Nastavak s ovog mjesta</translation>
     </message>
     <message>
         <source>Signal path, bit-perfect</source>
@@ -3443,7 +3443,7 @@
     </message>
     <message>
         <source>Sound again</source>
-        <translation>Ponovno zvuk</translation>
+        <translation>Uključi zvuk</translation>
     </message>
     <message>
         <source>Silence</source>
@@ -3451,7 +3451,7 @@
     </message>
     <message>
         <source>Sound again (Ctrl+Shift+Down)</source>
-        <translation>Ponovno zvuk (Ctrl+Shift+Down)</translation>
+        <translation>Uključi zvuk (Ctrl+Shift+Down)</translation>
     </message>
     <message>
         <source>Silence (Ctrl+Shift+Down)</source>
@@ -3467,7 +3467,7 @@
     </message>
     <message>
         <source>full</source>
-        <translation>puno</translation>
+        <translation>0 dB</translation>
     </message>
     <message>
         <source>Volume</source>
@@ -3705,7 +3705,7 @@
     </message>
     <message>
         <source>AirPlay on the network: Arietta plays, and sends it the sound at 44.1 kHz and 16 bits</source>
-        <translation>AirPlay na mreži: Arietta reproducira i šalje mu zvuk na 44.1 kHz i 16 bita</translation>
+        <translation>AirPlay na mreži: Arietta reproducira i šalje mu zvuk na 44,1 kHz i 16 bita</translation>
     </message>
     <message>
         <source>an endpoint of Arietta&apos;s own on the network: it plays through its own output, and says what becomes of the sound there</source>
@@ -3737,7 +3737,7 @@
     </message>
     <message>
         <source>%1 as the file has it, for the receiver to decode</source>
-        <translation>%1 kakav je u datoteci, da ga dekodira prijemnik</translation>
+        <translation>%1 kakav je u datoteci, da ga dekodira prijamnik</translation>
     </message>
     <message>
         <source>and</source>
@@ -3745,11 +3745,11 @@
     </message>
     <message>
         <source>What plays now is a %1 stream with %2, handed to the receiver as the file has it.</source>
-        <translation>Sada svira %1 tok s %2, predan prijemniku kakav je u datoteci.</translation>
+        <translation>Sada svira %1 tok s %2, predan prijamniku kakav je u datoteci.</translation>
     </message>
     <message>
         <source>What plays now is a %1 stream, handed to the receiver as the file has it.</source>
-        <translation>Sada svira %1 tok, predan prijemniku kakav je u datoteci.</translation>
+        <translation>Sada svira %1 tok, predan prijamniku kakav je u datoteci.</translation>
     </message>
     <message>
         <source>The output in use is being checked: choose another when the check is done.</source>
@@ -3981,11 +3981,11 @@
     </message>
     <message>
         <source>At %1 times its speed, at its own pitch.</source>
-        <translation>%1 puta brže od izvorne brzine, u izvornoj visini tona.</translation>
+        <translation>Brzina reprodukcije %1×, u izvornoj visini tona.</translation>
     </message>
     <message>
         <source>At %1 times its speed, %2.</source>
-        <translation>%1 puta brže od izvorne brzine, %2.</translation>
+        <translation>Brzina reprodukcije %1×, %2.</translation>
     </message>
     <message>
         <source>speed %1×</source>
@@ -4065,7 +4065,7 @@
     </message>
     <message>
         <source>silent (the volume all the way down)</source>
-        <translation>utišano (glasnoća skroz smanjena)</translation>
+        <translation>utišano (glasnoća potpuno smanjena)</translation>
     </message>
     <message>
         <source>volume %1 dB</source>
@@ -4077,11 +4077,11 @@
     </message>
     <message>
         <source>Lit: the receiver gets the file&apos;s own stream, undecoded, and decodes it itself, %1 included.</source>
-        <translation>Upaljeno: prijemnik dobiva izvorni tok datoteke, nedekodiran, i sam ga dekodira, uključujući %1.</translation>
+        <translation>Upaljeno: prijamnik dobiva izvorni tok datoteke, nedekodiran, i sam ga dekodira, uključujući %1.</translation>
     </message>
     <message>
         <source>Lit: the receiver gets the file&apos;s own stream, undecoded, and decodes it itself.</source>
-        <translation>Upaljeno: prijemnik dobiva izvorni tok datoteke, nedekodiran, i sam ga dekodira.</translation>
+        <translation>Upaljeno: prijamnik dobiva izvorni tok datoteke, nedekodiran, i sam ga dekodira.</translation>
     </message>
     <message>
         <source>Lit: the device gets the file&apos;s own bits. Nothing changes them on the way.</source>
@@ -4161,7 +4161,7 @@
     </message>
     <message>
         <source>Not at work on what plays now: nothing brings it down to 16 bits or fewer at 44.1 or 48 kHz. That happens only on the way to a device that takes no more than 16 bits, never through the sound system.</source>
-        <translation>Ne djeluje na ono što sada svira: ništa ga ne svodi na 16 bita ili manje na 44.1 ili 48 kHz. To se događa samo na putu do uređaja koji prima najviše 16 bita, nikad kroz zvučni sustav.</translation>
+        <translation>Ne djeluje na ono što sada svira: ništa ga ne svodi na 16 bita ili manje na 44,1 ili 48 kHz. To se događa samo na putu do uređaja koji prima najviše 16 bita, nikad kroz zvučni sustav.</translation>
     </message>
     <message>
         <source>The filter could not be kept in %1</source>
@@ -4209,7 +4209,7 @@
     </message>
     <message>
         <source>The volume was turned all the way down; Ctrl+Up turns it up step by step.</source>
-        <translation>Glasnoća je bila skroz smanjena; Ctrl+Up pojačava je korak po korak.</translation>
+        <translation>Glasnoća je bila potpuno smanjena; Ctrl+Up pojačava je korak po korak.</translation>
     </message>
     <message>
         <source>Only a track of the library can be rated.</source>
@@ -7074,7 +7074,7 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source>A player on the network (a receiver, a streamer, a loudspeaker or television with Google Cast or AirPlay) is in the list when it answers. Chosen, it plays what Arietta plays: Arietta sends the sound from this computer, so this computer stays on. </source>
-        <translation>Mrežni reproduktor (AV prijemnik, streamer, zvučnik ili televizor s Google Cast ili AirPlay) nalazi se na popisu kad se javi. Kad ga odaberete, svira ono što svira Arietta: Arietta šalje zvuk s ovog računala, pa ovo računalo ostaje uključeno. </translation>
+        <translation>Mrežni reproduktor (AV prijamnik, streamer, zvučnik ili televizor s Google Cast ili AirPlay) nalazi se na popisu kad se javi. Kad ga odaberete, svira ono što svira Arietta: Arietta šalje zvuk s ovog računala, pa ovo računalo ostaje uključeno. </translation>
     </message>
     <message>
         <source>The player keeps its own volume: turn it down before the first try. A jump or another track is heard a few seconds late there. DSD goes out as DSD if the player says it takes DSD files (and then has no volume of Arietta&apos;s), else as PCM. What the player does with the sound cannot be checked, so the mark&apos;s bars stay unlit. </source>
@@ -7082,7 +7082,7 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source>Google Cast devices are sent up to 96 kHz and 24 bits, AirPlay receivers 44.1 kHz and 16 bits (more is resampled and dithered), and those by the first AirPlay&apos;s way, which most of them take: one that takes AirPlay 2 alone is not listed.</source>
-        <translation>Google Cast uređaji primaju do 96 kHz i 24 bita, AirPlay prijemnici 44,1 kHz i 16 bita (više se preuzorkuje i ditherira), i to prvim AirPlay načinom, koji većina njih prima: onaj koji prima samo AirPlay 2 nije na popisu.</translation>
+        <translation>Google Cast uređaji primaju do 96 kHz i 24 bita, AirPlay prijamnici 44,1 kHz i 16 bita (više se preuzorkuje i ditherira), i to prvim AirPlay načinom, koji većina njih prima: onaj koji prima samo AirPlay 2 nije na popisu.</translation>
     </message>
     <message>
         <source>a player that is not in the list: its address on the network, like 192.168.1.20</source>
@@ -7306,7 +7306,7 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source>AirPlay: delay on the receiver</source>
-        <translation>AirPlay: kašnjenje na prijemniku</translation>
+        <translation>AirPlay: kašnjenje na prijamniku</translation>
     </message>
     <message>
         <source>%1 s</source>
@@ -7314,7 +7314,7 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source>The receiver plays the music this long after it is sent, so a jump, a resume or the first track take this long to be heard. Shorter needs a network that delays and loses less: if the sound drops out, choose more. Where the receiver says it needs more, it gets more.</source>
-        <translation>Prijemnik svira glazbu toliko nakon što je poslana, pa skok, nastavak ili prva pjesma toliko kasne. Kraće traži mrežu koja manje kasni i manje gubi: ako zvuk prekida, odaberite više. Gdje prijemnik kaže da mu treba više, dobiva više.</translation>
+        <translation>Prijamnik svira glazbu toliko nakon što je poslana, pa skok, nastavak ili prva pjesma toliko kasne. Kraće traži mrežu koja manje kasni i manje gubi: ako zvuk prekida, odaberite više. Gdje prijamnik kaže da mu treba više, dobiva više.</translation>
     </message>
     <message>
         <source>DoP: DSD over PCM</source>
@@ -7330,7 +7330,7 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source> Only for a device whose maker says it takes DoP: one that does not plays it as faint noise or not at all. Most receivers take DSD over HDMI only from disc players, in a form a computer&apos;s HDMI output cannot send, and DoP not at all; if yours says it does, switch it on for that output.</source>
-        <translation> Samo za uređaj čiji proizvođač kaže da prima DoP: onaj koji ga ne prima reproducira ga kao tihi šum ili nikako. Većina AV prijemnika prima DSD preko HDMI-ja samo od playera diskova, u obliku koji HDMI izlaz računala ne može poslati, a DoP nikako; ako vaš kaže da ga prima, uključite ovo za taj izlaz.</translation>
+        <translation> Samo za uređaj čiji proizvođač kaže da prima DoP: onaj koji ga ne prima reproducira ga kao tihi šum ili nikako. Većina AV prijamnika prima DSD preko HDMI-ja samo od playera diskova, u obliku koji HDMI izlaz računala ne može poslati, a DoP nikako; ako vaš kaže da ga prima, uključite ovo za taj izlaz.</translation>
     </message>
     <message>
         <source>DSD volume: the DAC&apos;s own control</source>
@@ -7402,7 +7402,7 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source>Passthrough: Atmos, DTS:X and other streams to a receiver</source>
-        <translation>Passthrough: Atmos, DTS:X i drugi tokovi do AV prijemnika</translation>
+        <translation>Passthrough: Atmos, DTS:X i drugi tokovi do AV prijamnika</translation>
     </message>
     <message>
         <source>Decoded here</source>
@@ -7414,11 +7414,11 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source>Dolby Atmos (in Dolby Digital Plus or Dolby TrueHD), DTS:X, and Dolby Digital, Dolby Digital Plus, Dolby TrueHD, DTS and DTS-HD without them, go to the receiver as the file has them, and it decodes them itself. Atmos and DTS:X are heard only this way: decoded here, a file gives its channels and nothing more. Only where the output says its receiver takes them: an HDMI output chosen directly. While the volume here is turned down, or the equaliser or another setting above works on the sound, they are decoded here.</source>
-        <translation>Dolby Atmos (u Dolby Digital Plus ili Dolby TrueHD), DTS:X te Dolby Digital, Dolby Digital Plus, Dolby TrueHD, DTS i DTS-HD bez njih odlaze AV prijemniku kako su u datoteci, a on ih sam dekodira. Atmos i DTS:X čuju se samo ovako: dekodirana ovdje, datoteka daje svoje kanale i ništa više. Samo gdje izlaz kaže da njegov prijemnik to prima: HDMI izlaz odabran izravno. Dok je ovdje glasnoća smanjena ili ekvilizator ili neka druga postavka iznad djeluje na zvuk, dekodiraju se ovdje.</translation>
+        <translation>Dolby Atmos (u Dolby Digital Plus ili Dolby TrueHD), DTS:X te Dolby Digital, Dolby Digital Plus, Dolby TrueHD, DTS i DTS-HD bez njih odlaze AV prijamniku kako su u datoteci, a on ih sam dekodira. Atmos i DTS:X čuju se samo ovako: dekodirana ovdje, datoteka daje svoje kanale i ništa više. Samo gdje izlaz kaže da njegov prijamnik to prima: HDMI izlaz odabran izravno. Dok je ovdje glasnoća smanjena ili ekvilizator ili neka druga postavka iznad djeluje na zvuk, dekodiraju se ovdje.</translation>
     </message>
     <message>
         <source>They are decoded here, to their channels, and go out as PCM like any file: without the heights and objects of Atmos and DTS:X, which only a receiver&apos;s own decoder makes of them.</source>
-        <translation>Dekodiraju se ovdje, u svoje kanale, i izlaze kao PCM kao svaka datoteka: bez visinskih kanala i objekata Atmosa i DTS:X-a, koje od njih napravi samo vlastiti dekoder prijemnika.</translation>
+        <translation>Dekodiraju se ovdje, u svoje kanale, i izlaze kao PCM kao svaka datoteka: bez visinskih kanala i objekata Atmosa i DTS:X-a, koje od njih napravi samo vlastiti dekoder prijamnika.</translation>
     </message>
     <message>
         <source>ReplayGain: everything equally loud</source>
@@ -7550,7 +7550,7 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source>Crossfade of %1 seconds</source>
-        <translation>Pretapanje od %1 sekundi</translation>
+        <translation>Pretapanje od %1 s</translation>
     </message>
     <message>
         <source>No crossfade</source>
@@ -7566,7 +7566,7 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source>The end of a track fades out as the next one fades in over it, where the next one comes by itself (not after a click or a jump) and is played in the same way. Not for a disc in the drive, radio or talk, nor for DSD that goes out as DSD or a stream for a receiver. Between the tracks of one album it is left out unless asked for: many albums run from one track into the next. While a fade is heard, the path says so and the music is not bit-perfect; everywhere else it is as it was.</source>
-        <translation>Kraj pjesme se stišava dok se sljedeća pojačava preko njega, gdje sljedeća dolazi sama (ne nakon klika ili skoka) i reproducira se na isti način. Ne za disk u pogonu, radio ili govor, ni za DSD koji izlazi kao DSD ili tok za AV prijemnik. Između pjesama jednog albuma izostavlja se osim ako se ne zatraži: mnogi albumi prelaze iz jedne pjesme u sljedeću. Dok se pretapanje čuje, put signala to navodi i glazba nije bit-perfect; svugdje drugdje je kakva je bila.</translation>
+        <translation>Kraj pjesme se stišava dok se sljedeća pojačava preko njega, gdje sljedeća dolazi sama (ne nakon klika ili skoka) i reproducira se na isti način. Ne za disk u pogonu, radio ili govor, ni za DSD koji izlazi kao DSD ili tok za AV prijamnik. Između pjesama jednog albuma izostavlja se osim ako se ne zatraži: mnogi albumi prelaze iz jedne pjesme u sljedeću. Dok se pretapanje čuje, put signala to navodi i glazba nije bit-perfect; svugdje drugdje je kakva je bila.</translation>
     </message>
     <message>
         <source>Noise shaping</source>
@@ -7634,7 +7634,7 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
     <message>
         <source>Faster, a voice stays a voice and a chord a chord: what changes the speed keeps the pitch, and the other way round (Rubber Band does it). Meant for audiobooks, talks and practice; nothing so played is bit-perfect, DSD is made into PCM for it, and Dolby and DTS are decoded here instead of going to a receiver. Stations are heard as they come. Audiobooks and podcasts (an .m4b file, or a genre that says so) have a speed of their own. [ and ] change the speed of what plays, = goes back to as recorded and again to what was set.</source>
-        <translation>Brže, glas ostaje glas, a akord akord: ono što mijenja brzinu zadržava visinu tona, i obrnuto (to radi Rubber Band). Namijenjeno audioknjigama, predavanjima i vježbanju; ništa tako reproducirano nije bit-perfect, DSD se za to pretvara u PCM, a Dolby i DTS dekodiraju se ovdje umjesto da idu AV prijemniku. Postaje se slušaju kako dolaze. Audioknjige i podcasti (datoteka .m4b ili žanr koji to kaže) imaju vlastitu brzinu. [ i ] mijenjaju brzinu onoga što svira, = vraća na snimljeno i ponovno na postavljeno.</translation>
+        <translation>Brže, glas ostaje glas, a akord akord: ono što mijenja brzinu zadržava visinu tona, i obrnuto (to radi Rubber Band). Namijenjeno audioknjigama, predavanjima i vježbanju; ništa tako reproducirano nije bit-perfect, DSD se za to pretvara u PCM, a Dolby i DTS dekodiraju se ovdje umjesto da idu AV prijamniku. Postaje se slušaju kako dolaze. Audioknjige i podcasti (datoteka .m4b ili žanr koji to kaže) imaju vlastitu brzinu. [ i ] mijenjaju brzinu onoga što svira, = vraća na snimljeno i ponovno na postavljeno.</translation>
     </message>
     <message>
         <source>This build of Arietta has no Rubber Band, the library that changes speed and pitch.</source>
