@@ -2059,7 +2059,8 @@ OutputPath AlsaOutput::path() const {
 	f.graph_rate = f.stream.rate;
 	f.have_target = true;
 	f.target = device_name_;
-	f.hardware = is_hardware_ || way_to_device_;   // behind a sound server or dmix there is a sound device; what lies between is not checked
+	f.hardware = is_hardware_ || way_to_device_;
+	f.no_mixer = is_hardware_;   // behind a sound server or dmix there is a sound device; what lies between is not checked
 	f.have_device_format = true;
 	f.device_is_dsd = transport_ == Transport::NativeDsd;
 	f.device_format = device_format_name_;

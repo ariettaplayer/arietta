@@ -32,6 +32,9 @@ struct DeviceCaps {
 	// PCM. `rates` holds the rates the device can actually be run at, lowest first: what the device
 	// takes, and for a sound system only the rates it is allowed to switch to. Empty: not known.
 	std::vector<uint32_t> rates;
+	// Nothing is known because the device refused every format it was asked for (not because it
+	// was in use): its report says what was asked and what it answered.
+	bool refused_all = false;
 	unsigned max_bits = 0;             // the widest integer sample it takes (16, 24 or 32); 0: not known
 	std::vector<std::string> formats;  // the sample formats as the sound system names them
 	uint32_t channels = 0;             // the most channels it takes

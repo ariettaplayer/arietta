@@ -274,7 +274,8 @@ std::vector<CheckResult> check_device(Route route, const std::string& id, const 
 	say("The output: " + (caps.name.empty() ? (id.empty() ? std::string("the default") : id) : caps.name) + " (" + route_words(route) + ")");
 	const std::vector<CheckTry> tries = check_tries(caps, options);
 	if (tries.empty()) {
-		say(listed ? "It says nothing of the rates it takes (in use by another program?): nothing was tried."
+		say(caps.refused_all ? "It refused every format it was asked for (its report says which, and what it answered): nothing was tried."
+		    : listed ? "It says nothing of the rates it takes (in use by another program?): nothing was tried."
 		           : "It is not among the outputs listed now, and says nothing of itself: nothing was tried.");
 		return results;
 	}

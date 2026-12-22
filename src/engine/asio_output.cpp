@@ -642,6 +642,7 @@ void AsioOutput::run(std::shared_ptr<AsioOpenRequest> request) {
 		f.target = driver_;
 		const std::string behind = what_lies_behind(driver_);
 		f.hardware = true;
+		f.no_mixer = true;
 		if (!behind.empty()) f.unchecked.push_back(behind);
 		f.have_device_format = true;
 		f.device_is_dsd = transport_ == Transport::NativeDsd;

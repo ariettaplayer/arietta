@@ -22,6 +22,7 @@ Rectangle {
     property bool enabledNow: true
     property int role: Accessible.Button  // Accessible.PageTab for one of a row that chooses what is shown
     signal clicked()
+    function take() { area.forceActiveFocus() }
     // A word in place of the button's own for a moment, to say that what was asked is done
     // ("added"): where the thing itself happens elsewhere on the screen.
     property string saidWord: ""

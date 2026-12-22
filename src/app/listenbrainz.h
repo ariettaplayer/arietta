@@ -78,6 +78,7 @@ private:
 	void say(const QString& words, bool failed);
 	bool noteSent(const std::vector<int64_t>& ids);
 	void pump();                       // sends what waits, if it may now
+	bool forgetWhatWaited();          // what a disconnected account left waiting; false: not yet
 	void tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids);
 	void later(int ms);                // pump again after so long
 	void countWaiting();

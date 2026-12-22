@@ -64,6 +64,7 @@
 #include "engine/rip_drive.h"
 #include "app/instance.h"
 #include "app/library_store.h"
+#include "app/lastfm.h"
 #include "app/listenbrainz.h"
 #include "app/station_finder.h"
 #include "app/system_media.h"
@@ -81,6 +82,11 @@
 #include "fake_catalogue.h"
 #include "engine/server_track.h"
 #include "app/playback.h"
+#include "app/spectral_history.h"
+#include "app/vectorscope.h"
+#include "app/sound_art.h"
+#include "app/stereo_art.h"
+#include <QPainter>
 #include "engine/encoder.h"
 #include "engine/radio.h"
 #include "fake_station.h"
@@ -3296,6 +3302,547 @@ TEST(App, ASeekIsShownAtOnce) {
 	playback.stop();
 }
 
+TEST(App, TheVisualsKeepBothChannelsEvenWhenTheyCancelInMono) {
+	auto tap = std::make_shared<arietta::Tap>();
+	SoundPictures sound(tap);
+	sound.look(true);
+	constexpr int rate = 48000;
+	arietta::AudioFormat format;
+	format.rate = rate;
+	format.channels = 2;
+	format.bits = 32;
+	format.pcm = arietta::PcmFormat::F32;
+	tap->begin(&sound, format, [] { return 0.5; });
+	std::vector<float> pcm(rate);
+	const auto draw = [&](int left, int right) {
+		tap->cut(&sound);
+		for (int i = 0; i < rate / 2; ++i) {
+			pcm[2 * i] = 0.5f * float(std::sin(2 * M_PI * left * i / rate));
+			pcm[2 * i + 1] = -0.5f * float(std::sin(2 * M_PI * right * i / rate));
+		}
+		tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+		sound.step(1.0 / 60);
+	};
+	const auto peak = [](const QList<QPointF>& points, double hz) {
+		const auto at = [](QPointF p) { return std::abs(p.y() - 250); };
+		const auto best = std::max_element(points.begin(), points.end(), [&](QPointF a, QPointF b) { return at(a) < at(b); });
+		ASSERT_NE(best, points.end());
+		EXPECT_NEAR(best->x(), std::log(hz / 20) / std::log(1000.) * 1000, 15);
+		EXPECT_GT(at(*best), 2.);
+	};
+	draw(440, 3000);
+	peak(sound.leftCurve(), 440);
+	peak(sound.rightCurve(), 3000);
+	draw(1000, 1000);
+	peak(sound.leftCurve(), 1000);
+	peak(sound.rightCurve(), 1000);
+	const auto curve = sound.curve();
+	ASSERT_FALSE(curve.isEmpty());
+	EXPECT_LT(curve[68].y(), 420);   // 1 kHz is still present in the combined spectrum.
+	tap->pause(&sound, true);
+	QSignalSpy frames(&sound, &SoundPictures::changed);
+	sound.step(1.0 / 60);
+	EXPECT_EQ(frames.count(), 0);
+	tap->end(&sound);
+	sound.step(1.0 / 60);
+	EXPECT_TRUE(sound.silent());
+	EXPECT_LE(sound.meters()[0], -119);
+}
+
+TEST(App, VisualsMetersKeepTimeInThePopOut) {
+	const auto read = [](int fps) {
+		auto tap = std::make_shared<arietta::Tap>();
+		SoundPictures sound(tap);
+		tap->want(true);
+		constexpr int rate = 48000;
+		arietta::AudioFormat format;
+		format.rate = rate;
+		format.channels = 2;
+		format.bits = 32;
+		format.pcm = arietta::PcmFormat::F32;
+		double now = 0;
+		tap->begin(&sound, format, [&] { return now; });
+		std::vector<float> pcm(3 * rate * 2);
+		for (int i = 0; i < rate / 2; ++i)
+			pcm[2 * i] = 0.5f * float(std::sin(2 * M_PI * 1000 * i / rate));
+		tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+		QList<qreal> values;
+		for (int frame = 1; frame <= 3 * fps; ++frame) {
+			now = double(frame) / fps;
+			sound.step(1.0 / fps);
+			if (frame == fps / 10) values << sound.vu()[0];
+			if (frame == fps) values << sound.meters()[0];
+			if (frame == 2 * fps) {
+				const auto caps = sound.barPeaks();
+				values << *std::max_element(caps.begin(), caps.end());
+			}
+		}
+		values << sound.meters()[4];
+		tap->end(&sound);
+		return values;
+	};
+	const auto full = read(60), compact = read(30);
+	EXPECT_NEAR(full[1], -18.02, 0.1);   // -6 dB peak, then 0.5 s at 24 dB/s
+	EXPECT_NEAR(full[3], -12.02, 0.1);   // held for 2 s, then 0.5 s at 12 dB/s
+	for (int i = 0; i < 4; ++i) EXPECT_NEAR(compact[i], full[i], 0.02) << i;
+}
+
+TEST(App, SpectralLandscapeKeepsTheLiveTraceAndFadesIntoRed) {
+	auto tap = std::make_shared<arietta::Tap>();
+	SoundPictures sound(tap);
+	tap->want(true);
+	double heard = 0;
+	arietta::AudioFormat format;
+	format.rate = 48000;
+	format.channels = 2;
+	format.bits = 32;
+	format.pcm = arietta::PcmFormat::F32;
+	tap->begin(&sound, format, [&] { return heard; });
+	std::vector<float> pcm(2 * 96000);
+	for (int i = 0; i < 96000; ++i)
+		pcm[2 * i] = pcm[2 * i + 1] = 0.4f * float(std::sin(2 * M_PI * (i % 100) / 100));
+	tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+	SoundArt art;
+	art.setSize(QSizeF(1440, 810));
+	const auto frame = [&] {
+		sound.step(1. / 60);
+		art.capture(&sound, SoundArt::Landscape);
+		QImage result(1440, 810, QImage::Format_RGB32);
+		QPainter painter(&result);
+		art.paint(&painter);
+		painter.end();
+		return result;
+	};
+	heard = 0.5;
+	const auto first = frame();
+	heard = 1.5;
+	const auto history = frame();
+	EXPECT_TRUE(first != history);
+	int white = 0, red = 0;
+	for (int y = 0; y < history.height(); ++y) {
+		const auto* line = reinterpret_cast<const QRgb*>(history.constScanLine(y));
+		for (int x = 0; x < history.width(); ++x) {
+			const auto p = line[x];
+			if (qRed(p) > 220 && qBlue(p) > 200) ++white;
+			if (qRed(p) > 110 && qRed(p) > 2 * qGreen(p)) ++red;
+		}
+	}
+	EXPECT_GT(white, 100);
+	EXPECT_GT(red, 100);
+	tap->pause(&sound, true);
+	heard += 0.1;
+	EXPECT_TRUE(frame() == history);
+	tap->end(&sound);
+	const auto stopped = frame();
+	QImage blank(stopped.size(), stopped.format());
+	blank.fill(0xff131316);
+	EXPECT_TRUE(stopped == blank);
+}
+
+TEST(App, StereoScopeAndVectorscopeKeepPolarityAndBalance) {
+	auto tap = std::make_shared<arietta::Tap>();
+	SoundPictures sound(tap);
+	sound.look(true);
+	Vectorscope scope;
+	scope.setSize(QSizeF(640, 640));
+	scope.setSound(&sound);
+	QImage image(640, 640, QImage::Format_ARGB32_Premultiplied);
+	const auto paint = [&] {
+		image.fill(Qt::transparent);
+		QPainter painter(&image);
+		scope.paint(&painter);
+	};
+	arietta::AudioFormat format;
+	format.rate = 48000;
+	format.channels = 2;
+	format.bits = 32;
+	format.pcm = arietta::PcmFormat::F32;
+	tap->begin(&sound, format, [] { return 0.5; });
+	std::vector<float> pcm(48000);
+	const auto draw = [&](float left, float right) {
+		tap->cut(&sound);
+		for (int i = 0; i < 24000; ++i) {
+			const auto v = float(std::sin(2 * M_PI * 1000 * i / 48000));
+			pcm[2 * i] = v * left;
+			pcm[2 * i + 1] = v * right;
+		}
+		tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+		sound.step(1.0 / 60);
+		paint();
+	};
+	draw(0.5f, 0.5f);
+	EXPECT_GT(qAlpha(image.pixel(320, 220)), 0);
+	EXPECT_EQ(qAlpha(image.pixel(220, 320)), 0);
+	draw(0.5f, -0.5f);
+	EXPECT_EQ(qAlpha(image.pixel(320, 220)), 0) << "seek clears the old vertical line";
+	EXPECT_GT(qAlpha(image.pixel(220, 320)), 0);
+	ASSERT_EQ(sound.leftLines().size(), 1);
+	ASSERT_EQ(sound.rightLines().size(), 1);
+	const auto left = sound.leftLines().first().value<QList<QPointF>>();
+	const auto right = sound.rightLines().first().value<QList<QPointF>>();
+	ASSERT_EQ(left.size(), right.size());
+	ASSERT_FALSE(left.empty());
+	double excursion = 0;
+	for (qsizetype i = 0; i < left.size(); ++i) {
+		EXPECT_NEAR(left[i].y() + right[i].y(), 500, 0.001);
+		excursion = std::max(excursion, std::abs(left[i].y() - 250));
+	}
+	EXPECT_GT(excursion, 100);
+	draw(0.f, 0.5f);
+	EXPECT_GT(qAlpha(image.pixel(420, 220)), 0);
+	EXPECT_EQ(qAlpha(image.pixel(220, 220)), 0);
+	EXPECT_EQ(sound.lights()[1], 0);
+	EXPECT_GT(sound.lights()[4], 0);
+	draw(0.5f, 0.25f);
+	for (const auto& p : sound.vectors(0.01)) EXPECT_NEAR(p.y(), 3 * p.x(), 0.00001);
+	tap->pause(&sound, true);
+	const auto frozen = image;
+	sound.step(0.1);
+	paint();
+	EXPECT_TRUE(image == frozen);
+	tap->end(&sound);
+	sound.step(0.1);
+	paint();
+	EXPECT_EQ(qAlpha(image.pixel(320, 320)), 0);
+	EXPECT_TRUE(sound.vectors(0.01).isEmpty());
+}
+
+TEST(App, BassPulsesFollowHeardSamplesBetweenPictures) {
+	auto tap = std::make_shared<arietta::Tap>();
+	SoundPictures sound(tap);
+	tap->want(true);
+	constexpr int rate = 48000;
+	arietta::AudioFormat format;
+	format.rate = rate;
+	format.channels = 2;
+	format.bits = 32;
+	format.pcm = arietta::PcmFormat::F32;
+	double heard = 0;
+	tap->begin(&sound, format, [&] { return heard; });
+	const auto feed = [&](int hz, double bed) {
+		tap->cut(&sound);
+		std::vector<float> pcm(4 * rate);
+		for (int i = 0; i < 2 * rate; ++i) {
+			double sample = bed * std::sin(2 * M_PI * 82 * i / rate);
+			// Eight alternating strong and soft hits, 125 ms apart, opposite polarity.
+			const int j = i - rate / 2;
+			if (j >= 0 && j < rate) {
+				const double t = (j % (rate / 8)) / double(rate);
+				const double gain = (j / (rate / 8)) % 2 ? 0.32 : 0.65;
+				if (t < 0.09) sample += gain * std::sin(2 * M_PI * hz * t) * std::exp(-t / 0.027) * (1 - t / 0.09);
+			}
+			pcm[2 * i] = float(sample);
+			pcm[2 * i + 1] = -float(sample);
+		}
+		tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+	};
+	const auto frame = [&](int ms) {
+		heard = ms / 1000.;
+		sound.step(1. / 60);   // The timer is deliberately independent of the output clock.
+		return sound.beat();
+	};
+	StereoArt art;
+	art.setPicture(StereoArt::Vinyl);
+	art.setSize(QSizeF(540, 540));
+	art.setSound(&sound);
+	const auto nearLabel = [&] {
+		QImage image(540, 540, QImage::Format_RGB32);
+		QPainter painter(&image);
+		art.paint(&painter);
+		painter.end();
+		return image.copy(264, 154, 12, 24);   // above the label, clear of the two reflections
+	};
+	feed(78, 0.13);
+	EXPECT_EQ(frame(250), 0);
+	const auto still = nearLabel();
+	for (int hit = 500; hit < 1500; hit += 125) {
+		EXPECT_LT(frame(hit), 0.4) << hit;
+		EXPECT_GT(frame(hit + 16), 0.8) << hit;
+		EXPECT_TRUE(nearLabel() == still) << "no white ring on the kick at " << hit;
+	}
+	tap->pause(&sound, true);
+	const auto frozen = sound.beat();
+	EXPECT_EQ(frame(1550), frozen);
+	tap->pause(&sound, false);
+	feed(4000, 0);
+	for (int t = 250; t < 1500; t += 32) EXPECT_EQ(frame(t), 0) << "treble at " << t;
+	feed(36, 0);
+	int strikes = 0;
+	double last = 0;
+	for (int t = 250; t < 1500; t += 32) {
+		const double now = frame(t);
+		if (now > last) ++strikes;
+		last = now;
+	}
+	EXPECT_EQ(strikes, 8);
+	tap->end(&sound);
+	EXPECT_EQ(frame(1600), 0);
+}
+
+// The pictures of stereo_art.h, on tones made for them: where a band stands, how a string rings
+// and dies away.
+TEST(App, TheStereoPicturesFollowTheChannels) {
+	auto tap = std::make_shared<arietta::Tap>();
+	SoundPictures sound(tap);
+	sound.look(true);
+	constexpr int rate = 48000, frames = 8 * rate;
+	double heard = 0.5;
+	arietta::AudioFormat format;
+	format.rate = rate;
+	format.channels = 2;
+	format.bits = 32;
+	format.pcm = arietta::PcmFormat::F32;
+	tap->begin(&sound, format, [&] { return heard; });
+	std::vector<float> pcm(2 * frames);
+	const auto tone = [](double hz, float level) {
+		return [=](int i) { return level * float(std::sin(2 * M_PI * hz * i / rate)); };
+	};
+	const auto feed = [&](auto left, auto right) {
+		tap->cut(&sound);
+		heard = 0.5;
+		for (int i = 0; i < frames; ++i) {
+			pcm[2 * size_t(i)] = left(i);
+			pcm[2 * size_t(i) + 1] = right(i);
+		}
+		tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+	};
+	const auto run = [&](double seconds) {
+		for (double t = 0; t < seconds - 1e-9; t += 1. / 60) {
+			heard += 1. / 60;
+			sound.step(1. / 60);
+		}
+	};
+	StereoArt art;
+	art.setSize(QSizeF(960, 540));
+	art.setSound(&sound);
+	const auto picture = [&] {
+		QImage image(art.size().toSize(), QImage::Format_RGB32);
+		image.fill(Qt::white);
+		QPainter painter(&image);
+		art.paint(&painter);
+		painter.end();
+		return image;
+	};
+	const auto light = [](QRgb p) { return qRed(p) + qGreen(p) + qBlue(p); };
+	// Where the most light is in a band of rows, across; -1 where there is none.
+	const auto brightest = [&](const QImage& image, double from, double to) {
+		int best = 0, at = -1;
+		for (int y = int(from * image.height()); y < int(to * image.height()); ++y)
+			for (int x = 0; x < image.width(); ++x)
+				if (const int v = light(image.pixel(x, y)); v > best + 60 || (at < 0 && v > 120)) { best = v; at = x; }
+		return at;
+	};
+
+	// Soundstage: a low tone on the left, a high one on the right, and then the other way round.
+	// 200 Hz lies a third of the way up, 5 kHz four fifths.
+	art.setPicture(StereoArt::Soundstage);
+	feed(tone(200, 0.5f), tone(5000, 0.5f));
+	run(0.5);
+	auto image = picture();
+	EXPECT_LT(brightest(image, 0.6, 0.7), 960 / 2 - 200) << "the bass to the left";
+	EXPECT_GT(brightest(image, 0.18, 0.28), 960 / 2 + 200) << "the treble to the right";
+	feed(tone(5000, 0.5f), tone(200, 0.5f));
+	run(0.5);
+	image = picture();
+	EXPECT_GT(brightest(image, 0.6, 0.7), 960 / 2 + 200);
+	EXPECT_LT(brightest(image, 0.18, 0.28), 960 / 2 - 200);
+	feed(tone(1000, 0.4f), tone(1000, 0.4f));
+	run(0.5);
+	image = picture();
+	EXPECT_NEAR(brightest(image, 0.0, 1.0), 960 / 2, 12) << "the same in both is in the middle";
+	tap->pause(&sound, true);
+	run(0.2);
+	EXPECT_TRUE(picture() == image) << "a pause holds it";
+	tap->pause(&sound, false);
+
+	// Resonance: an attack sets its string ringing, the note holds it lower, silence lets it go,
+	// and the strings far from it stay still.
+	art.setPicture(StereoArt::Resonance);
+	const int string = int(std::log(440 / 20.) / std::log(1000.) * StereoArt::kStrings);
+	const auto note = [&](int i) { return i < 4 * rate ? tone(440, 0.5f)(i) : 0.f; };
+	feed(note, note);
+	run(0.25);
+	const float struck = art.strings()[size_t(string)];
+	EXPECT_GT(struck, 0.5f);
+	EXPECT_LT(art.strings()[size_t(string + 12)], 0.05f);
+	EXPECT_LT(art.strings()[size_t(string - 12)], 0.05f);
+	run(2);
+	const float held = art.strings()[size_t(string)];
+	EXPECT_LT(held, struck * 0.9f);
+	EXPECT_GT(held, 0.1f) << "a held note keeps it ringing";
+	run(0.5);
+	const float steady = art.strings()[size_t(string)];
+	EXPECT_NEAR(steady, held, 0.02f) << "a steady tone leaves a still picture";
+	run(3);
+	EXPECT_LT(art.strings()[size_t(string)], 0.05f) << "silence lets it go";
+
+	// Constellation: a chord of C, E and G lights those three notes and no other; two bass
+	// notes a tone apart are told apart.
+	art.setPicture(StereoArt::Constellation);
+	const auto hz = [](int midi) { return 440 * std::pow(2.0, (midi - 69) / 12.0); };
+	const auto chord = [&](std::initializer_list<int> midis) {
+		std::vector<int> list(midis);
+		return [=](int i) {
+			float v = 0;
+			for (int m : list) v += 0.2f * float(std::sin(2 * M_PI * hz(m) * i / rate));
+			return v;
+		};
+	};
+	feed(chord({60, 64, 67}), chord({60, 64, 67}));
+	run(0.6);
+	const auto heldNote = [&](int midi) { return art.held()[size_t(midi - SoundPictures::kLowNote)]; };
+	for (int m : {60, 64, 67}) EXPECT_GT(heldNote(m), 0.6f) << m;
+	for (int m : {59, 61, 62, 63, 65, 66, 68, 72}) EXPECT_LT(heldNote(m), 0.05f) << m;
+	const auto major = picture();
+	feed(chord({45, 47}), chord({45, 47}));   // A2 and B2, 110 and 123 Hz
+	run(0.6);
+	EXPECT_GT(heldNote(45), 0.6f);
+	EXPECT_GT(heldNote(47), 0.6f);
+	EXPECT_LT(heldNote(46), 0.05f);
+	EXPECT_TRUE(picture() != major) << "the chart follows the notes";
+
+	// Vinyl: the record stays fixed. Each channel lights its own side.
+	art.setPicture(StereoArt::Vinyl);
+	art.setSize(QSizeF(540, 540));
+	feed(tone(750, 0.5f), tone(750, 0));
+	run(0.6);
+	const auto leftOnly = picture();
+	run(0.5);
+	image = picture();
+	EXPECT_TRUE(image == leftOnly) << "no rotation on a sustained tone";
+	tap->pause(&sound, true);
+	run(0.3);
+	EXPECT_TRUE(picture() == image);
+	tap->pause(&sound, false);
+	feed(tone(750, 0), tone(750, 0.5f));
+	run(0.6);
+	const auto rightOnly = picture();
+	const QRect label(196, 196, 148, 148);
+	EXPECT_TRUE(leftOnly.copy(label) == rightOnly.copy(label));
+	const auto energy = [&](const QImage& frame, int x) {
+		int total = 0;
+		for (int y = 110; y < 430; ++y)
+			for (int i = x; i < x + 155; ++i) total += light(frame.pixel(i, y));
+		return total;
+	};
+	EXPECT_GT(energy(leftOnly, 15), energy(rightOnly, 15));
+	EXPECT_GT(energy(rightOnly, 370), energy(leftOnly, 370));
+	feed(tone(750, 0.5f), tone(750, 0));
+	run(0.6);
+	EXPECT_TRUE(picture() == leftOnly) << "seek resets the envelopes";
+
+	SoundArt night;
+	night.setSize(QSizeF(640, 360));
+	for (auto view : {SoundArt::NeonHarbour, SoundArt::MagneticField}) {
+		const auto render = [&] {
+			night.capture(&sound, view);
+			QImage result(640, 360, QImage::Format_RGB32);
+			QPainter painter(&result);
+			night.paint(&painter);
+			painter.end();
+			return result;
+		};
+		const auto first = render();
+		tap->pause(&sound, true);
+		run(0.25);
+		EXPECT_TRUE(render() == first);
+		tap->pause(&sound, false);
+		run(0.1);
+		EXPECT_TRUE(render() != first);
+		feed(tone(750, 0.5f), tone(750, 0));
+		run(0.6);
+		EXPECT_TRUE(render() == first) << "same passage after seek";
+		feed(tone(750, 0), tone(750, 0.5f));
+		run(0.6);
+		EXPECT_TRUE(render() != first) << "light follows the stereo channels";
+		feed(tone(750, 0.5f), tone(750, 0));
+		run(0.6);
+	}
+
+	tap->end(&sound);
+	sound.step(1. / 60);
+	image = picture();
+	EXPECT_EQ(brightest(image, 0, 1), -1) << "nothing heard, nothing shown";
+}
+
+TEST(App, SpectrogramFollowsAudioTimeAndClearsOnSeek) {
+	SpectralHistory history;
+	history.setSize(QSizeF(480, 2));
+	QImage result(480, 2, QImage::Format_RGB32);
+	const auto draw = [&] {
+		QPainter painter(&result);
+		history.paint(&painter);
+	};
+	history.append(1, 0, {1, 0});
+	draw();
+	const auto bright = result.pixel(479, 1), dark = result.pixel(479, 0);
+	EXPECT_GT(qRed(bright), qRed(dark));
+	history.append(1, 0, {0, 1});   // same instant
+	history.append(1, 1, {0, 1});
+	draw();
+	EXPECT_EQ(result.pixel(419, 1), bright);
+	EXPECT_EQ(result.pixel(479, 0), bright);
+	history.append(1, 8, {0, 0});  // the first column has just gone
+	draw();
+	EXPECT_EQ(result.pixel(0, 1), dark);
+	EXPECT_EQ(result.pixel(0, 0), bright);
+	history.append(2, 0, {1, 0});
+	draw();
+	EXPECT_EQ(result.pixel(0, 0), dark);
+	EXPECT_EQ(result.pixel(479, 1), bright);
+}
+
+// The visuals see what is heard (sound_pictures.h, through the copy the player hands its output):
+// a tone of 1 kHz at half of full scale is a level of -9 dB (RMS) on both meters and the highest
+// point of the spectrum at 1 kHz; nothing is copied while no page looks.
+TEST(App, TheVisualsSeeWhatIsHeard) {
+	Shelf shelf("app-visuals");
+	{
+		const fs::path path = shelf.dir / "music" / "Tone Band - Tone Album (2020)" / "01 - Tone.wav";
+		fs::create_directories(path.parent_path());
+		Bytes pcm;
+		for (int i = 0; i < 44100 * 6; ++i) {
+			const auto v = (int16_t)std::lround(16384 * std::sin(2 * M_PI * 1000 * i / 44100.0));
+			for (int c = 0; c < 2; ++c) {
+				pcm.push_back((uint8_t)(v & 0xff));
+				pcm.push_back((uint8_t)((v >> 8) & 0xff));
+			}
+		}
+		const Bytes wav = test_files::wav(2, 44100, 16, pcm);
+		std::FILE* f = std::fopen(path.generic_string().c_str(), "wb");
+		std::fwrite(wav.data(), 1, wav.size(), f);
+		std::fclose(f);
+		arietta::Library library(shelf.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(library, options);
+	}
+	LibraryStore library(shelf.db);
+	Playback playback(&library, {}, nowhere());
+	SoundPictures* sound = playback.sound();
+	ASSERT_NE(sound, nullptr);
+	EXPECT_TRUE(sound->silent());
+	qint64 album = 0;
+	for (int i = 0; i < library.albums()->rowCount(); ++i)
+		if (library.albums()->value(i, "title").toString() == "Tone Album") album = library.albums()->value(i, "albumId").toLongLong();
+	ASSERT_GT(album, 0);
+	sound->look(true);
+	playback.playAlbum(album, 0);
+	ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 1.5; }));
+	ASSERT_TRUE(until([&] {
+		const QList<qreal> m = sound->meters();
+		return !sound->silent() && m.size() == 6 && std::abs(m[2] + 9.03) < 0.5 && std::abs(m[3] + 9.03) < 0.5;
+	})) << "RMS " << (sound->meters().size() == 6 ? sound->meters()[2] : 0);
+	const QList<QPointF> curve = sound->curve();
+	ASSERT_FALSE(curve.isEmpty());
+	const QPointF top = *std::min_element(curve.begin(), curve.end(), [](const QPointF& a, const QPointF& b) { return a.y() < b.y(); });
+	const double at_1k = std::log(1000.0 / 20) / std::log(1000.0) * SoundPictures::kWidth;
+	EXPECT_NEAR(top.x(), at_1k, 15) << "the spectrum's highest point at 1 kHz";
+	playback.stop();
+	sound->look(false);
+	EXPECT_FALSE(playback.tap()->wanted());
+}
+
 // The system's own media controls (system_media.h; Windows' overlay and media keys), through a
 // panel of the test's own: what it is shown and when (not at every report of the place: the
 // controls count on by themselves), and what is pressed on it, and a place asked for on its
@@ -6409,6 +6956,203 @@ TEST(App, ListenBrainzWaitsWhereTheLibraryCannotNoteWhatWasSent) {
 	until([] { return false; }, 1000);
 	EXPECT_EQ(limited, 1);
 	EXPECT_EQ(limits.waiting(), 1);
+}
+
+// Listens that waited for an account the listener disconnected are never sent to the next one,
+// also where the library could not let go of them at the disconnection (another program held it):
+// they are let go of before anything is sent again. Each service does the same (forgetWhatWaited).
+TEST(App, ListensOfADisconnectedAccountNeverGoToTheNext) {
+	Shelf shelf("app-listenbrainz-forgotten");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	playback.setSetting("listenbrainzToken", "good-token-1");
+	library.own().post_later(ListenBrainz::kService, 1700000000,
+	                         R"({"listened_at": 1700000000, "track_metadata": {"artist_name": "Band", "track_name": "Old Song"}})");
+	FakeCatalogue service;
+	bool down = true;
+	QList<QByteArray> sent;
+	service.answer_asked = [&](const FakeCatalogue::Asked& a) -> std::pair<int, QByteArray> {
+		if (a.path == "/1/validate-token") return {200, R"({"code": 200, "message": "Token valid.", "valid": true, "user_name": "next"})"};
+		if (a.path != "/1/submit-listens") return {404, "{}"};
+		if (down) return {503, R"({"error": "down"})"};
+		sent << a.body;
+		return {200, R"({"status": "ok"})"};
+	};
+	ListenBrainz lb(&playback, &library);
+	lb.setAddress(service.address());
+	lb.setRetry(200);
+	ASSERT_TRUE(until([&] { return lb.waiting() == 1; }, 10000));
+	{
+		library.own().wait_at_most(100);
+		arietta::Db held(shelf.db.toStdString());   // another program's connection to the library's file
+		held.exec("BEGIN EXCLUSIVE");
+		lb.forget();
+		EXPECT_FALSE(lb.on());
+		held.exec("COMMIT");
+	}
+	// A listen heard after the disconnection (as the next account's, once connected) is kept.
+	const qint64 now = QDateTime::currentSecsSinceEpoch() + 5;
+	library.own().post_later(ListenBrainz::kService, now,
+	                         QStringLiteral(R"({"listened_at": %1, "track_metadata": {"artist_name": "Band", "track_name": "New Song"}})").arg(now).toStdString());
+	down = false;
+	lb.connectWith("good-token-1");
+	ASSERT_TRUE(until([&] { return lb.on(); }, 10000)) << lb.said().toStdString();
+	ASSERT_TRUE(until([&] { return !sent.isEmpty() && lb.waiting() == 0; }, 10000)) << lb.said().toStdString();
+	for (const QByteArray& body : sent) EXPECT_FALSE(body.contains("Old Song")) << body.toStdString();
+	EXPECT_TRUE(sent.join().contains("New Song"));
+	EXPECT_FALSE(playback.setting("listenbrainzForgetUntil").isValid() && !playback.setting("listenbrainzForgetUntil").isNull());
+}
+
+// What was heard is scrobbled to the listener's own Last.fm account: only in a build with the
+// project's key, only after the listener allowed Arietta on Last.fm's page (the session asked for
+// until they did), by Last.fm's rule (longer than 30 seconds, half or four minutes heard), every
+// request signed as Last.fm checks it, kept in the library while Last.fm cannot be reached, and
+// stopped where Last.fm no longer takes the session. The service here is the test's own.
+TEST(App, WhatWasHeardIsScrobbledToLastFm) {
+	Shelf shelf("app-lastfm");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	qint64 album = 0;
+	for (int i = 0; i < library.albums()->count(); ++i)
+		if (library.albums()->value(i, "title").toString() == "App Album") album = library.albums()->value(i, "albumId").toLongLong();
+	ASSERT_NE(album, 0);
+
+	const QString key = "0123456789abcdef0123456789abcdef", secret = "fedcba9876543210fedcba9876543210";
+	// The signature: names in order, each with its value, the secret behind, MD5; `format` left out.
+	EXPECT_EQ(LastFm::signature({{"method", "auth.getToken"}, {"api_key", key}, {"format", "json"}}, secret),
+	          QString::fromLatin1(QCryptographicHash::hash(("api_key" + key + "methodauth.getToken" + secret).toUtf8(), QCryptographicHash::Md5).toHex()));
+
+	FakeCatalogue service;
+	bool down = false, session_gone = false;
+	int not_yet = 2, bad_signatures = 0;
+	QList<QMap<QString, QString>> calls;
+	service.answer_asked = [&](const FakeCatalogue::Asked& a) -> std::pair<int, QByteArray> {
+		if (a.method != "POST") return {405, "{}"};
+		QMap<QString, QString> p;
+		std::map<QString, QString> signed_;
+		for (const auto& [n, v] : QUrlQuery(QString::fromUtf8(a.body)).queryItems(QUrl::FullyDecoded)) {
+			p[n] = v;
+			if (n != "api_sig") signed_[n] = v;
+		}
+		calls.push_back(p);
+		if (p.value("api_key") != key || p.value("format") != "json") return {403, R"({"error": 10, "message": "Invalid API key"})"};
+		if (p.value("api_sig") != LastFm::signature(signed_, secret)) {
+			++bad_signatures;
+			return {403, R"({"error": 13, "message": "Invalid method signature supplied"})"};
+		}
+		const QString m = p.value("method");
+		if (m == "auth.getToken") return {200, R"({"token": "tok-1"})"};
+		if (m == "auth.getSession") {
+			if (p.value("token") != "tok-1") return {403, R"({"error": 4, "message": "Invalid token"})"};
+			if (not_yet-- > 0) return {403, R"({"error": 14, "message": "Unauthorized Token - This token has not been authorized"})"};
+			return {200, R"({"session": {"name": "tester", "key": "sk-1", "subscriber": 0}})"};
+		}
+		if (down) return {503, "<html>down</html>"};
+		if (session_gone || p.value("sk") != "sk-1") return {403, R"({"error": 9, "message": "Invalid session key - Please re-authenticate"})"};
+		if (m == "track.updateNowPlaying") return {200, R"({"nowplaying": {}})"};
+		if (m == "track.scrobble") return {200, R"({"scrobbles": {"@attr": {"accepted": 1, "ignored": 0}}})"};
+		return {400, R"({"error": 3, "message": "Invalid Method"})"};
+	};
+	const auto of = [&](const QString& method) {
+		QList<QMap<QString, QString>> out;
+		for (const auto& c : calls)
+			if (c.value("method") == method) out.push_back(c);
+		return out;
+	};
+
+	// A build without the key asks nobody and offers nothing.
+	{
+		LastFm none(&playback, &library);
+		none.setKey(QString(), QString());
+		none.setAddresses(service.address() + "/2.0/", service.address() + "/allow");
+		EXPECT_FALSE(none.available());
+		none.connectAccount();
+		until([] { return false; }, 200);
+		EXPECT_TRUE(service.asked.isEmpty());
+	}
+
+	auto fm = std::make_unique<LastFm>(&playback, &library);
+	fm->setKey(key, secret);
+	fm->setAddresses(service.address() + "/2.0/", service.address() + "/allow");
+	fm->setAskEvery(100);
+	fm->setRetry(200);
+	fm->setPlayingNowAfter(300);
+	QList<QUrl> opened;
+	fm->setOpenPage([&](const QUrl& u) { opened << u; return true; });
+	ASSERT_TRUE(fm->available());
+	EXPECT_FALSE(fm->on());
+
+	// Connecting: a token, Last.fm's page with it in the browser, the session once it is allowed.
+	fm->connectAccount();
+	ASSERT_TRUE(until([&] { return fm->waitingForYou(); })) << fm->said().toStdString();
+	ASSERT_EQ(opened.size(), 1);
+	EXPECT_EQ(opened[0].path(), "/allow");
+	EXPECT_EQ(QUrlQuery(opened[0]).queryItemValue("token"), "tok-1");
+	EXPECT_EQ(QUrlQuery(opened[0]).queryItemValue("api_key"), key);
+	ASSERT_TRUE(until([&] { return fm->on(); }, 10000)) << fm->said().toStdString();
+	EXPECT_FALSE(fm->waitingForYou());
+	EXPECT_EQ(fm->user(), "tester");
+	EXPECT_EQ(of("auth.getSession").size(), 3);
+	EXPECT_EQ(playback.setting("lastfmSession").toString(), "sk-1");
+	for (const FakeCatalogue::Asked& a : service.asked) EXPECT_TRUE(a.agent.startsWith("Arietta/")) << a.agent.toStdString();
+
+	// "Now playing" a moment into a track that plays.
+	playback.playAlbum(album);
+	ASSERT_TRUE(until([&] { return !of("track.updateNowPlaying").isEmpty(); }, 8000));
+	EXPECT_EQ(of("track.updateNowPlaying")[0].value("track"), "First");
+	EXPECT_EQ(of("track.updateNowPlaying")[0].value("artist"), "App Band");
+	ASSERT_TRUE(until([&] { return !playback.playing(); }, 8000));
+	// The album's tracks are a second and a half long: Last.fm's rule leaves them out.
+	until([] { return false; }, 300);
+	EXPECT_TRUE(of("track.scrobble").isEmpty());
+	EXPECT_EQ(fm->waiting(), 0);
+
+	const auto heard = [](const std::string& title, const std::string& artist, bool counted, double duration = 200, const std::string& path = "/music/x.flac") {
+		arietta::Listened l;
+		l.title = title;
+		l.artist = artist;
+		l.album = "Some Album";
+		l.path = path;
+		l.counted = counted;
+		l.seconds = l.duration = duration;
+		return l;
+	};
+	// Not to be scrobbled: a moment, a track of 30 seconds, a station, a track without an artist.
+	fm->listened(heard("A Moment", "Somebody", false));
+	fm->listened(heard("Short", "Somebody", true, 30));
+	fm->listened(heard("On The Air", "Somebody", true, 200, "https://radio.example/live"));
+	fm->listened(heard("Nobody's", "", true));
+	EXPECT_EQ(fm->waiting(), 0);
+
+	// Last.fm down: the scrobbles wait, then go in one request in the order heard, a + kept a +.
+	down = true;
+	fm->listened(heard("One + Two", "Band", true));
+	fm->listened(heard("Three", "Band", true));
+	ASSERT_TRUE(until([&] { return fm->failed() && fm->waiting() == 2; })) << fm->said().toStdString();
+	down = false;
+	ASSERT_TRUE(until([&] { return fm->waiting() == 0; }, 10000)) << fm->said().toStdString();
+	const QMap<QString, QString> last = of("track.scrobble").back();
+	EXPECT_EQ(last.value("track[0]"), "One + Two");
+	EXPECT_EQ(last.value("track[1]"), "Three");
+	EXPECT_EQ(last.value("artist[1]"), "Band");
+	EXPECT_EQ(last.value("album[0]"), "Some Album");
+	EXPECT_EQ(last.value("duration[0]"), "200");
+	EXPECT_NEAR(last.value("timestamp[0]").toDouble(), (double)QDateTime::currentSecsSinceEpoch() - 200, 30);
+	EXPECT_EQ(last.value("sk"), "sk-1");
+	EXPECT_EQ(bad_signatures, 0);
+
+	// A session Last.fm no longer takes stops the sending; what waits stays.
+	session_gone = true;
+	fm->listened(heard("Four", "Band", true));
+	ASSERT_TRUE(until([&] { return fm->failed() && fm->said().contains("no longer"); })) << fm->said().toStdString();
+	EXPECT_EQ(fm->waiting(), 1);
+
+	// Forgetting: the session and what waits.
+	fm->forget();
+	EXPECT_FALSE(fm->on());
+	EXPECT_EQ(fm->waiting(), 0);
+	EXPECT_TRUE(playback.setting("lastfmSession").toString().isEmpty());
+	EXPECT_EQ(bad_signatures, 0);
 }
 
 TEST(App, WhatWasHeardGoesToListenBrainz) {

@@ -71,6 +71,16 @@ ReleaseWatch::~ReleaseWatch() {
 
 bool ReleaseWatch::on() const { return playback_->setting(QStringLiteral("releases"), false).toBool(); }
 
+bool ReleaseWatch::askFirst() const {
+	return may_ask_ && !on() && !playback_->setting(QStringLiteral("releasesAsked"), false).toBool();
+}
+
+void ReleaseWatch::answerFirst(bool on) {
+	playback_->setSetting(QStringLiteral("releasesAsked"), true);
+	setOn(on);
+	emit changed();
+}
+
 void ReleaseWatch::setOn(bool on) {
 	if (on == this->on()) return;
 	playback_->setSetting(QStringLiteral("releases"), on);

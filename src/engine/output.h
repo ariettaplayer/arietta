@@ -39,7 +39,7 @@ public:
 	virtual bool accepts_double_pcm() const { return false; }
 	// Before open, for outputs converting floats after live gain. Same
 	// convention as Player::set_output_bits (auto, off or a requested depth).
-	void set_float_bits(int bits) { float_bits_ = bits; }
+	virtual void set_float_bits(int bits) { float_bits_ = bits; }
 	virtual void close() = 0;
 	virtual bool is_open() const = 0;
 	virtual const AudioFormat& format() const = 0;

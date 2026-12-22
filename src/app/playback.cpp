@@ -155,7 +155,9 @@ QString kept_kind(const QJsonValue& p) {
 
 // What an output can do, in a line: "DSD64 to DSD256 as DSD · PCM to 384 kHz, 32 bits · stereo".
 QString abilities(const DeviceCaps& o) {
-	if (o.rates.empty() && o.dsd_rates.empty()) return Playback::tr("in use at the moment: what it can do is not known");
+	if (o.rates.empty() && o.dsd_rates.empty())
+		return o.refused_all ? Playback::tr("refused every format it was asked for: its report says which")
+		                     : Playback::tr("in use at the moment: what it can do is not known");
 	QStringList parts;
 	// One part of a sound card that the sound system offers in parts: which of its outputs.
 	if (!o.part.empty()) parts.push_back(QString::fromStdString(o.part));
@@ -183,6 +185,7 @@ Playback::Playback(LibraryStore* library, const QString& state_file, const Outpu
 	: QObject(parent), library_(library), queue_(kQueueRoles), output_(output), outputs_(kOutputRoles), state_file_(state_file), eq_bands_(kEqBandRoles) {
 	// Another language: what is made of words here is asked for again (once, after the event that
 	// comes for each translator put in or taken out).
+	sound_ = new SoundPictures(tap_, this);
 	retranslate_.setSingleShot(true);
 	retranslate_.setInterval(0);
 	connect(&retranslate_, &QTimer::timeout, this, [this] { emit progressChanged(); });
@@ -297,7 +300,7 @@ void Playback::makeSession(bool silent) {
 	};
 	OutputChoice none = output_;
 	none.kind = QStringLiteral("none");
-	session_ = std::make_unique<Session>(make_output(silent ? none : output_, endpoint_keys_), std::move(on));
+	session_ = std::make_unique<Session>(std::make_unique<arietta::TapOutput>(make_output(silent ? none : output_, endpoint_keys_), tap_), std::move(on));
 }
 
 // The session is tied to its output, so another output means another session: the queue, the
@@ -1460,9 +1463,12 @@ void Playback::takeOpened(const OpenedPaths& got, int how) {
 }
 
 void Playback::takeForPlaylist(const OpenedPaths& got, qint64 playlist) {
-	if (!got.items.empty()) library_->addItemsToPlaylist(playlist, got.items);
+	// Files dropped or chosen are put in as they are; what was in the playlist already is said.
+	const int there = got.items.empty() ? 0 : library_->addItemsToPlaylist(playlist, got.items);
 	if (!problemsSaid(got)) {
 		if (got.items.empty()) say(tr("Nothing in what was handed over is music Arietta plays."));
+		else if (there > 0 && got.items.size() == 1) note(tr("The track was added to the playlist. It was in it already, and is in it twice now."));
+		else if (there > 0) note(tr("%n track(s) were added to the playlist. %1 of them were in it already, and are in it twice now.", "", (int)got.items.size()).arg(there));
 		else note(tr("%n track(s) were added to the playlist.", "", (int)got.items.size()));
 	}
 	emit opened((int)got.items.size());
@@ -1488,8 +1494,13 @@ void Playback::setSetting(const QString& name, const QVariant& value) {
 	saveState();
 }
 
-void Playback::addQueueToPlaylist(qint64 playlist) {
-	if (!state_.queue.empty()) library_->addItemsToPlaylist(playlist, state_.queue);
+void Playback::addQueueToPlaylist(qint64 playlist, bool leaveOutThere) {
+	if (!state_.queue.empty()) library_->addItemsToPlaylist(playlist, state_.queue, leaveOutThere);
+}
+
+QVariantMap Playback::queueAlreadyIn(qint64 playlist) {
+	const int there = state_.queue.empty() ? 0 : library_->itemsInPlaylist(playlist, state_.queue);
+	return {{QStringLiteral("there"), there}, {QStringLiteral("of"), (int)state_.queue.size()}};
 }
 
 qint64 Playback::saveQueueAsPlaylist(const QString& name) {

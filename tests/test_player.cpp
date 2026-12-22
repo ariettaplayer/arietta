@@ -1180,6 +1180,7 @@ TEST(Player, OneChannelGoesToBothLoudspeakers) {
 	const std::vector<Track> q = {wav_track("mono.wav", 0.5, 70)};
 	Rig rig;
 	rig.out->caps.layouts = {{2, {Channel::FL, Channel::FR}}};
+	rig.out->exact = true;
 	rig.run(q);
 	const auto streams = rig.out->snapshot();
 	ASSERT_EQ(streams.size(), 1u);
@@ -1191,6 +1192,33 @@ TEST(Player, OneChannelGoesToBothLoudspeakers) {
 	ASSERT_EQ(rig.now_playing.size(), 1u);
 	EXPECT_NE(rig.now_playing[0].output_path.find("sent to the left and the right loudspeaker alike"), std::string::npos) << rig.now_playing[0].output_path;
 	EXPECT_EQ(rig.now_playing[0].source_format.channels, 1u);          // the source is still shown as it is
+	EXPECT_TRUE(rig.now_playing[0].exact);                             // every sample as it is: the mark stays lit
+	EXPECT_TRUE(rig.errors.empty());
+}
+
+// Stereo on a device of four numbered outputs (a USB interface): on the first two, the others
+// silent, every sample as it is, and the mark lit where the output says the way is exact.
+TEST(Player, StereoOnTheFirstTwoOfFourOutputs) {
+	std::mt19937 rng(74);
+	Bytes audio((size_t)(0.5 * kRate) * 4);   // 16-bit stereo
+	for (auto& b : audio) b = (uint8_t)rng();
+	const std::vector<Track> q = {{{test_files::write_file("four.wav", test_files::wav(2, kRate, 16, audio))}, audio}};
+	Rig rig;
+	rig.out->caps.layouts = {{4, {Channel::FL, Channel::FR, Channel::BL, Channel::BR}}};
+	rig.out->exact = true;
+	rig.run(q);
+	const auto streams = rig.out->snapshot();
+	ASSERT_EQ(streams.size(), 1u);
+	EXPECT_EQ(streams[0].format.channels, 4u);
+	const size_t sample = 4;   // bytes of one 16-bit stereo frame
+	Bytes placed;
+	for (size_t i = 0; i + sample <= q[0].audio.size(); i += sample) {
+		placed.insert(placed.end(), q[0].audio.begin() + (long)i, q[0].audio.begin() + (long)(i + sample));
+		placed.insert(placed.end(), sample, 0);
+	}
+	EXPECT_EQ(streams[0].heard, placed);
+	ASSERT_EQ(rig.now_playing.size(), 1u);
+	EXPECT_TRUE(rig.now_playing[0].exact) << rig.now_playing[0].output_path;
 	EXPECT_TRUE(rig.errors.empty());
 }
 
@@ -1200,6 +1228,7 @@ TEST(Player, NativeDsdIsPlacedAmongTheDevicesChannels) {
 	Rig rig;
 	rig.out->caps.dsd_rates = {2822400};
 	rig.out->caps.layouts = {{6, {Channel::FL, Channel::FR, Channel::FC, Channel::LFE, Channel::BL, Channel::BR}}};
+	rig.out->exact = true;
 	rig.run(q);
 	const auto streams = rig.out->snapshot();
 	ASSERT_EQ(streams.size(), 1u);
@@ -1215,6 +1244,7 @@ TEST(Player, NativeDsdIsPlacedAmongTheDevicesChannels) {
 	ASSERT_EQ(rig.now_playing.size(), 1u);
 	EXPECT_FALSE(rig.now_playing[0].converted_from_dsd);               // moved, not converted
 	EXPECT_NE(rig.now_playing[0].output_path.find("placed among the device's 6 channels"), std::string::npos) << rig.now_playing[0].output_path;
+	EXPECT_TRUE(rig.now_playing[0].exact);                             // placed, not changed: the mark stays lit
 }
 
 // A device without loudspeakers for all the channels: Arietta mixes them down itself and says so.

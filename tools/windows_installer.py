@@ -182,19 +182,27 @@ def try_it(folder, installer, build, root):
     if f'"{windows_there}\\arietta.exe" --together "%1"' not in said:
         sys.exit(f'installed: the command of a FLAC file is not as meant: {said}')
     print(f'installed under Wine: {len(got)} files as in the folder, the registry as meant')
+    desktop = os.path.join(users, user, 'Desktop', 'Arietta.lnk')
+    if os.path.exists(desktop):
+        sys.exit('installed: a shortcut on the desktop, which was not asked for')
     open(os.path.join(there, 'a-file-of-the-users.txt'), 'w').write('mine')
+    # A shortcut on the desktop stays through an update (its uninstaller takes it away).
+    os.makedirs(os.path.dirname(desktop), exist_ok=True)
+    open(desktop, 'wb').close()
     wine(build, root, installer, '/S')
+    if not os.path.exists(desktop) or os.path.getsize(desktop) == 0:
+        sys.exit('installed again: the shortcut on the desktop was not made anew')
     if files(there, leave={'uninstall.exe', 'a-file-of-the-users.txt'}) != want or not os.path.exists(os.path.join(there, 'a-file-of-the-users.txt')):
         sys.exit("installed again: not every file as in the folder, or the file of the user's gone")
     _, said = wine(build, root, os.path.join(there, 'arietta-play.exe'), '--version')
     if 'arietta-play' not in said:
         sys.exit(f'the installed arietta-play.exe said: {said!r}')
-    print(f'installed again over itself; the installed program says: {said.strip()}')
+    print(f'installed again over itself, the desktop shortcut kept; the installed program says: {said.strip()}')
     # In place (as an update runs it): started plainly it copies itself to the temporary folder and
     # leaves at once, and the script ends Wine's processes when the first has ended.
     wine(build, root, os.path.join(there, 'uninstall.exe'), '/S', '_?=' + windows_there)
     left = sorted(files(there))
-    if left != ['a-file-of-the-users.txt', 'uninstall.exe'] or keys() or os.path.exists(os.path.join(local, '..', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Arietta.lnk')):
+    if left != ['a-file-of-the-users.txt', 'uninstall.exe'] or keys() or os.path.exists(desktop) or os.path.exists(os.path.join(local, '..', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Arietta.lnk')):
         sys.exit(f'uninstalled: left {left}, in the registry {keys()}')
     _, said = wine(build, root, '--builtin', 'reg', 'query', 'HKCU\\Software\\Classes\\.flac\\OpenWithProgids', check=False)
     if 'Arietta' in said:

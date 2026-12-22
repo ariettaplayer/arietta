@@ -105,6 +105,7 @@ struct TrackRow {
 	// How loud it and its album are: measured by Arietta (`measured`), or as the file's tags say.
 	LoudnessValues loudness;
 	bool measured = false;
+	std::string note;                  // the listener's own words about it (notes.cpp); empty: none
 
 	// What to hand to the player.
 	TrackRef ref() const;
@@ -668,6 +669,18 @@ public:
 	std::vector<PlaylistEntry> playlist_entries(int64_t id);
 	// `at`: before the entry at that place; -1 or past the end: at the end.
 	void add_to_playlist(int64_t id, const std::vector<PlaylistAddition>& what, int at = -1);
+	// Which of `what` are in the playlist already (the same track of the library, or for music
+	// the library does not hold the same file and part), one answer for each, in order.
+	std::vector<bool> in_playlist_already(int64_t id, const std::vector<PlaylistAddition>& what);
+
+	// The listener's own notes (own_notes.cpp): plain text, kept as typed. An empty one takes the
+	// note away. A track's note comes with its TrackRow too (`note`).
+	std::string track_note(int64_t track);
+	void set_track_note(int64_t track, const std::string& text);
+	// An album's note is kept with each of its tracks (both forms of a disc), so it follows them
+	// when the album is renamed; read back, it is the newest any of them has.
+	std::string album_note(int64_t album);
+	void set_album_note(int64_t album, const std::string& text);
 	void remove_from_playlist(int64_t id, int at, int count = 1);
 	void move_in_playlist(int64_t id, int from, int to);
 	// Playlists found in the music folders (keep_found_playlists in playlist_file.h does the work).
@@ -708,7 +721,8 @@ public:
 	std::vector<Outgoing> outgoing(const std::string& service, size_t most);   // the oldest first
 	void sent(const std::vector<int64_t>& ids);                                // taken: gone from here
 	int64_t waiting(const std::string& service);
-	void forget_outgoing(const std::string& service);
+	// What waits for a service and was put there at or before `until` (all of it by default).
+	void forget_outgoing(const std::string& service, int64_t until = INT64_MAX);
 	// The catalogue's names for a track (MusicBrainz ids as its tags hold them, "" for none) and
 	// its numbers, for what is said about it to a service.
 	struct TrackIds {

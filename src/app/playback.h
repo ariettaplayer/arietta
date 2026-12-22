@@ -28,6 +28,8 @@
 #include "app/library_store.h"
 #include "app/row_model.h"
 #include "engine/session.h"
+#include "engine/tap.h"
+#include "sound_pictures.h"
 #include "library/lyrics.h"
 #include "library/open_paths.h"
 
@@ -46,6 +48,8 @@ struct OutputChoice {
 class Playback : public QObject {
 	Q_OBJECT
 	Q_PROPERTY(RowModel* outputs READ outputs CONSTANT)
+	// Pictures of what is heard, for the visuals page (sound_pictures.h).
+	Q_PROPERTY(SoundPictures* sound READ sound CONSTANT)
 	Q_PROPERTY(QString outputKind READ outputKind NOTIFY outputChanged)
 	Q_PROPERTY(QString outputId READ outputId NOTIFY outputChanged)
 	Q_PROPERTY(bool dop READ dop NOTIFY outputChanged)
@@ -196,6 +200,8 @@ class Playback : public QObject {
 	Q_PROPERTY(double lyricsShift READ lyricsShift NOTIFY lyricsChanged)
 
 public:
+	SoundPictures* sound() { return sound_; }
+	const std::shared_ptr<arietta::Tap>& tap() const { return tap_; }
 	// `state_file`: where the queue and the settings of the bar are kept between starts; empty: nowhere.
 	Playback(LibraryStore* library, const QString& state_file = {}, const OutputChoice& output = {}, QObject* parent = nullptr);
 	~Playback() override;
@@ -489,7 +495,10 @@ public:
 	Q_INVOKABLE void queuePlaylist(qint64 playlist, bool next = false);
 	// The queue as it stands, as a new playlist; returns it (0 if the queue is empty).
 	Q_INVOKABLE qint64 saveQueueAsPlaylist(const QString& name);
-	Q_INVOKABLE void addQueueToPlaylist(qint64 playlist);
+	// `leaveOutThere`: what is in the playlist already is not put in again.
+	Q_INVOKABLE void addQueueToPlaylist(qint64 playlist, bool leaveOutThere = false);
+	// How many entries of the queue are in the playlist already: {there, of}.
+	Q_INVOKABLE QVariantMap queueAlreadyIn(qint64 playlist);
 	// What a listener hands over from outside: files, folders, playlist files, cue sheets (see
 	// library/open_paths.h). `how`: 0 plays it now in place of the queue, 1 puts it at the
 	// queue's end, 2 behind what is being heard; 1 and 2 never start or interrupt anything.
@@ -692,6 +701,9 @@ private:
 	int note_time_ = 0;
 
 	LibraryStore* library_;
+	// The copy of what is heard (engine/tap.h): every session's output hands it on, from one to the next.
+	std::shared_ptr<arietta::Tap> tap_ = std::make_shared<arietta::Tap>();
+	SoundPictures* sound_ = nullptr;
 	std::unique_ptr<arietta::Session> session_;
 	arietta::SessionState state_;
 	RowModel queue_;

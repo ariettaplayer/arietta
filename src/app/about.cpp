@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QRegularExpression>
+#include <QUrl>
 #include <QtGlobal>
 
 #include <sqlite3.h>
@@ -69,6 +70,11 @@ QString About::commit() const {
 }
 
 QString About::address() const { return QStringLiteral(ARIETTA_ADDRESS); }
+
+QString About::mailPage() const {
+	const QString subject = QStringLiteral("Arietta %1").arg(commit().isEmpty() ? version() : version() + QStringLiteral(" (") + commit() + QStringLiteral(")"));
+	return QStringLiteral("mailto:") + mail() + QStringLiteral("?subject=") + QString::fromLatin1(QUrl::toPercentEncoding(subject));
+}
 
 QString About::site() const { return QStringLiteral("https://ariettaplayer.github.io/"); }
 

@@ -128,6 +128,25 @@ TEST(SignalPath, EachThingThatChangesTheSamplesIsNamed) {
 	}
 }
 
+// A direct or exclusive output has no mixer: 32-bit samples reach the driver whole. And a device
+// that names none of its loudspeakers (a USB interface of numbered outputs, taken with no channel
+// mask) takes stereo placed on its first two of four outputs as it is.
+TEST(SignalPath, NothingMixesOnADirectWay) {
+	PathFacts f = clean();
+	f.stream.bits = 32;
+	f.no_mixer = true;
+	OutputPath p = describe_path(f);
+	EXPECT_TRUE(p.verified) << p.text;
+	EXPECT_TRUE(contains(p.text, "bit-perfect")) << p.text;
+	f = clean();
+	f.no_mixer = true;
+	f.stream.channels = 4;
+	f.stream.layout = {Channel::FL, Channel::FR, Channel::BL, Channel::BR};
+	f.device_channels = 4;
+	p = describe_path(f);
+	EXPECT_TRUE(p.verified) << p.text;
+}
+
 TEST(SignalPath, SeveralProblemsAreAllListed) {
 	PathFacts f = clean();
 	f.graph_rate = 48000;

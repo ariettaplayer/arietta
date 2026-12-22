@@ -105,6 +105,7 @@
 #include "app/ripper.h"
 #include "library/rip_drives.h"
 #include "app/languages.h"
+#include "app/lastfm.h"
 #include "app/listenbrainz.h"
 #include "app/release_watch.h"
 #include "app/servers.h"
@@ -545,6 +546,9 @@ static int run(int argc, char** argv, QStringList& again) {
 	// no token, and its address leads nowhere besides).
 	ListenBrainz listenbrainz(&playback, library.get());
 	if (shot) listenbrainz.setAddress(QStringLiteral("http://127.0.0.1:9"));
+	// The same to Last.fm (lastfm.h), in a build that carries the project's key.
+	LastFm lastfm(&playback, library.get());
+	if (shot) lastfm.setAddresses(QStringLiteral("http://127.0.0.1:9/"), QStringLiteral("http://127.0.0.1:9/"));
 	// Stations looked for in radio-browser.info's directory (station_finder.h): only when the
 	// listener searches. A picture of the app asks nobody, unless a test names its own directory
 	// (ARIETTA_RADIO_DIRECTORY: for tests and pictures only).
@@ -569,6 +573,10 @@ static int run(int argc, char** argv, QStringList& again) {
 	// presses "Look now". A picture keeps no state, so it is off there, and its address leads nowhere.
 	ReleaseWatch releases(&playback);
 	if (shot) releases.setAddress(QStringLiteral("http://127.0.0.1:9"));
+#ifdef Q_OS_WIN
+	// Windows has no package manager to tell of a newer Arietta: the first start asks whether it may.
+	releases.setMayAsk(!shot);
+#endif
 	// Which Arietta this is, for Settings' About part (about.h).
 	About about(QString::fromStdString(library->file()), state_file, shot ? QString() : cache);
 
@@ -584,6 +592,7 @@ static int run(int argc, char** argv, QStringList& again) {
 	engine.rootContext()->setContextProperty(QStringLiteral("ripper"), &ripper);
 	engine.rootContext()->setContextProperty(QStringLiteral("remote"), &remote);
 	engine.rootContext()->setContextProperty(QStringLiteral("listenbrainz"), &listenbrainz);
+	engine.rootContext()->setContextProperty(QStringLiteral("lastfm"), &lastfm);
 	engine.rootContext()->setContextProperty(QStringLiteral("stationFinder"), &station_finder);
 	engine.rootContext()->setContextProperty(QStringLiteral("lyricsLookup"), &lyrics_lookup);
 	engine.rootContext()->setContextProperty(QStringLiteral("headphones"), &headphones);

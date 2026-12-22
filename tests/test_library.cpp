@@ -892,6 +892,8 @@ TEST(Backup, AProfileGoesAndComesBackAndWhatIsWrongIsRefused) {
 	{
 		Library lib((home / "library.db").generic_string());
 		lib.add_root((root / "music").generic_string());
+		lib.post_later("lastfm", 1, "private");
+		lib.post_later("listenbrainz", 2, "private");
 	}
 	put(home / "lyrics/one.lrc", "[00:01.00]words");
 	put(home / "equalisers/Headphones.txt", "Preamp: -3 dB");
@@ -900,7 +902,7 @@ TEST(Backup, AProfileGoesAndComesBackAndWhatIsWrongIsRefused) {
 	put(state, R"({"version": 1, "volumeDb": -6, "output": {"kind": "direct", "dop": true},
 	               "presets": [{"name": "Night", "settings": {"crossfeed": 2}}],
 	               "settings": {"theme": "light", "compactRows": true, "artTint": true, "settingsExplanations": true, "albumsView": {"sort": "year"},
-	                            "window": {"width": 900}, "listenbrainzToken": "secret", "remotePhones": ["key"]}})");
+	                            "window": {"width": 900}, "listenbrainzToken": "secret", "lastfmSession": "secret2", "lastfmUser": "secret3", "remotePhones": ["key"]}})");
 	put(fs::path(state).concat(".queue"), R"([{"path": "/music/a.flac", "title": "A"}])");
 
 	const BackupSummary saved = back_up_profile(home / "library.db", state, root / "saved");
@@ -932,6 +934,11 @@ TEST(Backup, AProfileGoesAndComesBackAndWhatIsWrongIsRefused) {
 	{
 		Library again((root / "restored/library.db").generic_string());
 		EXPECT_EQ(again.roots().size(), 1u);
+		Library original((home / "library.db").generic_string());
+		for (const char* service : {"lastfm", "listenbrainz"}) {
+			EXPECT_EQ(original.waiting(service), 1);
+			EXPECT_EQ(again.waiting(service), 0);
+		}
 	}
 
 	// A backup changed since is refused before anything is made.

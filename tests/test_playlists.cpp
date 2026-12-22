@@ -112,7 +112,7 @@ struct Shelf {
 // of an index, which SQLite does not drop, so the table is made again without them. Version 16 (the
 // marks of the albums' pictures) goes with it.
 void without_version14(Db& db) {
-	db.exec("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
+	db.exec("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
 	        " DROP TABLE passed_lists; DROP INDEX playlists_found;"
 	        " CREATE TABLE playlists_before (id INTEGER PRIMARY KEY, name TEXT NOT NULL, folded TEXT NOT NULL, created INTEGER NOT NULL, changed INTEGER NOT NULL, rule TEXT);"
 	        " INSERT INTO playlists_before SELECT id, name, folded, created, changed, rule FROM playlists; DROP TABLE playlists;"
@@ -583,7 +583,7 @@ TEST(Playlists, AProcessKilledDuringUpgradeCanRetry) {
 	shelf.lib.reset();
 	{
 		Db db(shelf.db);
-		db.exec("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group;"
+		db.exec("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group;"
 		        " ALTER TABLE files DROP COLUMN signature; PRAGMA user_version = 17");
 	}
 	ASSERT_EXIT({
@@ -973,7 +973,7 @@ TEST(Playlists, AnOlderLibraryFileIsBroughtAlong) {
 	shelf.lib.reset();
 	{
 		Db db(shelf.db);
-		db.exec(("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
+		db.exec(("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
 		         " UPDATE files SET mtime = 1; INSERT INTO people (key, name, sort) VALUES ('tolhurst smith', 'Laurence Tolhurst, Robert Smith', 'Laurence Tolhurst, Robert Smith');"
 		         " INSERT INTO credits (track, person, role, position) VALUES (" + std::to_string(two) + ", last_insert_rowid(), 3, 0); PRAGMA user_version = 14").c_str());
 	}
@@ -996,7 +996,7 @@ TEST(Playlists, AnOlderLibraryFileIsBroughtAlong) {
 	shelf.lib.reset();
 	{
 		Db db(shelf.db);
-		db.exec("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark; PRAGMA user_version = 15");
+		db.exec("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark; PRAGMA user_version = 15");
 	}
 	shelf.open();
 	{
@@ -1070,4 +1070,88 @@ TEST(Stations, KeptInTheLibrary) {
 	ASSERT_EQ(all.size(), 1u);
 	EXPECT_EQ(all[0].id, a);
 	EXPECT_FALSE(lib.station(b, row));
+}
+
+// What of an addition is in a playlist already: the same track, or for music the library does
+// not hold, the same file and part. Nothing is refused by the library: a track may be in twice.
+TEST(Playlists, WhatIsInAPlaylistAlreadyIsSaid) {
+	Shelf shelf("lists-already");
+	Library& lib = *shelf.lib;
+	const int64_t list = lib.add_playlist("Mix");
+	lib.add_to_playlist(list, shelf.tracks({"One", "Three"}));
+	PlaylistAddition outside;
+	outside.ref.path = shelf.path("Elsewhere/song.flac");
+	outside.title = "Song";
+	lib.add_to_playlist(list, {outside});
+	std::vector<PlaylistAddition> what = shelf.tracks({"One", "Two", "Three", "Four"});
+	what.push_back(outside);
+	PlaylistAddition other_part = outside;
+	other_part.ref.from = 60;
+	what.push_back(other_part);
+	// One of the library's tracks named by its file alone is that track.
+	PlaylistAddition by_file;
+	by_file.ref.path = shelf.path("Bob/Second/02 Five.flac");
+	what.push_back(by_file);
+	EXPECT_EQ(lib.in_playlist_already(list, what), (std::vector<bool>{true, false, true, false, true, false, false}));
+	lib.add_to_playlist(list, shelf.tracks({"Five"}));
+	EXPECT_TRUE(lib.in_playlist_already(list, {by_file})[0]);
+	EXPECT_EQ(lib.in_playlist_already(lib.add_playlist("Empty"), what), std::vector<bool>(what.size(), false));
+}
+
+// The listener's own words on a track and on an album: kept as typed, with the track row, an
+// album's following its tracks when the album is renamed (another row), gone with the tracks.
+TEST(Notes, OnATrackAndOnAnAlbum) {
+	Shelf shelf("notes");
+	Library& lib = *shelf.lib;
+	const int64_t one = shelf.track("One"), two = shelf.track("Two");
+	TrackRow row;
+	ASSERT_TRUE(lib.track(one, row));
+	const int64_t first = row.album_id;
+	EXPECT_EQ(row.note, "");
+	EXPECT_EQ(lib.album_note(first), "");
+
+	lib.set_track_note(one, "The live take is better.\nSecond line, ünïcode.");
+	EXPECT_EQ(lib.track_note(one), "The live take is better.\nSecond line, ünïcode.");
+	ASSERT_TRUE(lib.track(one, row));
+	EXPECT_EQ(row.note, "The live take is better.\nSecond line, ünïcode.");
+	for (const TrackRow& t : lib.album_tracks(first)) EXPECT_EQ(t.note, t.id == one ? row.note : "") << t.title;
+	lib.set_track_note(one, "Changed.");
+	EXPECT_EQ(lib.track_note(one), "Changed.");
+	EXPECT_EQ(lib.track_note(two), "");
+
+	lib.set_album_note(first, "Bought at the fair, 1994.");
+	EXPECT_EQ(lib.album_note(first), "Bought at the fair, 1994.");
+	EXPECT_EQ(lib.track_note(two), "");                          // an album's note is no track's
+	ASSERT_TRUE(lib.track(shelf.track("Four"), row));
+	EXPECT_EQ(lib.album_note(row.album_id), "");
+
+	// Renamed, the album is another row: its note goes with its tracks.
+	lib.begin();
+	for (int n = 1; n <= 3; ++n) {
+		const std::string title = n == 1 ? "One" : n == 2 ? "Two" : "Three";
+		lib.store(shelf.root, "Ann/First/0" + std::to_string(n) + " " + title + ".flac", song(title, "Ann", "First (Remastered)", n, 100 + 10 * (n - 1)));
+	}
+	lib.finish_changes();
+	lib.commit();
+	ASSERT_TRUE(lib.track(one, row));
+	EXPECT_NE(row.album_id, first);
+	EXPECT_EQ(lib.album_note(row.album_id), "Bought at the fair, 1994.");
+	EXPECT_EQ(lib.track_note(one), "Changed.");
+
+	// Blank is none.
+	lib.set_album_note(row.album_id, "  \n ");
+	EXPECT_EQ(lib.album_note(row.album_id), "");
+	lib.set_track_note(one, "");
+	EXPECT_EQ(lib.track_note(one), "");
+	lib.set_track_note(two, "Kept.");
+	lib.set_track_note(999999, "No such track: nothing kept.");
+	EXPECT_EQ(lib.track_note(999999), "");
+
+	// A track the library forgets takes its notes with it.
+	for (const auto& [path, known] : lib.known_files(shelf.root))
+		if (path == "Ann/First/02 Two.flac") lib.mark_missing(known.id);
+	lib.finish_changes();
+	shelf.clock += 40 * 86400;
+	lib.finish_changes();
+	EXPECT_EQ(lib.track_note(two), "");
 }

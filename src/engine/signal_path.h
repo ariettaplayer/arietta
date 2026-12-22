@@ -30,6 +30,9 @@ struct PathFacts {
 	bool device_is_dsd = false;
 	std::string device_format;          // e.g. "S32LE"
 	uint32_t device_rate = 0, device_channels = 0;
+	// Nothing mixes the stream on its way (a direct or exclusive output): its own samples reach
+	// the driver, 32-bit ones too, where a sound system's float mixer keeps 24 bits of them.
+	bool no_mixer = false;
 	ChannelLayout device_layout{};      // which loudspeaker each of its channels is; Unknown where it gives no name
 	unsigned device_bits = 0;           // bits of a sample the device format carries
 

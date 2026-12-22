@@ -30,15 +30,16 @@ const std::string kManifest = "backup.json";
 const char* const kSessionKeys[] = {"version", "index", "position", "volumeDb", "repeat", "shuffle", "loudness",
                                     "loudnessTarget", "deemphasis", "crossfade", "speed", "presets"};
 const char* const kSettings[] = {"language", "theme", "contrast", "textSize", "compactRows", "artTint",
-                                 "artistsShown", "composersShown", "albumsView", "tracksView", "settingsTab", "settingsExplanations",
+                                 "artistsShown", "composersShown", "albumsView", "tracksView", "settingsTab", "visual", "settingsExplanations",
                                  "goOn", "history", "listeningPeriod", "lyricsShown", "lyricsShifts", "noiseShaping",
                                  "notes", "tray", "keepRunning", "miniAbove", "releases"};
 // Where the windows stood on this computer's screens; places and programs of this computer (what
 // the converter and the ripper write where, programs in the menus); the door for phones and the
 // phones let in; sign-ins; and when GitHub was last asked of a newer Arietta (it is asked again).
 const char* const kLeftBehind[] = {"window", "miniWindow", "mini", "convert", "rip", "tools", "remote",
-                                   "remotePhones", "servers", "listenbrainzToken", "listenbrainzUser",
-                                   "releasesLooked", "releasesNewest", "releasesSaid"};
+                                   "remotePhones", "servers", "listenbrainzToken", "listenbrainzUser", "lastfmSession", "lastfmUser",
+                                   "listenbrainzForgetUntil", "lastfmForgetUntil",
+                                   "releasesLooked", "releasesNewest", "releasesSaid", "releasesAsked"};
 // A queue may be a whole library (23 MiB for a hundred thousand tracks).
 constexpr size_t kLongestText = 256u << 20;
 
@@ -201,7 +202,7 @@ BackupSummary describe(const fs::path& folder) {
 		if (said != std::vector<std::string>{"ok"}) refuse("Library integrity check failed");
 		if (db.prepare("PRAGMA foreign_key_check").step()) refuse("Library contains broken references");
 		Statement version = db.prepare("PRAGMA user_version");
-		if (!version.step() || !backup_takes_schema((int)version.integer(0))) refuse("This tool requires Arietta library schema 18 or 19");
+		if (!version.step() || !backup_takes_schema((int)version.integer(0))) refuse("This tool requires Arietta library schema 18 to 20");
 		for (Statement roots = db.prepare("SELECT path FROM roots ORDER BY path"); roots.step();) summary.folders.push_back(roots.text(0));
 		const auto count = [&](const char* table) {
 			Statement s = db.prepare(std::string("SELECT count(*) FROM ") + table);
@@ -296,7 +297,7 @@ Manifest verify(const fs::path& folder) {
 
 }  // namespace
 
-bool backup_takes_schema(int version) { return version == 18 || version == 19; }
+bool backup_takes_schema(int version) { return version >= 18 && version <= 20; }
 
 std::span<const char* const> settings_taken_along() { return kSettings; }
 std::span<const char* const> settings_left_behind() { return kLeftBehind; }
@@ -380,6 +381,9 @@ BackupSummary restore_backup(const fs::path& backup, const fs::path& destination
 			Db db((folder / kDatabase).generic_string());
 			db.exec("PRAGMA trusted_schema = OFF");
 			Transaction change(db);
+			// A restored profile has no sign-ins. Its next listener may connect a
+			// different account. Leave unsent listens with the original profile.
+			db.exec("DELETE FROM outbox");
 			for (const char* sql : {"UPDATE albums SET cover = ?1 || substr(cover, ?2) WHERE substr(cover, 1, ?3) = ?4",
 			                        "UPDATE track_edits SET value = ?1 || substr(value, ?2) WHERE field = 'picture' AND substr(value, 1, ?3) = ?4"}) {
 				db.prepare(sql).bind(1, to).bind(2, characters(from) + 1).bind(3, characters(from)).bind(4, from).run();

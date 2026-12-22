@@ -100,6 +100,7 @@ private:
 	AudioFormat fmt_;
 	Transport transport_ = Transport::Pcm;
 	Sample sample_ = Sample::S32;
+	uint32_t mask_taken_ = 0;                // exclusive: the channel mask the device took (0: it names no loudspeakers)
 	uint32_t rate_ = 0;                  // frames per second of the stream to the device
 	size_t sample_bytes_ = 0, stride_ = 0, in_group_ = 0;
 	// The counts the player sees are bytes of the format it gave to open() (16-bit audio goes into

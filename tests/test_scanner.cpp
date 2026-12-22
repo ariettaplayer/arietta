@@ -1874,7 +1874,7 @@ TEST(Loudness, WhatTheOldMeterMeasuredIsMeasuredAgain) {
 	}
 	{
 		Db old(db);
-		old.exec("DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; PRAGMA user_version = 16");
+		old.exec("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; PRAGMA user_version = 16");
 	}
 	Library lib(db);
 	ASSERT_EQ(lib.loudness_work().size(), 1u) << "the album is to be measured again";

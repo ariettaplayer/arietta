@@ -168,6 +168,44 @@
     </message>
 </context>
 <context>
+    <name>LastFm</name>
+    <message numerus="yes">
+        <source>%n minute(s)</source>
+        <translation>
+            <numerusform>a minute</numerusform>
+            <numerusform>%n minutes</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Not connected. The %n scrobble(s) that were waiting will not be sent.</source>
+        <translation>
+            <numerusform>Not connected. The scrobble that was waiting will not be sent.</numerusform>
+            <numerusform>Not connected. The %n scrobbles that were waiting will not be sent.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Sending: %n scrobble(s) still wait.</source>
+        <translation>
+            <numerusform>Sending: %n scrobble still waits.</numerusform>
+            <numerusform>Sending: %n scrobbles still wait.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n scrobble(s) wait.</source>
+        <translation>
+            <numerusform>%n scrobble waits.</numerusform>
+            <numerusform>%n scrobbles wait.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n scrobble(s) wait: Last.fm cannot be reached (%1). Trying again in %2.</source>
+        <translation>
+            <numerusform>%n scrobble waits: Last.fm cannot be reached (%1). Trying again in %2.</numerusform>
+            <numerusform>%n scrobbles wait: Last.fm cannot be reached (%1). Trying again in %2.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>LibraryStore</name>
     <message numerus="yes">
         <source>The loudness of all %n track(s) is measured.</source>
@@ -646,6 +684,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n track(s) were added to the playlist. %1 of them were in it already, and are in it twice now.</source>
+        <translation>
+            <numerusform>%n track was added to the playlist. %1 of them were in it already, and are in it twice now.</numerusform>
+            <numerusform>%n tracks were added to the playlist. %1 of them were in it already, and are in it twice now.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n track(s) were added to the playlist.</source>
         <translation>
             <numerusform>One track was added to the playlist.</numerusform>
@@ -739,6 +784,20 @@
 </context>
 <context>
     <name>PlaylistChooser</name>
+    <message numerus="yes">
+        <source>All %n of these tracks are in “%1” already.</source>
+        <translation>
+            <numerusform>This %n track is in “%1” already.</numerusform>
+            <numerusform>All %n of these tracks are in “%1” already.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n of these tracks are in “%1” already.</source>
+        <translation>
+            <numerusform>%n of these tracks is in “%1” already.</numerusform>
+            <numerusform>%n of these tracks are in “%1” already.</numerusform>
+        </translation>
+    </message>
     <message numerus="yes">
         <source>%n track(s)</source>
         <translation>
@@ -967,6 +1026,13 @@
         <translation>
             <numerusform>%n listen waits to be sent.</numerusform>
             <numerusform>%n listens wait to be sent.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n scrobble(s) wait to be sent.</source>
+        <translation>
+            <numerusform>%n scrobble waits to be sent.</numerusform>
+            <numerusform>%n scrobbles wait to be sent.</numerusform>
         </translation>
     </message>
     <message numerus="yes">

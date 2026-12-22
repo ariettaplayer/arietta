@@ -640,6 +640,54 @@ Item {
                 text: listenbrainz.said
                 color: listenbrainz.failed ? Theme.signal : Theme.dim
             }
+
+            // What was listened to, scrobbled to the listener's own Last.fm account (lastfm.h).
+            Label2 { text: qsTr("Last.fm"); caps: true; color: Theme.signal; Layout.topMargin: 28; font.pixelSize: Theme.normal }
+            Label2 {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                wrapMode: Text.Wrap
+                text: !lastfm.available
+                      ? qsTr("This build of Arietta has no Last.fm key, so it cannot scrobble. The releases from Arietta's website have one.")
+                      : lastfm.on
+                        ? (lastfm.user.length > 0 ? qsTr("What you listen to is scrobbled to the account of %1 at last.fm: a track longer than 30 seconds once half of it or four minutes were heard. Radio is not sent.").arg(lastfm.user)
+                                                  : qsTr("What you listen to is scrobbled to your account at last.fm: a track longer than 30 seconds once half of it or four minutes were heard. Radio is not sent."))
+                          + (lastfm.waiting > 0 ? " " + qsTr("%n scrobble(s) wait to be sent.", "", lastfm.waiting) : "")
+                        : qsTr("Off: nothing is sent. Connect, and your browser opens Last.fm, where you allow Arietta; from then on what you listen to is scrobbled to your account there. What is heard while the computer is offline is sent later.")
+            }
+            RowLayout {
+                spacing: 8
+                visible: lastfm.available
+                TextButton {
+                    visible: !lastfm.on && !lastfm.waitingForYou
+                    text: qsTr("Connect to Last.fm")
+                    onClicked: lastfm.connectAccount()
+                }
+                TextButton {
+                    visible: lastfm.waitingForYou
+                    text: qsTr("Stop waiting")
+                    name: qsTr("Stop waiting for Last.fm")
+                    onClicked: lastfm.stopWaiting()
+                }
+                TextButton {
+                    visible: lastfm.on
+                    text: qsTr("Disconnect")
+                    name: qsTr("Disconnect from Last.fm")
+                    onClicked: lastfm.forget()
+                }
+            }
+            Label2 {
+                visible: lastfm.said.length > 0
+                Layout.fillWidth: true
+                Layout.maximumWidth: 760
+                font.pixelSize: Theme.normal
+                lineHeight: 1.2
+                wrapMode: Text.Wrap
+                text: lastfm.said
+                color: lastfm.failed ? Theme.signal : Theme.dim
+            }
             // Programs of the listener's own in the menus of tracks and albums (tools.h).
             Label2 { text: qsTr("Open with: programs in the menus"); caps: true; color: Theme.signal; Layout.topMargin: 28; font.pixelSize: Theme.normal }
             Label2 {

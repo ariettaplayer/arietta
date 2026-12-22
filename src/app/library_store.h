@@ -193,8 +193,16 @@ public:
 	Q_INVOKABLE qint64 newPlaylist(const QString& name);
 	Q_INVOKABLE void renamePlaylist(qint64 id, const QString& name);
 	Q_INVOKABLE void removePlaylist(qint64 id);
-	Q_INVOKABLE void addTracksToPlaylist(qint64 id, const QVariantList& tracks);
-	Q_INVOKABLE void addAlbumToPlaylist(qint64 id, qint64 album);
+	// `leaveOutThere`: what is in the playlist already is not put in again.
+	Q_INVOKABLE void addTracksToPlaylist(qint64 id, const QVariantList& tracks, bool leaveOutThere = false);
+	Q_INVOKABLE void addAlbumToPlaylist(qint64 id, qint64 album, bool leaveOutThere = false);
+	// How many of these tracks (or of the album's) are in the playlist already: {there, of}.
+	Q_INVOKABLE QVariantMap alreadyInPlaylist(qint64 id, const QVariantList& tracks, qint64 album);
+	// The listener's own notes (Library::track_note and the rest). Changed, `notesChanged` says so.
+	Q_INVOKABLE QString trackNote(qint64 track);
+	Q_INVOKABLE void setTrackNote(qint64 track, const QString& note);
+	Q_INVOKABLE QString albumNote(qint64 album);
+	Q_INVOKABLE void setAlbumNote(qint64 album, const QString& note);
 	Q_INVOKABLE void removeFromPlaylist(qint64 id, int row);
 	Q_INVOKABLE void removeFromPlaylistAt(qint64 id, const QVariantList& rows);   // several chosen at once
 	Q_INVOKABLE void moveInPlaylist(qint64 id, int from, int to);
@@ -243,7 +251,16 @@ public:
 	// A playlist's entries as the player takes them: those whose files are not there are left out.
 	std::vector<arietta::QueueItem> playlistItems(qint64 playlist, int* first_row = nullptr);
 	// What is in a queue, as entries of a playlist.
-	void addItemsToPlaylist(qint64 playlist, const std::vector<arietta::QueueItem>& items);
+	// Returns how many of them were in the playlist already (put in again unless `leave_out_there`).
+	int addItemsToPlaylist(qint64 playlist, const std::vector<arietta::QueueItem>& items, bool leave_out_there = false);
+	int itemsInPlaylist(qint64 playlist, const std::vector<arietta::QueueItem>& items);
+
+private:
+	int addToPlaylist(qint64 id, std::vector<arietta::PlaylistAddition> what, bool leave_out_there);
+	int countInPlaylist(qint64 id, const std::vector<arietta::PlaylistAddition>& what);
+	std::vector<arietta::PlaylistAddition> albumAdditions(qint64 album);
+
+public:
 	Q_INVOKABLE qint64 albumOfTrack(qint64 track);
 	// The picture of a track's album as the views ask for it ("" where there is none): for rows
 	// that know only the track (the queue's).
@@ -410,6 +427,7 @@ public:
 signals:
 	void everyComposerChanged();
 	void ratingChanged(qint64 track);
+	void notesChanged();
 	void albumChanged();
 	void artistChanged();
 	void composerChanged();

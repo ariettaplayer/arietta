@@ -4,6 +4,37 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Changes
 
+## 0.6.0 (2026-12-22)
+
+- **Visuals.** Pictures of the music as you hear it: the stereo picture (Vectorscope and
+  Soundstage), spectrum and bars, VU and level meters, Spectral landscape, Constellation (the
+  notes being played), Vinyl, Neon Harbour and more. Arrow keys or a letter change the picture,
+  F shows it on the whole screen, and Pop out keeps it in a window of its own while you browse.
+  Nothing is worked out while no picture is shown.
+- **Your own notes on albums and tracks.** Write where you got an album, what to listen for, a
+  favourite moment. Notes stay in Arietta's library; the files are left as they are. They show
+  on the album's page, beside the track and under Now Playing.
+- **A word before a playlist gets something twice.** Adding tracks or an album that are already
+  in a playlist asks whether to add only the others or all of them again.
+- **Last.fm.** What you listen to can be scrobbled to your Last.fm account (Settings › General ›
+  Last.fm): connect, allow Arietta on Last.fm's page, and tracks are scrobbled by Last.fm's own
+  rule, with "now playing" and everything heard offline sent later. Not fully tested yet.
+- **Croatian.** The window speaks Croatian (Settings › General › Language), and so does the
+  Windows installer.
+- **Updates on Windows.** On first launch you can choose whether Arietta checks for new
+  releases. You can change your answer in Settings.
+- **About.** Report a problem by email if you have no GitHub account, and "Support it" leads to
+  Arietta's page on Liberapay.
+- **Exclusive mode on Windows.** Some USB interfaces whose outputs are only numbered refused
+  every format; they can now play in exclusive mode. Arietta asks for each format in every usual
+  form, and the report about an output lists what was asked for and what the device answered.
+- **Fixed:** an update on Windows took the desktop shortcut away unless it was ticked again; it
+  now stays. The mark is lit where a bit-perfect stream only goes to the right outputs of a
+  device with more channels. Playback stalled when PipeWire moved a stream to an output with
+  another number of channels (seen on Ubuntu 26.04). A restored backup could send the listens
+  still waiting in the original profile to whatever account was connected next; it no longer
+  keeps them, and disconnecting an account always lets go of its waiting listens.
+
 ## 0.5.0 (2026-12-19)
 
 - **Library backup and restore** (not fully tested yet). Save your library and portable

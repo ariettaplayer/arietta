@@ -43,7 +43,7 @@ namespace {
 
 const QStringList kAlbumRoles = {"albumId", "title", "artist", "year", "format", "channels", "tracks", "cover", "seconds"};
 const QStringList kTrackRoles = {"trackId", "albumId", "disc", "number", "title", "artist", "album", "seconds", "format", "discHeader", "alternate", "guessed", "rating", "year", "plays", "played", "added",
-                                 "rate", "bits"};
+                                 "rate", "bits", "note"};
 const QStringList kPersonRoles = {"personId", "name", "albums", "tracks"};
 const QStringList kWorkRoles = {"key", "work", "albumId", "albumTitle", "performers", "year", "tracks", "count", "seconds"};
 const QStringList kFolderRoles = {"key", "name"};
@@ -252,7 +252,7 @@ QVariantList LibraryStore::trackRow(const TrackRow& t, bool disc_header) {
 	if (disc_header) header = t.disc_subtitle.empty() ? tr("Disc %1").arg(t.disc) : tr("Disc %1 · %2").arg(t.disc).arg(text(t.disc_subtitle));
 	const int year = t.date.size() >= 4 && std::isdigit((unsigned char)t.date[0]) ? std::atoi(t.date.substr(0, 4).c_str()) : 0;
 	return {(qint64)t.id, (qint64)t.album_id, t.disc, t.track, text(t.title), text(t.artist), text(t.album), t.seconds, text(t.format_label()), header, t.alternate, t.guessed != 0, t.rating,
-	        year, t.play_count, (qint64)t.last_played, (qint64)t.added, t.rate, t.bits};
+	        year, t.play_count, (qint64)t.last_played, (qint64)t.added, t.rate, t.bits, text(t.note)};
 }
 
 QueueItem LibraryStore::item(const TrackRow& t) { return arietta::queue_item(t); }
@@ -726,47 +726,118 @@ void LibraryStore::removePlaylist(qint64 id) {
 	});
 }
 
-void LibraryStore::addTracksToPlaylist(qint64 id, const QVariantList& tracks) {
+namespace {
+
+std::vector<PlaylistAddition> additions_of(const std::vector<QueueItem>& items) {
+	std::vector<PlaylistAddition> what;
+	for (const QueueItem& q : items) {
+		PlaylistAddition a;
+		a.track = q.library_track;
+		a.ref = q.ref;
+		a.title = q.title;
+		a.artist = q.artist;
+		a.album = q.album;
+		a.seconds = q.seconds;
+		what.push_back(std::move(a));
+	}
+	return what;
+}
+
+std::vector<PlaylistAddition> additions_of(const QVariantList& tracks) {
+	std::vector<PlaylistAddition> what;
+	for (const QVariant& t : tracks) {
+		PlaylistAddition a;
+		a.track = t.toLongLong();
+		if (a.track != 0) what.push_back(a);
+	}
+	return what;
+}
+
+}  // namespace
+
+// What is in the playlist already, left out where asked; how many of `what` were there.
+int LibraryStore::addToPlaylist(qint64 id, std::vector<PlaylistAddition> what, bool leave_out_there) {
+	int there = 0;
 	guarded([&] {
-		std::vector<PlaylistAddition> what;
-		for (const QVariant& t : tracks) {
-			PlaylistAddition a;
-			a.track = t.toLongLong();
-			if (a.track != 0) what.push_back(a);
+		const std::vector<bool> in = library_.in_playlist_already(id, what);
+		there = (int)std::count(in.begin(), in.end(), true);
+		if (leave_out_there && there > 0) {
+			std::vector<PlaylistAddition> left;
+			for (size_t i = 0; i < what.size(); ++i)
+				if (!in[i]) left.push_back(std::move(what[i]));
+			what = std::move(left);
 		}
 		library_.add_to_playlist(id, what);
 		reloadPlaylists();
 	});
+	return there;
 }
 
-void LibraryStore::addAlbumToPlaylist(qint64 id, qint64 album) {
+std::vector<PlaylistAddition> LibraryStore::albumAdditions(qint64 album) {
+	std::vector<PlaylistAddition> what;
 	guarded([&] {
-		std::vector<PlaylistAddition> what;
 		for (const TrackRow& t : library_.album_tracks(album)) {
 			PlaylistAddition a;
 			a.track = t.id;
 			what.push_back(a);
 		}
-		library_.add_to_playlist(id, what);
-		reloadPlaylists();
+	});
+	return what;
+}
+
+void LibraryStore::addTracksToPlaylist(qint64 id, const QVariantList& tracks, bool leaveOutThere) { addToPlaylist(id, additions_of(tracks), leaveOutThere); }
+void LibraryStore::addAlbumToPlaylist(qint64 id, qint64 album, bool leaveOutThere) { addToPlaylist(id, albumAdditions(album), leaveOutThere); }
+int LibraryStore::addItemsToPlaylist(qint64 id, const std::vector<QueueItem>& items, bool leave_out_there) {
+	return addToPlaylist(id, additions_of(items), leave_out_there);
+}
+
+QVariantMap LibraryStore::alreadyInPlaylist(qint64 id, const QVariantList& tracks, qint64 album) {
+	const std::vector<PlaylistAddition> what = album != 0 ? albumAdditions(album) : additions_of(tracks);
+	return {{QStringLiteral("there"), countInPlaylist(id, what)}, {QStringLiteral("of"), (int)what.size()}};
+}
+int LibraryStore::itemsInPlaylist(qint64 id, const std::vector<QueueItem>& items) { return countInPlaylist(id, additions_of(items)); }
+int LibraryStore::countInPlaylist(qint64 id, const std::vector<PlaylistAddition>& what) {
+	int there = 0;
+	guarded([&] {
+		const std::vector<bool> in = library_.in_playlist_already(id, what);
+		there = (int)std::count(in.begin(), in.end(), true);
+	});
+	return there;
+}
+
+// --- The listener's own notes ---
+
+QString LibraryStore::trackNote(qint64 track) {
+	QString note;
+	guarded([&] { note = text(library_.track_note(track)); });
+	return note;
+}
+
+QString LibraryStore::albumNote(qint64 album) {
+	QString note;
+	guarded([&] { note = text(library_.album_note(album)); });
+	return note;
+}
+
+void LibraryStore::setTrackNote(qint64 track, const QString& note) {
+	guarded([&] {
+		library_.set_track_note(track, note.toStdString());
+		const QString kept = text(library_.track_note(track));
+		for (RowModel* list : {&tracks_, &album_tracks_, &found_tracks_, &folder_tracks_, &rule_tracks_})
+			for (int row = 0; row < list->count(); ++row)
+				if (list->value(row, QStringLiteral("trackId")).toLongLong() == track) list->set(row, QStringLiteral("note"), kept);
+		emit notesChanged();
 	});
 }
 
-void LibraryStore::addItemsToPlaylist(qint64 id, const std::vector<QueueItem>& items) {
+void LibraryStore::setAlbumNote(qint64 album, const QString& note) {
 	guarded([&] {
-		std::vector<PlaylistAddition> what;
-		for (const QueueItem& q : items) {
-			PlaylistAddition a;
-			a.track = q.library_track;
-			a.ref = q.ref;
-			a.title = q.title;
-			a.artist = q.artist;
-			a.album = q.album;
-			a.seconds = q.seconds;
-			what.push_back(std::move(a));
+		library_.set_album_note(album, note.toStdString());
+		if (album_.value(QStringLiteral("albumId")).toLongLong() == album) {
+			album_[QStringLiteral("note")] = text(library_.album_note(album));
+			emit albumChanged();
 		}
-		library_.add_to_playlist(id, what);
-		reloadPlaylists();
+		emit notesChanged();
 	});
 }
 
@@ -948,7 +1019,7 @@ void LibraryStore::openAlbum(qint64 id) {
 			          {"format", text(a.format)},    {"tracks", a.tracks},           {"discs", a.discs},           {"duration", timeText(a.seconds)},
 			          {"cover", cover_url(a)},       {"otherForm", other_forms},     {"channels", a.channels},     {"label", text(a.label)},
 			          {"genres", genres}, {"formats", formats},      // its tracks are not all of one kind and quality: each row says its own
-			          {"booklets", booklets}};
+			          {"booklets", booklets}, {"note", text(library_.album_note(a.id))}};
 		}
 		if (same) album_tracks_.update(std::move(rows));
 		else album_tracks_.reset(std::move(rows));

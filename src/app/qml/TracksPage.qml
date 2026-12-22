@@ -88,7 +88,7 @@ BrowsePage {
                 if (album > 0) deeds.push({ text: qsTr("Open the album"), act: () => page.albumOpened(album) })
                 const person = ApplicationWindow.window.artistId(over.artist)
                 if (person) deeds.push({ text: qsTr("Open the artist"), act: () => ApplicationWindow.window.openArtist(person) })
-                offer(deeds.concat(ApplicationWindow.window.trackLinks(id, false)), over)
+                offer(deeds.concat(ApplicationWindow.window.noteDeeds(id, over.title), ApplicationWindow.window.trackLinks(id, false)), over)
             }
             onOtherKey: event => {
                 if (event.modifiers !== Qt.NoModifier || !currentItem) return

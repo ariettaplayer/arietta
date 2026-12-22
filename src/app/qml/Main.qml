@@ -41,11 +41,45 @@ ApplicationWindow {
     }
 
     property bool listeningOnly: false
-    readonly property bool focusedPlayer: listeningOnly && place === "now" && stack.depth === 1
+    readonly property bool focusedPlayer: listeningOnly && (place === "now" || place === "visuals") && stack.depth === 1
+    // Keep the live size even when the last resize has yet to reach the saved settings.
+    // Leaving focus mode on Now playing must never resize the window.
+    readonly property bool onVisualsPage: place === "visuals" && stack.depth === 1
+    readonly property bool visualsOnly: focusedPlayer && place === "visuals"
+    property bool detached: false
+    property string beforeVisuals: "albums"
+    property var visualsRestore: null
+    function visualsWhole(on) {
+        if (on && !listeningOnly) {
+            visualsRestore = window.visibility === Window.FullScreen ? null :
+                { maximized: window.visibility === Window.Maximized, width: window.width, height: window.height }
+            listeningOnly = true
+            window.showFullScreen()
+        } else if (!on && listeningOnly) {
+            listeningOnly = false
+        }
+    }
+    onFocusedPlayerChanged: {
+        if (focusedPlayer || !visualsRestore) return
+        const restore = visualsRestore
+        visualsRestore = null
+        if (window.visibility !== Window.FullScreen) return
+        // On Wayland a direct change from fullscreen to maximized can leave
+        // a normal window. Leave fullscreen first, then request maximization.
+        window.showNormal()
+        if (restore.maximized) {
+            Qt.callLater(function() {
+                if (!window.focusedPlayer && window.visibility === Window.Windowed) window.showMaximized()
+            })
+        } else {
+            window.width = restore.width
+            window.height = restore.height
+        }
+    }
     Shortcut {
         sequence: "F11"
-        enabled: window.place === "now" && stack.depth === 1
-        onActivated: window.listeningOnly = !window.listeningOnly
+        enabled: !floating.contentItem.activeFocus && (window.place === "now" || window.place === "visuals") && stack.depth === 1
+        onActivated: window.place === "visuals" ? window.visualsWhole(!window.listeningOnly) : window.listeningOnly = !window.listeningOnly
     }
     property string place: "albums"    // which of the rail's pages is shown underneath
     // Where the keys go when they are taken off a control (Escape, a click beside a field):
@@ -109,6 +143,10 @@ ApplicationWindow {
     function show(name) {
         leaving(() => {
             listeningOnly = false
+            if (name === "visuals") {
+                if (place !== name) beforeVisuals = place
+                detached = false
+            }
             place = name
             searchField.text = ""
             const kept = keptPage(name)
@@ -116,7 +154,7 @@ ApplicationWindow {
                 stack.pop(null, StackView.Immediate)
                 return
             }
-            const pages = { home: homePage, now: nowPage, disc: discPage, playlists: playlistsPage, server: serverPage, radio: radioPage, queue: queuePage, listening: listeningPage, settings: settingsPage }
+            const pages = { home: homePage, now: nowPage, disc: discPage, playlists: playlistsPage, server: serverPage, radio: radioPage, queue: queuePage, listening: listeningPage, visuals: visualsPage, settings: settingsPage }
             stack.replace(null, kept ?? pages[name] ?? keptPage("albums"), StackView.Immediate)
         })
     }
@@ -126,6 +164,8 @@ ApplicationWindow {
     }
     // Asks which playlist some tracks, an album or the queue should go into (any page may ask).
     function choosePlaylist(tracks, album, fromQueue) { playlistChooser.ask(tracks, album, fromQueue) }
+    // The listener's own words on a track ("track") or an album ("album").
+    function editNote(kind, id, name) { if (id > 0) noteEditor.ask(kind, id, name) }
     function openAlbum(albumId) {
         leaving(() => {
             if (stack.currentItem?.albumKey === albumId) return
@@ -175,6 +215,12 @@ ApplicationWindow {
             if (stack.currentItem?.linkKind === kind && stack.currentItem.linkValue === String(value)) return
             stack.push(relatedPage, { linkKind: kind, linkValue: String(value) }, StackView.Immediate)
         })
+    }
+    // "Write a note…" for a track of the library, in every menu of a track's row.
+    function noteDeeds(id, title) {
+        if (!id) return []
+        const has = library.trackNote(id).length > 0
+        return [{ text: has ? qsTr("Change the note…") : qsTr("Write a note…"), act: () => editNote("track", id, title || "") }]
     }
     function trackLinks(id, album) {
         if (!id) return []
@@ -229,12 +275,13 @@ ApplicationWindow {
         Theme.more = playback.setting("contrast", false) === true
         dressFrames()
         stack.push(keptPage("albums"), {}, StackView.Immediate)
+        if (releases.askFirst) Qt.callLater(() => releasesQuestion.open())
         // A page named when the app was started (for looking at it without a screen).
         const page = startPage
         // An ordinary start opens at home, once the library has music (an empty one shows the
         // albums' page, which says where to add a folder).
         if ((page ?? "") === "" && !library.empty) show("home")
-        else if (page === "home" || page === "now" || page === "disc" || page === "tracks" || page === "artists" || page === "playlists" || page === "server" || page === "radio" || page === "folders" || page === "queue" || page === "listening" || page === "settings") show(page)
+        else if (page === "home" || page === "now" || page === "disc" || page === "tracks" || page === "artists" || page === "playlists" || page === "server" || page === "radio" || page === "folders" || page === "queue" || page === "listening" || page === "visuals" || page === "settings") show(page)
         else if (page === "tracks:chosen") {
             // The tracks with several of them chosen (for a picture of the bar that offers what to do with them).
             show("tracks")
@@ -379,10 +426,13 @@ ApplicationWindow {
 
     // The player's keys (PlayerKeys.qml, the same in the mini player); not Space while something
     // is being typed, where a space is a space.
-    PlayerKeys {
-        typing: window.activeFocusItem instanceof TextInput || window.activeFocusItem instanceof TextEdit
-        onMiniAsked: desktop.mini = !desktop.mini
-        onQuitAsked: window.quitAsked()
+    Loader {
+        active: !floating.contentItem.activeFocus
+        sourceComponent: PlayerKeys {
+            typing: window.activeFocusItem instanceof TextInput || window.activeFocusItem instanceof TextEdit
+            onMiniAsked: desktop.mini = !desktop.mini
+            onQuitAsked: window.quitAsked()
+        }
     }
     Shortcut {
         sequences: ["Ctrl+F", "/"]
@@ -401,6 +451,7 @@ ApplicationWindow {
     // on (so that the space bar plays and pauses again); back from a page.
     Shortcut {
         sequence: "Escape"
+        enabled: !floating.contentItem.activeFocus
         onActivated: {
             if (window.focusedPlayer) window.listeningOnly = false
             else if (searchField.text.length > 0) searchField.text = ""
@@ -413,7 +464,7 @@ ApplicationWindow {
 
     RowLayout {
         anchors.fill: parent
-        anchors.bottomMargin: nowBar.height
+        anchors.bottomMargin: nowBar.visible ? nowBar.height : 0
         spacing: 0
 
         // The rail.
@@ -436,7 +487,7 @@ ApplicationWindow {
                 }
                 Repeater {
                     // A CD in the drive (or one being read, or a drive that may not be opened) has a page of its own.
-                    model: [{ name: "home", word: qsTr("Home") }, { name: "now", word: qsTr("Now playing") }].concat(discs.present || discs.state !== "" ? [{ name: "disc", word: qsTr("CD") }] : []).concat([{ name: "albums", word: qsTr("Albums") }, { name: "tracks", word: qsTr("Tracks") }, { name: "artists", word: qsTr("Artists") }, { name: "playlists", word: qsTr("Playlists") }].concat(servers.kept.count > 0 ? [{ name: "server", word: qsTr("Server") }] : []).concat([
+                    model: [{ name: "home", word: qsTr("Home") }, { name: "now", word: qsTr("Now playing") }, { name: "visuals", word: qsTr("Visuals") }].concat(discs.present || discs.state !== "" ? [{ name: "disc", word: qsTr("CD") }] : []).concat([{ name: "albums", word: qsTr("Albums") }, { name: "tracks", word: qsTr("Tracks") }, { name: "artists", word: qsTr("Artists") }, { name: "playlists", word: qsTr("Playlists") }].concat(servers.kept.count > 0 ? [{ name: "server", word: qsTr("Server") }] : []).concat([
                             { name: "radio", word: qsTr("Radio") }, { name: "folders", word: qsTr("Folders") }, { name: "queue", word: qsTr("Queue") }, { name: "listening", word: qsTr("Listening") }]))
                     Text {
                         textFormat: Text.PlainText
@@ -520,8 +571,27 @@ ApplicationWindow {
                     name: qsTr("Hide navigation (F11)")
                     onClicked: window.listeningOnly = true
                 }
+                TextButton {
+                    id: popButton
+                    objectName: "popVisual"
+                    visible: window.onVisualsPage
+                    text: qsTr("Pop out")
+                    name: qsTr("Show the visualizer in a separate window")
+                    onClicked: {
+                        window.show(window.beforeVisuals)
+                        window.detached = true
+                    }
+                }
+                TextButton {
+                    id: wholeButton
+                    visible: window.onVisualsPage
+                    text: qsTr("Whole screen")
+                    name: qsTr("Whole screen (F); Escape comes back")
+                    onClicked: window.visualsWhole(true)
+                }
                 Rectangle {
-                    Layout.preferredWidth: 280
+                    Layout.preferredWidth: window.onVisualsPage
+                        ? Math.max(120, Math.min(280, window.width - 400 - popButton.implicitWidth - wholeButton.implicitWidth)) : 280
                     Layout.preferredHeight: 34
                     color: Theme.panel
                     border.color: searchField.activeFocus ? Theme.signal : Theme.line
@@ -591,7 +661,7 @@ ApplicationWindow {
                     }
                 }
             }
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
+            Rectangle { visible: !window.visualsOnly; Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
             StackView {
                 id: stack
                 Layout.fillWidth: true
@@ -604,7 +674,7 @@ ApplicationWindow {
                 id: scanStrip
                 Layout.fillWidth: true
                 Layout.preferredHeight: visible ? scanWords.implicitHeight + 24 : 0
-                visible: library.scanning
+                visible: library.scanning && !window.visualsOnly
                 color: Theme.raised
                 Accessible.role: Accessible.ProgressBar
                 Accessible.name: qsTr("Scanning the library")
@@ -667,7 +737,7 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: visible ? notice.implicitHeight + 20 : 0
-                visible: notice.text.length > 0
+                visible: notice.text.length > 0 && !window.visualsOnly
                 color: Theme.raised
                 Label2 {
                     id: notice
@@ -720,6 +790,8 @@ ApplicationWindow {
 
     NowBar {
         id: nowBar
+        objectName: "nowBar"
+        visible: !window.visualsOnly
         focusedPlayer: window.focusedPlayer
         onOutputSettingsAsked: window.showSettings("output")
         onExitFocus: window.listeningOnly = false
@@ -730,6 +802,48 @@ ApplicationWindow {
         onQueueAsked: window.show("queue")
         onNowAsked: window.show("now")
         onMiniAsked: desktop.mini = true
+    }
+
+    // A resizable companion while browsing. Returning to Visuals brings
+    // the picture back to the main window. Only one view owns the tap.
+    Window {
+        id: floating
+        objectName: "floatingVisual"
+        transientParent: window
+        title: qsTr("Visuals") + qsTr(" · Arietta")
+        color: "#131316"
+        width: 560
+        height: 315
+        minimumWidth: 320
+        minimumHeight: 180
+        visible: window.detached && window.visible && window.visibility !== Window.Minimized && !window.focusedPlayer
+        onClosing: close => {
+            close.accepted = false
+            window.detached = false
+        }
+        function expand() {
+            window.show("visuals")
+            if (window.onVisualsPage) window.visualsWhole(true)
+        }
+        Loader {
+            anchors.fill: parent
+            active: floating.visible && floating.visibility !== Window.Minimized
+            sourceComponent: VisualsPage {
+                compact: true
+                onWholeScreenAsked: floating.expand()
+            }
+        }
+        // A transient window can share its parent's active state. Only
+        // take keys when focus actually belongs to the floating picture.
+        Shortcut { sequence: "Escape"; enabled: floating.contentItem.activeFocus; onActivated: window.detached = false }
+        Shortcut { sequence: "F11"; enabled: floating.contentItem.activeFocus; onActivated: floating.expand() }
+        Loader {
+            active: floating.contentItem.activeFocus
+            sourceComponent: PlayerKeys {
+                onMiniAsked: desktop.mini = true
+                onQuitAsked: window.quitAsked()
+            }
+        }
     }
 
     // The mini player (MiniPlayer.qml): shown in this window's place, never beside it (desktop.h
@@ -785,6 +899,13 @@ ApplicationWindow {
         }
     }
     Component { id: foldersPage; FoldersPage {} }
+    Component {
+        id: visualsPage
+        VisualsPage {
+            wholeScreen: window.visualsOnly
+            onWholeScreenAsked: window.visualsWhole(!window.listeningOnly)
+        }
+    }
     Component { id: listeningPage; ListeningPage { onAlbumOpened: albumId => window.openAlbum(albumId); onArtistOpened: personId => window.openArtist(personId) } }
     Component { id: queuePage; QueuePage {} }
     Component { id: eqPage; EqPage {} }
@@ -807,6 +928,7 @@ ApplicationWindow {
     Component { id: homePage; HomePage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
     Component { id: discPage; DiscPage {} }
     PlaylistChooser { id: playlistChooser; objectName: "playlistChooser" }
+    NoteEditor { id: noteEditor; objectName: "noteEditor" }
     // What is to become of changes that are not kept, asked when their page is about to be left.
     Popup {
         id: unkeptQuestion
@@ -855,6 +977,38 @@ ApplicationWindow {
                 TextButton { text: qsTr("Keep"); strong: true; onClicked: unkeptQuestion.answer(true) }
                 TextButton { text: qsTr("As it was"); onClicked: unkeptQuestion.answer(false) }
                 TextButton { text: qsTr("Stay here"); onClicked: unkeptQuestion.close() }
+            }
+        }
+    }
+    // Whether Arietta may look for a newer release (asked once, on Windows: release_watch.h).
+    Popup {
+        id: releasesQuestion
+        objectName: "releasesQuestion"
+        modal: true
+        focus: true
+        anchors.centerIn: Overlay.overlay
+        width: 480
+        padding: 18
+        closePolicy: Popup.CloseOnEscape
+        onClosed: if (releases.askFirst) releases.answerFirst(false)
+        onOpened: yesToReleases.take()
+        background: Rectangle { color: Theme.panel; border.color: Theme.line }
+        Overlay.modal: Rectangle { color: "#99000000" }
+        contentItem: Column {
+            spacing: 14
+            Label2 { text: qsTr("New releases"); caps: true; color: Theme.signal }
+            Text {
+                textFormat: Text.PlainText
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: qsTr("Should Arietta tell you when a new version is out? It would ask GitHub once a day, sending nothing but its name and version, and download nothing. You can change this under Settings, General.")
+                color: Theme.paper
+                font.pixelSize: Theme.normal
+            }
+            Row {
+                spacing: 8
+                TextButton { id: yesToReleases; text: qsTr("Yes, tell me"); strong: true; onClicked: { releases.answerFirst(true); releasesQuestion.close() } }
+                TextButton { text: qsTr("No"); onClicked: { releases.answerFirst(false); releasesQuestion.close() } }
             }
         }
     }

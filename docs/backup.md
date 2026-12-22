@@ -11,7 +11,7 @@ select a parent folder. Arietta saves the session, waits for the queue
 and creates a timestamped backup. Leave the app open and avoid editing
 the library during the copy. Nothing else needs to be installed, on
 Linux or on Windows. The current backup format supports library schemas
-18 and 19.
+18 through 20.
 
 Choose **Restore from backup…** and select the timestamped folder. Check
 the counts and watched folders in the preview. Cancelling there writes
@@ -33,7 +33,7 @@ filename, the selection file uses that name plus `.profile`.
 Close Arietta first so the queue, settings and database agree. The
 `arietta-library` program that comes with Arietta does the same as the
 window; nothing else needs to be installed. It reads Arietta library
-schemas 18 and 19. Choose a new folder on a drive with space for the copy.
+schemas 18 through 20. Choose a new folder on a drive with space for the copy.
 Its parent folder must already exist.
 
 ```bash
@@ -70,7 +70,7 @@ playing anything.
 
 ## What travels with you
 
-- The library database includes your edits, ratings, listens, playlists
+- The library database includes your edits, notes, ratings, listens, playlists
   and stations. Saved pictures, lyrics, equaliser profiles and correction
   files travel with it. Restore updates the paths of downloaded pictures.
 - The queue, position and portable preferences such as language, theme,
@@ -82,7 +82,9 @@ playing anything.
   the new output to take its processing settings in one step.
 - Choose your audio output and processing settings again. Output routing,
   DoP and hardware volume permissions, paired phones, endpoint keys,
-  server logins and ListenBrainz credentials are left out.
+  server logins, Last.fm and ListenBrainz credentials are left out.
+  Unsent listens remain in the original profile. Restoring a backup clears
+  the copy’s outgoing queue so a new account cannot receive old listens.
 - Treat the backup as private. It contains listening history, paths and
   saved URLs, including any access information you put directly in a URL.
   Files are stored without encryption. Linked asset files and folders

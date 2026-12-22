@@ -430,6 +430,18 @@ CREATE TABLE folder_documents (
 CREATE INDEX folder_documents_folder ON folder_documents (root, folder);
 CREATE INDEX tracks_release_group ON tracks (mb_release_group_id) WHERE mb_release_group_id IS NOT NULL;
 )sql"},
+	// 20: the listener's own notes (notes.cpp), on a track (about 0) or on its album (about 1). An
+	// album's note is kept with each of its tracks, as a picture of a lookup is, since an album
+	// renamed is another row: the note goes where the tracks go, and with them when they leave.
+	{20, R"sql(
+CREATE TABLE notes (
+	track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+	about INTEGER NOT NULL,
+	text TEXT NOT NULL,
+	changed INTEGER NOT NULL,
+	PRIMARY KEY (track, about)
+) WITHOUT ROWID;
+)sql"},
 };
 
 constexpr int kSchemaVersion = std::end(kUpgrades)[-1].to;
@@ -439,7 +451,8 @@ const char* const kTrackSelect =
 	"SELECT t.id, COALESCE(t.album, 0), r.path, f.path, t.subtrack, t.area, t.alternate, t.title, t.artist, t.album_title, t.album_artist,"
 	" t.disc, t.track, t.disc_subtitle, t.work, t.movement, t.movement_number, t.date, t.seconds, t.format, t.rate, t.channels, t.bits, t.kbps,"
 	" t.lossless, COALESCE(t.rating, 0), t.play_count, t.skip_count, COALESCE(t.last_played, 0), t.added, t.guessed, t.part_from, t.part_to, t.present,"
-	" t.track_gain, t.track_peak, t.album_gain, t.album_peak, t.measured_lufs, t.measured_peak, t.measured_seconds, t.measured_album_lufs, t.measured_album_peak"
+	" t.track_gain, t.track_peak, t.album_gain, t.album_peak, t.measured_lufs, t.measured_peak, t.measured_seconds, t.measured_album_lufs, t.measured_album_peak,"
+	" (SELECT n.text FROM notes n WHERE n.track = t.id AND n.about = 0)"
 	" FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root ";
 
 const char* const kAlbumSelect =
@@ -1645,6 +1658,7 @@ std::vector<TrackRow> Library::track_rows(Statement& s, double enough_seconds) {
 		t.from = s.real(31);
 		t.to = s.real(32);
 		t.present = s.integer(33) != 0;
+		t.note = s.text(43);
 		// How loud it is: Arietta's own measurement where there is one that still fits the track
 		// (its length is what was measured), else what the file's tags say.
 		LoudnessValues& l = t.loudness;

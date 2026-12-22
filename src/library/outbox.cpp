@@ -34,8 +34,8 @@ int64_t Library::waiting(const std::string& service) {
 	return s.step() ? s.integer(0) : 0;
 }
 
-void Library::forget_outgoing(const std::string& service) {
-	db_.prepare("DELETE FROM outbox WHERE service = ?").bind(1, service).run();
+void Library::forget_outgoing(const std::string& service, int64_t until) {
+	db_.prepare("DELETE FROM outbox WHERE service = ? AND at <= ?").bind(1, service).bind(2, until).run();
 }
 
 bool Library::track_ids(int64_t track, TrackIds& out) {

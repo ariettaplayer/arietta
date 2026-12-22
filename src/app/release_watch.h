@@ -51,6 +51,9 @@ class ReleaseWatch : public QObject {
 	// What it is doing or found, or what went wrong (`failed`), in a sentence.
 	Q_PROPERTY(QString said READ said NOTIFY changed)
 	Q_PROPERTY(bool failed READ failed NOTIFY changed)
+	// Whether to ask the listener at this start if Arietta may look (Windows, where nothing else
+	// tells of a newer one): asked once, never where it is on already or was answered.
+	Q_PROPERTY(bool askFirst READ askFirst NOTIFY changed)
 
 public:
 	// `start_delay_ms`: how long after Arietta starts it first looks, where it is switched on.
@@ -76,6 +79,12 @@ public:
 	// that got none). The hourly timer calls it; so may a test.
 	void lookIfDue();
 
+	// Whether this start may ask (main.cpp: on Windows, never for a picture); off unless set.
+	void setMayAsk(bool may) { may_ask_ = may; emit changed(); }
+	bool askFirst() const;
+	// The listener's answer to that question: kept as asked, and the setting as answered.
+	Q_INVOKABLE void answerFirst(bool on);
+
 signals:
 	void changed();
 
@@ -90,6 +99,7 @@ private:
 	QPointer<QNetworkReply> reply_;
 	QString said_;
 	bool failed_ = false;
+	bool may_ask_ = false;
 	QTimer every_hour_, first_look_;
 	QElapsedTimer since_try_;             // since a question that got no answer
 };

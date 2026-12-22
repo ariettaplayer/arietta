@@ -298,7 +298,9 @@ void Player::run(std::vector<QueueEntry> queue, size_t start_index, double start
 		for (const std::string& stage : stages) text += stage + "; ";
 		if (!np.not_levelled.empty()) text += "not levelled (" + np.not_levelled + "); ";
 		text += device;
-		const bool exact = stages.empty() && path.exact;
+		// Channels only put in their places (stereo on the first two outputs of four, one channel on
+		// both) copy every sample as it is: the device still gets the file's own samples.
+		const bool exact = path.exact && std::all_of(kinds.begin(), kinds.end(), [](const std::string& k) { return k == "arrange"; });
 		const bool shaped = path.shaped || (proc && proc->shapes());
 		const uint32_t sent_rate = proc ? proc->output_format().rate : stream_in.rate;
 		const bool same_clock = np.stream_rate == sent_rate && np.system_rate == path.system_rate && np.system_resampled == path.resampled;

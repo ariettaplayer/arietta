@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Linux: python3 tests/release_upgrade.py BUILD_0.4.0 BUILD_CURRENT
+"""Linux: python3 tests/release_upgrade.py BUILD_OLD BUILD_CURRENT
+Use a 0.4.0 (schema 17) or 0.5.0 (schema 19) build as BUILD_OLD.
 Both builds need arietta, arietta-library and arietta-probe. Requires bubblewrap.
 Only the bounded tmpfs inside the private namespace is writable.
 """
@@ -42,7 +43,6 @@ class Upgrade(unittest.TestCase):
         self.home.mkdir()
         self.db = self.home / "library.db"
         self.state = self.home / "session.json"
-        self.copy = self.home / "library.db.before-v17"
         self.saved = self.work / "saved"
         self.restored = self.work / "restored"
         self.upgrade = [NEW / "arietta-library", "--db", self.db, "status"]
@@ -73,13 +73,16 @@ class Upgrade(unittest.TestCase):
         self.picture = bytes(range(256)) * 4096
         picture.write_bytes(self.picture)
         with closing(sqlite3.connect(self.db)) as db:
+            self.old_schema = db.execute("PRAGMA user_version").fetchone()[0]
+            self.assertIn(self.old_schema, (17, 19))
+            self.copy = self.home / f"library.db.before-v{self.old_schema}"
             db.execute("UPDATE tracks SET rating=9, play_count=1 WHERE id=1")
             db.execute("INSERT INTO listens(at,track,seconds,counted) VALUES(1,1,30,1)")
             db.execute("INSERT INTO track_edits VALUES(1,'title','Edited')")
             db.execute("INSERT INTO track_edits VALUES(1,'picture',?)", (str(picture),))
             db.execute("UPDATE albums SET cover=?", (str(picture),))
             db.commit()
-        self.check_db(self.db, 17)
+        self.check_db(self.db, self.old_schema)
 
     def check_db(self, path, version):
         self.assertTrue(path.is_file())
@@ -99,7 +102,7 @@ class Upgrade(unittest.TestCase):
             self.assertEqual(cover.read_bytes(), self.picture)
 
     def check_profile(self, folder):
-        self.check_db(folder / "library.db", 19)
+        self.check_db(folder / "library.db", 20)
         state = json.loads((folder / "session.json").read_bytes())
         for key in ("index", "repeat", "shuffle"):
             self.assertEqual(state[key], self.session[key])
@@ -120,7 +123,7 @@ class Upgrade(unittest.TestCase):
     def test_release_to_current(self):
         self.window(NEW)
         self.check_profile(self.home)
-        self.check_db(self.copy, 17)
+        self.check_db(self.copy, self.old_schema)
         self.command(*self.create)
         self.command(*self.restore)
         self.check_profile(self.restored)
@@ -133,9 +136,9 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(previous.read_bytes(), b"previous")
         self.assertFalse(self.copy.exists())
         self.assertFalse(Path(str(self.copy) + ".part").exists())
-        self.check_db(self.db, 17)
+        self.check_db(self.db, self.old_schema)
         self.command(*self.upgrade)
-        self.check_db(self.copy, 17)
+        self.check_db(self.copy, self.old_schema)
         self.check_profile(self.home)
 
     def test_full_after_copy_before_commit(self):
@@ -146,8 +149,8 @@ class Upgrade(unittest.TestCase):
             db.execute("VACUUM INTO ?", (str(probe),))
         with self.low_space(probe.stat().st_size + 40 * 1024):
             self.command(*self.upgrade, fail=True)
-        self.check_db(self.copy, 17)
-        self.check_db(self.db, 17)
+        self.check_db(self.copy, self.old_schema)
+        self.check_db(self.db, self.old_schema)
         self.command(*self.upgrade)
         self.check_profile(self.home)
 

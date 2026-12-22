@@ -180,7 +180,7 @@ BrowsePage {
             const actions = !page.byHand ? play : play.concat([{ text: qsTr("Move up"), act: () => entries.move(index, -1) },
                                                    { text: qsTr("Move down"), act: () => entries.move(index, 1) },
                                                    { text: qsTr("Take out of the playlist"), act: () => entries.remove(index) }])
-            offer(actions.concat(over.missing ? [] : ApplicationWindow.window.trackLinks(over.trackId, true)), over)
+            offer(actions.concat(over.missing ? [] : ApplicationWindow.window.noteDeeds(over.trackId, over.title), over.missing ? [] : ApplicationWindow.window.trackLinks(over.trackId, true)), over)
         }
         onOtherKey: event => {
             if (!currentItem) return

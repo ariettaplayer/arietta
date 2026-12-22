@@ -101,7 +101,9 @@ ColumnLayout {
         TextButton { text: qsTr("Website"); name: qsTr("Arietta's website"); onClicked: Qt.openUrlExternally(about.site) }
         TextButton { text: qsTr("Source code"); name: qsTr("Arietta's source code"); onClicked: Qt.openUrlExternally(about.address) }
         TextButton { text: qsTr("What is new"); name: qsTr("What is new in each release"); onClicked: Qt.openUrlExternally(about.releasesPage) }
-        TextButton { text: qsTr("Report a problem"); onClicked: Qt.openUrlExternally(about.problemPage) }
+        TextButton { text: qsTr("Report a problem"); name: qsTr("Report a problem on GitHub"); onClicked: Qt.openUrlExternally(about.problemPage) }
+        TextButton { text: qsTr("Write an email"); name: qsTr("Write an email about a problem to %1").arg(about.mail); onClicked: Qt.openUrlExternally(about.mailPage) }
+        TextButton { text: qsTr("Support it"); name: qsTr("Support Arietta on Liberapay"); onClicked: Qt.openUrlExternally(about.supportPage) }
         TextButton {
             text: part.copied ? qsTr("Copied") : qsTr("Copy these details")
             name: qsTr("Copy the version and the versions of what Arietta is made of, for a report")
@@ -113,6 +115,16 @@ ColumnLayout {
             }
             Timer { id: copiedTimer; interval: 2000; onTriggered: part.copied = false }
         }
+    }
+
+    Label2 {
+        objectName: "aboutMail"
+        Layout.fillWidth: true
+        Layout.maximumWidth: 860
+        wrapMode: Text.Wrap
+        font.pixelSize: Theme.normal
+        color: Theme.dim
+        text: qsTr("Problems are reported on GitHub; without an account there, write to %1. \"Copy these details\" puts what a report needs on the clipboard.").arg(about.mail)
     }
 
     // The licence.

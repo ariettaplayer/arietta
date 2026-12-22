@@ -114,7 +114,7 @@ Item {
                              { text: qsTr("Take out of the queue"), act: () => list.remove(index) }]
             if (album) actions.push({ text: qsTr("Open the album"), act: () => ApplicationWindow.window.openAlbum(album) })
             if (person) actions.push({ text: qsTr("Open the artist"), act: () => ApplicationWindow.window.openArtist(person) })
-            offer(actions.concat(ApplicationWindow.window.trackLinks(over.trackId, false)), over)
+            offer(actions.concat(ApplicationWindow.window.noteDeeds(over.trackId, over.title), ApplicationWindow.window.trackLinks(over.trackId, false)), over)
         }
         onOtherKey: event => {
             if (!currentItem) return

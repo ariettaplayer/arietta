@@ -173,10 +173,11 @@ void ListenBrainz::forget() {
 	playback_->setSetting(QStringLiteral("listenbrainzToken"), QString());
 	playback_->setSetting(QStringLiteral("listenbrainzUser"), QString());
 	const int dropped = waiting_;
-	try {
-		library_->own().forget_outgoing(kService);
-	} catch (const std::exception&) {
-	}
+	// What waited was the account's that is gone. Where the library cannot let go of it now
+	// (held by a scan, a full disk), it is let go of before anything is sent again, so that an
+	// account connected later is never sent another's listens.
+	playback_->setSetting(QStringLiteral("listenbrainzForgetUntil"), (qint64)QDateTime::currentSecsSinceEpoch());
+	forgetWhatWaited();
 	countWaiting();
 	say(dropped > 0 ? tr("Not connected. The %n listen(s) that were waiting will not be sent.", "", dropped) : tr("Not connected: nothing is sent."), false);
 }
@@ -246,8 +247,25 @@ bool ListenBrainz::noteSent(const std::vector<int64_t>& ids) {
 	}
 }
 
+bool ListenBrainz::forgetWhatWaited() {
+	const QVariant until = playback_->setting(QStringLiteral("listenbrainzForgetUntil"));
+	if (!until.isValid() || until.isNull()) return true;
+	try {
+		library_->own().forget_outgoing(kService, until.toLongLong());
+	} catch (const std::exception&) {
+		return false;
+	}
+	playback_->setSetting(QStringLiteral("listenbrainzForgetUntil"), QVariant());
+	countWaiting();
+	return true;
+}
+
 void ListenBrainz::pump() {
 	if (!on() || refused_ || sending_ || again_.isActive()) return;
+	if (!forgetWhatWaited()) {
+		later(retry_ms_);
+		return;
+	}
 	std::vector<Library::Outgoing> batch;
 	try {
 		batch = library_->own().outgoing(kService, singles_ > 0 ? 1 : kBatch);

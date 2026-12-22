@@ -11,17 +11,31 @@ Popup {
     property var album: 0
     property bool fromQueue: false
 
+    // Where some of what is put there is in the playlist already, that is asked about first.
+    property var asking: null          // {playlistId, name, there, of}
+
     function ask(someTracks, anAlbum, theQueue) {
         tracks = someTracks
         album = anAlbum
         fromQueue = theQueue
+        asking = null
         name.text = ""
         open()
     }
-    function put(playlistId) {
-        if (fromQueue) playback.addQueueToPlaylist(playlistId)
-        else if (album) library.addAlbumToPlaylist(playlistId, album)
-        else library.addTracksToPlaylist(playlistId, tracks)
+    function put(playlistId, listName) {
+        const already = fromQueue ? playback.queueAlreadyIn(playlistId) : library.alreadyInPlaylist(playlistId, tracks, album)
+        if (already.there > 0) {
+            asking = { playlistId: playlistId, name: listName, there: already.there, of: already.of }
+            Qt.callLater(() => leaveOut.take())
+            return
+        }
+        putAll(playlistId, false)
+    }
+    function putAll(playlistId, leaveOutThere) {
+        if (fromQueue) playback.addQueueToPlaylist(playlistId, leaveOutThere)
+        else if (album) library.addAlbumToPlaylist(playlistId, album, leaveOutThere)
+        else library.addTracksToPlaylist(playlistId, tracks, leaveOutThere)
+        asking = null
         close()
     }
     function putIntoNew() {
@@ -30,7 +44,7 @@ Popup {
             playback.saveQueueAsPlaylist(name.text)
             close()
         } else {
-            put(library.newPlaylist(name.text))
+            putAll(library.newPlaylist(name.text), false)
         }
     }
 
@@ -49,11 +63,47 @@ Popup {
             caps: true
             color: Theme.signal
         }
+        // In the playlist already: leave those out, or put them in again.
+        Column {
+            visible: chooser.asking !== null
+            width: parent.width
+            spacing: 12
+            Text {
+                objectName: "alreadyThere"
+                textFormat: Text.PlainText
+                width: parent.width
+                wrapMode: Text.Wrap
+                color: Theme.paper
+                font.pixelSize: Theme.normal
+                text: {
+                    const a = chooser.asking
+                    if (!a) return ""
+                    if (a.there >= a.of) return a.of === 1 ? qsTr("This track is in “%1” already.").arg(a.name) : qsTr("All %n of these tracks are in “%1” already.", "", a.of).arg(a.name)
+                    return qsTr("%n of these tracks are in “%1” already.", "", a.there).arg(a.name)
+                }
+            }
+            Flow {
+                width: parent.width
+                spacing: 8
+                TextButton {
+                    id: leaveOut
+                    strong: true
+                    text: chooser.asking && chooser.asking.there >= chooser.asking.of ? qsTr("Leave it as it is") : qsTr("Add only the others")
+                    onClicked: chooser.putAll(chooser.asking.playlistId, true)
+                }
+                TextButton {
+                    text: qsTr("Add them again")
+                    name: qsTr("Add them again, so that they are in it twice")
+                    onClicked: chooser.putAll(chooser.asking.playlistId, false)
+                }
+                TextButton { text: qsTr("Back"); onClicked: chooser.asking = null }
+            }
+        }
         ListView {
             id: lists
             width: parent.width
             height: Math.min(contentHeight, 260)
-            visible: count > 0
+            visible: count > 0 && chooser.asking === null
             model: library.playlists
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -93,11 +143,12 @@ Popup {
                     enabled: row.offered
                     name: qsTr("Into %1").arg(row.name)
                     description: qsTr("%n track(s)", "", row.entries)
-                    onActivated: chooser.put(row.playlistId)
+                    onActivated: chooser.put(row.playlistId, row.name)
                 }
             }
         }
         Row {
+            visible: chooser.asking === null
             spacing: 8
             Field {
                 id: name

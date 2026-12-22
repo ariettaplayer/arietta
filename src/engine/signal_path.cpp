@@ -118,7 +118,7 @@ PathFindings examine_path(const PathFacts& f) {
 		}
 	}
 	// The sound system mixes in 32-bit float, which holds 24 bits exactly.
-	if (f.stream.pcm == PcmFormat::S32 && f.stream.bits > 24) r.changes.push_back("the sound system keeps 24 of the 32 bits");
+	if (!f.no_mixer && f.stream.pcm == PcmFormat::S32 && f.stream.bits > 24) r.changes.push_back("the sound system keeps 24 of the 32 bits");
 
 	// Our own volume stage: wanted by the listener, but it does change the samples.
 	if (f.own_gain <= 0.0) {

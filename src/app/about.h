@@ -21,6 +21,9 @@ class About : public QObject {
 	Q_PROPERTY(QString site READ site CONSTANT)              // its website
 	Q_PROPERTY(QString releasesPage READ releasesPage CONSTANT)   // every release with what is new in it
 	Q_PROPERTY(QString problemPage READ problemPage CONSTANT)     // where a problem is reported
+	Q_PROPERTY(QString mail READ mail CONSTANT)              // where a problem can be written to without a GitHub account
+	Q_PROPERTY(QString mailPage READ mailPage CONSTANT)      // the same as a mailto: address, the version in its subject
+	Q_PROPERTY(QString supportPage READ supportPage CONSTANT) // where Arietta can be given something (Liberapay)
 	Q_PROPERTY(QVariantList parts READ parts CONSTANT)       // { name, version, licence, use } (use: a key the window puts in words)
 	Q_PROPERTY(QString system READ system CONSTANT)          // "Arch Linux (Linux 7.3.8, x86_64)"
 	Q_PROPERTY(QVariantList places READ places CONSTANT)     // { what, path } (what: "library", "state", "cache")
@@ -37,6 +40,9 @@ public:
 	QString site() const;
 	QString releasesPage() const { return address() + QStringLiteral("/releases"); }
 	QString problemPage() const { return address() + QStringLiteral("/issues/new/choose"); }
+	QString mail() const { return QStringLiteral("aposhtol@zohomail.eu"); }
+	QString mailPage() const;
+	QString supportPage() const { return QStringLiteral("https://liberapay.com/aposhtol/donate"); }
 	QVariantList parts() const { return parts_; }
 	QString system() const { return system_; }
 	QVariantList places() const { return places_; }

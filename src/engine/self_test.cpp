@@ -800,7 +800,8 @@ std::vector<SelfTestResult> self_test(Route route, const std::string& id, const 
 	}
 	const std::vector<AudioFormat> tries = self_test_tries(caps, options);
 	if (tries.empty()) {
-		say("It says nothing of the rates it takes (in use by another program?): nothing was tried.");
+		say(caps.refused_all ? "It refused every format it was asked for (its report says which, and what it answered): nothing was tried."
+		                     : "It says nothing of the rates it takes (in use by another program?): nothing was tried.");
 		return results;
 	}
 	const double each = 0.5 + options.seconds + 0.3 + 1.0;

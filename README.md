@@ -8,7 +8,7 @@
 A music player for Linux and Windows that plays your music untouched, from MP3 to hi-res and
 DSD, and shows you what happens to the sound on its way to your speakers.
 
-**Status:** 0.5.0 (December 2026): early, for those who want to try it.
+**Status:** 0.6.0 (December 2026): early, for those who want to try it.
 
 ![Now playing: an album of a made-up collection, bit-perfect to a USB DAC](docs/screenshots/now.png)
 
@@ -42,7 +42,8 @@ Arietta is free and made by one person. If it is worth something to you,
 - **Surround for your receiver:** Dolby Digital, Dolby Atmos, TrueHD, DTS and DTS-HD go over HDMI
   as the file has them, for the receiver to decode.
 - **A library that looks after itself:** it watches your folders and finds moved and renamed
-  files, with smart playlists, ratings, lyrics, listening statistics, and classical music by
+  files, with smart playlists, ratings, your own notes on albums and tracks, lyrics, listening
+  statistics (to ListenBrainz or Last.fm if you like), and classical music by
   composer and work, each work with its recordings. Ratings, play counts and
   playlists can be taken over from another player. Albums and playlists can be written as FLAC,
   ALAC, WAV, Opus, AAC or MP3 for a phone or a car, with their names and pictures, and a card
@@ -55,8 +56,10 @@ Arietta is free and made by one person. If it is worth something to you,
   Google Cast built in, an AirPlay receiver: Arietta plays, the device sounds. Or an endpoint of
   Arietta's own (`arietta-endpoint`) on a computer beside a DAC: bit-perfect over the network,
   every piece checked on arrival, with the way to that DAC on the line under the seek bar.
+- **Pictures of the music:** the stereo picture, spectrum, meters, a spectral landscape, the
+  notes being played and more, on the whole screen or in a window of their own.
 - **At home on your desktop:** media keys, notifications, a remote page for your phone's browser,
-  the keyboard alone and screen readers; in English and German.
+  keyboard navigation and screen reader support in English, German and Croatian.
 
 ## Privacy
 
@@ -66,9 +69,10 @@ release IDs to the Cover Art Archive), putting in a CD (to find its names), ripp
 database are asked by its table of contents), playing or searching for a radio station, looking
 up the words of a song (LRCLIB, by its title, artist, album and length), looking up a profile for
 your headphones (the AutoEq project's list on GitHub, searched on your computer), playing from a server of
-your own once you add it, sending what you listen to your own ListenBrainz account once you
-connect it, and asking GitHub whether a newer Arietta is out once you switch that on (Settings,
-General) or press "Look now".
+your own once you add it, and asking GitHub about updates when you enable checks or press
+"Look now". If you connect ListenBrainz or Last.fm in Settings, General, Arietta sends track
+details to each service you connect, including what is playing now. Listens queued while
+offline are sent later. Last.fm requires a build with an API key.
 
 ## Install
 
@@ -82,7 +86,7 @@ a DAC, Dolby and DTS to a receiver, the CD drive), your files wherever they are,
 It is no sandbox for Arietta.
 
 Each release's page also has packages for Debian 13 and Ubuntu 26.04 (`sudo apt install
-./FILE.deb`; no updates). Arch Linux packages for the AUR are on their way.
+./FILE.deb`; no updates).
 
 On Windows 10 (version 1903 or later) and 11, 64-bit: the installer from the latest release's
 page (`arietta-VERSION-windows-setup.exe`), for you alone, no administrator needed. It is not
@@ -110,7 +114,7 @@ sudo apt install build-essential cmake ninja-build pkg-config libpipewire-0.3-de
   libuchardet-dev libcdio-dev libgme-dev librubberband-dev libssl-dev qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
   qt6-svg-dev qt6-svg-plugins qt6-tools-dev qt6-l10n-tools qml6-module-qtquick \
   qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
-  qml6-module-qtquick-dialogs qml6-module-qtquick-templates qml6-module-qtqml-workerscript
+  qml6-module-qtquick-dialogs qml6-module-qtquick-effects qml6-module-qtquick-shapes qml6-module-qtquick-templates qml6-module-qtqml-workerscript
 # Fedora 44 (its ffmpeg-free has no Dolby Digital Plus: RPM Fusion's FFmpeg has)
 sudo dnf install gcc-c++ cmake ninja-build pipewire-devel alsa-lib-devel systemd-devel \
   ffmpeg-free-devel taglib-devel sqlite-devel uchardet-devel libcdio-devel game-music-emu-devel rubberband-devel openssl-devel \
@@ -145,6 +149,32 @@ answers. **Settings → Library** can [back up and restore](docs/backup.md)
 your profile with Python 3 and SQLite. Use Ctrl+F in Settings to find a
 control. Select a year or genre on an album, or open a track’s menu to
 browse its credits. Alt+Left takes you back.
+
+In **Visuals**, use the arrow keys to browse or 1 to 9 for the first nine views.
+Press F or F11 to fill the screen and hide the controls. Escape returns to the previous
+window size. Double-clicking the picture also switches between the two views.
+Choose **Pop out** to put the picture in a separate window and return to browsing.
+You can move and resize the window or use its arrow keys to change the picture.
+Escape closes the floating window. Selecting Visuals brings the picture back into Arietta.
+
+Oscilloscope (1) shows left above right on the same scale.
+Each side of the fixed Arietta outline (6) lights up with its channel, from
+bass at the feet to treble at the top. Album (7) pairs the cover with both spectra.
+Spectrogram (8) shows the last eight seconds, with low notes at the bottom and
+the strongest sounds in the brightest colours. In Vectorscope (9), mono draws a vertical line. A wider trace shows more
+difference between channels. Equal signals of opposite polarity draw a horizontal line.
+
+In Spectral landscape (2 or L), the white line shows the sound now, with bass on the
+left and treble on the right. Red ridges trace the last few seconds. Press 3 for
+Spectrum bars. G shows particles flowing between two poles in Magnetic field.
+In Neon Harbour (N), the two channels light opposite banks of the waterfront.
+Bass moves the reflections and treble brings out the rain.
+
+Soundstage (S) shows the balance of each frequency band from left to right, with
+bass at the bottom. Resonance (R) lights a string for each pair of bands.
+Constellation (C) places notes on a spiral, one octave per turn, and connects
+held notes that form consonant intervals. Vinyl (V) lights the grooves on each
+side of a stationary record, with bass near the label and treble near the rim.
 
 Keys in the window: Space plays and pauses, Ctrl+Left/Right previous and next, Shift+Left/Right
 ten seconds back and on, Ctrl+Up/Down louder and quieter, Ctrl+Shift+Down silent and back,

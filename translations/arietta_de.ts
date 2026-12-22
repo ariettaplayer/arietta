@@ -120,6 +120,26 @@
         <translation>Ein Problem melden</translation>
     </message>
     <message>
+        <source>Report a problem on GitHub</source>
+        <translation>Ein Problem auf GitHub melden</translation>
+    </message>
+    <message>
+        <source>Write an email</source>
+        <translation>E-Mail schreiben</translation>
+    </message>
+    <message>
+        <source>Write an email about a problem to %1</source>
+        <translation>Eine E-Mail über ein Problem an %1 schreiben</translation>
+    </message>
+    <message>
+        <source>Support it</source>
+        <translation>Unterstützen</translation>
+    </message>
+    <message>
+        <source>Support Arietta on Liberapay</source>
+        <translation>Arietta auf Liberapay unterstützen</translation>
+    </message>
+    <message>
         <source>Copied</source>
         <translation>Kopiert</translation>
     </message>
@@ -130,6 +150,10 @@
     <message>
         <source>Copy the version and the versions of what Arietta is made of, for a report</source>
         <translation>Die Version und die Versionen dessen, woraus Arietta besteht, für eine Meldung kopieren</translation>
+    </message>
+    <message>
+        <source>Problems are reported on GitHub; without an account there, write to %1. &quot;Copy these details&quot; puts what a report needs on the clipboard.</source>
+        <translation>Probleme werden auf GitHub gemeldet; ohne Konto dort schreiben Sie an %1. „Diese Angaben kopieren“ legt in die Zwischenablage, was eine Meldung braucht.</translation>
     </message>
     <message>
         <source>Licence</source>
@@ -406,6 +430,26 @@
     <message>
         <source>Open the booklet %1</source>
         <translation>Das Booklet %1 öffnen</translation>
+    </message>
+    <message>
+        <source>Your note: %1</source>
+        <translation>Ihre Notiz: %1</translation>
+    </message>
+    <message>
+        <source>Change the note</source>
+        <translation>Notiz ändern</translation>
+    </message>
+    <message>
+        <source>Write a note</source>
+        <translation>Notiz schreiben</translation>
+    </message>
+    <message>
+        <source>Change your note on this album</source>
+        <translation>Ihre Notiz zu diesem Album ändern</translation>
+    </message>
+    <message>
+        <source>Write a note on this album</source>
+        <translation>Eine Notiz zu diesem Album schreiben</translation>
     </message>
     <message>
         <source>Write as other files</source>
@@ -1564,6 +1608,104 @@
     </message>
 </context>
 <context>
+    <name>LastFm</name>
+    <message>
+        <source>it answered %1</source>
+        <translation>es antwortete %1</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n minute(s)</source>
+        <translation>
+            <numerusform>%n Minute</numerusform>
+            <numerusform>%n Minuten</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Asking Last.fm.</source>
+        <translation>Last.fm wird gefragt.</translation>
+    </message>
+    <message>
+        <source>Last.fm could not be asked (%1). Try again later.</source>
+        <translation>Last.fm konnte nicht gefragt werden (%1). Versuchen Sie es später noch einmal.</translation>
+    </message>
+    <message>
+        <source>No browser could be opened for Last.fm&apos;s page.</source>
+        <translation>Für die Seite von Last.fm konnte kein Browser geöffnet werden.</translation>
+    </message>
+    <message>
+        <source>Last.fm&apos;s page is open in your browser: allow Arietta there, and it connects by itself.</source>
+        <translation>Die Seite von Last.fm ist in Ihrem Browser geöffnet: Erlauben Sie Arietta dort, dann verbindet es sich von selbst.</translation>
+    </message>
+    <message>
+        <source>Not connected: nothing is sent.</source>
+        <translation>Nicht verbunden: Es wird nichts gesendet.</translation>
+    </message>
+    <message>
+        <source>Arietta was not allowed on Last.fm&apos;s page in time. Connect again to try once more.</source>
+        <translation>Arietta wurde auf der Seite von Last.fm nicht rechtzeitig erlaubt. Verbinden Sie erneut, um es noch einmal zu versuchen.</translation>
+    </message>
+    <message>
+        <source>Connected.</source>
+        <translation>Verbunden.</translation>
+    </message>
+    <message>
+        <source>Connected as %1.</source>
+        <translation>Verbunden als %1.</translation>
+    </message>
+    <message>
+        <source>Last.fm did not connect (%1).</source>
+        <translation>Last.fm hat keine Verbindung hergestellt (%1).</translation>
+    </message>
+    <message numerus="yes">
+        <source>Not connected. The %n scrobble(s) that were waiting will not be sent.</source>
+        <translation>
+            <numerusform>Nicht verbunden. Der eine wartende gehörte Titel wird nicht gesendet.</numerusform>
+            <numerusform>Nicht verbunden. Die %n wartenden gehörten Titel werden nicht gesendet.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>The library could not note what was sent (%1); sending goes on later.</source>
+        <translation>Die Bibliothek konnte nicht festhalten, was gesendet wurde (%1); das Senden geht später weiter.</translation>
+    </message>
+    <message>
+        <source>Everything heard is scrobbled.</source>
+        <translation>Alles Gehörte ist gescrobbelt.</translation>
+    </message>
+    <message numerus="yes">
+        <source>Sending: %n scrobble(s) still wait.</source>
+        <translation>
+            <numerusform>Wird gesendet: %n gehörter Titel wartet noch.</numerusform>
+            <numerusform>Wird gesendet: %n gehörte Titel warten noch.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Last.fm refused one scrobble (%1); it is left out.</source>
+        <translation>Last.fm hat einen gehörten Titel abgelehnt (%1); er wird ausgelassen.</translation>
+    </message>
+    <message>
+        <source>Last.fm no longer takes Arietta&apos;s connection, so nothing is sent: disconnect and connect again.</source>
+        <translation>Last.fm nimmt Ariettas Verbindung nicht mehr an, daher wird nichts gesendet: Trennen Sie die Verbindung und verbinden Sie erneut.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n scrobble(s) wait.</source>
+        <translation>
+            <numerusform>%n gehörter Titel wartet.</numerusform>
+            <numerusform>%n gehörte Titel warten.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Last.fm refuses this build of Arietta (%1), so nothing is sent. A newer Arietta may help.</source>
+        <translation>Last.fm lehnt diese Ausgabe von Arietta ab (%1), daher wird nichts gesendet. Ein neueres Arietta kann helfen.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n scrobble(s) wait: Last.fm cannot be reached (%1). Trying again in %2.</source>
+        <translation>
+            <numerusform>%n gehörter Titel wartet: Last.fm ist nicht erreichbar (%1). Neuer Versuch in %2.</numerusform>
+            <numerusform>%n gehörte Titel warten: Last.fm ist nicht erreichbar (%1). Neuer Versuch in %2.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>LibraryStore</name>
     <message numerus="yes">
         <source>The loudness of all %n track(s) is measured.</source>
@@ -2593,6 +2735,22 @@
 <context>
     <name>Main</name>
     <message>
+        <source>Pop out</source>
+        <translation>Auslagern</translation>
+    </message>
+    <message>
+        <source>Show the visualizer in a separate window</source>
+        <translation>Visualisierung in einem eigenen Fenster anzeigen</translation>
+    </message>
+    <message>
+        <source>Whole screen</source>
+        <translation>Ganzer Bildschirm</translation>
+    </message>
+    <message>
+        <source>Whole screen (F); Escape comes back</source>
+        <translation>Ganzer Bildschirm (F); Escape kehrt zurück</translation>
+    </message>
+    <message>
         <source> · Arietta</source>
         <translation> · Arietta</translation>
     </message>
@@ -2603,6 +2761,14 @@
     <message>
         <source>My profile %1</source>
         <translation>Mein Profil %1</translation>
+    </message>
+    <message>
+        <source>Change the note…</source>
+        <translation>Notiz ändern …</translation>
+    </message>
+    <message>
+        <source>Write a note…</source>
+        <translation>Notiz schreiben …</translation>
     </message>
     <message>
         <source>Open the album</source>
@@ -2663,6 +2829,10 @@
     <message>
         <source>Home</source>
         <translation>Start</translation>
+    </message>
+    <message>
+        <source>Visuals</source>
+        <translation>Visualisierung</translation>
     </message>
     <message>
         <source>Radio</source>
@@ -2747,6 +2917,22 @@
     <message>
         <source>Stay here</source>
         <translation>Hierbleiben</translation>
+    </message>
+    <message>
+        <source>New releases</source>
+        <translation>Neue Versionen</translation>
+    </message>
+    <message>
+        <source>Should Arietta tell you when a new version is out? It would ask GitHub once a day, sending nothing but its name and version, and download nothing. You can change this under Settings, General.</source>
+        <translation>Soll Arietta Ihnen sagen, wenn eine neue Version erschienen ist? Es würde GitHub einmal am Tag fragen, dabei nur seinen Namen und seine Version senden und nichts herunterladen. Sie können das unter Einstellungen, Allgemein ändern.</translation>
+    </message>
+    <message>
+        <source>Yes, tell me</source>
+        <translation>Ja, bitte</translation>
+    </message>
+    <message>
+        <source>No</source>
+        <translation>Nein</translation>
     </message>
     <message>
         <source>Quit Arietta?</source>
@@ -3007,6 +3193,49 @@
     </message>
 </context>
 <context>
+    <name>NoteEditor</name>
+    <message>
+        <source>A note on the album</source>
+        <translation>Eine Notiz zum Album</translation>
+    </message>
+    <message>
+        <source>A note on the track</source>
+        <translation>Eine Notiz zum Titel</translation>
+    </message>
+    <message>
+        <source>Your note on the album</source>
+        <translation>Ihre Notiz zum Album</translation>
+    </message>
+    <message>
+        <source>Your note on the track</source>
+        <translation>Ihre Notiz zum Titel</translation>
+    </message>
+    <message>
+        <source>Where you got it, what to listen for, which pressing it is…</source>
+        <translation>Woher Sie es haben, worauf man achten sollte, welche Pressung es ist …</translation>
+    </message>
+    <message>
+        <source>What you hear in it, a favourite moment, who plays the solo…</source>
+        <translation>Was Sie darin hören, eine Lieblingsstelle, wer das Solo spielt …</translation>
+    </message>
+    <message>
+        <source>Kept in Arietta&apos;s library, not written into the files. Ctrl+Enter keeps it.</source>
+        <translation>In Ariettas Bibliothek behalten, nicht in die Dateien geschrieben. Strg+Eingabe behält sie.</translation>
+    </message>
+    <message>
+        <source>Keep</source>
+        <translation>Behalten</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <source>Take the note away</source>
+        <translation>Notiz entfernen</translation>
+    </message>
+</context>
+<context>
     <name>NowBar</name>
     <message>
         <source>Open the album</source>
@@ -3227,6 +3456,26 @@
         <translation>Album %1 öffnen</translation>
     </message>
     <message>
+        <source>On the album: %1</source>
+        <translation>Zum Album: %1</translation>
+    </message>
+    <message>
+        <source>Change the note</source>
+        <translation>Notiz ändern</translation>
+    </message>
+    <message>
+        <source>Write a note</source>
+        <translation>Notiz schreiben</translation>
+    </message>
+    <message>
+        <source>Change your note on this track</source>
+        <translation>Ihre Notiz zu diesem Titel ändern</translation>
+    </message>
+    <message>
+        <source>Write a note on this track</source>
+        <translation>Eine Notiz zu diesem Titel schreiben</translation>
+    </message>
+    <message>
         <source>Signal path</source>
         <translation>Signalweg</translation>
     </message>
@@ -3376,6 +3625,10 @@
     <message>
         <source>an endpoint of Arietta&apos;s own on the network: it plays through its own output, and says what becomes of the sound there</source>
         <translation>ein Endpunkt von Arietta selbst im Netzwerk: Er spielt über seine eigene Ausgabe und sagt, was dort aus dem Klang wird</translation>
+    </message>
+    <message>
+        <source>refused every format it was asked for: its report says which</source>
+        <translation>hat jedes erfragte Format abgelehnt: ihr Bericht sagt, welche</translation>
     </message>
     <message>
         <source>in use at the moment: what it can do is not known</source>
@@ -3564,6 +3817,17 @@
     <message>
         <source>Nothing in what was handed over is music Arietta plays.</source>
         <translation>Nichts von dem Übergebenen ist Musik, die Arietta abspielt.</translation>
+    </message>
+    <message>
+        <source>The track was added to the playlist. It was in it already, and is in it twice now.</source>
+        <translation>Der Titel wurde zur Wiedergabeliste hinzugefügt. Er war schon darin und ist nun zweimal darin.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) were added to the playlist. %1 of them were in it already, and are in it twice now.</source>
+        <translation>
+            <numerusform>%n Titel wurde zur Wiedergabeliste hinzugefügt. %1 davon war schon darin und ist nun zweimal darin.</numerusform>
+            <numerusform>%n Titel wurden zur Wiedergabeliste hinzugefügt. %1 davon waren schon darin und sind nun zweimal darin.</numerusform>
+        </translation>
     </message>
     <message numerus="yes">
         <source>%n track(s) were added to the playlist.</source>
@@ -4190,6 +4454,44 @@
     <message>
         <source>Into a playlist</source>
         <translation>In eine Wiedergabeliste</translation>
+    </message>
+    <message>
+        <source>This track is in “%1” already.</source>
+        <translation>Dieser Titel ist bereits in „%1“.</translation>
+    </message>
+    <message numerus="yes">
+        <source>All %n of these tracks are in “%1” already.</source>
+        <translation>
+            <numerusform>Dieser %n Titel ist bereits in „%1“.</numerusform>
+            <numerusform>Alle %n Titel sind bereits in „%1“.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n of these tracks are in “%1” already.</source>
+        <translation>
+            <numerusform>%n dieser Titel ist bereits in „%1“.</numerusform>
+            <numerusform>%n dieser Titel sind bereits in „%1“.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Leave it as it is</source>
+        <translation>So lassen</translation>
+    </message>
+    <message>
+        <source>Add only the others</source>
+        <translation>Nur die anderen hinzufügen</translation>
+    </message>
+    <message>
+        <source>Add them again</source>
+        <translation>Erneut hinzufügen</translation>
+    </message>
+    <message>
+        <source>Add them again, so that they are in it twice</source>
+        <translation>Erneut hinzufügen, sodass sie zweimal darin sind</translation>
+    </message>
+    <message>
+        <source>Back</source>
+        <translation>Zurück</translation>
     </message>
     <message numerus="yes">
         <source>%n track(s)</source>
@@ -6570,6 +6872,49 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Laden stoppen</translation>
     </message>
     <message>
+        <source>Last.fm</source>
+        <translation>Last.fm</translation>
+    </message>
+    <message>
+        <source>This build of Arietta has no Last.fm key, so it cannot scrobble. The releases from Arietta&apos;s website have one.</source>
+        <translation>Diese Ausgabe von Arietta hat keinen Schlüssel für Last.fm und kann daher nicht scrobbeln. Die Versionen von Ariettas Website haben einen.</translation>
+    </message>
+    <message>
+        <source>What you listen to is scrobbled to the account of %1 at last.fm: a track longer than 30 seconds once half of it or four minutes were heard. Radio is not sent.</source>
+        <translation>Was Sie hören, wird an das Konto von %1 bei last.fm gescrobbelt: ein Titel, der länger als 30 Sekunden ist, sobald die Hälfte davon oder vier Minuten gehört wurden. Radio wird nicht gesendet.</translation>
+    </message>
+    <message>
+        <source>What you listen to is scrobbled to your account at last.fm: a track longer than 30 seconds once half of it or four minutes were heard. Radio is not sent.</source>
+        <translation>Was Sie hören, wird an Ihr Konto bei last.fm gescrobbelt: ein Titel, der länger als 30 Sekunden ist, sobald die Hälfte davon oder vier Minuten gehört wurden. Radio wird nicht gesendet.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n scrobble(s) wait to be sent.</source>
+        <translation>
+            <numerusform>%n gehörter Titel wartet darauf, gesendet zu werden.</numerusform>
+            <numerusform>%n gehörte Titel warten darauf, gesendet zu werden.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Off: nothing is sent. Connect, and your browser opens Last.fm, where you allow Arietta; from then on what you listen to is scrobbled to your account there. What is heard while the computer is offline is sent later.</source>
+        <translation>Aus: Es wird nichts gesendet. Verbinden Sie, dann öffnet Ihr Browser Last.fm, wo Sie Arietta erlauben; von da an wird, was Sie hören, an Ihr Konto dort gescrobbelt. Was gehört wird, während der Computer offline ist, wird später gesendet.</translation>
+    </message>
+    <message>
+        <source>Connect to Last.fm</source>
+        <translation>Mit Last.fm verbinden</translation>
+    </message>
+    <message>
+        <source>Stop waiting</source>
+        <translation>Nicht mehr warten</translation>
+    </message>
+    <message>
+        <source>Stop waiting for Last.fm</source>
+        <translation>Nicht mehr auf Last.fm warten</translation>
+    </message>
+    <message>
+        <source>Disconnect from Last.fm</source>
+        <translation>Verbindung zu Last.fm trennen</translation>
+    </message>
+    <message>
         <source>Servers of your own</source>
         <translation>Eigene Server</translation>
     </message>
@@ -7485,6 +7830,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <source>rated %1 of 5</source>
         <translation>bewertet mit %1 von 5</translation>
     </message>
+    <message>
+        <source>note: %1</source>
+        <translation>Notiz: %1</translation>
+    </message>
     <message numerus="yes">
         <source>%n play(s)</source>
         <translation>
@@ -7507,6 +7856,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>+ queue</source>
         <translation>+ Warteschlange</translation>
+    </message>
+    <message>
+        <source>note</source>
+        <translation>Notiz</translation>
     </message>
 </context>
 <context>
@@ -7696,6 +8049,146 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Show all</source>
         <translation>Alle zeigen</translation>
+    </message>
+</context>
+<context>
+    <name>VisualsPage</name>
+    <message>
+        <source>Album</source>
+        <translation>Album</translation>
+    </message>
+    <message>
+        <source>Magnetic field</source>
+        <translation>Magnetfeld</translation>
+    </message>
+    <message>
+        <source>Neon Harbour</source>
+        <translation>Neonhafen</translation>
+    </message>
+    <message>
+        <source>Spectral landscape</source>
+        <translation>Spektrallandschaft</translation>
+    </message>
+    <message>
+        <source>Vectorscope</source>
+        <translation>Vektorskop</translation>
+    </message>
+    <message>
+        <source>Mid</source>
+        <translation>Mitte</translation>
+    </message>
+    <message>
+        <source>Side</source>
+        <translation>Seite</translation>
+    </message>
+    <message>
+        <source>Spectrogram</source>
+        <translation>Spektrogramm</translation>
+    </message>
+    <message>
+        <source>−%1 s</source>
+        <translation>−%1 s</translation>
+    </message>
+    <message>
+        <source>Now</source>
+        <translation>Jetzt</translation>
+    </message>
+    <message>
+        <source>Visuals</source>
+        <translation>Visualisierung</translation>
+    </message>
+    <message>
+        <source>Oscilloscope</source>
+        <translation>Oszilloskop</translation>
+    </message>
+    <message>
+        <source>Spectrum bars</source>
+        <translation>Spektrumbalken</translation>
+    </message>
+    <message>
+        <source>VU meters</source>
+        <translation>VU-Meter</translation>
+    </message>
+    <message>
+        <source>Levels</source>
+        <translation>Pegel</translation>
+    </message>
+    <message>
+        <source>Arietta</source>
+        <translation>Arietta</translation>
+    </message>
+    <message>
+        <source>Soundstage</source>
+        <translation>Bühne</translation>
+    </message>
+    <message>
+        <source>Resonance</source>
+        <translation>Resonanz</translation>
+    </message>
+    <message>
+        <source>Constellation</source>
+        <translation>Sternbild</translation>
+    </message>
+    <message>
+        <source>Vinyl</source>
+        <translation>Schallplatte</translation>
+    </message>
+    <message>
+        <source>%1k</source>
+        <translation>%1k</translation>
+    </message>
+    <message>
+        <source>+%1</source>
+        <translation>+%1</translation>
+    </message>
+    <message>
+        <source>VU</source>
+        <translation>VU</translation>
+    </message>
+    <message>
+        <source>A picture of what is heard. Use the arrow keys to change it.</source>
+        <translation>Ein Bild dessen, was zu hören ist. Mit den Pfeiltasten wechseln.</translation>
+    </message>
+    <message>
+        <source>Nothing is playing</source>
+        <translation>Es läuft nichts</translation>
+    </message>
+    <message>
+        <source>L</source>
+        <translation>L</translation>
+    </message>
+    <message>
+        <source>R</source>
+        <translation>R</translation>
+    </message>
+    <message>
+        <source>C</source>
+        <translation>C</translation>
+    </message>
+    <message>
+        <source>D</source>
+        <translation>D</translation>
+    </message>
+    <message>
+        <source>E</source>
+        <translation>E</translation>
+    </message>
+    <message>
+        <source>F</source>
+        <translation>F</translation>
+    </message>
+    <message>
+        <source>G</source>
+        <translation>G</translation>
+    </message>
+    <message>
+        <source>A</source>
+        <translation>A</translation>
+    </message>
+    <message>
+        <source>B</source>
+        <comment>the note</comment>
+        <translation>H</translation>
     </message>
 </context>
 </TS>

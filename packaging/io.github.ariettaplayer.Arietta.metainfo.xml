@@ -33,23 +33,23 @@
     <p>
       It goes online only when you ask it to: to look an album up, for the names of a CD and to
       check a rip, for the station you play and a song's words, to a server of your own, to your
-      own ListenBrainz account if you connect it, and to ask whether a newer version is out if
-      you switch that on.
+      own ListenBrainz or Last.fm account if you connect it, and to check for updates if you
+      enable that option.
     </p>
   </description>
   <launchable type="desktop-id">io.github.ariettaplayer.Arietta.desktop</launchable>
   <screenshots>
     <screenshot type="default">
       <caption>An album playing bit-perfect, with the way from the file to the device</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.5.0/docs/screenshots/now.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.0/docs/screenshots/now.png</image>
     </screenshot>
     <screenshot>
       <caption>The albums of a library</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.5.0/docs/screenshots/albums.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.0/docs/screenshots/albums.png</image>
     </screenshot>
     <screenshot>
       <caption>Tracks narrowed by kind of file and sorted</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.5.0/docs/screenshots/tracks.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.0/docs/screenshots/tracks.png</image>
     </screenshot>
   </screenshots>
   <categories>
@@ -79,6 +79,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.0" date="2026-12-22" type="stable">
+      <description>
+        <p>Visuals that follow the music as you hear it, your own notes on albums and tracks, a word before a playlist gets a track twice, Last.fm scrobbling, Croatian, exclusive mode for more USB interfaces on Windows, and fixes.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-19" type="stable">
       <description>
         <p>Back up your library, reconnect moved music folders and search while a scan runs. Save sound presets, mix stereo to mono for individual outputs and review playback events.</p>

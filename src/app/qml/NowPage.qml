@@ -132,6 +132,73 @@ Item {
                     }
                 }
 
+                // The listener's own notes on the track and its album, and a way to write one.
+                Item {
+                    id: notes
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    implicitHeight: noteColumn.implicitHeight
+                    visible: playback.trackId > 0
+                    property string track: ""
+                    property string album: ""
+                    function look() {
+                        track = playback.trackId > 0 ? library.trackNote(playback.trackId) : ""
+                        album = playback.albumId > 0 ? library.albumNote(playback.albumId) : ""
+                    }
+                    Component.onCompleted: look()
+                    Connections {
+                        target: playback
+                        function onTrackChanged() { notes.look() }
+                    }
+                    Connections {
+                        target: library
+                        function onNotesChanged() { notes.look() }
+                    }
+                    Column {
+                        id: noteColumn
+                        width: parent.width
+                        spacing: 4
+                        Text {
+                            objectName: "trackNote"
+                            textFormat: Text.PlainText
+                            width: parent.width
+                            visible: notes.track.length > 0
+                            text: notes.track
+                            color: Theme.paper
+                            font.pixelSize: Theme.normal
+                            font.italic: true
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 4
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            objectName: "albumNoteNow"
+                            textFormat: Text.PlainText
+                            width: parent.width
+                            visible: notes.album.length > 0
+                            text: qsTr("On the album: %1").arg(notes.album)
+                            color: Theme.dim
+                            font.pixelSize: Theme.normal
+                            font.italic: true
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
+                        }
+                        Label2 {
+                            text: notes.track.length > 0 ? qsTr("Change the note") : qsTr("Write a note")
+                            color: noteLink.containsMouse || noteLink.activeFocus ? Theme.signal : Theme.dim
+                            font.underline: noteLink.containsMouse
+                            Press {
+                                id: noteLink
+                                anchors.margins: -4
+                                ring: 3
+                                name: notes.track.length > 0 ? qsTr("Change your note on this track") : qsTr("Write a note on this track")
+                                onActivated: ApplicationWindow.window.editNote("track", playback.trackId, playback.title)
+                            }
+                        }
+                    }
+                }
+
                 // What is shown below: the way to the device, or the song's words where it has some.
                 RowLayout {
                     Layout.fillWidth: true

@@ -9,8 +9,10 @@ Type=Application
 Name=Arietta
 GenericName=Music Player
 GenericName[de]=Musikwiedergabe
+GenericName[hr]=Glazbeni reproduktor
 Comment=Plays your music untouched and shows what happens to the sound
 Comment[de]=Spielt Ihre Musik unberührt und zeigt, was mit dem Klang geschieht
+Comment[hr]=Reproducira vašu glazbu netaknutu i pokazuje što se događa sa zvukom
 Exec=@ARIETTA_EXEC@ %F
 Icon=io.github.ariettaplayer.Arietta
 Terminal=false
@@ -19,20 +21,24 @@ StartupWMClass=arietta
 Categories=AudioVideo;Audio;Player;Music;
 Keywords=music;player;audio;library;dsd;sacd;flac;
 Keywords[de]=Musik;Wiedergabe;Audio;Bibliothek;dsd;sacd;flac;
+Keywords[hr]=glazba;reproduktor;zvuk;zbirka;dsd;sacd;flac;
 MimeType=audio/flac;audio/x-flac;audio/x-flac+ogg;audio/mpeg;audio/mp2;audio/mp4;audio/x-m4a;audio/x-m4b;audio/aac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/opus;audio/x-speex+ogg;audio/x-speex;audio/vnd.wave;audio/x-wav;audio/wav;audio/x-aiff;audio/aiff;audio/x-ape;audio/x-wavpack;audio/x-ms-wma;audio/x-dsf;audio/x-dff;audio/matroska;audio/x-matroska;audio/x-musepack;audio/x-tta;audio/ac3;audio/vnd.dts;application/x-shorten;audio/x-mod;audio/x-xm;audio/x-it;audio/x-s3m;audio/x-mpegurl;audio/mpegurl;audio/x-scpls;application/xspf+xml;application/x-cue;application/vnd.efi.iso;application/x-cd-image;application/x-iso9660-image;
 Actions=PlayPause;Next;Previous;
 
 [Desktop Action PlayPause]
 Name=Play or pause
 Name[de]=Wiedergabe oder Pause
+Name[hr]=Reprodukcija ili pauza
 Exec=@ARIETTA_EXEC@ --play-pause
 
 [Desktop Action Next]
 Name=Next track
 Name[de]=Nächster Titel
+Name[hr]=Sljedeća pjesma
 Exec=@ARIETTA_EXEC@ --next
 
 [Desktop Action Previous]
 Name=Previous track
 Name[de]=Vorheriger Titel
+Name[hr]=Prethodna pjesma
 Exec=@ARIETTA_EXEC@ --previous

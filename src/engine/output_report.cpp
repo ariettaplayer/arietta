@@ -28,7 +28,8 @@ std::string rate_list(const std::vector<uint32_t>& rates) {
 std::vector<std::string> ability_lines(const DeviceCaps& o) {
 	std::vector<std::string> lines;
 	if (o.rates.empty() && o.dsd_rates.empty()) {
-		lines.push_back("in use at the moment (by the sound system or another program): what it can do is not known");
+		lines.push_back(o.refused_all ? "refused every format it was asked for in this way: the report about it says which, and what it answered"
+		                              : "in use at the moment (by the sound system or another program): what it can do is not known");
 		return lines;
 	}
 	if (!o.part.empty()) lines.push_back(o.part);

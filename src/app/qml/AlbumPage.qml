@@ -19,7 +19,7 @@ BrowsePage {
     readonly property int side: Math.round(Math.max(308, Math.min(420, (page.width - 48) * 0.3)))
     readonly property bool shortPage: height < 550
     // What its booklets take below the buttons, so that the picture leaves room for them.
-    readonly property int extraHeight: ((album.booklets ?? []).length > 0 ? 44 : 0)
+    readonly property int extraHeight: ((album.booklets ?? []).length > 0 ? 44 : 0) + 44 + (noteWords.visible ? Math.min(noteWords.implicitHeight, 90) : 0)
     // What is done with an album less often: under "More…", a menu as an album tile's.
     function offerMore(over) {
         const id = page.album.albumId
@@ -160,6 +160,29 @@ BrowsePage {
                         onClicked: library.openBooklet(modelData.path)
                     }
                 }
+            }
+            // The listener's own words on the album, kept in the library.
+            Text {
+                id: noteWords
+                objectName: "albumNote"
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                Layout.topMargin: 6
+                visible: text.length > 0
+                text: page.album.note ?? ""
+                color: Theme.paper
+                font.pixelSize: Theme.normal
+                font.italic: true
+                wrapMode: Text.Wrap
+                maximumLineCount: page.shortPage ? 2 : 4
+                elide: Text.ElideRight
+                Accessible.role: Accessible.StaticText
+                Accessible.name: qsTr("Your note: %1").arg(text)
+            }
+            TextButton {
+                text: (page.album.note ?? "").length > 0 ? qsTr("Change the note") : qsTr("Write a note")
+                name: (page.album.note ?? "").length > 0 ? qsTr("Change your note on this album") : qsTr("Write a note on this album")
+                onClicked: ApplicationWindow.window.editNote("album", page.album.albumId, page.album.title ?? "")
             }
             Item { Layout.fillHeight: true }
         }

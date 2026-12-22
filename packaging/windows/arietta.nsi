@@ -20,6 +20,7 @@ ManifestDPIAware true
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "Sections.nsh"
 
 !define APP "Arietta"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Arietta"
@@ -59,29 +60,40 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-3.0-or-later"
 
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "German"
+!insertmacro MUI_LANGUAGE "Croatian"
 
 LangString Programs ${LANG_ENGLISH} "Arietta"
 LangString Programs ${LANG_GERMAN} "Arietta"
+LangString Programs ${LANG_CROATIAN} "Arietta"
 LangString OnDesktop ${LANG_ENGLISH} "A shortcut on the desktop"
 LangString OnDesktop ${LANG_GERMAN} "Eine Verknüpfung auf dem Desktop"
+LangString OnDesktop ${LANG_CROATIAN} "Prečac na radnoj površini"
 LangString Play ${LANG_ENGLISH} "Play with Arietta"
 LangString Play ${LANG_GERMAN} "Mit Arietta abspielen"
+LangString Play ${LANG_CROATIAN} "Reproduciraj u Arietti"
 LangString Queue ${LANG_ENGLISH} "Add to Arietta's queue"
 LangString Queue ${LANG_GERMAN} "Zu Ariettas Warteschlange hinzufügen"
+LangString Queue ${LANG_CROATIAN} "Dodaj u Ariettin red"
 LangString StartNow ${LANG_ENGLISH} "Start Arietta"
 LangString StartNow ${LANG_GERMAN} "Arietta starten"
+LangString StartNow ${LANG_CROATIAN} "Pokreni Ariettu"
 LangString Running ${LANG_ENGLISH} "Arietta is running. It will be closed for this (what it plays stops), and the queue is kept."
 LangString Running ${LANG_GERMAN} "Arietta läuft. Es wird dafür beendet (die Wiedergabe hält an); die Warteschlange bleibt erhalten."
+LangString Running ${LANG_CROATIAN} "Arietta je pokrenuta. Zatvorit će se zbog ovoga (reprodukcija staje), a red za reprodukciju ostaje sačuvan."
 LangString Library ${LANG_ENGLISH} "Also remove the library, the settings and the queue (your music stays)"
 LangString Library ${LANG_GERMAN} "Auch die Bibliothek, die Einstellungen und die Warteschlange entfernen (Ihre Musik bleibt)"
+LangString Library ${LANG_CROATIAN} "Ukloni i zbirku, postavke i red za reprodukciju (vaša glazba ostaje)"
 LangString Description ${LANG_ENGLISH} "A music player: bit-perfect PCM and DSD, a library, and CDs ripped exactly."
 LangString Description ${LANG_GERMAN} "Ein Musikspieler: bitgenaues PCM und DSD, eine Bibliothek, und CDs genau gerippt."
+LangString Description ${LANG_CROATIAN} "Glazbeni reproduktor: bit-perfect PCM i DSD, zbirka i točno ripani CD-ovi."
 
 ; Arietta in the Open with list of a kind of file (EXT, without its dot; NAME, what it is called),
 ; and the two entries of its menu.
 !macro Kind EXT NAME
 	${If} $LANGUAGE == ${LANG_GERMAN}
 		WriteRegStr HKCU "${CLASSES}\Arietta.${EXT}" "" "${NAME}-Datei"
+	${ElseIf} $LANGUAGE == ${LANG_CROATIAN}
+		WriteRegStr HKCU "${CLASSES}\Arietta.${EXT}" "" "Datoteka ${NAME}"
 	${Else}
 		WriteRegStr HKCU "${CLASSES}\Arietta.${EXT}" "" "${NAME} file"
 	${EndIf}
@@ -176,6 +188,14 @@ SectionEnd
 Section /o "$(OnDesktop)" OnDesktop
 	CreateShortCut "$DESKTOP\Arietta.lnk" "$INSTDIR\arietta.exe" "" "$INSTDIR\arietta.exe" 0
 SectionEnd
+
+; An update keeps a shortcut on the desktop that is there: the uninstaller of the installation
+; before takes it away, so it is offered ticked where it is there now.
+Function .onInit
+	${If} ${FileExists} "$DESKTOP\Arietta.lnk"
+		!insertmacro SelectSection ${OnDesktop}
+	${EndIf}
+FunctionEnd
 
 Section "un.$(Programs)" UnPrograms
 	SectionIn RO

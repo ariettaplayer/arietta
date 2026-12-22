@@ -32,7 +32,7 @@ KeyedList {
                     { text: qsTr("Play next"), act: () => list.queued(id, true) },
                     { text: qsTr("Add to the queue"), act: () => list.queued(id, false) },
                     { text: qsTr("Add to a playlist…"), act: () => list.listed(id) },
-                    { text: qsTr("Show the file"), act: () => library.showFile(id) }].concat(ApplicationWindow.window.trackLinks(id, list.withAlbum), (playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, id, 0) }))), over.line)
+                    { text: qsTr("Show the file"), act: () => library.showFile(id) }].concat(ApplicationWindow.window.noteDeeds(id, over.title), ApplicationWindow.window.trackLinks(id, list.withAlbum), (playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, id, 0) }))), over.line)
     }
     onOtherKey: event => {
         if (event.modifiers !== Qt.NoModifier || !currentItem) return
@@ -62,6 +62,7 @@ KeyedList {
         required property bool guessed
         required property int rating
         required property int plays
+        required property string note
         readonly property bool heard: playback.playing && row.trackId === playback.trackId
         readonly property bool picked: list.isChosen(row.trackId)
         readonly property alias line: line
@@ -73,6 +74,7 @@ KeyedList {
             if (list.withAlbum && row.album.length > 0) words.push(row.album)
             words.push(library.timeText(row.seconds))
             if (row.rating > 0) words.push(qsTr("rated %1 of 5").arg(row.rating / 2))
+            if (row.note.length > 0) words.push(qsTr("note: %1").arg(row.note))
             if (list.withPlays && row.plays > 0) words.push(qsTr("%n play(s)", "", row.plays))
             if (list.withFormat && !list.withAlbum) words.push(row.format)
             if (row.heard) words.push(qsTr("playing"))
@@ -176,6 +178,24 @@ KeyedList {
                         hoverEnabled: true
                         onClicked: list.queued(row.trackId, false)
                     }
+                }
+                // A note of the listener's own: its words under the pointer, a click to change it.
+                Label2 {
+                    visible: row.note.length > 0 && list.width >= 470
+                    text: qsTr("note")
+                    caps: true
+                    color: noteArea.containsMouse ? Theme.signal : Theme.paper
+                    // keys: the row's menu, "Change the note…"; a screen reader hears the note with the row
+                    MouseArea {
+                        id: noteArea
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        hoverEnabled: true
+                        onClicked: ApplicationWindow.window.editNote("track", row.trackId, row.title)
+                    }
+                    ToolTip.visible: noteArea.containsMouse
+                    ToolTip.delay: 300
+                    ToolTip.text: row.note
                 }
                 // The rating: there for a track that has one, and under the pointer to give one.
                 Rating {

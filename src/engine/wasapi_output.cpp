@@ -262,8 +262,52 @@ uint32_t mask_for(const AudioFormat& fmt) {
 	return named ? named : usual_mask(fmt.channels);
 }
 
+// Asks an exclusive device for a sample format at a rate, in every form a driver may want it in:
+// with the stream's channel mask; with none, where the device names no loudspeakers for as many
+// channels (its engine's format has no mask, as a USB interface of numbered outputs says: such a
+// driver takes only a format without one); with the mask of the format Windows' engine runs the
+// device at, which its driver has taken already; and for two channels or one, as a plain
+// WAVEFORMATEX (a few drivers take no other). The first form taken is `chosen`; the answer is
+// that one's, or the last refusal's. Each try and its answer go into `tried` where given.
+HRESULT ask_exclusive(IAudioClient* client, WasapiOutput::Sample s, uint32_t rate, uint32_t channels, uint32_t mask,
+                      const WaveInfo& mix, const WaveInfo& engine, WAVEFORMATEXTENSIBLE* chosen, std::vector<std::string>* tried) {
+	std::vector<WAVEFORMATEXTENSIBLE> forms;
+	const auto add_mask = [&](uint32_t m) {
+		for (const WAVEFORMATEXTENSIBLE& f : forms)
+			if (f.Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE && f.dwChannelMask == m) return;
+		forms.push_back(wave_format(s, rate, channels, m));
+	};
+	add_mask(mask);
+	if (mix.ok && mix.given_mask == 0 && mix.channels == channels) add_mask(0);
+	if (engine.ok && engine.channels == channels) add_mask(engine.given_mask);
+	if (channels <= 2 && container_bits(s) == valid_bits(s) && s != WasapiOutput::Sample::F32) {
+		WAVEFORMATEXTENSIBLE plain = wave_format(s, rate, channels, 0);
+		plain.Format.wFormatTag = WAVE_FORMAT_PCM;
+		plain.Format.cbSize = 0;
+		forms.push_back(plain);
+	}
+	HRESULT hr = AUDCLNT_E_UNSUPPORTED_FORMAT;
+	for (const WAVEFORMATEXTENSIBLE& f : forms) {
+		hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &f.Format, nullptr);
+		if (tried) {
+			char how[48];
+			if (f.Format.wFormatTag == WAVE_FORMAT_PCM) std::snprintf(how, sizeof how, "plain");
+			else std::snprintf(how, sizeof how, "mask 0x%X", (unsigned)f.dwChannelMask);
+			char code[16];
+			std::snprintf(code, sizeof code, "0x%08lX", (unsigned long)hr);
+			tried->push_back(format_name(info_of(&f.Format)) + ", " + how + ": " + (hr == S_OK ? std::string("taken") : "refused, " + std::string(code)));
+		}
+		if (hr == S_OK) {
+			if (chosen) *chosen = f;
+			return hr;
+		}
+		if (hr == AUDCLNT_E_DEVICE_IN_USE || hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || hr == AUDCLNT_E_DEVICE_INVALIDATED) return hr;
+	}
+	return hr;
+}
+
 // What a device takes in exclusive mode, asked format by format.
-void probe_exclusive(IAudioClient* client, const WaveInfo& mix, DeviceCaps& caps, HRESULT* refused) {
+void probe_exclusive(IAudioClient* client, const WaveInfo& mix, const WaveInfo& engine, DeviceCaps& caps, HRESULT* refused, bool* only_format = nullptr) {
 	using S = WasapiOutput::Sample;
 	const uint32_t channels = mix.channels ? mix.channels : 2;
 	const uint32_t mask = mix.mask ? mix.mask : usual_mask(channels);
@@ -271,8 +315,8 @@ void probe_exclusive(IAudioClient* client, const WaveInfo& mix, DeviceCaps& caps
 	for (uint32_t rate : kRates) {
 		bool any = false;
 		for (S s : {S::S32, S::S32_24, S::S24_3, S::S16}) {
-			WAVEFORMATEXTENSIBLE x = wave_format(s, rate, channels, mask);
-			const HRESULT hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &x.Format, nullptr);
+			const HRESULT hr = ask_exclusive(client, s, rate, channels, mask, mix, engine, nullptr, nullptr);
+			if (only_format && hr != S_OK && hr != AUDCLNT_E_UNSUPPORTED_FORMAT) *only_format = false;
 			if (hr == AUDCLNT_E_DEVICE_IN_USE || hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) {
 				if (refused) *refused = hr;
 				return;
@@ -308,9 +352,11 @@ void describe(IMMDevice* device, const Endpoint& e, bool exclusive, DeviceCaps& 
 	CoTaskMemFree(raw);
 	if (exclusive) {
 		HRESULT refused = S_OK;
-		probe_exclusive(client.p, mix, caps, &refused);
+		bool only_format = true;
+		probe_exclusive(client.p, mix, engine_format(device), caps, &refused, &only_format);
 		if (refused == AUDCLNT_E_DEVICE_IN_USE) caps.name += " (another program has it to itself)";
 		else if (refused == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) caps.name += " (Windows does not let programs have it to themselves)";
+		else if (caps.rates.empty() && only_format) caps.refused_all = true;
 		return;
 	}
 	// Shared: the engine runs at one rate and mixes in float, which carries 24 bits exactly.
@@ -575,11 +621,12 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		if (exclusive_) {
 			bool found = false;
 			for (S s : candidates) {
-				wfx = wave_format(s, rate, channels, mask);
-				hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &wfx.Format, nullptr);
-				if (debug) std::fprintf(stderr, "[wasapi] %s at %u Hz, %u channels: 0x%08lX\n", format_name(info_of(&wfx.Format)).c_str(), rate, channels, (unsigned long)hr);
+				std::vector<std::string> tried;
+				hr = ask_exclusive(client.p, s, rate, channels, mask, mix, engine, &wfx, debug ? &tried : nullptr);
+				for (const std::string& t : tried) std::fprintf(stderr, "[wasapi] %u Hz, %u channels: %s\n", rate, channels, t.c_str());
 				if (hr == S_OK) {
 					sample_ = s;
+					mask_taken_ = wfx.Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE ? wfx.dwChannelMask : usual_mask(channels);
 					found = true;
 					break;
 				}
@@ -733,7 +780,10 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 			f.device_format = format_name(i);
 			f.device_rate = rate_;
 			f.device_channels = fmt_.channels;
-			f.device_layout = layout_of_mask(mask_for(fmt_), fmt_.channels);
+			// As the device took it: a format without a mask names no loudspeakers, and the device
+			// then takes the channels one by one.
+			f.device_layout = mask_taken_ ? layout_of_mask(mask_taken_, fmt_.channels) : ChannelLayout{};
+			f.no_mixer = true;
 			f.device_bits = valid_bits(sample_);
 		} else {
 			f.graph_rate = mix.rate;
@@ -792,7 +842,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		if (FAILED(render->GetBuffer(buffer_frames, &data))) return false;
 		fill_idle(data, buffer_frames);
 		if (transport_ == Transport::Dop) stamp_markers(data, buffer_frames);
-		render->ReleaseBuffer(buffer_frames, 0);
+		if (FAILED(render->ReleaseBuffer(buffer_frames, 0))) return false;
 		dev_written = idle_run = buffer_frames;
 		return true;
 	};
@@ -848,8 +898,10 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 	const auto audible = [&] { return transport_ == Transport::Pcm && primed && !held && lead_left == 0 && rpos_.load() < wpos_.load(); };
 
 	// Fills `n` frames of the device's buffer.
+	uint64_t taken = 0;            // bytes of the ring the last produce() moved past (a jump in it: since that)
 	const auto produce = [&](uint8_t* out, size_t n) {
 		size_t done = 0;
+		taken = 0;
 		while (done < n) {
 			uint8_t* at = out + done * stride_;
 			const size_t want = n - done;
@@ -863,6 +915,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 					cut = Cut::Discard;
 				} else {
 					finish_discard();
+					taken = 0;
 				}
 			}
 			if ((paused_.load() || moving) && !held && cut == Cut::None) {
@@ -896,6 +949,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 					// Faded to silence (or nothing more to fade): the cut is done.
 					if (cut == Cut::Discard) {
 						finish_discard();
+						taken = 0;
 					} else {
 						held = true;
 						held_faded = true;
@@ -916,6 +970,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				if (k > 0) {
 					ring_.read(r, at, k, transport_ == Transport::Pcm ? &volume_ : nullptr);
 					rpos_.store(r + k * stride_, std::memory_order_release);
+					taken += k * stride_;
 					audio = true;
 				} else {
 					k = want;
@@ -942,6 +997,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 	};
 	const HANDLE waits[2] = {event, (HANDLE)wake_};
 	int64_t room_at = now_ms();    // by the clock: when the device last had room
+	int64_t taken_at = now_ms();   // when the device last took a buffer
 	while (!quit_.load()) {
 		const DWORD woke = WaitForMultipleObjects(2, waits, FALSE, stopped ? 50 : timed ? tick_ms : 2000);
 		if (quit_.load()) break;
@@ -978,13 +1034,16 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				continue;
 			}
 			// The end of the pause: the device starts again from an empty buffer, behind the lead.
-			client->Reset();
+			if (const HRESULT reset = client->Reset(); FAILED(reset)) {
+				fail("the device would not start again after the pause (" + hr_words(reset) + ")", worth_reopening(reset));
+				break;
+			}
 			if (!prefill() || FAILED(client->Start())) {
 				fail("the device would not start again after the pause");
 				break;
 			}
 			stopped = false;
-			room_at = now_ms();
+			room_at = taken_at = now_ms();
 			lead_left = lead_frames_;
 			if (debug) std::fprintf(stderr, "[wasapi] the device starts again after a long pause\n");
 			continue;
@@ -1018,14 +1077,32 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		if (n > 0) {
 			BYTE* data = nullptr;
 			const HRESULT hr = render->GetBuffer(n, &data);
-			if (hr == AUDCLNT_E_BUFFER_TOO_LARGE) continue;   // not all of it is free yet: next time
+			// Not all of it free yet, or (exclusive, by events) a buffer the device cannot hand out
+			// this time, as Microsoft's documentation allows: the next time, but not for ever.
+			if (hr == AUDCLNT_E_BUFFER_TOO_LARGE || (exclusive_ && hr == AUDCLNT_E_BUFFER_ERROR)) {
+				if (now_ms() - taken_at > 2000) {
+					fail("the device stopped taking audio (was it unplugged or switched off?)");
+					break;
+				}
+				continue;
+			}
 			if (FAILED(hr)) {
 				// Gone, or (shared) its format was changed in Windows' settings: reopening may help there.
 				fail(hr_words(hr), worth_reopening(hr));
 				break;
 			}
+			const uint64_t written_before = dev_written, idle_before = idle_run;
 			produce(data, n);
-			render->ReleaseBuffer(n, 0);
+			const HRESULT released = render->ReleaseBuffer(n, 0);
+			if (FAILED(released)) {
+				// Nothing of it reaches the device: the place stays the last one it took.
+				rpos_.fetch_sub(taken, std::memory_order_acq_rel);
+				dev_written = written_before;
+				idle_run = idle_before;
+				fail(hr_words(released), worth_reopening(released));
+				break;
+			}
+			taken_at = now_ms();
 		}
 		const int64_t delay = measure();
 		last_fed_ms_.store(now_ms());
@@ -1406,6 +1483,36 @@ std::string wasapi_report(const std::string& id) {
 			REFERENCE_TIME shared_period = 0, shortest = 0;
 			if (SUCCEEDED(client->GetDevicePeriod(&shared_period, &shortest)))
 				out += "  Periods: " + std::to_string(shared_period / 10000.0) + " ms shared, " + std::to_string(shortest / 10000.0) + " ms at the shortest\n";
+			// What it takes to itself (exclusive mode), every form asked for at each rate, with
+			// Windows' answer where nothing was taken: what a report of a device that plays no
+			// way but the shared one needs.
+			WAVEFORMATEX* raw = nullptr;
+			if (SUCCEEDED(client->GetMixFormat(&raw))) {
+				const WaveInfo mix = info_of(raw);
+				CoTaskMemFree(raw);
+				const WaveInfo engine = engine_format(device.p);
+				const uint32_t channels = mix.channels ? mix.channels : 2;
+				out += "  Asked to itself (exclusive mode), " + std::to_string(channels) + " channels:\n";
+				using S = WasapiOutput::Sample;
+				for (uint32_t rate : kRates) {
+					std::vector<std::string> taken, tried_all;
+					HRESULT last = S_OK;
+					for (S smp : {S::S32, S::S32_24, S::S24_3, S::S16}) {
+						std::vector<std::string> tried;
+						last = ask_exclusive(client.p, smp, rate, channels, mix.mask, mix, engine, nullptr, &tried);
+						if (last == S_OK) taken.push_back(tried.back());
+						tried_all.insert(tried_all.end(), tried.begin(), tried.end());
+						if (last == AUDCLNT_E_DEVICE_IN_USE || last == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || last == AUDCLNT_E_DEVICE_INVALIDATED) break;
+					}
+					if (last == AUDCLNT_E_DEVICE_IN_USE || last == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || last == AUDCLNT_E_DEVICE_INVALIDATED) {
+						out += "    " + hr_words(last) + "\n";
+						break;
+					}
+					std::string line;
+					for (const std::string& t : tried_all) line += (line.empty() ? "" : "; ") + t;
+					out += "    " + khz(rate) + ": " + (taken.empty() ? "nothing taken: " : "") + line + "\n";
+				}
+			}
 		}
 	});
 	return out;
