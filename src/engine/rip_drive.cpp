@@ -13,6 +13,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -92,7 +93,10 @@ public:
 	// end of the disc "read" as silence). The drive's answer is kept all the same, in the sense
 	// bytes, so they are looked at after every command: anything but "no error" or "recovered"
 	// is a failure.
-	bool done(driver_return_code_t rc) const { return rc == DRIVER_OP_SUCCESS && !refused(); }
+	bool done(driver_return_code_t rc) {
+		last_ = rc;
+		return rc == DRIVER_OP_SUCCESS && !refused();
+	}
 	bool refused() const {
 		cdio_mmc_request_sense_t* sense = nullptr;
 		const int length = mmc_last_cmd_sense(cd_, &sense);
@@ -190,7 +194,11 @@ public:
 				if (why) *why = "an image holds nothing there";
 				return false;
 			}
-			const bool ok = cdio_read_audio_sectors(cd_, audio, lsn, (uint32_t)count) == DRIVER_OP_SUCCESS;
+			// (Sectors that cannot be read, for tests: cd_drive.h.)
+			int from = 0, to = -1;
+			const char* bad = std::getenv("ARIETTA_CD_BAD_SECTORS");
+			if (bad) std::sscanf(bad, "%d-%d", &from, &to);
+			const bool ok = !(lsn <= to && lsn + count > from) && cdio_read_audio_sectors(cd_, audio, lsn, (uint32_t)count) == DRIVER_OP_SUCCESS;
 			if (!ok && why) *why = "the image could not be read there";
 			return ok;
 		}
@@ -200,6 +208,12 @@ public:
 			if (!ok && why) *why = c2 || q ? "the drive takes no commands here" : "the drive could not read there";
 			return ok;
 		}
+		if (way_.by != ReadWay::By::ReadCd) {
+			// The ways of drives that do not take READ CD: audio alone.
+			const bool ok = !c2 && !q && (way_.by == ReadWay::By::System ? read_as_music(lsn, count, audio) : read_cdda(lsn, count, audio));
+			if (!ok && why) *why = c2 || q ? "nothing comes with the audio that way" : "the drive could not read there";
+			return ok;
+		}
 		if (!c2 && !q) {
 			const bool ok = done(mmc_read_cd(cd_, audio, lsn, CDIO_MMC_READ_TYPE_CDDA, false, false, 0, true, false, 0, 0, kCdSectorBytes, (uint32_t)count));
 			if (!ok && why) *why = "the drive could not read there";
@@ -207,19 +221,26 @@ public:
 		}
 		// Each sector comes as its audio, then its pointers, then its Q (16 bytes, of which the
 		// first 12 are the Q and its check).
-		const int each = kCdSectorBytes + (c2 ? kCdC2Bytes : 0) + (q ? 16 : 0);
+		if (c2 && !way_.c2) return false;
+		const int each = answer_bytes(way_, c2, q);
 		buffer_.resize((size_t)count * each);
-		if (!done(mmc_read_cd(cd_, buffer_.data(), lsn, CDIO_MMC_READ_TYPE_CDDA, false, false, 0, true, false, c2 ? 1 : 0, q ? 2 : 0, (uint16_t)each, (uint32_t)count))) {
+		if (!done(mmc_read_cd(cd_, buffer_.data(), lsn, CDIO_MMC_READ_TYPE_CDDA, false, false, 0, true, false, !c2 ? 0 : way_.c2 == 296 ? 2 : 1, q ? 2 : 0, (uint16_t)each, (uint32_t)count))) {
 			if (why) *why = "the drive could not read there";
 			return false;
 		}
-		for (int i = 0; i < count; ++i) {
-			const uint8_t* at = buffer_.data() + (size_t)i * each;
-			std::memcpy(audio + (size_t)i * kCdSectorBytes, at, kCdSectorBytes);
-			if (c2) std::memcpy(c2 + (size_t)i * kCdC2Bytes, at + kCdSectorBytes, kCdC2Bytes);
-			if (q) std::memcpy(q + (size_t)i * 12, at + kCdSectorBytes + (c2 ? kCdC2Bytes : 0), 12);
-		}
+		take_apart(buffer_.data(), count, way_, audio, c2, q);
 		return true;
+	}
+
+	// READ CD-DA (0xD8) of Plextor's and others' old drives: audio alone, 2352 bytes a sector.
+	bool read_cdda(int32_t lsn, int count, uint8_t* audio) {
+		mmc_cdb_t cdb{};
+		cdb.field[0] = 0xd8;
+		for (int b = 0; b < 4; ++b) {
+			cdb.field[2 + b] = (uint8_t)((uint32_t)lsn >> (24 - 8 * b));
+			cdb.field[6 + b] = (uint8_t)((uint32_t)count >> (24 - 8 * b));
+		}
+		return done(mmc_run_cmd_len(cd_, 48000, &cdb, 12, SCSI_MMC_DATA_READ, (unsigned)count * kCdSectorBytes, audio));
 	}
 
 	bool c2() override {
@@ -229,7 +250,12 @@ public:
 		wait_ready();
 		std::vector<uint8_t> audio(kCdSectorBytes), pointers(kCdC2Bytes);
 		const int32_t at = cd_audio_tracks(toc_).front().start;
-		c2_ = read_audio(at, 1, audio.data(), pointers.data(), nullptr, nullptr);
+		const ReadWay asked = way_;
+		for (const int bytes : {294, 296}) {
+			way_ = {ReadWay::By::ReadCd, bytes, 1, false};
+			c2_ = c2_ || read_audio(at, 1, audio.data(), pointers.data(), nullptr, nullptr);
+		}
+		way_ = asked;
 		return c2_;
 	}
 
@@ -315,7 +341,30 @@ public:
 		return true;
 	}
 
-	int largest_read() const override { return 24; }
+	bool read_as_music(int32_t lsn, int count, uint8_t* audio) override {
+		return cdio_read_audio_sectors(cd_, audio, lsn, (uint32_t)count) == DRIVER_OP_SUCCESS;
+	}
+
+	std::string last_answer() override {
+		if (image_) return {};
+		std::string out = "driver " + std::to_string((int)last_) + ", sense";
+		cdio_mmc_request_sense_t* sense = nullptr;
+		const int length = mmc_last_cmd_sense(cd_, &sense);
+		if (length <= 0 || !sense) out += " none";
+		else
+			for (int i = 0; i < std::min(length, 18); ++i) {
+				char byte[8];
+				std::snprintf(byte, sizeof byte, " %02X", reinterpret_cast<const uint8_t*>(sense)[i]);
+				out += byte;
+			}
+		if (sense) cdio_free(sense);
+		return out;
+	}
+
+	// libcdio makes commands of 16 sectors at most and sends several for more. Asked for 24, the
+	// answer to the first of two was lost on Windows, where only the drive's sense says that it
+	// refused (done()): 16 sectors came as silence without a word, until 2026-12-23.
+	int largest_read() const override { return 16; }
 
 	void set_speed(int kbs) override {
 		if (!image_ && !plain_) mmc_set_speed(cd_, kbs > 0 ? kbs : 0xffff, 0);
@@ -363,6 +412,7 @@ private:
 		}
 	}
 
+	driver_return_code_t last_ = DRIVER_OP_SUCCESS;
 	bool plain_ = false;
 	bool c2_asked_ = false, c2_ = false;
 	bool q_asked_ = false, q_ = false;

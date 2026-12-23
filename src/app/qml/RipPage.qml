@@ -51,10 +51,12 @@ Item {
         const t = job.track ?? 0
         const name = t === 0 ? qsTr("the music hidden before track 1") : qsTr("track %1").arg(t)
         switch (job.stage) {
+        case "drive": return qsTr("Trying how this drive is best read (once)")
         case "table": return qsTr("Reading the disc's table")
         case "accuraterip": return qsTr("Asking AccurateRip")
         case "ctdb": return qsTr("Asking the CUETools database")
         case "offset": return qsTr("Finding the drive's read offset")
+        case "codes": return qsTr("Reading the tracks' codes (ISRC)")
         case "reading": return qsTr("Reading %1").arg(name)
         case "checking": return qsTr("Reading the ends of %1 again (the databases prove the rest)").arg(name)
         case "again": return qsTr("Reading %1 again, to compare").arg(name)
@@ -269,7 +271,7 @@ Item {
             Label2 {
                 visible: page.job.state === "stopped"
                 Layout.fillWidth: true
-                text: qsTr("Stopped. The tracks ripped before are whole; the log says how far it got.")
+                text: (page.job.folder ?? "") === "" ? qsTr("Stopped before any track was read.") : qsTr("Stopped. The tracks ripped before are whole; the log says how far it got.")
                 color: Theme.paper
             }
             Label2 {
@@ -280,6 +282,14 @@ Item {
                 text: (page.job.summary ?? "")
                       + ((page.job.discInCtdb ?? 0) > 0 ? " " + qsTr("The whole disc is as %n other rip(s) in the CUETools database have it.", "", page.job.discInCtdb ?? 0) : "")
                 color: Theme.paper
+            }
+            Label2 {
+                // Music hidden before track 1 that the drive could not give (Ripper's words).
+                visible: (page.job.state === "done" || page.job.state === "stopped") && (page.job.pregap ?? "") !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: page.job.pregap ?? ""
+                color: Theme.signal
             }
             Label2 {
                 visible: (page.job.state === "done" || page.job.state === "stopped") && (page.job.folderMeant ?? "") !== ""

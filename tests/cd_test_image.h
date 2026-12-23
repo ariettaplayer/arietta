@@ -29,14 +29,15 @@ struct Disc {
 	std::vector<size_t> starts;        // of each track, in sectors
 };
 
-inline Disc write_disc(const std::string& name, std::vector<Track> tracks, const std::string& album = {}, const std::string& performer = {}) {
+inline Disc write_disc(const std::string& name, std::vector<Track> tracks, const std::string& album = {}, const std::string& performer = {}, size_t before = 0) {
 	Disc disc;
 	std::mt19937 noise(std::hash<std::string>{}(name) & 0xffffffffu);
 	std::string cue;
 	if (!performer.empty()) cue += "PERFORMER \"" + performer + "\"\n";
 	if (!album.empty()) cue += "TITLE \"" + album + "\"\n";
 	cue += "FILE \"" + name + ".bin\" BINARY\n";
-	size_t at = 0;
+	size_t at = before;                // (sectors of silence before track 1)
+	disc.all.assign(before * 2352, 0);
 	for (size_t i = 0; i < tracks.size(); ++i) {
 		Track& t = tracks[i];
 		if (t.samples.empty()) {
@@ -56,6 +57,7 @@ inline Disc write_disc(const std::string& name, std::vector<Track> tracks, const
 		if (!t.title.empty()) cue += "    TITLE \"" + t.title + "\"\n";
 		if (!t.performer.empty()) cue += "    PERFORMER \"" + t.performer + "\"\n";
 		if (t.preemphasis) cue += "    FLAGS PRE\n";
+		if (i == 0 && before > 0) cue += "    INDEX 00 00:00:00\n";
 		std::snprintf(line, sizeof line, "    INDEX 01 %02zu:%02zu:%02zu\n", at / 75 / 60, at / 75 % 60, at % 75);
 		cue += line;
 		disc.all.insert(disc.all.end(), t.samples.begin(), t.samples.end());

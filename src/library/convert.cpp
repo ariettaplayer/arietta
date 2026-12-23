@@ -670,7 +670,7 @@ Planned plan_job(Library& library, const ConvertJob& job) {
 			placed.ref.path = signature;
 			if (!c.picture.empty()) {
 				auto [it, fresh] = pictures.try_emplace(c.picture);
-				if (fresh) it->second = c.picture == t.path ? signature : file_signature(c.picture);
+				if (fresh) it->second = c.picture == t.path ? signature : file_signature(c.picture, 1);   // (the kind the records of folders made before hold)
 				if (!it->second.empty()) placed.picture = it->second;
 			}
 			item.key = "s1:" + key_of(convert_question(placed, job.options), t.path, c.picture);

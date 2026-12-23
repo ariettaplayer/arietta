@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "library/scanner.h"
 
+#ifdef __linux__
+#include <sys/stat.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -31,6 +34,26 @@ struct Found {
 	int64_t size = 0, mtime = 0;
 };
 
+// A file's size and time with one question to the system (std::filesystem asks one for each, and
+// on a share a question is a journey over the network). The time is what std::filesystem gives,
+// since libraries hold it.
+bool size_and_time(const fs::directory_entry& entry, int64_t& size, int64_t& time) {
+#ifdef __linux__
+	struct stat st;
+	if (::stat(entry.path().c_str(), &st) != 0) return false;
+	size = (int64_t)st.st_size;
+	const std::chrono::sys_time<std::chrono::nanoseconds> at{std::chrono::seconds(st.st_mtim.tv_sec) + std::chrono::nanoseconds(st.st_mtim.tv_nsec)};
+	time = (int64_t)std::chrono::time_point_cast<fs::file_time_type::duration>(fs::file_time_type::clock::from_sys(at)).time_since_epoch().count();
+	return true;
+#else
+	std::error_code e;
+	size = (int64_t)entry.file_size(e);
+	if (e) return false;
+	time = (int64_t)entry.last_write_time(e).time_since_epoch().count();
+	return !e;
+#endif
+}
+
 // Every audio file under a folder (walk.h says which folders are gone into), and the images and
 // playlist files beside them.
 void list_files(const fs::path& root, const std::set<std::string>& other_roots, std::vector<Found>& out, std::vector<Library::FolderImage>& images,
@@ -49,38 +72,29 @@ void list_files(const fs::path& root, const std::set<std::string>& other_roots, 
 			if (is_audio_file(name) || clips.contains(name)) {
 				Found f;
 				f.path = folder.inside.empty() ? name : folder.inside + "/" + name;
-				f.size = (int64_t)entry.file_size(e);
-				if (e) continue;
-				f.mtime = (int64_t)entry.last_write_time(e).time_since_epoch().count();
-				if (e) continue;
+				if (!size_and_time(entry, f.size, f.mtime)) continue;
 				if (const auto clip = clips.find(name); clip != clips.end()) {
 					const auto& t = clip->second;
 					f.mtime ^= (std::stoll(t.playlist) << 16) | (t.number << 8) | t.total;
 				}
 				out.push_back(std::move(f));
 			} else if (is_cue_file(name)) {
-				const uint64_t size = (uint64_t)entry.file_size(e);
-				const uint64_t time = e ? 0 : (uint64_t)entry.last_write_time(e).time_since_epoch().count();
-				sheets += size * 1000003u + time + 1;
+				int64_t size = -1, time = 0;
+				size_and_time(entry, size, time);
+				sheets += (uint64_t)size * 1000003u + (uint64_t)time + 1;
 			} else if (is_playlist_file(name)) {
-				const uint64_t size = (uint64_t)entry.file_size(e);
-				if (e) continue;
-				const uint64_t time = (uint64_t)entry.last_write_time(e).time_since_epoch().count();
-				if (e) continue;
-				if (name.size() > 4 && (name.ends_with(".m3u") || name.ends_with(".M3U"))) lists[name.substr(0, name.size() - 4)] = size * 1000003u + time + 1;
-				playlists.push_back({folder.inside.empty() ? name : folder.inside + "/" + name, (int64_t)size, (int64_t)time});
+				int64_t size = 0, time = 0;
+				if (!size_and_time(entry, size, time)) continue;
+				if (name.size() > 4 && (name.ends_with(".m3u") || name.ends_with(".M3U"))) lists[name.substr(0, name.size() - 4)] = (uint64_t)size * 1000003u + (uint64_t)time + 1;
+				playlists.push_back({folder.inside.empty() ? name : folder.inside + "/" + name, size, time});
 			} else if (is_image_file(name)) {
 				// Pictures that lie beside the music: an album's cover is chosen among them.
-				const int64_t size = (int64_t)entry.file_size(e);
-				if (e) continue;
-				const int64_t time = (int64_t)entry.last_write_time(e).time_since_epoch().count();
-				if (!e) images.push_back({folder.inside, name, size, time});
+				int64_t size = 0, time = 0;
+				if (size_and_time(entry, size, time)) images.push_back({folder.inside, name, size, time});
 			} else if (name.size() > 4 && (name.ends_with(".pdf") || name.ends_with(".PDF") || name.ends_with(".Pdf"))) {
 				// A booklet beside the music, opened only when the listener asks (Library::booklets_of).
-				const int64_t size = (int64_t)entry.file_size(e);
-				if (e) continue;
-				const int64_t time = (int64_t)entry.last_write_time(e).time_since_epoch().count();
-				if (!e) documents.push_back({folder.inside, name, size, time});
+				int64_t size = 0, time = 0;
+				if (size_and_time(entry, size, time)) documents.push_back({folder.inside, name, size, time});
 			}
 		}
 		// A cue sheet says which tracks an audio file beside it holds: when a sheet comes, goes or
@@ -139,7 +153,7 @@ struct New {
 	int64_t root = 0;
 	Found file;
 	std::string full;
-	std::string signature;             // only where a gone file of its size has one
+	FileSignature signatures[kSignatureKind + 1];   // [kind], only where a gone file of its size has one of that kind
 	Lost* moved = nullptr;             // the same bytes: moved, and read because it was written to since
 	Lost* unread_alike = nullptr;      // see "Files read before" in scan()
 	bool done = false;                 // moved without being read
@@ -149,6 +163,7 @@ struct New {
 
 ScanResult scan(Library& library, const ScanOptions& options) {
 	const auto started = std::chrono::steady_clock::now();
+	const Library::Bulk bulk(library);
 	ScanResult result;
 	ScanProgress progress;
 	const auto report = [&] {
@@ -282,15 +297,18 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 	// and a name like 01.flac, and a file taken for another keeps that one's names, rating, counts
 	// and places in playlists. Three ways, each only for what the one before left:
 	// - The same bytes (file_signature.h) and size, and the same time or name. Moved as it is, unread;
-	//   a file with another time was written to since and is read too.
+	//   a file with another time was written to since and is read too. Where the signature says
+	//   little (mostly silence, or a kind that looked at one passage or two) it can tell two recordings apart
+	//   and never that they are one: of a file with tags those decide, after reading; one without
+	//   must have the same time and the same name.
 	// - Files read before there were signatures that say nothing of their music (no tags): the same
 	//   size and time and the same name or folder, once reading shows that the new path says nothing
 	//   of its music either.
 	// - After reading: the same fingerprint, what a file says of its music (in the reading below).
 	if (!result.cancelled && !lost.empty() && !fresh.empty()) {
-		std::set<int64_t> sizes;
+		std::map<int64_t, std::set<int>> sizes;      // which kinds of signature the gone files of a size have
 		for (const Lost& l : lost)
-			if (!l.signature.empty()) sizes.insert(l.size);
+			if (!l.signature.empty()) sizes[l.size].insert(signature_kind(l.signature));
 		// Four at a time: on a share each piece is a question over the network.
 		std::vector<New*> to_sign;
 		for (New& n : fresh)
@@ -302,7 +320,8 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		std::vector<std::thread> workers;
 		for (size_t i = 0; i < threads; ++i)
 			workers.emplace_back([&] {
-				for (size_t k; !stop && (k = next++) < to_sign.size();) to_sign[k]->signature = file_signature(to_sign[k]->full);
+				for (size_t k; !stop && (k = next++) < to_sign.size();)
+					for (const int kind : sizes.at(to_sign[k]->file.size)) to_sign[k]->signatures[kind] = sign_file(to_sign[k]->full, kind);
 				--working;
 			});
 		while (working > 0) {
@@ -323,14 +342,27 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		for (Lost& l : lost)
 			if (!l.signature.empty()) gone[{l.size, l.signature}].push_back(&l);
 		for (New& n : fresh)
-			if (!n.signature.empty()) come[{n.file.size, n.signature}].push_back(&n);
+			for (const FileSignature& signature : n.signatures)
+				if (!signature.text.empty()) come[{n.file.size, signature.text}].push_back(&n);
+		// A new path that is the bytes of two gone files, one with a signature of either kind, is
+		// taken for neither.
+		std::map<New*, int> fits;
+		for (const auto& [bytes, news] : come)
+			if (const auto old = gone.find(bytes); old != gone.end())
+				for (New* n : news) fits[n] += (int)old->second.size();
 		Library::Together change(library);
 		for (const auto& [bytes, news] : come) {
 			const auto old = gone.find(bytes);
-			if (old == gone.end() || old->second.size() != 1 || news.size() != 1) continue;
+			if (old == gone.end() || old->second.size() != 1 || news.size() != 1 || fits[news.front()] != 1) continue;
 			Lost& l = *old->second.front();
 			New& n = *news.front();
-			if (l.mtime != n.file.mtime && l.name != name_of(n.file.path)) continue;
+			const bool same_time = l.mtime == n.file.mtime, same_name = l.name == name_of(n.file.path);
+			if (!same_time && !same_name) continue;
+			if (!n.signatures[signature_kind(bytes.second)].strong) {
+				// Only where neither says anything of its music, which reading the new one shows.
+				if (same_time && same_name && l.fingerprint.empty()) n.unread_alike = &l;
+				continue;
+			}
 			l.claimed = true;
 			if (l.mtime != n.file.mtime) {
 				n.moved = &l;
@@ -349,7 +381,7 @@ ScanResult scan(Library& library, const ScanOptions& options) {
 		std::map<Lost*, int> asked;
 		std::vector<std::pair<New*, std::vector<Lost*>>> could;
 		for (New& n : fresh) {
-			if (n.done || n.moved) continue;
+			if (n.done || n.moved || n.unread_alike) continue;
 			const auto same = by_stat.find({n.file.size, n.file.mtime});
 			if (same == by_stat.end()) continue;
 			std::vector<Lost*> these;

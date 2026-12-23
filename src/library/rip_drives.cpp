@@ -9,6 +9,7 @@
 #include <sstream>
 #include <vector>
 
+#include "engine/drive_audition.h"
 #include "engine/http_lite.h"
 #include "engine/version.h"
 #include "library/file_swap.h"
@@ -101,6 +102,20 @@ bool recall_drive(const std::string& memory, const DriveIdentity& drive, DriveTr
 		t.c2 = f[6] == "1";
 		t.before_zero = f[7] == "1";
 		t.past_end = f[8] == "1";
+		// The way it is read (since 2026-12-23); a record without it, or one that does not make
+		// sense, has the drive tried again (the last field is what the Q costs; without it the drive
+		// was timed wrongly). An older Arietta reads the fields before and no more.
+		int by = 0, c2 = 0, sectors = 0, pace = 0;
+		if (f.size() >= 17 && whole(f[9], 0, 2, by) && whole(f[10], 0, 296, c2) && (c2 == 0 || c2 == 294 || c2 == 296) && whole(f[11], 1, 24, sectors) && whole(f[14], 0, 100000, pace)) {
+			t.way = {(ReadWay::By)by, c2, sectors, f[12] == "1"};
+			t.q = f[13] == "1";
+			t.pace = pace / 10.0;
+			t.tried_words = f[15];
+			t.q_slow = f[16] == "1";
+			t.tried = true;
+			t.c2 = c2 > 0;
+		}
+		t.examined = true;
 		traits = t;
 		return true;
 	}
@@ -108,7 +123,8 @@ bool recall_drive(const std::string& memory, const DriveIdentity& drive, DriveTr
 }
 
 void remember_drive(const std::string& memory, const DriveIdentity& drive, const DriveTraits& t) {
-	if (plain(drive.vendor).empty()) return;
+	// (What was not found out to its end is not known: the next rip begins anew.)
+	if (plain(drive.vendor).empty() || !t.examined) return;
 	const std::string key = line_of(drive);
 	std::string kept;
 	{
@@ -121,7 +137,16 @@ void remember_drive(const std::string& memory, const DriveIdentity& drive, const
 	for (char& c : from)
 		if (c == '\t' || c == '\n' || c == '\r') c = ' ';
 	kept += key + "\t" + std::to_string(t.offset) + "\t" + (t.offset_known ? "1" : "0") + "\t" + from + "\t" + (t.caches ? "1" : "0") + "\t" +
-	        std::to_string(t.cache_sectors) + "\t" + (t.c2 ? "1" : "0") + "\t" + (t.before_zero ? "1" : "0") + "\t" + (t.past_end ? "1" : "0") + "\n";
+	        std::to_string(t.cache_sectors) + "\t" + (t.c2 ? "1" : "0") + "\t" + (t.before_zero ? "1" : "0") + "\t" + (t.past_end ? "1" : "0");
+	// Changed while a disc was read: that may have been the disc's doing, so the next rip tries it anew.
+	if (t.tried && t.changes.empty()) {
+		std::string words = t.tried_words;
+		for (char& c : words)
+			if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+		kept += "\t" + std::to_string((int)t.way.by) + "\t" + std::to_string(t.way.c2) + "\t" + std::to_string(t.way.sectors) + "\t" + (t.way.q_first ? "1" : "0") + "\t" + (t.q ? "1" : "0") +
+		        "\t" + std::to_string((int)(std::min(t.pace, 999.0) * 10 + 0.5)) + "\t" + (words.empty() ? "-" : words) + "\t" + (t.q_slow ? "1" : "0");
+	}
+	kept += "\n";
 	std::error_code e;
 	fs::create_directories(fs::path(memory).parent_path(), e);
 	const std::string work = working_copy_name(memory);
@@ -134,13 +159,38 @@ void remember_drive(const std::string& memory, const DriveIdentity& drive, const
 	if (e) fs::remove(work, e);
 }
 
-DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipFetch& fetch, std::string* how) {
+DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipFetch& fetch, std::string* how, const std::function<void()>& told, const std::function<bool()>& stop) {
 	DriveTraits t;
+	const auto try_it = [&] {
+		if (drive.identity().model == "a disc image") return;
+		if (told) told();
+		const Audition a = audition(drive, stop);
+		if (!a.sure) return;                       // no two readings alike anywhere it was tried: the next disc may do
+		t.way = a.way;
+		t.q = a.q;
+		t.q_slow = a.q_slow;
+		t.pace = a.pace;
+		t.tried_words = a.words();
+		t.c2 = a.way.c2 > 0;
+		t.tried = true;
+	};
 	if (!memory.empty() && recall_drive(memory, drive.identity(), t)) {
+		if (!t.tried) try_it();                    // (kept by an Arietta that did not)
+		drive.set_way(t.way);
 		if (how) *how = "as found at an earlier rip";
 		return t;
 	}
-	examine_drive(drive, t);
+	const auto stopped = [&] { return stop && stop(); };
+	try_it();
+	if (stopped()) return t;                       // given up: nothing more is asked of the drive or the web
+	const bool pointers = t.c2;
+	examine_drive(drive, t, stop);
+	if (t.tried) t.c2 = pointers;
+	if (drive.identity().model == "a disc image") {        // (it has no memory to be emptied)
+		t.caches = false;
+		t.emptied = true;
+	}
+	if (!t.examined) return t;
 	std::string words = "examined now";
 	if (fetch) {
 		std::string list, why;

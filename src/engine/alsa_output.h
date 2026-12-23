@@ -101,6 +101,16 @@ public:
 private:
 	enum class Transport { Pcm, NativeDsd, Dop, Coded };
 	bool open_device(Transport transport, std::string* error);
+	void begin_stream(snd_pcm_t* pcm, bool running);
+	// Whether the open device feeds a receiver whose signal is kept through pauses and jumps.
+	bool keeps_signal() const { return is_hardware_ && lead_frames_ > 0 && transport_ == Transport::Pcm; }
+	// Between two streams such a device runs on with silence for a while (keeper_): a stream that
+	// goes to the device in the same format goes on there, and the receiver never loses the signal.
+	static constexpr int64_t kKeepMs = 10'000;
+	void keep_running();                 // keeper_'s thread
+	void stop_keeper();                  // the device stays with kept_, holding a little silence
+	void let_go();                       // ... and is closed
+	bool go_on_with_kept();              // the new stream (fmt_) takes it up, where it can
 	void run();                                        // the feeding thread
 	bool push(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort);
 	void convert(const uint8_t* in, size_t bytes);     // source bytes -> device layout, into scratch_
@@ -126,6 +136,12 @@ private:
 	size_t pause_frames_ = 1;            // a coded stream: frames from one pause burst to the next
 	std::vector<uint8_t> pause_words_;   // feeder: pause bursts in 16-bit words, before they are laid out
 	snd_pcm_t* pcm_ = nullptr;
+	snd_pcm_t* kept_ = nullptr;          // the device between two streams
+	std::string opened_device_;          // which it is
+	uint32_t opened_channels_ = 0;
+	std::thread keeper_;
+	std::atomic<bool> keeper_quit_{false};
+	bool goes_on_ = false;               // this stream took up a running device
 	AudioFormat fmt_;                    // what the player hands us
 	Transport transport_ = Transport::Pcm;
 	// The counts the player sees are bytes of the format it gave to open() (16-bit audio goes into

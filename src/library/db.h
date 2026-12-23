@@ -5,6 +5,7 @@
 // as exceptions.
 #include <cstdint>
 #include <stdexcept>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -18,10 +19,14 @@ public:
 	using std::runtime_error::runtime_error;
 };
 
+// The statements a connection has prepared and nobody uses now, by their text: preparing one takes
+// longer than running most of them, and a scan runs some twenty-five for every file.
+struct KeptStatements;
+
 class Statement {
 public:
 	Statement() = default;
-	Statement(sqlite3* db, const char* sql);
+	Statement(sqlite3* db, const char* sql, std::shared_ptr<KeptStatements> home = {});
 	~Statement();
 	Statement(Statement&& other) noexcept;
 	Statement& operator=(Statement&& other) noexcept;
@@ -49,8 +54,11 @@ public:
 	bool is_null(int column) const;
 
 private:
+	void let_go();                     // back to the connection's kept ones, or finalized
+
 	sqlite3* db_ = nullptr;
 	sqlite3_stmt* stmt_ = nullptr;
+	std::shared_ptr<KeptStatements> home_;
 };
 
 class Db {
@@ -67,8 +75,8 @@ public:
 	void exec(const char* sql);
 	// A function of one text for use in SQL (always the same answer for the same text).
 	void add_text_function(const char* name, std::string (*function)(std::string_view));
-	Statement prepare(const char* sql) { return Statement(db_, sql); }
-	Statement prepare(const std::string& sql) { return Statement(db_, sql.c_str()); }
+	Statement prepare(const char* sql) { return Statement(db_, sql, kept_); }
+	Statement prepare(const std::string& sql) { return Statement(db_, sql.c_str(), kept_); }
 	int64_t last_id() const;
 	int64_t changes() const;
 	void wait_at_most(int ms);         // for another connection's change to end (5 s unless set)
@@ -77,6 +85,7 @@ public:
 
 private:
 	sqlite3* db_ = nullptr;
+	std::shared_ptr<KeptStatements> kept_;
 };
 
 // Everything between its making and commit() happens entirely or not at all.

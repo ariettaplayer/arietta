@@ -8,12 +8,14 @@
 #include <string>
 #include <vector>
 
+#include "library/db.h"
 #include "library/library.h"
 #include "library/profile_backup.h"
 #include "library/text.h"
 #include "test_files.h"
 
 using namespace arietta;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -953,4 +955,99 @@ TEST(Backup, AProfileGoesAndComesBackAndWhatIsWrongIsRefused) {
 	for (const fs::directory_entry& entry : fs::directory_iterator(root))
 		EXPECT_NE(entry.path().filename().string().rfind(".arietta-", 0), 0u) << entry.path();
 	fs::remove_all(root);
+}
+
+// The words a track is found by are written at the end of a change, for all of it at once.
+TEST(Library, TheSearchFollowsEveryChange) {
+	const fs::path dir = test_files::temp_dir() / "search-follows";
+	fs::remove_all(dir);
+	fs::create_directories(dir);
+	const std::string file = (dir / "library.db").generic_string();
+	Library lib(file);
+	const int64_t root = lib.add_root("/music");
+	const auto found = [&](const std::string& words) { return titles(lib.search(words).tracks); };
+	const auto song = [](const std::string& title) { return Song{title, "Ann", "First", 1, "Ann"}.record(); };
+	lib.store(root, "Ann/First/01.flac", song("Tidewater"));
+	EXPECT_EQ(found("tidewater"), Names{"Tidewater"});
+	// Read twice within one change: the last word counts, and is there once.
+	{
+		Library::Together change(lib);
+		lib.store(root, "Ann/First/01.flac", song("Harbour"));
+		lib.store(root, "Ann/First/01.flac", song("Lantern"));
+		lib.store(root, "Ann/First/02.flac", song("Glasshouse"));
+		change.done();
+	}
+	EXPECT_TRUE(found("tidewater").empty());
+	EXPECT_TRUE(found("harbour").empty());
+	EXPECT_EQ(found("lantern"), Names{"Lantern"});
+	EXPECT_EQ(found("glasshouse"), Names{"Glasshouse"});
+	// A change undone leaves none of its words, neither now nor with the next change.
+	{
+		Library::Together change(lib);
+		lib.store(root, "Ann/First/01.flac", song("Undone"));
+	}
+	EXPECT_TRUE(found("undone").empty());
+	lib.store(root, "Ann/First/03.flac", song("Ferry"));
+	EXPECT_TRUE(found("undone").empty());
+	EXPECT_EQ(found("lantern"), Names{"Lantern"});
+	// Stored and gone again within one change: no words are left behind for a track that is not there.
+	{
+		Library::Together change(lib);
+		lib.store(root, "Ann/First/04.flac", song("Passing"));
+		lib.remove_root(root);
+		change.done();
+	}
+	Db look(file, Db::Opening::ReadOnly);
+	Statement left = look.prepare("SELECT COUNT(*) FROM track_search");
+	ASSERT_TRUE(left.step());
+	EXPECT_EQ(left.integer(0), 0);
+}
+
+// A statement let go of is kept by its connection and used again, as if it were new.
+TEST(Db, StatementsAreKeptAndUsedAgain) {
+	const fs::path dir = test_files::temp_dir() / "statements-kept";
+	fs::remove_all(dir);
+	fs::create_directories(dir);
+	const std::string file = (dir / "a.db").generic_string();
+	Statement outlives;
+	{
+		Db db(file);
+		db.exec("PRAGMA journal_mode = WAL; CREATE TABLE n (v INTEGER, w TEXT)");
+		const char* const add = "INSERT INTO n (v, w) VALUES (?, ?)";
+		db.prepare(add).bind(1, 1).bind(2, "one").run();
+		db.prepare(add).bind(1, 2).run();                       // nothing of the values before is left in it
+		const char* const all = "SELECT v, w FROM n ORDER BY v";
+		{
+			Statement half = db.prepare(all);
+			ASSERT_TRUE(half.step());
+			// The same text while the first is in use: one of its own, from the beginning.
+			Statement other = db.prepare(all);
+			ASSERT_TRUE(other.step());
+			EXPECT_EQ(other.integer(0), 1);
+			ASSERT_TRUE(other.step());
+			EXPECT_EQ(other.integer(0), 2);
+			EXPECT_TRUE(other.is_null(1));
+			ASSERT_TRUE(half.step());
+			EXPECT_EQ(half.integer(0), 2);
+		}                                                        // let go of in the middle of its rows
+		// Kept ones hold nothing open: another connection may empty the log, and tables may change.
+		Db second(file);
+		Statement log = second.prepare("PRAGMA wal_checkpoint(TRUNCATE)");
+		ASSERT_TRUE(log.step());
+		EXPECT_EQ(log.integer(0), 0) << "a kept statement holds the database open";
+		log.reset();
+		second.exec("ALTER TABLE n ADD COLUMN x INTEGER DEFAULT 7");
+		Statement again = db.prepare(all);
+		ASSERT_TRUE(again.step());
+		EXPECT_EQ(again.text(1), "one");
+		again.reset();
+		// Many different ones, more than are kept.
+		for (int i = 0; i < 400; ++i) {
+			Statement s = db.prepare("SELECT " + std::to_string(i) + " + x FROM n LIMIT 1");
+			ASSERT_TRUE(s.step());
+			EXPECT_EQ(s.integer(0), i + 7);
+		}
+		EXPECT_THROW(db.prepare("SELECT nothing FROM nowhere"), DbError);
+		outlives = db.prepare(all);
+	}
 }

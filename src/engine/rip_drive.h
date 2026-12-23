@@ -43,9 +43,35 @@ struct SubQ {
 };
 SubQ parse_subq(const uint8_t q[12]);
 
+// How a drive is asked for audio (drive_audition.h finds out which way suits it).
+struct ReadWay {
+	enum class By : uint8_t {
+		ReadCd,                       // MMC's READ CD (0xBE)
+		ReadCdda,                     // READ CD-DA (0xD8), which old drives know; audio alone
+		System                        // the way the system plays a disc; audio alone
+	};
+	By by = By::ReadCd;
+	int c2 = 294;                     // bytes of error pointers asked for with a sector: 0, 294, or 296 (a byte that
+	                                  // says whether any is set, and one to fill up, beside them)
+	int sectors = 16;                 // a command
+	bool q_first = false;             // gives the Q before the pointers, not after them
+	bool operator==(const ReadWay&) const = default;
+	std::string words() const;        // "READ CD, 16 sectors a read, error pointers in 294 bytes"
+};
+// Every way there is, the one to be preferred first: with pointers, then without, then the last resorts.
+std::vector<ReadWay> read_ways();
+// The bytes a sector takes in an answer of such a way, and the answer taken apart: the audio, the
+// pointers (294 bytes a sector whichever way they came) and the Q (12), where they were asked for.
+int answer_bytes(const ReadWay& way, bool c2, bool q);
+void take_apart(const uint8_t* answer, int count, const ReadWay& way, uint8_t* audio, uint8_t* c2, uint8_t* q);
+
 class RipDrive {
 public:
 	virtual ~RipDrive() = default;
+
+	// How read_audio() asks from here on.
+	void set_way(const ReadWay& way) { way_ = way; }
+	const ReadWay& way() const { return way_; }
 
 	virtual DriveIdentity identity() const = 0;
 	virtual const CdToc& toc() const = 0;
@@ -80,6 +106,17 @@ public:
 		(void)tracks;
 		return false;
 	}
+	// The same audio the way playing a disc asks for it, through the system and without anything
+	// beside it; false where there is no such way. (For drive_test.h.)
+	virtual bool read_as_music(int32_t lsn, int count, uint8_t* audio) {
+		(void)lsn;
+		(void)count;
+		(void)audio;
+		return false;
+	}
+	// What came back with the last command: how the system took it and the drive's sense bytes, in
+	// words for somebody who looks into a drive's faults; empty where there is nothing to say.
+	virtual std::string last_answer() { return {}; }
 	// The most sectors one command may ask for.
 	virtual int largest_read() const = 0;
 	// How fast it reads, in kilobytes a second (176 is the music's own pace); 0 as fast as it can.
@@ -95,6 +132,9 @@ public:
 	// Seconds on a steady clock: how long reads took tells whether the drive answers from its cache.
 	// A drive in the tests keeps a clock of its own.
 	virtual double clock() = 0;
+
+protected:
+	ReadWay way_;
 };
 
 // Reads a read's worth of sectors with their Q at three places of the program and finds where the

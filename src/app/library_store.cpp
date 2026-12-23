@@ -23,9 +23,14 @@
 #include "app/languages.h"
 #include <QMetaObject>
 #include <QRandomGenerator>
+#include <QThreadPool>
+#include <QTimer>
 
 #include <cctype>
 #include <cstdlib>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "engine/m3u.h"
 #include "engine/radio.h"
@@ -62,7 +67,7 @@ QString cover_url(const AlbumRow& a) {
 
 }  // namespace
 
-LibraryStore::LibraryStore(const QString& file, QObject* parent)
+LibraryStore::LibraryStore(const QString& file, QObject* parent, bool quick)
 	: QObject(parent), file_(file.toStdString()), library_(file_), tracks_(kTrackRoles), composers_(kPersonRoles), composer_works_(kWorkRoles), albums_(kAlbumRoles), artists_(kPersonRoles), album_tracks_(kTrackRoles), artist_albums_(kAlbumRoles),
 	  found_artists_(kPersonRoles), found_albums_(kAlbumRoles), found_tracks_(kTrackRoles), playlists_(kPlaylistRoles), playlist_entries_(kEntryRoles),
 	  rule_tracks_(kTrackRoles),
@@ -72,6 +77,7 @@ LibraryStore::LibraryStore(const QString& file, QObject* parent)
 	share_look_.setSingleShot(true);
 	connect(&share_look_, &QTimer::timeout, this, [this] { rescan(); });
 	plan_pool_.setMaxThreadCount(1);
+	count_pool_.setMaxThreadCount(1);
 	search_pool_.setMaxThreadCount(1);
 	smart_later_.setSingleShot(true);
 	smart_later_.setInterval(1500);
@@ -84,8 +90,42 @@ LibraryStore::LibraryStore(const QString& file, QObject* parent)
 		sayLoudness();
 	});
 	if (QCoreApplication::instance()) QCoreApplication::instance()->installEventFilter(this);
+	if (quick && file_ != ":memory:") {
+		readTheRest();
+		return;
+	}
 	reload();
 	sayLoudness();
+}
+
+void LibraryStore::readTheRest() {
+	guarded([&] {
+		empty_ = !library_.any_tracks();
+		reloadAlbums();
+		albums_all_ = albums_.count();
+	});
+	starting_ = true;
+	reloadPlaylists();
+	reloadStations();
+	++reload_number_;
+	start_thread_ = std::thread([this, all = albums_view_.isEmpty(), before = reload_number_] {
+		std::unique_ptr<ScanView> prepared;
+		try {
+			Library library(file_);
+			prepared = std::make_unique<ScanView>(library, all, false, true);
+		} catch (const std::exception&) {
+			// (Said by the window's own reading, below.)
+		}
+		QMetaObject::invokeMethod(this, [this, before, prepared = std::move(prepared)] {
+			starting_ = false;
+			// Read anew meanwhile (a scan's step, a correction): everything is there already.
+			if (before == reload_number_) {
+				reload(prepared.get());
+				reload_number_ = before;       // (a scan begun meanwhile may bring its lists: they are newer)
+			}
+			sayLoudness();
+		}, Qt::QueuedConnection);
+	});
 }
 
 LibraryStore::~LibraryStore() {
@@ -93,6 +133,7 @@ LibraryStore::~LibraryStore() {
 	search_pool_.waitForDone();
 	stop_scan_ = true;
 	stop_measure_ = true;
+	if (start_thread_.joinable()) start_thread_.join();
 	if (scan_thread_.joinable()) scan_thread_.join();
 	if (measure_thread_.joinable()) measure_thread_.join();
 	stop_names_ = true;
@@ -105,6 +146,8 @@ LibraryStore::~LibraryStore() {
 	++plan_asked_;
 	plan_pool_.clear();
 	plan_pool_.waitForDone();
+	count_pool_.clear();
+	count_pool_.waitForDone();
 	watch_.reset();
 }
 
@@ -375,6 +418,7 @@ static QVariantMap choices_for(Library& library) {
 }
 
 QVariantMap LibraryStore::browseChoices() {
+	if (starting_) return {};                 // a moment later (contentChanged)
 	if (browse_choices_.isEmpty()) guarded([&] { browse_choices_ = choices_for(library_); });
 	return browse_choices_;
 }
@@ -417,6 +461,7 @@ std::vector<QueueItem> LibraryStore::shownTracksItems() {
 
 void LibraryStore::reload(ScanView* prepared) {
 	++reload_number_;
+	starting_ = false;
 	guarded([&] {
 		browse_choices_ = prepared ? std::move(prepared->choices) : QVariantMap{};
 		if (prepared && prepared->all_albums && albums_view_.isEmpty()) albums_.update(std::move(prepared->albums));
@@ -544,11 +589,56 @@ std::vector<QueueItem> LibraryStore::folderItems(const QString& key, bool below)
 
 void LibraryStore::reloadPlaylists() {
 	guarded([&] {
-		QVector<QVariantList> rows;
-		for (const PlaylistRow& p : library_.playlists())
-			rows.push_back({(qint64)p.id, text(p.name), p.entries, p.seconds, p.smart, p.found, QDir::toNativeSeparators(text(p.file))});
-		playlists_.update(std::move(rows));
+		constexpr double kLong = 20;       // more than a frame of the window
+		const bool beside = file_ != ":memory:" && (starting_ || counted_ms_ > kLong || count_pool_.activeThreadCount() > 0);
+		const auto began = std::chrono::steady_clock::now();
+		++count_asked_;                    // what a thread still counts is older than this
+		std::vector<PlaylistRow> all = library_.playlists(!beside);
+		if (beside) {
+			bool smart = false;
+			for (PlaylistRow& p : all) {
+				if (!p.smart) continue;
+				smart = true;
+				const auto [entries, seconds] = smart_counts_.value(p.id);
+				p.entries = entries;
+				p.seconds = seconds;
+			}
+			showPlaylists(all);
+			if (smart) countSmartLists();
+		} else {
+			counted_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+			showPlaylists(all);
+		}
 		if (open_playlist_) openPlaylist(open_playlist_);
+	});
+}
+
+void LibraryStore::showPlaylists(const std::vector<PlaylistRow>& all) {
+	QVector<QVariantList> rows;
+	for (const PlaylistRow& p : all) {
+		rows.push_back({(qint64)p.id, text(p.name), p.entries, p.seconds, p.smart, p.found, QDir::toNativeSeparators(text(p.file))});
+		if (p.smart) smart_counts_[p.id] = {p.entries, p.seconds};
+	}
+	playlists_.update(std::move(rows));
+}
+
+void LibraryStore::countSmartLists() {
+	count_pool_.clear();
+	count_pool_.start([this, asked = ++count_asked_, file = file_] {
+		std::vector<PlaylistRow> all;
+		const auto began = std::chrono::steady_clock::now();
+		try {
+			Library reader(file);
+			all = reader.playlists();
+		} catch (const std::exception&) {
+			return;                        // (the next change counts again)
+		}
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+		QMetaObject::invokeMethod(this, [this, asked, ms, all = std::move(all)] {
+			if (asked != count_asked_) return;   // asked again since
+			counted_ms_ = ms;
+			showPlaylists(all);
+		}, Qt::QueuedConnection);
 	});
 }
 
@@ -1107,8 +1197,9 @@ void LibraryStore::search(const QString& words) {
 		SearchResult found;
 		QString error;
 		try {
-			Library reader(file);
-			found = reader.search(words.toStdString(), 60);
+			// Opened at the first search and kept: what one search read of the file is there for the next.
+			if (!search_reader_) search_reader_ = std::make_unique<Library>(file);
+			found = search_reader_->search(words.toStdString(), 60);
 		} catch (const std::exception& e) {
 			error = QString::fromUtf8(e.what());
 		}
@@ -1184,7 +1275,7 @@ void LibraryStore::rescan() {
 	emit scanChanged();
 	stop_scan_ = false;
 	// The scan has its own connection to the library file; this one goes on answering the window.
-	const bool all = albums_view_.isEmpty(), every = every_composer_, browsing = !browse_choices_.isEmpty();
+	const bool all = albums_view_.isEmpty(), every = every_composer_, browsing = starting_ || !browse_choices_.isEmpty();
 	const QString rule = viewRule(QStringLiteral("tracks"));
 	scan_thread_ = std::thread([this, all, every, browsing, before = reload_number_, rule, wanted = tracks_wanted_,
 	                            revision = tracks_revision_, previous = tracks_.snapshot()] {
@@ -1264,8 +1355,19 @@ void LibraryStore::rescan() {
 			if (scan_again_ && !stop_scan_) rescan();
 			else if (keep_measured_ && !stop_scan_ && !stop_measure_) measure(false);           // what the scan found new is measured
 			else sayLoudness();
+			giveMemoryBackSoon();
 		}, Qt::QueuedConnection);
 	});
+}
+
+// A look through a hundred thousand files leaves over 100 MiB behind in the C library, free but not
+// given back to the system (glibc keeps what lies between things still in use; other systems'
+// libraries see to that themselves). Asked to, it gives that back: a moment after a scan, when
+// its threads and the lists it replaced are gone, and not in the window's thread.
+void LibraryStore::giveMemoryBackSoon() {
+#ifdef __GLIBC__
+	QTimer::singleShot(2000, this, [] { QThreadPool::globalInstance()->start([] { malloc_trim(0); }); });
+#endif
 }
 
 std::vector<QueueItem> LibraryStore::albumItems(qint64 album, bool other_form) {

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(arietta VERSION 0.6.1 LANGUAGES C CXX)
+project(arietta VERSION 0.6.2 LANGUAGES C CXX)
 # The project's public address, once there is one (docs/releasing.md): the services Arietta asks
 # want a way to reach whoever makes a program, and it goes into what Arietta calls itself there.
 set(ARIETTA_ADDRESS "" CACHE STRING "The project's public address, told to the services Arietta asks (empty: Arietta's own)")
@@ -116,6 +116,8 @@ add_library(arietta_engine STATIC
   src/engine/cd_toc.cpp
   src/engine/rip_drive_common.cpp
   src/engine/secure_read.cpp
+  src/engine/drive_audition.cpp
+  src/engine/drive_test.cpp
   src/engine/accuraterip.cpp
   src/engine/ctdb.cpp
   src/engine/ctdb_repair.cpp
@@ -172,6 +174,7 @@ add_library(arietta_engine STATIC
   src/engine/tap.cpp
   src/engine/device_caps.cpp
   src/engine/channel_mask.cpp
+  src/engine/exclusive_open.cpp
   src/engine/signal_path.cpp
   src/engine/encoder.cpp
   src/engine/dvd_image.cpp

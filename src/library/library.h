@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <array>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -385,6 +387,19 @@ public:
 	// until then). Done by itself now and then and when the library is closed properly; worth
 	// asking for after a lot was written.
 	void tidy();
+	// While one of these is there, the library takes in a great deal at once (a scan): more of the
+	// file is kept in memory (64 MiB instead of 2), and the log beside it is brought into it less
+	// often (each time waits for the disk). Nothing else changes: every change is kept as before.
+	class Bulk {
+	public:
+		explicit Bulk(Library& library);
+		~Bulk();
+		Bulk(const Bulk&) = delete;
+		Bulk& operator=(const Bulk&) = delete;
+
+	private:
+		Library& library_;
+	};
 	// How long a change waits for another connection's to end before it fails with "database is
 	// locked": five seconds unless set (tests set less).
 	void wait_at_most(int ms) { db_.wait_at_most(ms); }
@@ -435,6 +450,7 @@ public:
 	// Every track in a folder and in the folders below it, folder by folder in order of file names.
 	std::vector<TrackRow> tracks_under(int64_t root, const std::string& folder_in_root);
 	LibrarySummary summary();
+	bool any_tracks();                 // whether there is anything at all (summary() counts, which takes longer)
 	// Files that are there but could not be read, with the reason.
 	std::vector<std::pair<std::string, std::string>> unreadable_files();
 	// Files the scans did not find any more, the longest gone first (at most `most`): forgotten with
@@ -658,7 +674,8 @@ public:
 	void totals_where(const TrackQuery& query, int& entries, double& seconds);
 	void rename_playlist(int64_t id, const std::string& name);     // not one found in a folder: its name is the file's
 	void remove_playlist(int64_t id);                              // the same: it goes when its file goes
-	std::vector<PlaylistRow> playlists();                  // the listener's own by name, then those found in the folders by name
+	// `totals` false: how much is in those that keep themselves is left out (0): each asks its rule.
+	std::vector<PlaylistRow> playlists(bool totals = true);                  // the listener's own by name, then those found in the folders by name
 	bool playlist(int64_t id, PlaylistRow& out);
 	// Capitals and accents aside; the listener's own before one found in a folder (`own_only`: only
 	// those); 0: there is none.
@@ -749,6 +766,7 @@ private:
 	void refresh_album(int64_t album);
 	// `enough_seconds`: stop reading once the tracks read are longer than that together (0: read all).
 	std::vector<TrackRow> track_rows(Statement& statement, double enough_seconds = 0);
+	void count_smart(PlaylistRow& p, bool totals);
 	void relink_playlists();
 	int64_t zone_at(int64_t when);                        // how far the listener's clock is ahead of `when`, in seconds
 	bool keeps_itself(int64_t playlist);
@@ -762,6 +780,11 @@ private:
 	bool spoilt_ = false;                                 // a part of the change in progress failed
 	void undo(int to);                                    // back to depth `to` (see library.cpp)
 	std::unordered_set<int64_t> touched_albums_;
+	// The words to find tracks by, by track: written together at the end of a change (commit). Put
+	// in with each track, they made SQLite write its search index out and merge it for every one: it
+	// does so at the next statement that can fail part way, which giving the track its album is.
+	std::map<int64_t, std::array<std::string, 6>> words_due_;
+	void write_words();
 	bool relink_due_ = true;                              // a track came or came back since playlists were relinked
 	std::function<int64_t()> clock_;
 };

@@ -34,6 +34,7 @@
 //   steps_ms 10                    its position moves in steps of so many milliseconds (devices
 //                                  that report it by the packet or the period: USB in 1 ms,
 //                                  Bluetooth and some others in whole periods)
+//   most_buffer_bytes 19200        it takes no larger buffer than that
 //   least_buffer_bytes 576000      it takes no smaller buffer than that (a dmix configured with a long
 //                                  one: 1.5 s of 32-bit stereo at 48 kHz)
 //   record "/tmp/file.raw"         what it plays, as bytes, in the order played
@@ -82,6 +83,7 @@ struct Fake {
 	int refuse_as = EINVAL;
 	double stall_after = -1;
 	double steps_ms = 0;
+	double most_buffer_bytes = 16 << 20;  // and the largest
 	double least_buffer_bytes = 256;   // the smallest buffer it takes (a dmix configured with a long one)
 	bool fail_first_start = false;
 	bool fail_every_start = false;
@@ -460,6 +462,8 @@ extern "C" SND_PCM_PLUGIN_DEFINE_FUNC(arietta_fake) {
 			ok = snd_config_get_ireal(n, &f->steps_ms) == 0;
 		} else if (key == "least_buffer_bytes") {
 			ok = snd_config_get_ireal(n, &f->least_buffer_bytes) == 0 && f->least_buffer_bytes >= 256 && f->least_buffer_bytes <= (16 << 20);
+		} else if (key == "most_buffer_bytes") {
+			ok = snd_config_get_ireal(n, &f->most_buffer_bytes) == 0 && f->most_buffer_bytes >= 256 && f->most_buffer_bytes <= (16 << 20);
 		} else if (key == "stall_after") {
 			ok = snd_config_get_ireal(n, &f->stall_after) == 0;
 		} else if (key == "fail_first_start") {
@@ -546,7 +550,7 @@ extern "C" SND_PCM_PLUGIN_DEFINE_FUNC(arietta_fake) {
 	    (err = snd_pcm_ioplug_set_param_list(&f->io, SND_PCM_IOPLUG_HW_CHANNELS, unsigned(f->channels.size()), f->channels.data())) < 0 ||
 	    (err = snd_pcm_ioplug_set_param_list(&f->io, SND_PCM_IOPLUG_HW_RATE, unsigned(f->rates.size()), f->rates.data())) < 0 ||
 	    (err = snd_pcm_ioplug_set_param_minmax(&f->io, SND_PCM_IOPLUG_HW_PERIOD_BYTES, 64, 4 << 20)) < 0 ||
-	    (err = snd_pcm_ioplug_set_param_minmax(&f->io, SND_PCM_IOPLUG_HW_BUFFER_BYTES, unsigned(f->least_buffer_bytes), 16 << 20)) < 0 ||
+	    (err = snd_pcm_ioplug_set_param_minmax(&f->io, SND_PCM_IOPLUG_HW_BUFFER_BYTES, unsigned(f->least_buffer_bytes), unsigned(f->most_buffer_bytes))) < 0 ||
 	    (err = snd_pcm_ioplug_set_param_minmax(&f->io, SND_PCM_IOPLUG_HW_PERIODS, 2, 1024)) < 0) {
 		snd_pcm_ioplug_delete(&f->io);   // calls close, which deletes f
 		return err;

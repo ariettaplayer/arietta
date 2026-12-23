@@ -19,6 +19,9 @@
 #include <vector>
 
 #include "cli/terminal.h"
+#include "engine/output_report.h"
+#include "engine/drive_audition.h"
+#include "engine/drive_test.h"
 #include "engine/radio.h"
 #include "engine/version.h"
 #include "library/library.h"
@@ -121,6 +124,10 @@ const char* const kUsage =
 	"                       for a disc of a set (its files are then \"N-01 ...\"). A rip never\n"
 	"                       replaces a file: where one of its names is there, it goes into\n"
 	"                       \"Album (2)\" and so on. Ctrl+C stops it.\n"
+	"  drive-test [--drive DEVICE] [--log FILE]   reads one stretch of the audio CD in the drive in\n"
+	"                       twelve ways (speeds, sizes, with and without error pointers) and says\n"
+	"                       where the drive stalls or gives nothing: a few minutes, without a sound,\n"
+	"                       and nothing is ripped. For a drive that rips slowly or wrongly.\n"
 	"  listened [DAYS]      what was listened to, in all or in the last so many days: how long,\n"
 	"                       what most, and the latest\n"
 	"  lyrics FILE          the words of a song as Arietta finds them, beside the file (.lrc, .txt)\n"
@@ -256,6 +263,71 @@ int main(int argc, char** argv) {
 		}
 		return 0;
 	}
+	if (command == "drive-test") {
+		std::string device, log;
+		for (int i = 0; i < count; ++i) {
+			const std::string a = rest[i];
+			if (a == "--drive" && i + 1 < count) device = rest[++i];
+			else if (a == "--log" && i + 1 < count) log = rest[++i];
+			else {
+				std::fprintf(stderr, "drive-test: what is %s?\n", a.c_str());
+				return 2;
+			}
+		}
+		if (device.empty()) {
+			const std::vector<std::string> drives = cd_drives();
+			if (drives.empty()) {
+				std::fputs("no optical drive was found (name one with --drive)\n", stderr);
+				return 1;
+			}
+			device = drives.front();
+		}
+		std::FILE* file = nullptr;
+		if (!log.empty() && !(file = std::fopen(log.c_str(), "wb"))) {
+			std::fprintf(stderr, "%s cannot be written\n", log.c_str());
+			return 1;
+		}
+		const auto say = [&](const std::string& line) {
+			std::printf("%s\n", line.c_str());
+			std::fflush(stdout);
+			if (file) {
+				std::fprintf(file, "%s\n", line.c_str());
+				std::fflush(file);
+			}
+		};
+		std::string why;
+		std::unique_ptr<RipDrive> drive = open_rip_drive(device, &why);
+		if (!drive) {
+			say(device + ": " + why);
+			if (file) std::fclose(file);
+			return 1;
+		}
+		std::string head = report_head();
+		if (const size_t at = head.find(": a report about an output"); at != std::string::npos) head.replace(at, 26, ": a test of a CD drive");
+		say(head);
+		say("Drive: " + drive->identity().name() + " (" + device + "), through " + drive->reached());
+		const RipDrive::Speeds speed = drive->speeds();
+		say("Speed: now " + std::to_string(speed.now) + " kB/s, at most " + std::to_string(speed.top) + "; error pointers " + (drive->c2() ? "given" : "not given"));
+		const std::vector<CdAudioTrack> tracks = cd_audio_tracks(drive->toc());
+		// In the longest track, away from its beginning: music, not the silence between two.
+		const CdAudioTrack* longest = &tracks.front();
+		for (const CdAudioTrack& t : tracks)
+			if (t.end - t.start > longest->end - longest->start) longest = &t;
+		const int length = longest->end - longest->start, sectors = std::min(528, length);
+		const int32_t from = longest->start + std::min(1500, (length - sectors) / 2);
+		const std::vector<DriveWay> ways = drive_ways();
+		const Audition a = audition(*drive);
+		say(a.sure ? "The ripper reads this drive by " + a.way.words() + (a.q ? ", its Q sub-channel with the audio" : "") : "No stretch of this disc read alike twice, so the ripper could not choose a way");
+		if (a.sure) say("Tried for it: " + a.words());
+		say("Reading " + std::to_string(sectors) + " sectors from " + std::to_string(from) + " in " + std::to_string(ways.size()) + " ways (seven minutes at most):");
+		const std::vector<DriveWayResult> all = test_drive(*drive, ways, from, sectors, 35, [&](const DriveWayResult& r) { say(drive_way_text(r)); });
+		say(drive_test_words(all));
+		if (file) {
+			std::fclose(file);
+			std::printf("Kept in %s\n", log.c_str());
+		}
+		return 0;
+	}
 	// A disc is ripped without the library: only the file of drives beside it is used.
 	if (command == "rip") {
 		RipOptions options;
@@ -338,12 +410,23 @@ int main(int argc, char** argv) {
 		}
 		if (!offline) options.fetch = plain_fetch();
 		const std::string memory = drive_memory_path(db_path.empty() ? default_library_path() : db_path);
+		// Told to end from here on: with the read the drive is in, whatever it is read for.
+		static std::atomic<bool> stop{false};
+		std::signal(SIGINT, [](int) { stop = true; });
+		std::signal(SIGTERM, [](int) { stop = true; });
 		std::string how;
 		std::printf("Drive: %s (%s)\n", drive->identity().name().c_str(), device.c_str());
 		if (const std::string way = drive->reached(); !way.empty()) std::printf("  through %s\n", way.c_str());
 		std::printf("Finding out what the drive does...\n");
 		std::fflush(stdout);
-		DriveTraits traits = prepare_drive(*drive, memory, options.fetch, &how);
+		DriveTraits traits = prepare_drive(*drive, memory, options.fetch, &how, [] {
+			std::printf("  trying how this drive is best read (once)...\n");
+			std::fflush(stdout);
+		}, [] { return stop.load(); });
+		if (stop) {
+			std::fputs("stopped\n", stderr);
+			return 1;
+		}
 		if (offset_given) {
 			traits.offset = offset;
 			traits.offset_known = true;
@@ -352,9 +435,7 @@ int main(int argc, char** argv) {
 		std::printf("  %s: offset %+d (%s), %s, %s\n", how.c_str(), traits.offset, traits.offset_from.empty() ? "to be found" : traits.offset_from.c_str(),
 		            traits.caches ? (traits.cache_sectors > 0 ? ("a cache of about " + std::to_string(traits.cache_sectors) + " sectors").c_str() : "a cache") : "no cache",
 		            traits.c2 ? "error pointers" : "no error pointers");
-		static std::atomic<bool> stop{false};
-		std::signal(SIGINT, [](int) { stop = true; });
-		std::signal(SIGTERM, [](int) { stop = true; });
+		std::printf("  %s\n", traits.way.words().c_str());
 		std::string last, last_doing;
 		const bool console = isatty(fileno(stdout));
 		const RipReport report = rip_disc(*drive, traits, names, options, [&](const RipProgress& p) {
@@ -392,6 +473,8 @@ int main(int argc, char** argv) {
 			if (t.ctdb_confidence > 0) proof += " CTDB " + std::to_string(t.ctdb_confidence);
 			std::printf("  %2d  %-40.40s %s%s\n", t.number, t.title.empty() ? (t.number ? "" : "(hidden track)") : t.title.c_str(), verdict, proof.c_str());
 		}
+		if (report.pregap_unread > 0)
+			std::printf("%d of the %d sectors before track 1 could not be read: if music is hidden there, it is missing from this rip\n", report.pregap_unread, report.pregap_sectors);
 		if (report.repair.tried) std::printf("Mending with the CUETools database: %s%s\n", report.repair.done ? "" : "not done, ", report.repair.said.c_str());
 		std::printf("%s\n", report.folder.c_str());
 		if (!report.ok) {

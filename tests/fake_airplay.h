@@ -412,6 +412,14 @@ private:
 			return;
 		}
 		if (again) ++resent_;
+		if (based_on_sync_) {
+			// The music counts, not the sync that came before it.
+			const int64_t off = (int32_t)(get32(p, 4) - base_);
+			base_ = get32(p, 4);
+			anchor_ -= off;
+			cursor_ -= off;
+			based_on_sync_ = false;
+		}
 		const int64_t at = rel(get32(p, 4));
 		if (playing_ && at + 352 <= cursor_) return;          // too late: heard as silence already
 		if (flushed_ && at < flush_until_) return;              // thrown away by a FLUSH
@@ -436,6 +444,11 @@ private:
 					// Sync: the frame `now - latency` is heard at the time it names.
 					const uint32_t minus = get32(p, 4), now = get32(p, 16);
 					latency_ = now - minus;
+					// (The two ports are read one after the other, so the first sync can come before the first music.)
+					if (!based_) {
+						rel(now);
+						based_on_sync_ = true;
+					}
 					anchor_ = rel(minus);
 					anchor_at_ = seconds_of((uint64_t)get32(p, 8) << 32 | get32(p, 12));
 					if ((uint8_t)p[0] & 0x10 || !playing_) {
@@ -508,7 +521,7 @@ private:
 	std::vector<std::string> orders_, faults_, shown_;
 	std::vector<int16_t> heard_;
 	std::map<int64_t, std::vector<int16_t>> packets_;
-	bool recording_ = false, playing_ = false, based_ = false, flushed_ = false;
+	bool recording_ = false, playing_ = false, based_ = false, based_on_sync_ = false, flushed_ = false;
 	int64_t flush_until_ = 0;
 	uint32_t base_ = 0, latency_ = 0;
 	int64_t anchor_ = 0, cursor_ = 0;

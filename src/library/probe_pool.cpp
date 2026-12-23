@@ -3,10 +3,15 @@
 #include "library/probe_pool.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <exception>
 #include <filesystem>
+#include <mutex>
 #include <thread>
 
 #include "engine/helper_process.h"
@@ -117,21 +122,85 @@ bool ProbePool::run(const std::vector<std::string>& paths, const std::function<v
 		}
 		return true;
 	}
-	return ask_all(
-		paths,
-		[&](size_t i, std::string&& answer, const std::string& problem) {
-			FileRecord record;
-			// Nobody could be started: read here rather than not at all.
-			if (problem == kNoReader) record = probe_file(paths[i]);
-			else if (!problem.empty()) record = failed(problem == "the question is too long" ? "the file's name is too long" : problem);
-			else unpack(answer, record);
-			done(i, std::move(record));
-		},
-		cancelled,
-		[](std::string_view answer) {
-			FileRecord record;
-			return unpack(answer, record);
-		});
+	// The helpers are kept busy by a thread of its own, and what they have read waits here for the
+	// caller's: done() may take its time (the scanner writes a hundred files into the library), and
+	// with one thread for both every helper stood still meanwhile.
+	constexpr size_t kMostWaiting = 256;
+	struct Read {
+		size_t index;
+		FileRecord record;
+	};
+	std::mutex mutex;
+	std::condition_variable came, room;
+	std::deque<Read> waiting;             // these four under the mutex
+	bool over = false, complete = false;
+	std::exception_ptr fault;
+	std::atomic<bool> stop{false};
+	std::thread asking([&] {
+		bool all = false;
+		std::exception_ptr what;
+		try {
+			all = ask_all(
+				paths,
+				[&](size_t i, std::string&& answer, const std::string& problem) {
+					FileRecord record;
+					// Nobody could be started: read here rather than not at all.
+					if (problem == kNoReader) record = probe_file(paths[i]);
+					else if (!problem.empty()) record = failed(problem == "the question is too long" ? "the file's name is too long" : problem);
+					else unpack(answer, record);
+					std::unique_lock lock(mutex);
+					room.wait(lock, [&] { return waiting.size() < kMostWaiting || stop.load(); });
+					if (stop.load()) return;
+					waiting.push_back({i, std::move(record)});
+					came.notify_one();
+				},
+				[&] { return stop.load(); },
+				[](std::string_view answer) {
+					FileRecord record;
+					return unpack(answer, record);
+				});
+		} catch (...) {
+			what = std::current_exception();
+		}
+		std::lock_guard lock(mutex);
+		complete = all;
+		fault = what;
+		over = true;
+		came.notify_one();
+	});
+	// However this ends (done() may throw), the thread ends first.
+	struct Ending {
+		std::thread& thread;
+		std::mutex& mutex;
+		std::condition_variable& room;
+		std::atomic<bool>& stop;
+		~Ending() {
+			{
+				std::lock_guard lock(mutex);
+				stop = true;
+			}
+			room.notify_all();
+			thread.join();
+		}
+	} ending{asking, mutex, room, stop};
+	for (;;) {
+		if (cancelled && cancelled()) return false;
+		std::deque<Read> now;
+		{
+			std::unique_lock lock(mutex);
+			came.wait_for(lock, std::chrono::milliseconds(100), [&] { return !waiting.empty() || over; });
+			now.swap(waiting);
+			if (now.empty() && over) {
+				if (fault) std::rethrow_exception(fault);
+				return complete;
+			}
+		}
+		room.notify_one();
+		for (Read& read : now) {
+			if (cancelled && cancelled()) return false;
+			done(read.index, std::move(read.record));
+		}
+	}
 }
 
 bool ProbePool::ask_all(const std::vector<std::string>& questions, const Answer& done, const std::function<bool()>& cancelled, const std::function<bool(std::string_view)>& valid,

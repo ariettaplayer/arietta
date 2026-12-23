@@ -915,6 +915,13 @@
 <context>
     <name>Ripper</name>
     <message numerus="yes">
+        <source>%n sector(s) before track 1 could not be read. If music is hidden there, it is missing from this rip.</source>
+        <translation>
+            <numerusform>%n sector before track 1 could not be read. If music is hidden there, it is missing from this rip.</numerusform>
+            <numerusform>%n sectors before track 1 could not be read. If music is hidden there, it is missing from this rip.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</source>
         <translation>
             <numerusform>%n track may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</numerusform>

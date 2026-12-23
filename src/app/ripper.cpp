@@ -35,12 +35,22 @@ QString rip_summary(int tracks, int accurate, int doubtful) {
 
 QString text(const std::string& s) { return QString::fromStdString(s); }
 
+}  // namespace
+
+QString pregap_warning(int unread) {
+	if (unread <= 0) return {};
+	return Ripper::tr("%n sector(s) before track 1 could not be read. If music is hidden there, it is missing from this rip.", "", unread);
+}
+
+namespace {
+
 const char* stage_name(RipStage s) {
 	switch (s) {
 		case RipStage::Table: return "table";
 		case RipStage::AccurateRip: return "accuraterip";
 		case RipStage::Ctdb: return "ctdb";
 		case RipStage::Offset: return "offset";
+		case RipStage::Codes: return "codes";
 		case RipStage::Reading: return "reading";
 		case RipStage::Checking: return "checking";
 		case RipStage::ReadingAgain: return "again";
@@ -105,8 +115,10 @@ void Ripper::ended() {
 	const QString st = state_.value("state").toString();
 	if (st == QStringLiteral("done")) {
 		const int n = state_.value("results").toList().size(), accurate = state_.value("accurate").toInt(), doubtful = state_.value("doubtful").toInt();
-		playback_->noteForListener(doubtful > 0 ? Ripper::tr("The CD is ripped; %n track(s) may not be right (the log says where).", "", doubtful)
-		                                        : Ripper::tr("The CD is ripped: %1 of %n track(s) proved accurate.", "", n).arg(accurate));
+		const QString pregap = state_.value("pregap").toString();
+		playback_->noteForListener((doubtful > 0 ? Ripper::tr("The CD is ripped; %n track(s) may not be right (the log says where).", "", doubtful)
+		                                         : Ripper::tr("The CD is ripped: %1 of %n track(s) proved accurate.", "", n).arg(accurate)) +
+		                           (pregap.isEmpty() ? QString() : QStringLiteral(" ") + pregap));
 	} else if (st == QStringLiteral("failed")) playback_->noteForListener(Ripper::tr("The CD could not be ripped: %1").arg(state_.value("problem").toString()));
 }
 
@@ -199,7 +211,7 @@ void Ripper::start(const QVariantMap& options) {
 			end = {{"state", "failed"}, {"problem", text(why)}};
 		} else {
 			std::string how;
-			const DriveTraits traits = prepare_drive(*drive, memory, o.fetch, &how);
+			const DriveTraits traits = prepare_drive(*drive, memory, o.fetch, &how, [&] { post({{"stage", "drive"}, {"part", 0.0}}); }, stopped);
 			RipStage stage = RipStage::Table;
 			int track = -1;
 			double part = -1, said_at = -100;
@@ -244,6 +256,7 @@ void Ripper::start(const QVariantMap& options) {
 			       {"accurate", accurate},
 			       {"doubtful", doubtful},
 			       {"summary", rip_summary((int)results.size(), accurate, doubtful)},
+			       {"pregap", pregap_warning(r.pregap_unread)},
 			       {"discInCtdb", r.ctdb.matched >= 0 ? r.ctdb.confidence : 0},
 			       {"repaired", r.repair.done},
 			       {"repairTried", r.repair.tried}};

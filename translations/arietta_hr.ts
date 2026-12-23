@@ -5347,6 +5347,10 @@ Ono što ovdje upišete šalje mu se kad tražite, i ništa drugo; reprodukcija 
         <translation>pjesma %1</translation>
     </message>
     <message>
+        <source>Trying how this drive is best read (once)</source>
+        <translation>Isprobava se kako je najbolje čitati ovaj pogon (samo jednom)</translation>
+    </message>
+    <message>
         <source>Reading the disc&apos;s table</source>
         <translation>Čitanje sadržaja diska</translation>
     </message>
@@ -5361,6 +5365,10 @@ Ono što ovdje upišete šalje mu se kad tražite, i ništa drugo; reprodukcija 
     <message>
         <source>Finding the drive&apos;s read offset</source>
         <translation>Traženje pomaka čitanja pogona</translation>
+    </message>
+    <message>
+        <source>Reading the tracks&apos; codes (ISRC)</source>
+        <translation>Čitanje oznaka pjesama (ISRC)</translation>
     </message>
     <message>
         <source>Reading %1</source>
@@ -5591,6 +5599,10 @@ Ono što ovdje upišete šalje mu se kad tražite, i ništa drugo; reprodukcija 
         <translation>CD se nije mogao ripati: %1</translation>
     </message>
     <message>
+        <source>Stopped before any track was read.</source>
+        <translation>Zaustavljeno prije nego što je ijedna pjesma pročitana.</translation>
+    </message>
+    <message>
         <source>Stopped. The tracks ripped before are whole; the log says how far it got.</source>
         <translation>Zaustavljeno. Pjesme ripane prije toga su cijele; zapisnik kaže dokle se stiglo.</translation>
     </message>
@@ -5625,6 +5637,14 @@ Ono što ovdje upišete šalje mu se kad tražite, i ništa drugo; reprodukcija 
 </context>
 <context>
     <name>Ripper</name>
+    <message numerus="yes">
+        <source>%n sector(s) before track 1 could not be read. If music is hidden there, it is missing from this rip.</source>
+        <translation>
+            <numerusform>%n sektor prije 1. pjesme nije se mogao pročitati. Ako je ondje skrivena glazba, u ovom ripu nedostaje.</numerusform>
+            <numerusform>%n sektora prije 1. pjesme nisu se mogla pročitati. Ako je ondje skrivena glazba, u ovom ripu nedostaje.</numerusform>
+            <numerusform>%n sektora prije 1. pjesme nije se moglo pročitati. Ako je ondje skrivena glazba, u ovom ripu nedostaje.</numerusform>
+        </translation>
+    </message>
     <message numerus="yes">
         <source>%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</source>
         <translation>
@@ -5774,6 +5794,14 @@ Ono što ovdje upišete šalje mu se kad tražite, i ništa drugo; reprodukcija 
     <message>
         <source>Nothing found</source>
         <translation>Ništa nije pronađeno</translation>
+    </message>
+    <message>
+        <source>Fewer artists</source>
+        <translation>Manje izvođača</translation>
+    </message>
+    <message>
+        <source>More artists</source>
+        <translation>Više izvođača</translation>
     </message>
 </context>
 <context>

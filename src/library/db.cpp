@@ -4,6 +4,8 @@
 
 #include <sqlite3.h>
 
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 
 namespace arietta {
@@ -16,22 +18,59 @@ namespace {
 
 }  // namespace
 
-Statement::Statement(sqlite3* db, const char* sql) : db_(db) {
+struct KeptStatements {
+	static constexpr size_t kMost = 128;
+	std::unordered_map<std::string_view, sqlite3_stmt*> free;   // the text is the statement's own
+	bool closed = false;                                         // the connection is gone
+
+	sqlite3_stmt* take(const char* sql) {
+		const auto it = free.find(sql);
+		if (it == free.end()) return nullptr;
+		sqlite3_stmt* const s = it->second;
+		free.erase(it);
+		return s;
+	}
+	// As new, or finalized where another of the same text is kept or there are enough. (One that
+	// is not reset would hold the library open for reading.)
+	void give(sqlite3_stmt* s) {
+		const char* const sql = sqlite3_sql(s);
+		if (closed || !sql || free.size() >= kMost) {
+			sqlite3_finalize(s);
+			return;
+		}
+		sqlite3_reset(s);
+		sqlite3_clear_bindings(s);
+		if (!free.emplace(sql, s).second) sqlite3_finalize(s);
+	}
+	void close() {
+		closed = true;
+		for (const auto& [sql, s] : free) sqlite3_finalize(s);
+		free.clear();
+	}
+};
+
+Statement::Statement(sqlite3* db, const char* sql, std::shared_ptr<KeptStatements> home) : db_(db), home_(std::move(home)) {
+	if (home_ && (stmt_ = home_->take(sql))) return;
 	if (sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr) != SQLITE_OK) fail(db, sql);
 }
 
-Statement::~Statement() {
-	if (stmt_) sqlite3_finalize(stmt_);
+void Statement::let_go() {
+	if (!stmt_) return;
+	if (home_) home_->give(stmt_);
+	else sqlite3_finalize(stmt_);
+	stmt_ = nullptr;
 }
 
-Statement::Statement(Statement&& other) noexcept : db_(other.db_), stmt_(other.stmt_) { other.stmt_ = nullptr; }
+Statement::~Statement() { let_go(); }
+
+Statement::Statement(Statement&& other) noexcept : db_(other.db_), stmt_(std::exchange(other.stmt_, nullptr)), home_(std::move(other.home_)) {}
 
 Statement& Statement::operator=(Statement&& other) noexcept {
 	if (this != &other) {
-		if (stmt_) sqlite3_finalize(stmt_);
+		let_go();
 		db_ = other.db_;
-		stmt_ = other.stmt_;
-		other.stmt_ = nullptr;
+		stmt_ = std::exchange(other.stmt_, nullptr);
+		home_ = std::move(other.home_);
 	}
 	return *this;
 }
@@ -121,10 +160,12 @@ Db::Db(const std::string& path, Opening how) {
 		throw DbError("library database: cannot open " + path + ": " + why);
 	}
 	sqlite3_busy_timeout(db_, 5000);
+	kept_ = std::make_shared<KeptStatements>();
 }
 
 Db::~Db() {
-	if (db_) sqlite3_close(db_);
+	if (kept_) kept_->close();
+	if (db_) sqlite3_close_v2(db_);   // with the last of its statements, should one still be somewhere
 }
 
 void Db::exec(const char* sql) {

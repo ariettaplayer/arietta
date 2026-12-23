@@ -492,7 +492,7 @@ static int run(int argc, char** argv, QStringList& again) {
 	std::unique_ptr<LibraryStore> library;
 	try {
 		if (!args.isSet("library")) arietta::default_library_path();
-		library = std::make_unique<LibraryStore>(profiles->current());
+		library = std::make_unique<LibraryStore>(profiles->current(), nullptr, !shot);
 	} catch (const std::exception& e) {
 		std::fprintf(stderr, "arietta: %s\n", e.what());
 		return 1;

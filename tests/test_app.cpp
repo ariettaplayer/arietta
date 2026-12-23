@@ -756,6 +756,32 @@ TEST(App, PlaylistsFoundInTheMusicFolders) {
 	EXPECT_EQ(library.playlistEntries()->count(), 0);
 }
 
+// The counts of the lists that keep themselves come from a thread; one asked for before the last of
+// those lists was removed does not bring it back.
+TEST(App, ARemovedPlaylistDoesNotComeBackWithALateCount) {
+	Shelf shelf("app-late-count");
+	qint64 id = 0;
+	{
+		LibraryStore library(shelf.db);
+		id = library.newSmartPlaylist("Rated", "rated");
+		ASSERT_NE(id, 0);
+	}
+	LibraryStore library(shelf.db, nullptr, true);     // as the window starts: the counts come later
+	ASSERT_EQ(library.playlists()->count(), 1);
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));   // counted, and the answer on its way
+	library.removePlaylist(id);
+	EXPECT_EQ(library.playlists()->count(), 0);
+	bool back = false;
+	QObject::connect(library.playlists(), &QAbstractItemModel::rowsInserted, &library, [&] { back = true; });
+	QObject::connect(library.playlists(), &QAbstractItemModel::modelReset, &library, [&] { back = back || library.playlists()->count() > 0; });
+	for (int i = 0; i < 30; ++i) {
+		QCoreApplication::processEvents();
+		ASSERT_EQ(library.playlists()->count(), 0) << i;
+		ASSERT_FALSE(back) << i;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+}
+
 TEST(App, PlaylistsThatKeepThemselves) {
 	Shelf shelf("app-smart");
 	LibraryStore library(shelf.db);
@@ -8588,6 +8614,50 @@ TEST(App, RealServersOfOnesOwn) {
 	}
 }
 
+
+// The window is there at once: the albums and the playlists to begin with, the rest a moment later
+// from a thread; what is changed meanwhile, and a program that ends at once, lose nothing.
+TEST(App, ALibraryOpensQuickly) {
+	Shelf shelf("app-quick");
+	qint64 rule = 0;
+	{
+		LibraryStore library(shelf.db);
+		rule = library.newSmartPlaylist("Long enough", "length > 0.5");
+		ASSERT_NE(rule, 0);
+	}
+	const auto entries = [](LibraryStore& library) { return library.playlists()->count() == 1 ? library.playlists()->value(0, "entries").toInt() : -1; };
+	LibraryStore whole(shelf.db);
+	const int all = entries(whole);
+	ASSERT_GT(all, 0);
+	{
+		LibraryStore library(shelf.db, nullptr, true);
+		EXPECT_FALSE(library.empty());
+		EXPECT_EQ(library.albums()->count(), whole.albums()->count());
+		EXPECT_EQ(library.playlists()->count(), 1);
+		EXPECT_EQ(library.artists()->count(), 0);
+		EXPECT_TRUE(library.browseChoices().isEmpty());
+		EXPECT_TRUE(until([&] { return library.artists()->count() > 0 && entries(library) == all; }, 5000));
+		EXPECT_EQ(library.artists()->count(), whole.artists()->count());
+		EXPECT_EQ(library.summary(), whole.summary());
+		EXPECT_EQ(library.browseChoices(), whole.browseChoices());
+	}
+	{
+		// A scan at once, as the program does.
+		LibraryStore library(shelf.db, nullptr, true);
+		library.rescan();
+		EXPECT_TRUE(until([&] { return !library.scanning() && library.artists()->count() > 0 && entries(library) == all; }, 10000));
+		EXPECT_EQ(library.artists()->count(), whole.artists()->count());
+		EXPECT_EQ(library.albums()->count(), whole.albums()->count());
+	}
+	for (int i = 0; i < 10; ++i) LibraryStore gone(shelf.db, nullptr, true);
+	QCoreApplication::processEvents();
+	const QString none = QString::fromStdString((shelf.dir / "nothing.db").generic_string());
+	LibraryStore fresh(none, nullptr, true);
+	EXPECT_TRUE(fresh.empty());
+	until([] { return false; }, 200);
+	EXPECT_TRUE(fresh.empty());
+	EXPECT_EQ(fresh.summary(), QString());
+}
 
 // Several tracks chosen in a list (KeyedList.qml): played and put to play next in the order of
 // the list, rated and their ratings taken away as one change (every list that shows them follows,

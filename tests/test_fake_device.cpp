@@ -1514,6 +1514,7 @@ TEST(FakeDevice, AReceiversSignalIsKeptThroughJumpsOneAfterTheOther) {
 	std::vector<int32_t> left;
 	for (size_t i = 0; i + 8 <= got.size(); i += 8)
 		left.push_back(int32_t(uint32_t(got[i]) | uint32_t(got[i + 1]) << 8 | uint32_t(got[i + 2]) << 16 | uint32_t(got[i + 3]) << 24) >> 8);
+	while (!left.empty() && std::abs(left.back()) <= 1) left.pop_back();   // (the silence behind the end)
 	const auto at = std::find(left.begin(), left.end(), 5000001);
 	ASSERT_NE(at, left.end()) << "the last music was not played";
 	EXPECT_EQ(left.end() - at, 48000 / 2) << "the last music was not played whole";
@@ -1521,6 +1522,116 @@ TEST(FakeDevice, AReceiversSignalIsKeptThroughJumpsOneAfterTheOther) {
 	for (auto i = at; i != left.begin() && *(i - 1) == 0; --i) ++silent;
 	EXPECT_LT(silent / 48000.0, lead - 0.1) << "silence before the last music: the lead again";
 	EXPECT_GT(at - left.begin(), 48000 * 0.6) << "the first music was not heard before the jumps";
+}
+
+// A receiver's device that takes a buffer of two pieces only always runs "low", and the silence
+// that keeps its signal is then written without end: the end of the stream is still told.
+TEST(FakeDevice, TheEndIsToldOnAReceiversDeviceWithASmallBuffer) {
+	FakeDevices devices("small-buffer", "");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_small { type arietta_fake  rates [ 48000 ]  formats [ S32_LE ]  most_buffer_bytes 19200 }\n";   // 50 ms
+	AlsaOutput out("arietta_fake_small");
+	out.set_trust_plugins(true);
+	out.set_trust_clock(true);
+	out.set_lead_in(0.1);
+	AudioFormat f;
+	f.kind = SampleKind::PCM;
+	f.rate = 48000;
+	f.channels = 2;
+	f.pcm = PcmFormat::S16;
+	f.bits = 16;
+	std::string why;
+	ASSERT_TRUE(out.open(f, &why)) << why;
+	const std::vector<uint8_t> bytes(12000 * f.frame_bytes(), 1);
+	const std::atomic<bool> abort{false};
+	ASSERT_TRUE(out.write(bytes.data(), bytes.size(), abort));
+	out.finish();
+	for (int i = 0; i < 400 && !out.finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	EXPECT_TRUE(out.finished());
+	EXPECT_EQ(out.played_bytes(), bytes.size());
+	EXPECT_FALSE(out.failed()) << out.last_error();
+}
+
+// Music of another kind (16 bits, then the floats of a lossy file, then 24 bits) goes on in the
+// running card where the card's own format stays the same: started once, so a receiver keeps the
+// signal and no lead is waited for again; every sample whole. Another rate starts it anew.
+TEST(FakeDevice, AReceiversSignalIsKeptFromOneKindOfMusicToTheNext) {
+	FakeDevices devices("kinds-in-a-row", "");
+	const std::string record = devices.path("played.raw"), starts = devices.path("starts");
+	std::ofstream(devices.path("devices.conf"), std::ios::app)
+	    << "pcm.arietta_fake_screen { type arietta_fake  rates [ 44100 48000 ]  formats [ S32_LE ]  record \"" << record << "\"  starts \"" << starts << "\" }\n";
+	AlsaOutput out("arietta_fake_screen");
+	out.set_trust_plugins(true);
+	out.set_trust_clock(true);
+	const double lead = 0.4;
+	out.set_lead_in(lead);
+	const std::atomic<bool> abort{false};
+	const size_t frames = 44100 / 2;
+	// Each stream counts in values of its own, whole numbers of 16 bits in every kind.
+	const auto play = [&](PcmFormat pcm, unsigned bits, int from, uint32_t rate, bool to_the_end) {
+		AudioFormat f;
+		f.kind = SampleKind::PCM;
+		f.rate = rate;
+		f.channels = 2;
+		f.pcm = pcm;
+		f.bits = bits;
+		std::string why;
+		ASSERT_TRUE(out.open(f, &why)) << why;
+		std::vector<uint8_t> bytes(frames * f.frame_bytes());
+		for (size_t i = 0; i < frames * 2; ++i) {
+			const int v = from + (int)(i / 2) % 8000;
+			if (pcm == PcmFormat::S16) {
+				const int16_t s = (int16_t)v;
+				std::memcpy(bytes.data() + i * 2, &s, 2);
+			} else if (pcm == PcmFormat::S32) {
+				const int32_t s = v * 65536;
+				std::memcpy(bytes.data() + i * 4, &s, 4);
+			} else {
+				const float s = (float)v / 32768.0f;
+				std::memcpy(bytes.data() + i * 4, &s, 4);
+			}
+		}
+		ASSERT_TRUE(out.write(bytes.data(), bytes.size(), abort));
+		if (to_the_end) {
+			out.finish();
+			for (int i = 0; i < 400 && !out.finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			ASSERT_TRUE(out.finished());
+			EXPECT_EQ(out.played_bytes(), bytes.size());
+		} else std::this_thread::sleep_for(std::chrono::milliseconds(300));   // left in the middle
+		out.close();
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));       // the next file is looked at
+		EXPECT_FALSE(out.failed()) << out.last_error();
+	};
+	const auto started = [&] {
+		const test_files::Bytes said = read_all(starts);
+		return std::count(said.begin(), said.end(), uint8_t('\n'));
+	};
+	play(PcmFormat::S16, 16, 1000, 44100, true);
+	play(PcmFormat::F32, 32, 10000, 44100, true);
+	play(PcmFormat::S32, 24, 20000, 44100, false);
+	play(PcmFormat::S16, 16, -30000, 44100, true);
+	EXPECT_EQ(started(), 1) << "the card was stopped between two kinds of music";
+	const test_files::Bytes got = read_all(record);
+	std::vector<int32_t> left;
+	for (size_t i = 0; i + 8 <= got.size(); i += 8)
+		left.push_back(int32_t(uint32_t(got[i]) | uint32_t(got[i + 1]) << 8 | uint32_t(got[i + 2]) << 16 | uint32_t(got[i + 3]) << 24));
+	size_t ended = 0;
+	for (const int from : {1000, 10000, 20000, -30000}) {
+		size_t at = ended;
+		while (at < left.size() && left[at] != from * 65536) ++at;
+		ASSERT_LT(at, left.size()) << from;
+		if (ended) {
+			EXPECT_LT((double)(at - ended) / 44100, lead) << from << ": the lead again";
+			for (size_t i = ended; from != -30000 && i < at; ++i) ASSERT_LE(std::abs(left[i]), 256) << "between two streams, before " << from;
+		}
+		size_t n = 0;
+		while (n < frames && at + n < left.size() && left[at + n] == (from + (int)n % 8000) * 65536) ++n;
+		if (from != 20000) EXPECT_EQ(n, frames) << from;
+		else EXPECT_GT(n, frames / 4);
+		ended = at + n;
+	}
+	play(PcmFormat::S16, 16, 1000, 48000, true);
+	EXPECT_EQ(started(), 2);
 }
 
 // The self-test through a card with a loopback (the stand-in's twin that hears what it plays):

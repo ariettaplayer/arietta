@@ -21,6 +21,10 @@
 class Discs;
 class Playback;
 
+// What a rip's page and the note at its end say of music hidden before track 1 that the drive could not
+// give (sectors there; the rest of that stretch is silent); nothing where there is none.
+QString pregap_warning(int unread);
+
 class Ripper : public QObject {
 	Q_OBJECT
 	// "state": "" (nothing yet), "working", "done", "failed", "stopped"; "stage" (table,
@@ -28,7 +32,7 @@ class Ripper : public QObject {
 	// (0 to 1), "pace" (of the first readings, in times the music's pace; 0 not known), "left"
 	// (seconds, worked out; -1 not known), "once" (read once from now on); when done: "folder", "folderUrl", "log", "problem", "drive", "offset",
 	// "results" ([{"number", "title", "verdict": accurate|agreed|once|doubtful|stopped|repaired|unproven, "ar", "ctdb",
-	// "mended"}]), "accurate", "doubtful", "discInCtdb".
+	// "mended"}]), "accurate", "doubtful", "discInCtdb", "pregap" (pregap_warning(), or nothing).
 	Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
 
 public:

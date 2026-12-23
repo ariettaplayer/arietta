@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <random>
@@ -97,6 +98,29 @@ public:
 	bool gives_q = true;                   // gives each sector's Q with its audio
 	int q_audio_shift = 0;                 // that Q names a place this far from the sector it came with
 	int speed_now = 0, speed_top = 0;      // what its capabilities page says of its speed (kB/s; 0: nothing)
+	// After so many sectors read in a row it takes ten seconds and gives the next eight as silence
+	// (sixteen where they begin a read), unflagged, saying that all went well. 0: never. `stall_keeps`:
+	// asked for the same again at once it gives the same nothing, until it has read elsewhere.
+	int stall_every = 0;
+	bool stall_keeps = false;
+	bool stall_c2 = false;                 // only where error pointers are asked for with several sectors
+	std::set<int32_t> hollow_alone;        // read alone, these come as silence after 6.4 s
+	int32_t asked_at = 0;                  // where the read it is asked for now begins
+	bool stall_refuses = false;            // refuses the read after the stall instead of giving silence
+	int64_t stalled = 0;
+	// What drives do with the way they are asked (ReadWay). `minds`: the ways that give it the trouble
+	// named after it; none: no trouble.
+	using Minds = std::function<bool(const arietta::ReadWay& way, int count, bool c2, bool q)>;
+	Minds refuses;                         // says no at once
+	Minds stalls;                          // takes six seconds and says no
+	Minds crawls;                          // reads at a fifth of the music's pace
+	Minds drags;                           // reads at six times the music's pace, no more
+	Minds flags_all;                       // its pointers flag every byte
+	Minds spoils;                          // gives other audio
+	bool q_in_front = false;               // gives the Q before the pointers
+	bool byte_behind = false;              // the byte over the pointers of 296 behind them
+	int crawls_above = 0;                  // set faster than this (kB/s) it reads at a fifth of the music's pace
+	int64_t crawl_from = 0;                // `crawls` begins once so many sectors came from the disc
 	int leftovers = 0;                     // after a sector read from the disc comes wrongly, so many of the
 	                                       // read's next sectors are what the read before gave at their places
 
@@ -125,12 +149,32 @@ public:
 	}
 	Speeds speeds() override { return {speed_now, speed_top}; }
 	double clock() override { return now_; }
-	std::string isrc(int track) override { return track >= 1 && track <= (int)disc_.isrc.size() ? disc_.isrc[(size_t)track - 1] : ""; }
+	double isrc_takes = 0;                 // seconds it looks for each track's code
+	std::string isrc(int track) override { now_ += isrc_takes; return track >= 1 && track <= (int)disc_.isrc.size() ? disc_.isrc[(size_t)track - 1] : ""; }
 	std::string mcn() override { return disc_.mcn; }
 
 	bool read_audio(int32_t lsn, int count, uint8_t* audio, uint8_t* c2, uint8_t* q, std::string* why) override {
 		++commands;
 		if (count <= 0) return true;
+		asked_at = lsn;
+		if (count == 1 && hollow_alone.count(lsn)) {
+			now_ += 6.4;
+			std::memset(audio, 0, 2352);
+			if (c2) std::memset(c2, 0, 294);
+			if (q) make_q(lsn, q);
+			return true;
+		}
+		if (refuses && refuses(way_, count, c2, q)) {
+			if (why) *why = "refused";
+			now_ += 0.002;
+			return false;
+		}
+		if (stalls && stalls(way_, count, c2, q)) {
+			now_ += 6.4;
+			return false;
+		}
+		if ((crawls && disc_sectors >= crawl_from && crawls(way_, count, c2, q)) || (crawls_above > 0 && speed_now > crawls_above)) now_ += count / 75.0 * 5;
+		if (drags && drags(way_, count, c2, q)) now_ += count / 75.0 / 6;
 		if (count > largest || (c2 && !gives_c2) || (q && !gives_q) || !reachable(lsn, count)) {
 			if (why) *why = "refused";
 			now_ += 0.002;
@@ -172,6 +216,55 @@ public:
 			gave.push_back(std::move(s));
 		}
 		memory_ = std::move(gave);
+		if (c2 && flags_all && flags_all(way_, count, c2, q)) std::memset(c2, 0xff, (size_t)count * 294);
+		if (spoils && spoils(way_, count, c2, q)) audio[100] ^= 0x55;
+		if (c2 && (way_.c2 == 296 || (q && q_in_front != way_.q_first))) {
+			// The answer as this drive lays it out, taken apart as the ripper believes it to be.
+			const int each = arietta::answer_bytes(way_, true, q != nullptr);
+			Bytes raw((size_t)count * each, 0);
+			for (int i = 0; i < count; ++i) {
+				uint8_t* at = raw.data() + (size_t)i * each;
+				std::memcpy(at, audio + (size_t)i * 2352, 2352);
+				at += 2352;
+				if (q && q_in_front) {
+					std::memcpy(at, q + (size_t)i * 12, 12);
+					at += 16;
+				}
+				const uint8_t* bits = c2 + (size_t)i * 294;
+				if (way_.c2 == 296) {
+					uint8_t any = 0;
+					for (int b = 0; b < 294; ++b) any |= bits[b];
+					at[byte_behind ? 294 : 0] = any;
+					std::memcpy(at + (byte_behind ? 0 : 2), bits, 294);
+				} else std::memcpy(at, bits, 294);
+				if (q && !q_in_front) std::memcpy(at + way_.c2, q + (size_t)i * 12, 12);
+			}
+			arietta::take_apart(raw.data(), count, way_, audio, c2, q);
+		}
+		if (stall_every > 0 && (!stall_c2 || (c2 && count > 1))) {
+			if (stall_keeps && lsn == hollow_at_ && count == hollow_count_) {
+				std::memset(audio + (size_t)hollow_from_ * 2352, 0, (size_t)hollow_n_ * 2352);
+				return true;
+			}
+			if (lsn != in_a_row_at_) in_a_row_ = 0;
+			hollow_at_ = INT32_MIN;
+			if (in_a_row_ + count > stall_every && count >= 8) {
+				hollow_from_ = std::min(count - 8, std::max(0, stall_every - in_a_row_));
+				hollow_n_ = std::min(count - hollow_from_, hollow_from_ == 0 ? 16 : 8);
+				std::memset(audio + (size_t)hollow_from_ * 2352, 0, (size_t)hollow_n_ * 2352);
+				if (c2) std::memset(c2 + (size_t)hollow_from_ * 294, 0, (size_t)hollow_n_ * 294);
+				hollow_at_ = lsn;
+				hollow_count_ = count;
+				now_ += 10;
+				++stalled;
+				if (stall_refuses) {
+					in_a_row_ = 0;
+					return false;
+				}
+				in_a_row_ = count - hollow_from_ - hollow_n_;
+			} else in_a_row_ += count;
+			in_a_row_at_ = lsn + count;
+		}
 		return true;
 	}
 
@@ -233,6 +326,8 @@ public:
 	const RipDisc& disc() const { return disc_; }
 
 private:
+	int in_a_row_ = 0, hollow_from_ = 0, hollow_n_ = 0, hollow_count_ = 0;
+	int32_t in_a_row_at_ = INT32_MIN, hollow_at_ = INT32_MIN;
 	struct Sector {
 		Bytes audio, c2;
 		int32_t at = 0;                    // the drive's sector it was read as

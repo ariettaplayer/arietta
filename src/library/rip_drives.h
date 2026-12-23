@@ -28,7 +28,12 @@ void remember_drive(const std::string& memory, const DriveIdentity& drive, const
 // Everything at once: the drive as it was kept, else examined now (error pointers, the sectors
 // around the program, its cache) with its offset from the list where `fetch` can get it. `how`
 // says which in words.
-DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipFetch& fetch, std::string* how = nullptr);
+// A drive not yet tried (drive_audition.h) is, which takes some seconds; `told` hears of it before,
+// `stop` ends it with the read it is in: what is returned then is not `examined`, and is neither to be
+// ripped with nor kept (rip_disc() with a `progress` that says stop asks nothing of the drive, and
+// remember_drive() keeps only what is examined).
+DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipFetch& fetch, std::string* how = nullptr, const std::function<void()>& told = {},
+                          const std::function<bool()>& stop = {});
 
 // Asking the web the plain way (the engine's HTTP), as every request of Arietta says who asks.
 RipFetch plain_fetch(int timeout_ms = 20000);

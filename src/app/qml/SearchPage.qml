@@ -28,18 +28,55 @@ BrowsePage {
         spacing: 10
         visible: !page.pending && !page.nothing
 
-        Flow {
+        // The artists: two lines of them (a common word finds dozens, whose names filled the window
+        // and left no room for the albums and the tracks), the rest when asked for.
+        RowLayout {
             Layout.fillWidth: true
             spacing: 8
             visible: library.foundArtists.count > 0
-            Repeater {
-                model: library.foundArtists
-                TextButton {
-                    required property var personId
-                    required property string name
-                    text: name
-                    onClicked: page.artistOpened(personId)
+
+            Flickable {
+                id: artists
+                objectName: "foundArtists"
+                property bool all: false
+                readonly property real twoLines: 2 * 34 + names.spacing
+                readonly property bool more: names.implicitHeight > twoLines
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(names.implicitHeight, all ? Math.max(twoLines, page.height * 0.45) : twoLines)
+                contentHeight: all ? names.implicitHeight : height
+                contentWidth: width
+                interactive: all
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: artists.contentHeight > artists.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+                onAllChanged: contentY = 0
+
+                Flow {
+                    id: names
+                    width: artists.width
+                    spacing: 8
+                    Repeater {
+                        model: library.foundArtists
+                        TextButton {
+                            required property var personId
+                            required property string name
+                            text: name
+                            enabled: artists.all || y < artists.twoLines      // Tab passes over those out of view
+                            onClicked: page.artistOpened(personId)
+                        }
+                    }
                 }
+                Connections {
+                    target: library.foundArtists
+                    function onModelReset() { artists.all = false }
+                }
+            }
+            TextButton {
+                Layout.alignment: Qt.AlignTop
+                visible: artists.more
+                choice: true
+                text: artists.all ? qsTr("Fewer artists") : qsTr("More artists")
+                onClicked: artists.all = !artists.all
             }
         }
         AlbumGrid {

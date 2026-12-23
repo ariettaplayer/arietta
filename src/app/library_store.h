@@ -90,7 +90,10 @@ class LibraryStore : public QObject {
 	Q_PROPERTY(QString tracksTime READ tracksTime NOTIFY tracksShown)
 
 public:
-	explicit LibraryStore(const QString& file, QObject* parent = nullptr);
+	// `quick`: the window is to be there at once. The albums and the playlists are read here, what takes
+	// longer in a large library (the artists, the composers, the numbers, the choices above the
+	// lists) by a thread, and shown as soon as it is there; until then those are empty.
+	explicit LibraryStore(const QString& file, QObject* parent = nullptr, bool quick = false);
 	~LibraryStore() override;
 
 	RowModel* albums() { return &albums_; }
@@ -520,6 +523,7 @@ private:
 	QString artist_name_;
 	qint64 open_album_ = 0, shown_artist_ = 0, open_playlist_ = 0;
 	QString last_search_;
+	std::unique_ptr<arietta::Library> search_reader_;              // the search thread's alone, once made
 	QThreadPool search_pool_;
 	quint64 search_request_ = 0;
 	bool searching_ = false;
@@ -534,7 +538,10 @@ private:
 	std::thread relocation_thread_;
 	std::atomic<bool> stop_relocation_{false};
 	int relocation_asked_ = 0;                                   // a look asked for later makes an earlier one's answer stale
-	std::thread scan_thread_;
+	void giveMemoryBackSoon();
+	std::thread scan_thread_, start_thread_;
+	bool starting_ = false;            // start_thread_ has not brought its lists yet
+	void readTheRest();
 	std::atomic<bool> stop_scan_{false};
 	QTimer share_look_;                                  // folders on a network share, looked through again now and then
 	bool look_at_shares_ = false;                        // watchFolders was called
@@ -563,6 +570,15 @@ private:
 	bool convert_planning_ = false;
 	std::atomic<int> plan_asked_{0};
 	QThreadPool plan_pool_;            // one thread: the plans, one after the other
+	// How much is in the playlists that keep themselves: each asks its rule of the whole library.
+	// Where that takes long (counted_ms_: how long it took last; 0.4 s for five of them and a
+	// million tracks) a thread counts, and until it has the numbers of before are shown.
+	QThreadPool count_pool_;
+	QHash<qint64, QPair<int, double>> smart_counts_;
+	double counted_ms_ = 0;
+	quint64 count_asked_ = 0;
+	void countSmartLists();
+	void showPlaylists(const std::vector<arietta::PlaylistRow>& all);
 	QStringList plan_lines(const arietta::ConvertPlan& plan, bool replace) const;
 	std::atomic<bool> stop_convert_{false};
 	QVariantMap converting_;

@@ -5234,6 +5234,10 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Titel %1</translation>
     </message>
     <message>
+        <source>Trying how this drive is best read (once)</source>
+        <translation>Es wird ausprobiert, wie dieses Laufwerk am besten gelesen wird (einmalig)</translation>
+    </message>
+    <message>
         <source>Reading the disc&apos;s table</source>
         <translation>Inhaltsverzeichnis der CD wird gelesen</translation>
     </message>
@@ -5248,6 +5252,10 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Finding the drive&apos;s read offset</source>
         <translation>Leseversatz des Laufwerks wird ermittelt</translation>
+    </message>
+    <message>
+        <source>Reading the tracks&apos; codes (ISRC)</source>
+        <translation>Codes der Titel werden gelesen (ISRC)</translation>
     </message>
     <message>
         <source>Reading %1</source>
@@ -5473,6 +5481,10 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         <translation>Die CD konnte nicht gerippt werden: %1</translation>
     </message>
     <message>
+        <source>Stopped before any track was read.</source>
+        <translation>Angehalten, bevor ein Titel gelesen wurde.</translation>
+    </message>
+    <message>
         <source>Stopped. The tracks ripped before are whole; the log says how far it got.</source>
         <translation>Angehalten. Die zuvor gerippten Titel sind vollständig; das Protokoll sagt, wie weit es kam.</translation>
     </message>
@@ -5506,6 +5518,13 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
 </context>
 <context>
     <name>Ripper</name>
+    <message numerus="yes">
+        <source>%n sector(s) before track 1 could not be read. If music is hidden there, it is missing from this rip.</source>
+        <translation>
+            <numerusform>%n Sektor vor Titel 1 konnte nicht gelesen werden. Falls dort Musik versteckt ist, fehlt sie in diesem Rip.</numerusform>
+            <numerusform>%n Sektoren vor Titel 1 konnten nicht gelesen werden. Falls dort Musik versteckt ist, fehlt sie in diesem Rip.</numerusform>
+        </translation>
+    </message>
     <message numerus="yes">
         <source>%n track(s) may not be right: a sector was never read the same way often enough, or the databases know the track otherwise.</source>
         <translation>
@@ -5649,6 +5668,14 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>Nothing found</source>
         <translation>Nichts gefunden</translation>
+    </message>
+    <message>
+        <source>Fewer artists</source>
+        <translation>Weniger Interpreten</translation>
+    </message>
+    <message>
+        <source>More artists</source>
+        <translation>Weitere Interpreten</translation>
     </message>
 </context>
 <context>

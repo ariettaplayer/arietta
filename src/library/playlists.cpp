@@ -138,7 +138,7 @@ int64_t Library::keep_found_playlist(int64_t root, const std::string& path, int6
 
 void Library::playlist_changed(int64_t id) { db_.prepare("UPDATE playlists SET changed = ? WHERE id = ?").bind(1, now()).bind(2, id).run(); }
 
-std::vector<PlaylistRow> Library::playlists() {
+std::vector<PlaylistRow> Library::playlists(bool totals) {
 	std::vector<PlaylistRow> out;
 	Statement s = db_.prepare("SELECT p.id, p.name, p.changed, COUNT(i.id), COALESCE(SUM(COALESCE(t.seconds, i.seconds)), 0), p.rule, p.found_path, r.path"
 	                          " FROM playlists p LEFT JOIN playlist_items i ON i.playlist = p.id LEFT JOIN tracks t ON t.id = i.track LEFT JOIN roots r ON r.id = p.found_root"
@@ -159,25 +159,25 @@ std::vector<PlaylistRow> Library::playlists() {
 		}
 		out.push_back(std::move(p));
 	}
-	// One that keeps itself holds what its rule finds now.
-	for (PlaylistRow& p : out) {
-		if (!p.smart) continue;
-		TrackQuery query;
-		QueryError error;
-		p.entries = 0;
-		p.seconds = 0;
-		if (!parse_rule(p.rule, query, &error, p.id)) {
-			p.rule_problem = error.what;
-			continue;
-		}
-		totals_where(query, p.entries, p.seconds);
-	}
+	for (PlaylistRow& p : out)
+		if (p.smart) count_smart(p, totals);
 	return out;
 }
 
+// One that keeps itself holds what its rule finds now.
+void Library::count_smart(PlaylistRow& p, bool totals) {
+	TrackQuery query;
+	QueryError error;
+	p.entries = 0;
+	p.seconds = 0;
+	if (!parse_rule(p.rule, query, &error, p.id)) p.rule_problem = error.what;
+	else if (totals) totals_where(query, p.entries, p.seconds);
+}
+
 bool Library::playlist(int64_t id, PlaylistRow& out) {
-	for (PlaylistRow& p : playlists())
+	for (PlaylistRow& p : playlists(false))
 		if (p.id == id) {
+			if (p.smart) count_smart(p, true);
 			out = std::move(p);
 			return true;
 		}

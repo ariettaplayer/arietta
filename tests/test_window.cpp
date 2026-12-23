@@ -578,6 +578,45 @@ TEST(Window, TheSearchWaitsUntilTheTypingPauses) {
 	EXPECT_GT(w.library.foundAlbums()->count(), 0);
 }
 
+// A word that many artists have in their names: they keep to two lines until asked for, so that
+// the albums and the tracks found are in view.
+TEST(Window, ManyArtistsFoundLeaveRoomForTheRest) {
+	Music music("window-search-crowd");
+	for (int i = 10; i < 50; ++i) music.put("Crowded Orchestra " + std::to_string(i) + " - Album (2020)/01 - Song.wav", 0.1);
+	{
+		arietta::Library library(music.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(library, options);
+	}
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("search:crowded"));
+	ASSERT_NE(w.window, nullptr);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.foundArtists()->count() == 40; }, 3000));
+	QTest::qWait(300);
+	auto* artists = w.window->findChild<QQuickItem*>("foundArtists");
+	ASSERT_NE(artists, nullptr);
+	EXPECT_LE(artists->height(), 80);
+	EXPECT_GE(artists->height(), 34);
+	// What is in the window's view of the tracks and the albums.
+	const auto room = [&](const QString& f) { return f.startsWith("row: ") && f.contains("Song"); };
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.contains("More artists"); })) << w.focus().toStdString();
+	int buttons = 0;
+	w.press(Qt::Key_Return);
+	QTest::qWait(100);
+	EXPECT_GT(artists->height(), 100);
+	EXPECT_TRUE(w.focus().contains("Fewer artists")) << w.focus().toStdString();
+	w.press(Qt::Key_Return);
+	QTest::qWait(100);
+	EXPECT_LE(artists->height(), 80);
+	// From the button the next stops are the albums and the tracks, not forty names.
+	while (!room(w.focus()) && buttons++ < 6) w.press(Qt::Key_Tab);
+	EXPECT_LT(buttons, 6) << w.focus().toStdString();
+	QQuickItem* row = w.window->activeFocusItem();
+	ASSERT_NE(row, nullptr);
+	EXPECT_LT(row->mapToScene(QPointF(0, 0)).y(), w.window->height() - 150) << "the tracks are out of view";
+}
+
 TEST(Window, QueueFromSearchWithTheKeyboard) {
 	Music music("window-search-queue");
 	qputenv("ARIETTA_CD_DRIVES", "");
@@ -1780,6 +1819,50 @@ TEST(Window, QuittingWhileACdIsRippedAsksFirst) {
 	EXPECT_EQ(w.ripper.state().value("state").toString(), "working");   // (the quit ends it, in main.cpp)
 	w.ripper.stop();
 	EXPECT_TRUE(QTest::qWaitFor([&] { return w.ripper.state().value("state").toString() != "working"; }, 20000));
+	qputenv("ARIETTA_CD_DRIVES", "");
+	fs::remove(image.cue);
+	fs::remove(fs::path(image.cue).replace_extension(".bin"));
+}
+
+// Sectors before track 1 the drive cannot give are said on the rip's page, not in the log alone:
+// music may be hidden there. A disc whose pause there is read says nothing of it.
+TEST(Window, APregapThatCouldNotBeReadIsSaidOnTheRipsPage) {
+	EXPECT_TRUE(pregap_warning(0).isEmpty());
+	Music music("window-pregap");
+	const cd_test::Disc image = cd_test::write_disc("window-pregap", {{"One", "", 700}, {"Two", "", 600}}, "Hidden Disc", "Test Band", 60);
+	qputenv("ARIETTA_CD_DRIVES", QByteArray(image.cue.c_str()));
+	for (const bool bad : {false, true}) {
+		SCOPED_TRACE(bad);
+		qputenv("ARIETTA_CD_BAD_SECTORS", bad ? "20-49" : "");
+		Window w(music, "");
+		ASSERT_TRUE(w.window);
+		w.discs.lookNow();
+		ASSERT_TRUE(w.discs.present());
+		ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openRip"));
+		w.ripper.start({{"folder", QUrl::fromLocalFile(QString::fromStdString((music.dir / (bad ? "bad" : "good")).generic_string())).toString()}, {"kind", "flac"}});
+		ASSERT_TRUE(QTest::qWaitFor([&] { return w.ripper.state().value("state").toString() != "working"; }, 30000));
+		const QVariantMap st = w.ripper.state();
+		ASSERT_EQ(st.value("state").toString(), "done") << st.value("problem").toString().toStdString();
+		EXPECT_EQ(st.value("results").toList().size(), 2);
+		w.settle();
+		QQuickItem* shown = nullptr;
+		const std::function<void(QQuickItem*)> look = [&](QQuickItem* item) {
+			if (!item->isVisible()) return;
+			if (item->property("text").toString().startsWith(QStringLiteral("30 sectors before track 1 could not be read."))) shown = item;
+			for (QQuickItem* child : item->childItems()) look(child);
+		};
+		look(w.window->contentItem());
+		// (Scrolled to it, for the picture.)
+		for (QQuickItem* up = shown; up; up = up->parentItem())
+			if (up->property("contentY").isValid()) {
+				up->setProperty("contentY", std::max(0.0, shown->mapToItem(up, QPointF()).y() + up->property("contentY").toDouble() - 200));
+				break;
+			}
+		w.settle();
+		EXPECT_EQ(shown != nullptr, bad) << st.value("log").toString().toStdString();
+		if (const QByteArray to = qgetenv("ARIETTA_TEST_PICTURE"); bad && !to.isEmpty()) w.window->grabWindow().save(QString::fromLocal8Bit(to));
+	}
+	qunsetenv("ARIETTA_CD_BAD_SECTORS");
 	qputenv("ARIETTA_CD_DRIVES", "");
 	fs::remove(image.cue);
 	fs::remove(fs::path(image.cue).replace_extension(".bin"));

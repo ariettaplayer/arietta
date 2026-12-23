@@ -111,6 +111,13 @@ if [ "$(cat "$place/drivers" 2>/dev/null || echo unset)" != "drivers=$drivers" ]
   wine_env wineserver -w
   echo "drivers=$drivers" > "$place/drivers"
 fi
+if [ -z "$builtin" ]; then
+  # One program at a time in a prefix: the first to end takes Wine's background processes with it,
+  # and with them every other program there, which then ends in the middle, without a word and with 0
+  # (a run of the app's tests on 2026-12-23, and most likely one of 2026-12-16).
+  exec 9> "$place/lock"
+  flock 9
+fi
 if [ -n "$builtin" ]; then
   wine_env wine "$exe" "$@"
   exit $?
@@ -129,5 +136,6 @@ if [ -n "$asio" ]; then
 fi
 wine_env WINEPATH="$libraries" ${qt_log:+QT_FORCE_STDERR_LOGGING=1} ${ARIETTA_WASAPI_DEBUG:+ARIETTA_WASAPI_DEBUG=1} \
   ${asio:+ARIETTA_FAKE_ASIO="$(dos "$asio")"} \
+  ${ARIETTA_WASAPI_FAULT:+ARIETTA_WASAPI_FAULT="$ARIETTA_WASAPI_FAULT"} \
   ${ARIETTA_DOP_TRUST_VIRTUAL:+ARIETTA_DOP_TRUST_VIRTUAL=$ARIETTA_DOP_TRUST_VIRTUAL} \
   wine "$exe" "$@"

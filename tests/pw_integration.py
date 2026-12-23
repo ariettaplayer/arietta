@@ -3746,6 +3746,57 @@ def wasapi_exclusive_plays_every_sample(t, inst, exe, files):
     expect_whole_counter(t, pcm, files['count6_frames'], pieces=1)
 
 
+def play_with_a_fault(t, inst, exe, songs, fault):
+    """Plays in the exclusive way on a driver that misbehaves so; what was recorded, and what the output said it did."""
+    text, code, direct = wasapi_outputs(inst, exe)
+    if not t.expect(direct, 'no output to have alone is listed'):
+        return None, ''
+    rec = Recorder(inst, 48000)
+    player = Player(inst, exe, ['--direct', direct[0]] + songs, extra_env={'ARIETTA_WASAPI_FAULT': fault, 'ARIETTA_WASAPI_DEBUG': '1'})
+    code = player.finish(90)
+    pcm = rec.stop()
+    said = '\n'.join(player.lines)
+    t.expect(code == 0, 'exit code %s' % code)
+    if code != 0:
+        t.note(said[-1500:])
+    return pcm, said
+
+
+def expect_both_songs(t, pcm, files):
+    """The counter file and then the mono one, each whole, in order and once."""
+    first = [((n + 1) << 8, -((n + 1) << 8)) for n in range(files['count6_frames'])]
+    second = [((n + 1) << 8, (n + 1) << 8) for n in range(files['mono3_frames'])]
+    heard = frames_of(pcm, 2)
+    t.expect(heard == first + second, '%d frames were heard, expected %d and %d, every one as in the files' % (len(heard), len(first), len(second)))
+
+
+@windows_scenario
+def wasapi_a_device_that_never_wakes_is_played_to_by_the_clock(t, inst, exe, files):
+    """Windows, exclusive: a driver that never asks for a buffer is opened again by the clock; every sample arrives, once"""
+    pcm, said = play_with_a_fault(t, inst, exe, [files['count6'], files['mono3']], 'silent')
+    if pcm is not None:
+        expect_both_songs(t, pcm, files)
+        t.expect(said.count('opened again by the clock') == 1, 'it was opened again %d times: the second song should have known' % said.count('opened again by the clock'))
+
+
+@windows_scenario
+def wasapi_a_device_still_busy_from_arietta_itself_is_waited_for(t, inst, exe, files):
+    """Windows, exclusive: a device that says for a moment after its close that it is in use is waited for between two songs"""
+    pcm, said = play_with_a_fault(t, inst, exe, [files['count6'], files['mono3']], 'busy')
+    if pcm is not None:
+        expect_both_songs(t, pcm, files)
+        t.expect('in use just after Arietta closed it' in said, 'it was never in use')
+
+
+@windows_scenario
+def wasapi_a_format_taken_and_then_refused_gives_way_to_the_next(t, inst, exe, files):
+    """Windows, exclusive: a format the driver says it takes and then refuses gives way to the next; every sample arrives, once"""
+    pcm, said = play_with_a_fault(t, inst, exe, [files['count6']], 'format')
+    if pcm is not None:
+        expect_whole_counter(t, pcm, files['count6_frames'], pieces=1)
+        t.expect('refused, 0x88890008' in said, 'nothing was refused')
+
+
 @windows_scenario
 def wasapi_pause_and_seek(t, inst, exe, files):
     """Windows, shared: a pause loses nothing and fades both ways; a seek lands 10 s on with nothing else in between"""

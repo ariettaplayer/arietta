@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/wasapi_output.h"
+#include "engine/exclusive_open.h"
 #include "engine/float_samples.h"
 
 #include <windows.h>
@@ -19,6 +20,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <future>
+#include <map>
+#include <optional>
+#include <set>
 
 namespace arietta {
 
@@ -262,15 +266,12 @@ uint32_t mask_for(const AudioFormat& fmt) {
 	return named ? named : usual_mask(fmt.channels);
 }
 
-// Asks an exclusive device for a sample format at a rate, in every form a driver may want it in:
-// with the stream's channel mask; with none, where the device names no loudspeakers for as many
-// channels (its engine's format has no mask, as a USB interface of numbered outputs says: such a
-// driver takes only a format without one); with the mask of the format Windows' engine runs the
-// device at, which its driver has taken already; and for two channels or one, as a plain
-// WAVEFORMATEX (a few drivers take no other). The first form taken is `chosen`; the answer is
-// that one's, or the last refusal's. Each try and its answer go into `tried` where given.
-HRESULT ask_exclusive(IAudioClient* client, WasapiOutput::Sample s, uint32_t rate, uint32_t channels, uint32_t mask,
-                      const WaveInfo& mix, const WaveInfo& engine, WAVEFORMATEXTENSIBLE* chosen, std::vector<std::string>* tried) {
+// The forms a driver may want a sample format in, at a rate: with the stream's channel mask; with
+// none, where the device names no loudspeakers for as many channels (its engine's format has no
+// mask, as a USB interface of numbered outputs says: such a driver takes only a format without
+// one); with the mask of the format Windows' engine runs the device at, which its driver has taken
+// already; and for two channels or one, as a plain WAVEFORMATEX (a few drivers take no other).
+std::vector<WAVEFORMATEXTENSIBLE> forms_of(WasapiOutput::Sample s, uint32_t rate, uint32_t channels, uint32_t mask, const WaveInfo& mix, const WaveInfo& engine) {
 	std::vector<WAVEFORMATEXTENSIBLE> forms;
 	const auto add_mask = [&](uint32_t m) {
 		for (const WAVEFORMATEXTENSIBLE& f : forms)
@@ -286,24 +287,88 @@ HRESULT ask_exclusive(IAudioClient* client, WasapiOutput::Sample s, uint32_t rat
 		plain.Format.cbSize = 0;
 		forms.push_back(plain);
 	}
+	return forms;
+}
+
+std::string form_words(const WAVEFORMATEXTENSIBLE& f) {
+	char how[48];
+	if (f.Format.wFormatTag == WAVE_FORMAT_PCM) std::snprintf(how, sizeof how, "plain");
+	else std::snprintf(how, sizeof how, "mask 0x%X", (unsigned)f.dwChannelMask);
+	return format_name(info_of(&f.Format)) + ", " + how;
+}
+
+std::string answer_words(HRESULT hr) {
+	char code[16];
+	std::snprintf(code, sizeof code, "0x%08lX", (unsigned long)hr);
+	return hr == S_OK ? std::string("taken") : "refused, " + std::string(code);
+}
+
+// In use, not allowed or gone: said of the device, not of the format it was asked about.
+bool not_about_the_format(HRESULT hr) {
+	return hr == AUDCLNT_E_DEVICE_IN_USE || hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || hr == AUDCLNT_E_DEVICE_INVALIDATED;
+}
+
+// Asks an exclusive device for a sample format at a rate, in every form. The first form taken is
+// `chosen`; the answer is that one's, or the last refusal's. Each try and its answer go into
+// `tried` where given.
+HRESULT ask_exclusive(IAudioClient* client, WasapiOutput::Sample s, uint32_t rate, uint32_t channels, uint32_t mask,
+                      const WaveInfo& mix, const WaveInfo& engine, WAVEFORMATEXTENSIBLE* chosen, std::vector<std::string>* tried) {
 	HRESULT hr = AUDCLNT_E_UNSUPPORTED_FORMAT;
-	for (const WAVEFORMATEXTENSIBLE& f : forms) {
+	for (const WAVEFORMATEXTENSIBLE& f : forms_of(s, rate, channels, mask, mix, engine)) {
 		hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &f.Format, nullptr);
-		if (tried) {
-			char how[48];
-			if (f.Format.wFormatTag == WAVE_FORMAT_PCM) std::snprintf(how, sizeof how, "plain");
-			else std::snprintf(how, sizeof how, "mask 0x%X", (unsigned)f.dwChannelMask);
-			char code[16];
-			std::snprintf(code, sizeof code, "0x%08lX", (unsigned long)hr);
-			tried->push_back(format_name(info_of(&f.Format)) + ", " + how + ": " + (hr == S_OK ? std::string("taken") : "refused, " + std::string(code)));
-		}
+		if (tried) tried->push_back(form_words(f) + ": " + answer_words(hr));
 		if (hr == S_OK) {
 			if (chosen) *chosen = f;
 			return hr;
 		}
-		if (hr == AUDCLNT_E_DEVICE_IN_USE || hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || hr == AUDCLNT_E_DEVICE_INVALIDATED) return hr;
+		if (not_about_the_format(hr)) return hr;
 	}
 	return hr;
+}
+
+// What is remembered of the devices, by their ids, for as long as Arietta runs.
+struct Remembered {
+	std::mutex mutex;
+	std::map<std::string, int64_t> closed_at;   // when Arietta last let go of one it had alone
+	std::set<std::string> never_wakes;          // opened to be woken by it, it never did, and by the clock it plays
+};
+Remembered& remembered() {
+	static Remembered r;
+	return r;
+}
+
+// Waits a moment for a device Arietta itself has just let go of, and says whether to ask again.
+bool wait_for_it(const std::string& id, int& tries) {
+	std::optional<int64_t> ago;
+	{
+		std::lock_guard lock(remembered().mutex);
+		const auto at = remembered().closed_at.find(id);
+		if (at != remembered().closed_at.end()) ago = now_ms() - at->second;
+	}
+	const std::optional<int> ms = wait_for_own_close(tries, ago);
+	if (!ms) return false;
+	++tries;
+	Sleep((DWORD)*ms);
+	return true;
+}
+
+// Notes, when it goes, that Arietta has let go of a device. Made before what holds the device, so
+// that it goes after it.
+struct LetGo {
+	std::string id;            // empty: nothing was held
+	~LetGo() {
+		if (id.empty()) return;
+		std::lock_guard lock(remembered().mutex);
+		remembered().closed_at[id] = now_ms();
+	}
+};
+
+// Tests only: drivers that misbehave, which Wine has none of (ARIETTA_WASAPI_FAULT). "format": the
+// first form of every opening is refused although the device said it takes it; "busy": in use for
+// the first four tries after Arietta closed it; "silent": opened to be woken, it never wakes.
+bool fault(const char* name) {
+	static const char* const set = std::getenv("ARIETTA_WASAPI_FAULT");
+	return set && std::strcmp(set, name) == 0;
 }
 
 // What a device takes in exclusive mode, asked format by format.
@@ -353,7 +418,15 @@ void describe(IMMDevice* device, const Endpoint& e, bool exclusive, DeviceCaps& 
 	if (exclusive) {
 		HRESULT refused = S_OK;
 		bool only_format = true;
-		probe_exclusive(client.p, mix, engine_format(device), caps, &refused, &only_format);
+		// Just let go of by Arietta itself (another setting of the output, another session): asked again.
+		for (int tries = 0;;) {
+			refused = S_OK;
+			only_format = true;
+			probe_exclusive(client.p, mix, engine_format(device), caps, &refused, &only_format);
+			if (refused != AUDCLNT_E_DEVICE_IN_USE || !wait_for_it(e.id, tries)) break;
+			caps.rates.clear();
+			caps.max_bits = 0;
+		}
 		if (refused == AUDCLNT_E_DEVICE_IN_USE) caps.name += " (another program has it to itself)";
 		else if (refused == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) caps.name += " (Windows does not let programs have it to themselves)";
 		else if (caps.rates.empty() && only_format) caps.refused_all = true;
@@ -572,6 +645,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 	if (!task) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 	const bool debug = std::getenv("ARIETTA_WASAPI_DEBUG") != nullptr;
 
+	LetGo let_go;
 	Com<IMMDeviceEnumerator> enumerator;
 	Com<IMMDevice> device;
 	Com<IAudioClient> client;
@@ -588,6 +662,44 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 	DWORD hardware_volume = 0;
 	Endpoint endpoint;
 	WaveInfo mix, engine;
+	WAVEFORMATEXTENSIBLE wfx{};
+	REFERENCE_TIME usual_period = 0;
+
+	// Exclusive: the device in the form `wfx`, on a client of its own (one that was refused is no
+	// use any more), woken by the device for each buffer of one period, or by the clock with five
+	// periods of room, the way other players' "push" mode goes.
+	const auto initialize = [&](bool by_clock) -> HRESULT {
+		const DWORD how = AUDCLNT_STREAMFLAGS_NOPERSIST | (by_clock ? 0u : (DWORD)AUDCLNT_STREAMFLAGS_EVENTCALLBACK);
+		const int periods = by_clock ? 5 : 1;
+		REFERENCE_TIME period = std::max<REFERENCE_TIME>(usual_period, 100000);   // at least 10 ms a buffer
+		HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.raw());
+		if (FAILED(hr)) return hr;
+		hr = client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, how, period * periods, period, &wfx.Format, nullptr);
+		if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+			// The device wants its own size of buffer: that, in time, and a new client.
+			UINT32 frames = 0;
+			if (FAILED(client->GetBufferSize(&frames)) || frames == 0) return hr;
+			period = (REFERENCE_TIME)(10000000.0 * frames / periods / wfx.Format.nSamplesPerSec + 0.5);
+			if (const HRESULT again = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.raw()); FAILED(again)) return again;
+			hr = client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, how, period * periods, period, &wfx.Format, nullptr);
+		}
+		if (SUCCEEDED(hr)) {
+			let_go.id = endpoint.id;
+			tick_ms = (DWORD)std::clamp<REFERENCE_TIME>(period / 20000, 1, 20);   // half a period
+		}
+		return hr;
+	};
+	// What is had of an opened client: its size of buffer, the way in, its clock.
+	const auto take_up = [&]() -> std::string {
+		HRESULT hr = S_OK;
+		render.reset();
+		clock.reset();
+		if (!timed && !fault("silent") && FAILED(hr = client->SetEventHandle(event))) return "the device cannot wake Arietta (" + hr_words(hr) + ")";
+		if (FAILED(hr = client->GetBufferSize(&buffer_frames)) || buffer_frames == 0) return "the device reports no buffer";
+		if (FAILED(hr = client->GetService(__uuidof(IAudioRenderClient), render.raw()))) return "the device takes no audio (" + hr_words(hr) + ")";
+		if (FAILED(client->GetService(__uuidof(IAudioClock), clock.raw())) || FAILED(clock->GetFrequency(&clock_rate)) || clock_rate == 0) clock.reset();
+		return {};
+	};
 
 	const auto setup = [&]() -> std::string {
 		if (!com.ok()) return "Windows' COM could not be started for the sound";
@@ -616,27 +728,66 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		else if (fmt_.pcm == PcmFormat::S32 && fmt_.bits > 24) candidates = {S::S32};
 		else candidates = {S::S32, S::S32_24, S::S24_3};
 		const uint32_t mask = mask_for(fmt_);
-		WAVEFORMATEXTENSIBLE wfx{};
 		DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST;
+		REFERENCE_TIME minimum = 0;
+		client->GetDevicePeriod(&usual_period, &minimum);
 		if (exclusive_) {
-			bool found = false;
-			for (S s : candidates) {
-				std::vector<std::string> tried;
-				hr = ask_exclusive(client.p, s, rate, channels, mask, mix, engine, &wfx, debug ? &tried : nullptr);
-				for (const std::string& t : tried) std::fprintf(stderr, "[wasapi] %u Hz, %u channels: %s\n", rate, channels, t.c_str());
-				if (hr == S_OK) {
-					sample_ = s;
-					mask_taken_ = wfx.Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE ? wfx.dwChannelMask : usual_mask(channels);
-					found = true;
-					break;
-				}
-				if (hr == AUDCLNT_E_DEVICE_IN_USE || hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || hr == AUDCLNT_E_DEVICE_INVALIDATED) return hr_words(hr);
+			// Each form that carries the stream exactly, in order: asked about, then opened. A driver
+			// may say that it takes one and then refuse it; the next may do.
+			struct Form {
+				S sample;
+				WAVEFORMATEXTENSIBLE wave;
+			};
+			std::vector<Form> forms;
+			for (S s : candidates)
+				for (const WAVEFORMATEXTENSIBLE& f : forms_of(s, rate, channels, mask, mix, engine)) forms.push_back({s, f});
+			bool by_clock = false;
+			{
+				std::lock_guard lock(remembered().mutex);
+				by_clock = remembered().never_wakes.contains(endpoint.id);
 			}
-			if (!found) {
+			HRESULT refused = S_OK;      // the last answer to an opening of a form the device had said it takes
+			int tries = 0, busy_faults = 0;
+			bool closed_before = false;
+			{
+				std::lock_guard lock(remembered().mutex);
+				closed_before = remembered().closed_at.contains(endpoint.id);
+			}
+			const auto attempt = [&](size_t i, bool clocked) {
+				wfx = forms[i].wave;
+				Com<IAudioClient> asked;
+				if (FAILED(hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, asked.raw()))) return OpenAnswer::Other;
+				hr = asked->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &wfx.Format, nullptr);
+				asked.reset();
+				if (fault("busy") && closed_before && busy_faults++ < 4) hr = AUDCLNT_E_DEVICE_IN_USE;
+				if (debug) std::fprintf(stderr, "[wasapi] %u Hz, %u channels: %s: %s\n", rate, channels, form_words(forms[i].wave).c_str(), answer_words(hr).c_str());
+				if (hr != S_OK) return hr == AUDCLNT_E_DEVICE_IN_USE ? OpenAnswer::Busy : not_about_the_format(hr) ? OpenAnswer::Other : OpenAnswer::Format;
+				hr = fault("format") && i == 0 ? AUDCLNT_E_UNSUPPORTED_FORMAT : initialize(clocked || fault("silent"));
+				if (debug) std::fprintf(stderr, "[wasapi] opened %s: %s\n", clocked ? "by the clock" : "to be woken by the device", answer_words(hr).c_str());
+				if (SUCCEEDED(hr)) return OpenAnswer::Taken;
+				client.reset();
+				if (hr == AUDCLNT_E_DEVICE_IN_USE) return OpenAnswer::Busy;
+				if (hr != AUDCLNT_E_UNSUPPORTED_FORMAT && hr != E_INVALIDARG) return OpenAnswer::Other;
+				refused = hr;
+				return OpenAnswer::Format;
+			};
+			client.reset();
+			const ExclusiveOpening opening = open_exclusively(forms.size(), by_clock, attempt, [&] {
+				if (!wait_for_it(endpoint.id, tries)) return false;
+				if (debug) std::fprintf(stderr, "[wasapi] in use just after Arietta closed it: asked again\n");
+				return true;
+			});
+			if (opening.answer == OpenAnswer::Busy) return hr_words(AUDCLNT_E_DEVICE_IN_USE);
+			if (opening.answer == OpenAnswer::Other) return not_about_the_format(hr) ? hr_words(hr) : "the device would not open (" + hr_words(hr) + ")";
+			if (opening.answer == OpenAnswer::Format) {
+				if (refused != S_OK) return "the device would not open (" + hr_words(refused) + ")";
 				if (transport_ == Transport::Dop) return "the device does not take the carrier of DSD over PCM (" + khz(rate) + ", 24 bits)";
 				return "the device does not take " + khz(rate) + " with " + std::to_string(channels) + " channels and " +
 				       std::to_string(fmt_.pcm == PcmFormat::S16 ? 16u : fmt_.bits) + " bits or more";
 			}
+			timed = opening.timed;
+			sample_ = forms[opening.form].sample;
+			mask_taken_ = wfx.Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE ? wfx.dwChannelMask : usual_mask(channels);
 		} else {
 			sample_ = S::F32;
 			wfx = wave_format(S::F32, rate, channels, mask);
@@ -648,40 +799,11 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 			if (hr != S_OK) flags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 		}
 
-		REFERENCE_TIME period = 0, minimum = 0;
-		client->GetDevicePeriod(&period, &minimum);
-		if (exclusive_) {
-			period = std::max<REFERENCE_TIME>(period, 100000);   // at least 10 ms a buffer
-			// Exclusive, the device's buffer is `periods` periods long (one when it wakes us for each).
-			const auto initialize = [&](DWORD how, int periods) {
-				HRESULT result = client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, how, period * periods, period, &wfx.Format, nullptr);
-				if (result == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
-					// The device wants its own size of buffer: that, in time, and a new client.
-					UINT32 frames = 0;
-					client->GetBufferSize(&frames);
-					period = (REFERENCE_TIME)(10000000.0 * frames / periods / rate + 0.5);
-					if (FAILED(result = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.raw()))) return result;
-					result = client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, how, period * periods, period, &wfx.Format, nullptr);
-				}
-				return result;
-			};
-			hr = initialize(flags, 1);
-			if (hr == AUDCLNT_E_DEVICE_IN_USE) {
-				// Refused to wake us for each buffer, which some systems do (Wine always): the same
-				// device by the clock, with five periods of room, the way other players' "push" mode goes.
-				if (FAILED(hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.raw()))) return "the device cannot be opened (" + hr_words(hr) + ")";
-				hr = initialize(flags & ~(DWORD)AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 5);
-				if (SUCCEEDED(hr)) timed = true;
-			}
-			tick_ms = (DWORD)std::clamp<REFERENCE_TIME>(period / 20000, 1, 20);   // half a period
-		} else {
+		if (!exclusive_) {
 			hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 500000, 0, &wfx.Format, nullptr);   // 50 ms of room
+			if (FAILED(hr)) return "the device would not open (" + hr_words(hr) + ")";
 		}
-		if (FAILED(hr)) return "the device would not open (" + hr_words(hr) + ")";
-		if (!timed && FAILED(hr = client->SetEventHandle(event))) return "the device cannot wake Arietta (" + hr_words(hr) + ")";
-		if (FAILED(hr = client->GetBufferSize(&buffer_frames)) || buffer_frames == 0) return "the device reports no buffer";
-		if (FAILED(hr = client->GetService(__uuidof(IAudioRenderClient), render.raw()))) return "the device takes no audio (" + hr_words(hr) + ")";
-		if (FAILED(client->GetService(__uuidof(IAudioClock), clock.raw())) || FAILED(clock->GetFrequency(&clock_rate)) || clock_rate == 0) clock.reset();
+		if (const std::string problem = take_up(); !problem.empty()) return problem;
 		if (!exclusive_) {
 			client->GetService(__uuidof(ISimpleAudioVolume), session_volume.raw());
 			device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, sessions.raw());
@@ -996,10 +1118,39 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		return !exclusive_ && (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED);
 	};
 	const HANDLE waits[2] = {event, (HANDLE)wake_};
+	bool woken = false;            // the device has asked for a buffer since the stream was opened
+	bool instead = false;          // it never did, and was opened again by the clock
+	// Opened to be woken by the device, which then never asks for a buffer (seen with some HDMI,
+	// Bluetooth and USB drivers): the same device in the same format again, by the clock. Nothing of
+	// the music has been taken yet, so nothing is lost. Once for a stream.
+	const auto by_the_clock_instead = [&] {
+		client->Stop();
+		render.reset();
+		clock.reset();
+		client.reset();
+		{
+			std::lock_guard lock(remembered().mutex);
+			remembered().closed_at[endpoint.id] = now_ms();
+		}
+		HRESULT hr = S_OK;
+		for (int tries = 0;;) {
+			hr = initialize(true);
+			if (hr != AUDCLNT_E_DEVICE_IN_USE || !wait_for_it(endpoint.id, tries)) break;
+		}
+		if (FAILED(hr)) {
+			client.reset();
+			return false;
+		}
+		timed = instead = true;
+		if (!take_up().empty() || !prefill() || FAILED(client->Start())) return false;
+		if (debug) std::fprintf(stderr, "[wasapi] the device never asked for a buffer: opened again by the clock, buffer of %u frames\n", buffer_frames);
+		return true;
+	};
 	int64_t room_at = now_ms();    // by the clock: when the device last had room
 	int64_t taken_at = now_ms();   // when the device last took a buffer
 	while (!quit_.load()) {
-		const DWORD woke = WaitForMultipleObjects(2, waits, FALSE, stopped ? 50 : timed ? tick_ms : 2000);
+		const DWORD woke = WaitForMultipleObjects(2, waits, FALSE, stopped ? 50 : timed ? tick_ms : exclusive_ && !woken ? 1000 : 2000);
+		if (woke == WAIT_OBJECT_0) woken = true;
 		if (quit_.load()) break;
 		if (watching.watch && !moving) {
 			const std::string to = watching.watch->moved_to();
@@ -1046,6 +1197,15 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 			room_at = taken_at = now_ms();
 			lead_left = lead_frames_;
 			if (debug) std::fprintf(stderr, "[wasapi] the device starts again after a long pause\n");
+			continue;
+		}
+		if (woke == WAIT_TIMEOUT && !timed && exclusive_ && !woken) {
+			// Not one call since it was opened.
+			if (!by_the_clock_instead()) {
+				fail("the device stopped taking audio (was it unplugged or switched off?)");
+				break;
+			}
+			room_at = taken_at = now_ms();
 			continue;
 		}
 		if (woke == WAIT_TIMEOUT && !timed) {
@@ -1103,6 +1263,12 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				break;
 			}
 			taken_at = now_ms();
+			if (instead) {
+				// It plays this way: from now on it is opened so at once.
+				instead = false;
+				std::lock_guard lock(remembered().mutex);
+				remembered().never_wakes.insert(endpoint.id);
+			}
 		}
 		const int64_t delay = measure();
 		last_fed_ms_.store(now_ms());
@@ -1126,7 +1292,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 			if (debug) std::fprintf(stderr, "[wasapi] the device is stopped during the pause\n");
 		}
 	}
-	client->Stop();
+	if (client) client->Stop();
 	CloseHandle(event);
 	if (task) AvRevertMmThreadCharacteristics(task);
 }

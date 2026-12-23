@@ -85,18 +85,73 @@ size_t cdtext_bytes(const uint8_t* reply, size_t held) {
 	return bytes - bytes % 18;
 }
 
+std::string ReadWay::words() const {
+	std::string out = by == By::ReadCd ? "READ CD" : by == By::ReadCdda ? "READ CD-DA" : "the system's own reading";
+	out += ", " + std::to_string(sectors) + (sectors == 1 ? " sector" : " sectors") + " a read";
+	return out + (c2 ? ", error pointers in " + std::to_string(c2) + " bytes" : std::string(", no error pointers"));
+}
+
+std::vector<ReadWay> read_ways() {
+	using By = ReadWay::By;
+	return {
+		{By::ReadCd, 294, 16, false}, {By::ReadCd, 296, 16, false}, {By::ReadCd, 294, 1, false}, {By::ReadCd, 296, 1, false},
+		{By::ReadCd, 0, 16, false},   {By::ReadCd, 0, 1, false},    {By::ReadCdda, 0, 16, false}, {By::System, 0, 16, false},
+	};
+}
+
+int answer_bytes(const ReadWay& way, bool c2, bool q) { return kCdSectorBytes + (c2 ? way.c2 : 0) + (q ? 16 : 0); }
+
+void take_apart(const uint8_t* answer, int count, const ReadWay& way, uint8_t* audio, uint8_t* c2, uint8_t* q) {
+	const int each = answer_bytes(way, c2, q);
+	for (int i = 0; i < count; ++i) {
+		const uint8_t* const at = answer + (size_t)i * each;
+		std::memcpy(audio + (size_t)i * kCdSectorBytes, at, kCdSectorBytes);
+		// (The Q's 16 bytes: its 12, and four to fill up.)
+		const uint8_t* const q_at = at + kCdSectorBytes + (c2 && !way.q_first ? way.c2 : 0);
+		if (q) std::memcpy(q + (size_t)i * 12, q_at, 12);
+		if (!c2) continue;
+		const uint8_t* const p = at + kCdSectorBytes + (q && way.q_first ? 16 : 0);
+		uint8_t* const out = c2 + (size_t)i * kCdC2Bytes;
+		if (way.c2 != 296) {
+			std::memcpy(out, p, kCdC2Bytes);
+			continue;
+		}
+		// The byte over all of them comes in front (MMC) or, on some drives, behind: it is told by
+		// what it says. Where both fit (a flag in the sector's first byte or in its last two looks like
+		// such a byte), what either way flags is flagged; where neither fits, nothing is known of the
+		// sector, so all of it is.
+		const auto over = [&](const uint8_t* bits) {
+			uint8_t any = 0;
+			for (int b = 0; b < kCdC2Bytes; ++b) any |= bits[b];
+			return any;
+		};
+		const auto fits = [](uint8_t said, uint8_t any) { return (said != 0) == (any != 0); };
+		const bool front = fits(p[0], over(p + 2)) && p[1] == 0, behind = fits(p[kCdC2Bytes], over(p)) && p[kCdC2Bytes + 1] == 0;
+		if (!front && !behind) std::memset(out, 0xff, kCdC2Bytes);
+		else
+			for (int b = 0; b < kCdC2Bytes; ++b) out[b] = (uint8_t)((front ? p[b + 2] : 0) | (behind ? p[b] : 0));
+	}
+}
+
 bool q_skew_of(RipDrive& drive, int& skew) {
 	const std::vector<CdAudioTrack> tracks = cd_audio_tracks(drive.toc());
 	if (tracks.empty()) return false;
-	const bool pointers = drive.c2();
-	const int n = std::max(1, drive.largest_read());
+	const bool pointers = drive.way().c2 > 0 && drive.c2();
+	const int n = std::max(1, drive.largest_read()), piece = std::clamp(drive.way().sectors, 1, n);
 	std::vector<uint8_t> audio((size_t)n * kCdSectorBytes), c2((size_t)n * kCdC2Bytes), q((size_t)n * 12);
 	const int32_t first = tracks.front().start, last = tracks.back().end;
 	std::map<int32_t, int> seen;
 	int ok = 0;
 	for (int32_t at : {first + 75, first + (last - first) / 2, last - 150 - n}) {
 		if (at < first || at + n > last) continue;
-		if (!drive.read_audio(at, n, audio.data(), pointers ? c2.data() : nullptr, q.data(), nullptr)) continue;
+		bool came = true;
+		for (int i = 0; i < n && came; i += piece) {
+			// (A place it takes seconds over says nothing, and is left with that read.)
+			const double asked = drive.clock();
+			came = drive.read_audio(at + i, std::min(piece, n - i), audio.data() + (size_t)i * kCdSectorBytes, pointers ? c2.data() : nullptr, q.data() + (size_t)i * 12, nullptr) &&
+			       drive.clock() - asked < 2;
+		}
+		if (!came) continue;
 		for (int i = 0; i < n; ++i) {
 			const SubQ sq = parse_subq(q.data() + (size_t)i * 12);
 			if (!sq.ok) continue;

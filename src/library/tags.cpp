@@ -19,6 +19,7 @@
 #include <dsdifffile.h>
 #include <dsffile.h>
 #include <fileref.h>
+#include <tfilestream.h>
 #include <id3v2tag.h>
 #include <popularimeterframe.h>
 #include <flacfile.h>
@@ -444,7 +445,13 @@ int rating_from_text(const std::string& written) {
 
 bool read_tags(const std::string& path, Tags& t, FileAudio* audio, std::vector<Picture>* pictures, std::string* error, bool* has_picture) {
 	t = Tags{};
-	TagLib::FileRef ref(path.c_str(), true, TagLib::AudioProperties::Average);
+	// Opened to be read and nothing else (given a name, TagLib asks to write first).
+	TagLib::FileStream stream(path.c_str(), true);
+	if (!stream.isOpen()) {
+		if (error) *error = "the file cannot be opened";
+		return false;
+	}
+	TagLib::FileRef ref(&stream, true, TagLib::AudioProperties::Average);
 	if (ref.isNull() || !ref.file() || !ref.file()->isValid()) {
 		if (error) *error = "not a kind of file whose tags can be read, or damaged";
 		return false;

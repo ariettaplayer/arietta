@@ -763,6 +763,19 @@ void Library::tidy() {
 	}
 }
 
+Library::Bulk::Bulk(Library& library) : library_(library) {
+	library_.db_.exec("PRAGMA cache_size = -65536");
+	library_.db_.exec("PRAGMA wal_autocheckpoint = 8000");
+}
+
+Library::Bulk::~Bulk() {
+	try {
+		library_.db_.exec("PRAGMA wal_autocheckpoint = 1000");
+		library_.db_.exec("PRAGMA cache_size = -2000");
+	} catch (const DbError&) {
+	}
+}
+
 // The statement first, then the count: a BEGIN that fails ("database is locked") leaves the
 // connection as it was. (Counted first, one such failure left every later change of the session
 // outside any transaction, and tidy() never brought the log into the file again.) A change inside
@@ -776,6 +789,25 @@ void Library::begin() {
 	++depth_;
 }
 
+void Library::write_words() {
+	if (words_due_.empty()) return;
+	Statement old = db_.prepare("DELETE FROM track_search WHERE rowid = ?");
+	// Asked by itself: as a part of the INSERT it would be a statement that can fail part way.
+	Statement there = db_.prepare("SELECT 1 FROM tracks WHERE id = ?");
+	Statement add = db_.prepare("INSERT INTO track_search (rowid, title, artist, album, composer, genre, more) VALUES (?, ?, ?, ?, ?, ?, ?)");
+	for (const auto& [id, words] : words_due_) {
+		old.bind(1, id).run();
+		// A track may have gone again within the same change.
+		const bool stays = there.bind(1, id).step();
+		there.reset();
+		if (!stays) continue;
+		add.bind(1, id);
+		for (int i = 0; i < (int)words.size(); ++i) add.bind(i + 2, words[(size_t)i]);
+		add.run();
+	}
+	words_due_.clear();
+}
+
 void Library::commit() {
 	if (depth_ <= 0) return;
 	if (depth_ > 1) {
@@ -786,6 +818,7 @@ void Library::commit() {
 		undo(0);
 		throw DbError("library: a part of this change failed, so none of it was kept");
 	}
+	write_words();
 	db_.exec("COMMIT");
 	depth_ = 0;
 }
@@ -800,6 +833,7 @@ void Library::undo(int to) {
 		return;
 	}
 	spoilt_ = false;
+	words_due_.clear();
 	try {
 		db_.exec("ROLLBACK");
 	} catch (const DbError&) {
@@ -860,10 +894,11 @@ Library::Relocation Library::look_at_relocation(int64_t root, const std::string&
 		if (ec) {
 			++out.not_there;
 			if (out.not_there_first.size() < 20) out.not_there_first.push_back(path);
-		} else if ((int64_t)now_size == size && !signature.empty() && file_signature(full) == signature) {
-			++out.there;
 		} else {
-			out.reread.push_back(id);
+			// (Where the signature says little, the file is read again: nothing is lost by that.)
+			const FileSignature now = (int64_t)now_size == size && !signature.empty() ? sign_file(full, signature_kind(signature)) : FileSignature{};
+			if (now.strong && now.text == signature) ++out.there;
+			else out.reread.push_back(id);
 		}
 	}
 	return out;
@@ -1164,11 +1199,8 @@ void Library::write_track(int64_t file, int64_t, const std::string& folder, cons
 	std::string people = joined(t.artists) + " " + artist + " " + joined(t.album_artists) + " " + album_artist;
 	std::string more = t.work + " " + t.movement + " " + joined(t.conductors) + " " + joined(t.lyricists) + " " + t.label + " " + stem_of(file_name);
 	for (const auto& [who, part] : t.performers) more += " " + who;
-	db_.prepare("DELETE FROM track_search WHERE rowid = ?").bind(1, id).run();
-	Statement words = db_.prepare("INSERT INTO track_search (rowid, title, artist, album, composer, genre, more) VALUES (?, ?, ?, ?, ?, ?, ?)");
 	const auto indexed = [](const std::string& text) { return search_words(fold(text)); };
-	words.bind(1, id).bind(2, indexed(title + " " + t.subtitle)).bind(3, indexed(people)).bind(4, indexed(album_title)).bind(5, indexed(joined(t.composers)));
-	words.bind(6, indexed(joined(t.genres))).bind(7, indexed(more)).run();
+	words_due_[id] = {indexed(title + " " + t.subtitle), indexed(people), indexed(album_title), indexed(joined(t.composers)), indexed(joined(t.genres)), indexed(more)};
 
 	assign_album(id);
 }
@@ -2359,6 +2391,11 @@ FolderListing Library::folder(int64_t root, const std::string& folder_in_root) {
 	return out;
 }
 
+bool Library::any_tracks() {
+	Statement any = db_.prepare("SELECT 1 FROM tracks WHERE present = 1 AND alternate = 0 LIMIT 1");
+	return any.step();
+}
+
 LibrarySummary Library::summary() {
 	LibrarySummary out;
 	Statement tracks = db_.prepare("SELECT COUNT(*), TOTAL(seconds) FROM tracks WHERE present = 1 AND alternate = 0");
@@ -2764,7 +2801,8 @@ double Library::left_off(int64_t track) {
 std::vector<std::pair<TrackRow, double>> Library::left_off_tracks(int limit) {
 	std::vector<int64_t> ids;
 	std::vector<double> places;
-	Statement s = db_.prepare("SELECT l.track, l.seconds FROM left_off l JOIN tracks t ON t.id = l.track WHERE t.present = 1 ORDER BY l.at DESC, l.track LIMIT ?");
+	// (CROSS: from the few places kept, not from every track there is.)
+	Statement s = db_.prepare("SELECT l.track, l.seconds FROM left_off l CROSS JOIN tracks t ON t.id = l.track WHERE t.present = 1 ORDER BY l.at DESC, l.track LIMIT ?");
 	s.bind(1, (int64_t)std::max(limit, 0));
 	while (s.step()) {
 		ids.push_back(s.integer(0));

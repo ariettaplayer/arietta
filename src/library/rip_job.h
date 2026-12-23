@@ -98,6 +98,8 @@ struct RipTrack {
 	int ctdb_confidence = 0;                 // rips in the CUETools database with this track's CRC
 	std::vector<Suspect> suspects;
 	int64_t silent_frames = 0;
+	std::vector<std::string> changes;        // the way the drive is read, changed in this track (DriveTraits::changes)
+	int64_t stalls = 0;                      // SecureReader::stalls()
 	RipVerdict verdict = RipVerdict::Stopped;
 	int64_t repaired = 0;                    // samples put right with the database's parity
 	std::string mending;                     // where it was tried and not done: why, in words
@@ -127,17 +129,18 @@ struct RipReport {
 	CtdbResult ctdb;
 	RipRepair repair;
 	std::vector<int> pauses_unknown;         // tracks whose pause the sub-channel could not tell (damage there)
+	int pregap_sectors = 0, pregap_unread = 0; // before track 1, where nothing but silence came: how many, and how many of them never came for certain
 	std::vector<RipTrack> tracks;
 	std::string log;                         // the text of the log file
 	std::string cue;                         // the text of the cue sheet
-	std::array<double, 9> seconds{};         // how long each stage took (RipStage's order), by the drive's clock
+	std::array<double, 10> seconds{};         // how long each stage took (RipStage's order), by the drive's clock
 	double seconds_in_all = 0;
 	RipDrive::Speeds speed_was, speed;      // the drive's speed as the rip found it, and as set for it
 	int read_once_from = -1;                 // the first track read once (RipOptions::read_once), -1 none
 };
 
 // What a rip is doing, for a window to say in its own words.
-enum class RipStage { Table, AccurateRip, Ctdb, Offset, Reading, Checking, ReadingAgain, Settling, Repairing };
+enum class RipStage { Table, AccurateRip, Ctdb, Offset, Codes, Reading, Checking, ReadingAgain, Settling, Repairing };
 
 struct RipProgress {
 	RipStage stage = RipStage::Table;

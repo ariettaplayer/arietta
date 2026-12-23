@@ -4,6 +4,28 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Changes
 
+## 0.6.2 (2026-12-23)
+
+- **CD ripping, reworked.** Before its first rip Arietta tries your drive for the way of reading that
+  suits it, and changes it if the drive slows down or stalls. Drives that took hours over a disc can
+  take minutes. A reading counts only if it is sure to come from the disc; what stays unsure is named in the
+  log. Until now, some drives could leave a fifth of a second of silence at the start of a track: rips whose log
+  says "doubtful" or "mended" are worth making again. Not fully tested yet.
+- **Hidden music before track 1** that a drive cannot read is no longer left out without a word.
+- **The first scan of your music is much faster**: about three times as fast from an SSD, more than
+  twice as fast from a hard disk.
+- **A quicker window.** It opens in half the time with a large library, and search answers sooner. Where many artists
+  match, they keep to two lines, so the albums and songs stay in view ("More artists" shows the rest).
+- **Moved and renamed files** are recognised by their music, so another recording no longer inherits a song's
+  rating and title.
+- **Less memory** in use after a scan.
+- **HDMI receivers**: going from one kind of file to another (FLAC, then AAC) no longer brings a second of
+  silence where the receiver's signal stays the same.
+- **Exclusive mode on Windows**: a device that refuses one form of a format, or needs a moment between two
+  songs, is tried again in the other forms. Not fully tested yet.
+- **`arietta-library drive-test`** shows why a CD drive rips slowly or wrongly: it reads a few seconds of a disc
+  in twelve ways and says where the drive stalls.
+
 ## 0.6.1 (2026-12-22)
 
 - **Ripping to Opus works.** Until now every rip of a CD to Opus stopped after its first track

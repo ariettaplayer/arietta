@@ -93,10 +93,11 @@ Bytes recording(int take, const test_files::Fields& info = {}) {
 // A folder of the test's own, with a library beside it.
 struct Tree {
 	fs::path root;
-	Library lib{":memory:"};
+	std::string file;                  // of the library; ":memory:" unless something is to be done to it from outside
+	Library lib;
 	int64_t id = 0;
 	int tick = 0;
-	explicit Tree(const std::string& name) {
+	explicit Tree(const std::string& name, const std::string& library = ":memory:") : file(library), lib(file) {
 		root = test_files::temp_dir() / name;
 		fs::remove_all(root);
 		fs::create_directories(root);
@@ -121,6 +122,10 @@ struct Tree {
 		options.workers = 2;
 		options.seconds_per_file = seconds_per_file;
 		return arietta::scan(lib, options);
+	}
+	// As if a file's signature had been noted by an earlier Arietta.
+	void sign_as(const std::string& name, const std::string& signature) {
+		Db(file).prepare("UPDATE files SET signature = ? WHERE name = ?").bind(1, signature).bind(2, name).run();
 	}
 	Names track_titles() {
 		Names out;
@@ -655,6 +660,37 @@ TEST(HelperProcess, AHelperThatDoesNotEndWhenItsInputDoesIsEnded) {
 	if (!stopped) helper.stop(true);   // (so that the wait above ends after all)
 	stopper.join();
 	EXPECT_FALSE(helper.running());
+}
+
+// While the caller works on what it was given, the helpers read on: until 2026-12-23 they stood
+// still (the scanner's writing was half of a first scan's time).
+TEST(ProbePool, ReadsOnWhileTheCallerIsBusy) {
+	const std::string good = test_files::write_file("busy-fine.flac", song("Fine", "A", "B", 1));
+	const std::vector<std::string> paths = {good, test_files::write_file("busy-will-hang.flac", song("x", "A", "B", 2))};
+	ProbePool::Options options;
+	options.helper = ARIETTA_FAKE_PROBE_PATH;
+	options.workers = 1;
+	options.seconds_per_file = 1;
+	ProbePool pool(options);
+	ASSERT_TRUE(pool.isolated());
+	const auto caller = std::this_thread::get_id();
+	const auto began = std::chrono::steady_clock::now();
+	EXPECT_TRUE(pool.run(paths, [&](size_t i, FileRecord&&) {
+		EXPECT_EQ(std::this_thread::get_id(), caller);
+		if (i == 0) std::this_thread::sleep_for(std::chrono::seconds(1));
+	}));
+	// The second file is given up a second after it was asked about, which is while the first is worked on.
+	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(), 1.7);
+
+	// What the caller throws comes out, a "no" ends it, and the pool goes on to work after both.
+	const std::vector<std::string> many(600, good);
+	EXPECT_THROW(pool.run(many, [](size_t, FileRecord&&) { throw std::runtime_error("full"); }), std::runtime_error);
+	int got = 0;
+	EXPECT_FALSE(pool.run(many, [&](size_t, FileRecord&&) { ++got; }, [&] { return got >= 5; }));
+	EXPECT_EQ(got, 5);
+	got = 0;
+	EXPECT_TRUE(pool.run(many, [&](size_t, FileRecord&& r) { got += r.problem.empty(); }));
+	EXPECT_EQ(got, 600);
 }
 
 TEST(ProbePool, SurvivesWhatAFileDoesToItsReader) {
@@ -3353,30 +3389,228 @@ TEST(Corrections, AnAlbumPutRightIsAsOldInTheLibraryAsItWas) {
 	EXPECT_EQ(lib.albums()[0].added, 1000000);
 }
 
-// What a file's signature looks at: its size and the music between its first and last 64 KiB, where
-// tags are kept; a small file whole.
+// What a file's signature looks at: its size and the music between its first and last 64 KiB, where tags are
+// kept; a small file whole; a FLAC file's own MD5 of its samples.
 TEST(FileSignature, WhatItLooksAt) {
 	Bytes big(600 * 1024);
 	for (size_t i = 0; i < big.size(); ++i) big[i] = (uint8_t)(i * 7 + i / 300);
-	const auto signature = [](const Bytes& bytes) { return file_signature(test_files::write_file("signature.bin", bytes)); };
-	const std::string first = signature(big);
-	ASSERT_EQ(first.rfind("s1:", 0), 0u);
-	EXPECT_EQ(first.size(), 35u);
-	Bytes other = big;
-	other[100] ^= 1;                                  // a tag at the beginning, changed in its room
-	other[big.size() - 100] ^= 1;                     // and one at the end
-	EXPECT_EQ(signature(other), first);
-	other = big;
-	other[64 * 1024 + 2] ^= 1;                        // the music
-	EXPECT_NE(signature(other), first);
-	other = big;
-	other.push_back(0);
-	EXPECT_NE(signature(other), first);
-	Bytes small(1000, 7);
-	const std::string tiny = signature(small);
-	small[0] = 8;
-	EXPECT_NE(signature(small), tiny);
+	// A WAV with a chunk of something else on either side of its music.
+	const auto chunk = [&](size_t at, const char* name, size_t bytes) {
+		std::copy_n(name, 4, big.begin() + (ptrdiff_t)at);
+		for (int i = 0; i < 4; ++i) big[at + 4 + (size_t)i] = (uint8_t)(bytes >> (8 * i));
+	};
+	const size_t music_at = 1000, music_bytes = big.size() - 1000 - 1000;
+	chunk(0, "RIFF", big.size() - 8);
+	std::copy_n("WAVE", 4, big.begin() + 8);
+	chunk(12, "LIST", music_at - 8 - 20);
+	chunk(music_at - 8, "data", music_bytes);
+	chunk(music_at + music_bytes, "LIST", 992);
+	const auto sign = [](const Bytes& bytes, int kind = kSignatureKind) { return sign_file(test_files::write_file("signature.bin", bytes), kind); };
+	for (const int kind : {1, 2, 3, 4}) {
+		SCOPED_TRACE(kind);
+		const std::string first = sign(big, kind).text;
+		ASSERT_EQ(first.rfind("s" + std::to_string(kind) + ":", 0), 0u);
+		EXPECT_EQ(signature_kind(first), kind);
+		EXPECT_EQ(first.size(), 35u);
+		EXPECT_EQ(sign(big, kind).strong, kind == 1 || kind == 4);      // (the others looked at too little to be sure of anything)
+		Bytes other = big;
+		other[100] ^= 1;                                  // a tag at the beginning, changed in its room
+		other[big.size() - 100] ^= 1;                     // and one at the end
+		EXPECT_EQ(sign(other, kind).text, first);
+		other = big;
+		other[kind == 1 ? 64 * 1024 + 2 : kind == 4 ? music_at + 2 : big.size() / 2 + 100] ^= 1;     // the music
+		EXPECT_NE(sign(other, kind).text, first);
+		other = big;
+		other.push_back(0);
+		EXPECT_NE(sign(other, kind).text, first);
+		Bytes small(1000, 7);
+		const std::string tiny = sign(small, kind).text;
+		small[0] = 8;
+		EXPECT_NE(sign(small, kind).text, tiny);
+	}
+	// Silence is the same in every recording: it may tell two apart, never that they are one.
+	Bytes quiet(600 * 1024, 0);
+	std::copy_n(big.begin() + 300 * 1024, 40 * 1024, quiet.begin() + 300 * 1024);
+	EXPECT_FALSE(sign(quiet).strong);
+	EXPECT_FALSE(sign(quiet, 1).strong);
 	EXPECT_EQ(file_signature((test_files::temp_dir() / "not-there.bin").generic_string()), "");
+
+	// FLAC: what its head says of the music, whatever lies between (its tags, its pictures, how it is packed).
+	Bytes flac = big;
+	const auto head = [](Bytes& f, size_t at, int largest, uint8_t md5) {
+		const uint8_t begin[8] = {'f', 'L', 'a', 'C', 0, 0, 0, 34};
+		std::copy_n(begin, 8, f.begin() + (ptrdiff_t)at);
+		for (int i = 0; i < 34; ++i) f[at + 8 + (size_t)i] = i < 18 ? 16 : md5;
+		f[at + 8 + 7] = 0;
+		f[at + 8 + 8] = (uint8_t)(largest >> 8);
+		f[at + 8 + 9] = (uint8_t)largest;
+	};
+	head(flac, 0, 9000, 5);
+	const FileSignature music = sign(flac);
+	EXPECT_TRUE(music.strong);
+	Bytes other = flac;
+	for (size_t i = 100; i < other.size(); ++i) other[i] ^= 0x33;
+	EXPECT_EQ(sign(other).text, music.text);
+	head(other, 0, 9000, 6);
+	EXPECT_NE(sign(other).text, music.text);
+	head(other, 0, 14, 5);                                // frames of a dozen bytes: silence
+	EXPECT_FALSE(sign(other).strong);
+	head(flac, 0, 9000, 0);                               // no MD5: its bytes, at three places
+	flac[4] = 0x80;                                       // (and the music right behind)
+	other = flac;
+	other[other.size() / 2] ^= 1;
+	EXPECT_TRUE(sign(flac).strong);
+	EXPECT_NE(sign(flac).text, sign(other).text);
+	// Behind an ID3 tag, which some put in front of one.
+	Bytes tagged = big;
+	const uint8_t id3[10] = {'I', 'D', '3', 3, 0, 0, 0, 6, 0, 0};          // 6 * 128 * 128 bytes
+	std::copy_n(id3, 10, tagged.begin());
+	head(tagged, 10 + 6 * 128 * 128, 9000, 5);
+	const FileSignature behind = sign(tagged);
+	tagged[300 * 1024] ^= 1;
+	EXPECT_EQ(sign(tagged).text, behind.text);
+	head(tagged, 10 + 6 * 128 * 128, 9000, 6);
+	EXPECT_NE(sign(tagged).text, behind.text);
+}
+
+// Any two files of one size that share what they like (silence, an intro, a middle, an ending) and differ in
+// one stretch: a signature tells them apart, or says that it is not sure. Made up at random, for each kind.
+TEST(FileSignature, FilesThatShareStretchesAreNotOne) {
+	std::mt19937 r(20261223);
+	const auto n = [&](size_t lo, size_t hi) { return lo + r() % (hi - lo + 1); };
+	const auto noise = [&](Bytes& b, size_t from, size_t to) {
+		for (size_t i = from; i + 4 <= to; i += 4) {
+			const uint32_t v = r();
+			std::memcpy(b.data() + i, &v, 4);
+		}
+	};
+	const auto sign = [](const Bytes& bytes, int kind) { return sign_file(test_files::write_file("signature-pair.bin", bytes), kind); };
+	int sure = 0, pairs = 0;
+	for (int round = 0; round < 150; ++round) {
+		Bytes one(n(200, 2500) * 1024);
+		noise(one, 0, one.size());
+		const bool packed = n(0, 2) == 0;                  // as a compressed file begins, or as a WAV does
+		const uint8_t mpeg[4] = {0xff, 0xfb, 0x90, 0x44};
+		const auto head = [&](Bytes& b) {
+			if (packed) std::copy_n(mpeg, 4, b.begin());
+			else {
+				const Bytes wav = test_files::wav(2, 44100, 16, Bytes(b.size() - 44, 0));
+				std::copy_n(wav.begin(), 44, b.begin());
+			}
+		};
+		for (size_t k = n(0, 3); k > 0; --k) {
+			const size_t from = n(4, one.size() - 1), to = std::min(one.size(), from + n(1, one.size() / 2));
+			std::fill(one.begin() + (ptrdiff_t)from, one.begin() + (ptrdiff_t)to, 0);
+		}
+		head(one);
+		// Where they differ: a tenth of what lies between the ends (three tenths of a compressed file).
+		const size_t inside = one.size() - 128 * 1024, stretch = inside * (packed ? 3 : 1) / 10 + 8192, from = 64 * 1024 + n(0, inside - std::min(inside, stretch));
+		Bytes two = one;
+		noise(two, from, std::min(two.size(), from + stretch));
+		for (const int kind : {1, 2, 3, 4}) {
+			const FileSignature a = sign(one, kind), b = sign(two, kind);
+			if (kind == 1 && packed) continue;             // (the same places whatever the file)
+			++pairs;
+			sure += a.strong;
+			EXPECT_FALSE(a.text == b.text && (a.strong || b.strong)) << "kind " << kind << ", round " << round << ", " << one.size() << " bytes, other from " << from << " for " << stretch;
+		}
+	}
+	EXPECT_GT(sure * 3, pairs);                            // (and it is not always unsure)
+}
+
+// A picture that is most of a file is the same in every track of an album: it says nothing of the music.
+TEST(FileSignature, APictureIsNotTheMusic) {
+	std::mt19937 r(5);
+	const auto noise = [&](size_t bytes) {
+		Bytes b(bytes);
+		for (uint8_t& x : b) x = (uint8_t)r();
+		return b;
+	};
+	const auto join = [](std::initializer_list<Bytes> parts) {
+		Bytes all;
+		for (const Bytes& p : parts) all.insert(all.end(), p.begin(), p.end());
+		return all;
+	};
+	const auto big = [](size_t n) { return Bytes{(uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n}; };
+	const auto text = [](const char* t) { return Bytes(t, t + std::strlen(t)); };
+	const Bytes picture = noise(1'500'000);
+	const Bytes ftyp = join({big(24), text("ftypM4A "), Bytes(12, 0)});
+	const auto m4a = [&](const Bytes& music, bool front) {
+		const Bytes moov = join({big(picture.size() + 8), text("moov"), picture}), mdat = join({big(music.size() + 8), text("mdat"), music});
+		return front ? join({ftyp, moov, mdat}) : join({ftyp, mdat, moov});
+	};
+	const auto flac = [&](const Bytes& music) {        // without the MD5
+		Bytes info(34, 0);
+		info[8] = 0x30;
+		const size_t n = picture.size();
+		return join({text("fLaC"), {0, 0, 0, 34}, info, {0x86, (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n}, picture, music});
+	};
+	const auto mp3 = [&](const Bytes& music, bool front) {
+		const size_t n = picture.size();
+		Bytes id3 = join({text("ID3"), {3, 0, 0, (uint8_t)(n >> 21 & 0x7f), (uint8_t)(n >> 14 & 0x7f), (uint8_t)(n >> 7 & 0x7f), (uint8_t)(n & 0x7f)}, picture});
+		Bytes ape = join({picture, text("APETAGEX"), {0xd0, 7, 0, 0}});
+		const size_t tag = n + 32;
+		for (int i = 0; i < 4; ++i) ape.push_back((uint8_t)(tag >> (8 * i)));
+		ape.resize(ape.size() + 16, 0);
+		const Bytes audio = join({{0xff, 0xfb, 0x90, 0x44}, music});
+		return front ? join({id3, audio}) : join({audio, ape});
+	};
+	const auto wav = [&](const Bytes& music) {
+		const Bytes w = test_files::wav(2, 44100, 16, music);
+		return join({w, text("id3 "), {(uint8_t)picture.size(), (uint8_t)(picture.size() >> 8), (uint8_t)(picture.size() >> 16), 0}, picture});
+	};
+	const Bytes one = noise(120'000), two = noise(120'000);
+	const auto ogg = [&](const Bytes& music) { return join({text("OggS"), picture, music}); };
+	const std::vector<std::pair<const char*, std::function<Bytes(const Bytes&)>>> kinds = {
+		{"m4a, picture first", [&](const Bytes& m) { return m4a(m, true); }}, {"m4a, picture last", [&](const Bytes& m) { return m4a(m, false); }}, {"flac", flac},
+		{"mp3, id3", [&](const Bytes& m) { return mp3(m, true); }}, {"mp3, ape", [&](const Bytes& m) { return mp3(m, false); }}, {"wav", wav}, {"ogg", ogg}};
+	for (const auto& [name, make] : kinds)
+		for (const int kind : {1, 4}) {
+			SCOPED_TRACE(std::string(name) + ", kind " + std::to_string(kind));
+			const FileSignature a = sign_file(test_files::write_file("signature-picture.bin", make(one)), kind), b = sign_file(test_files::write_file("signature-picture.bin", make(two)), kind);
+			EXPECT_FALSE(a.text == b.text && (a.strong || b.strong));
+			if (kind == 4 && std::string(name) != "ogg") {
+				EXPECT_TRUE(a.strong);
+				EXPECT_NE(a.text, b.text);
+			}
+		}
+}
+
+// An untagged recording gone, and one of the same name, size and time there that differs between the places looked at and
+// has tags: its tags say what it is.
+TEST(Scanner, ANewFilesTagsAreReadBeforeItIsTakenForAnUntaggedOne) {
+	Bytes samples(900'000, 0);
+	const Bytes one = test_files::wav(1, 44100, 16, samples);
+	std::mt19937 noise(8);
+	for (size_t i = 80'000; i < 98'000; ++i) samples[i] = (uint8_t)noise();
+	for (const bool tagged : {false, true}) {
+		SCOPED_TRACE(tagged);
+		Tree tree("scan-new-tags");
+		tree.put("A/01.wav", one);
+		tree.scan();
+		const int64_t old = tree.track_id("01");
+		tree.lib.set_rating(old, 9);
+		const auto when = fs::last_write_time(tree.root / "A/01.wav");
+		fs::remove_all(tree.root / "A");
+		Bytes two = one;
+		if (tagged) {
+			// A LIST INFO with a title, in the room of the last samples: the same size.
+			two = test_files::wav(1, 44100, 16, Bytes(samples.begin(), samples.end() - 32));
+			const char info[] = "LIST\x18\0\0\0INFOINAM\x0c\0\0\0Another one\0";
+			two.insert(two.end(), info, info + 32);
+			const uint32_t riff = (uint32_t)two.size() - 8;
+			for (int i = 0; i < 4; ++i) two[4 + (size_t)i] = (uint8_t)(riff >> (8 * i));
+			ASSERT_EQ(two.size(), one.size());
+		}
+		tree.put("B/01.wav", two);
+		fs::last_write_time(tree.root / "B/01.wav", when);
+		const ScanResult r = tree.scan();
+		EXPECT_EQ(r.moved, tagged ? 0u : 1u);
+		TrackRow t;
+		ASSERT_TRUE(tree.lib.track(old, t));
+		EXPECT_EQ(t.present, !tagged);
+		if (tagged) EXPECT_NE(tree.track_id("Another one"), 0);
+	}
 }
 
 // A folder of untagged recordings renamed: the same bytes, so the same tracks, with what the
@@ -3401,6 +3635,48 @@ TEST(Scanner, AnUntaggedFolderRenamedKeepsItsTracks) {
 	EXPECT_EQ(t.rating, 8);
 	EXPECT_EQ(tree.track_titles(), Names{"Edited"});
 	EXPECT_EQ(tree.scan().unchanged, 1u);
+}
+
+// The same in a library whose signatures are of the first kind (until 2026-12-23), and beside one
+// of today's.
+TEST(Scanner, AFolderRenamedIsFoundByAnOlderSignature) {
+	const fs::path dir = test_files::temp_dir() / "scan-older-signature";
+	fs::remove_all(dir);
+	fs::create_directories(dir / "music/A");
+	const auto put = [&](const std::string& name, const Bytes& data) {
+		std::ofstream out(dir / "music/A" / name, std::ios::binary);
+		out.write((const char*)data.data(), (std::streamsize)data.size());
+	};
+	put("01 - Original.wav", recording(1));
+	put("02 - Other.wav", recording(2));
+	const std::string file = (dir / "library.db").generic_string();
+	Library lib(file);
+	lib.add_root((dir / "music").generic_string());
+	ScanOptions options;
+	options.helper = ARIETTA_PROBE_PATH;
+	ASSERT_EQ(scan(lib, options).added, 2u);
+	const auto id_of = [&](const char* title) {
+		for (const TrackRow& t : lib.search(title).tracks) return t.id;
+		return (int64_t)0;
+	};
+	const int64_t old = id_of("Original"), other = id_of("Other");
+	ASSERT_NE(old, 0);
+	ASSERT_NE(other, 0);
+	EXPECT_EQ(signature_kind(lib.signature_of(old)), kSignatureKind);
+	Db(file).prepare("UPDATE files SET signature = ? WHERE name = '01 - Original.wav'").bind(1, file_signature((dir / "music/A/01 - Original.wav").generic_string(), 1)).run();
+	EXPECT_EQ(signature_kind(lib.signature_of(old)), 1);
+	lib.set_rating(old, 8);
+	lib.set_rating(other, 6);
+	fs::rename(dir / "music/A", dir / "music/B");
+	const ScanResult r = scan(lib, options);
+	EXPECT_EQ(r.moved, 2u);
+	EXPECT_EQ(r.added + r.missing + r.changed, 0u);
+	TrackRow t;
+	ASSERT_TRUE(lib.track(old, t));
+	EXPECT_TRUE(t.present);
+	EXPECT_EQ(t.rating, 8);
+	ASSERT_TRUE(lib.track(other, t));
+	EXPECT_EQ(t.rating, 6);
 }
 
 // Another recording of the same length, size, time and name, without tags, where one went away: two
@@ -3432,6 +3708,76 @@ TEST(Scanner, AnotherRecordingOfTheSameSizeTimeAndNameIsNoMove) {
 		const Names titles = tree.track_titles();
 		ASSERT_EQ(titles.size(), 1u);
 		EXPECT_NE(titles.front(), "Edited");
+	}
+}
+
+// Two recordings alike in the middle and in size and time only: not one that moved.
+TEST(Scanner, TheSameMiddleAloneIsNoMove) {
+	Tree tree("scan-same-middle");
+	Bytes samples(900'000);
+	std::mt19937 noise(1);
+	for (uint8_t& b : samples) b = (uint8_t)noise();
+	const Bytes one = test_files::wav(1, 44100, 16, samples);
+	Bytes two = one;
+	for (size_t i = 44; i < two.size(); ++i)
+		if (i < 400'000 || i >= 500'000) two[i] ^= 0x15;
+	tree.put("A/01 - Original.wav", one);
+	tree.scan();
+	const int64_t old = tree.track_id("Original");
+	ASSERT_NE(old, 0);
+	tree.lib.set_rating(old, 9);
+	const auto when = fs::last_write_time(tree.root / "A/01 - Original.wav");
+	fs::remove(tree.root / "A/01 - Original.wav");
+	tree.put("B/07 - Different.wav", two);
+	fs::last_write_time(tree.root / "B/07 - Different.wav", when);
+	const ScanResult r = tree.scan();
+	EXPECT_EQ(r.moved, 0u);
+	EXPECT_EQ(r.added, 1u);
+	EXPECT_EQ(r.missing, 1u);
+	EXPECT_NE(tree.track_id("Different"), old);
+}
+
+// The same, sharing more: a silent beginning or the same intro, and the middle, in a library whose signature of
+// the first is of any kind there was. What the listener said of the one stays with it. And the file
+// itself, moved, is found by every kind: by those that looked at a passage or two under its own name only.
+TEST(Scanner, WhatTwoRecordingsShareMakesThemNoneTheMoreOne) {
+	for (const bool intro : {false, true}) {
+		for (const int kind : {1, 2, 3, 4}) {
+			SCOPED_TRACE(std::string(intro ? "a shared intro" : "a silent beginning") + ", kind " + std::to_string(kind));
+			Bytes samples(900'000);
+			std::mt19937 noise(3);
+			for (uint8_t& b : samples) b = (uint8_t)noise();
+			if (!intro) std::fill_n(samples.begin(), 150'000, 0);
+			const Bytes one = test_files::wav(1, 44100, 16, samples);
+			Bytes two = one;
+			for (size_t i = 44 + 150'000; i < two.size(); ++i)
+				if (i < 400'000 || i >= 500'000) two[i] ^= 0x15;
+			for (const bool itself : {false, true}) {
+				SCOPED_TRACE(itself);
+				const fs::path file = test_files::temp_dir() / "scan-shared.db";
+				for (const char* end : {"", "-wal", "-shm"}) fs::remove(file.generic_string() + end);
+				Tree tree("scan-shared", file.generic_string());
+				tree.put("A/01 - Original.wav", one);
+				tree.scan();
+				const int64_t old = tree.track_id("Original");
+				ASSERT_NE(old, 0);
+				tree.lib.set_rating(old, 9);
+				tree.sign_as("01 - Original.wav", file_signature((tree.root / "A/01 - Original.wav").generic_string(), kind));
+				const auto when = fs::last_write_time(tree.root / "A/01 - Original.wav");
+				fs::remove_all(tree.root / "A");
+				const std::string there = itself ? "B/01 - Original.wav" : "B/07 - Different.wav";
+				tree.put(there, itself ? one : two);
+				fs::last_write_time(tree.root / there, when);
+				const ScanResult r = tree.scan();
+				EXPECT_EQ(r.moved, itself ? 1u : 0u);
+				EXPECT_EQ(r.added, itself ? 0u : 1u);
+				TrackRow t;
+				ASSERT_TRUE(tree.lib.track(old, t));
+				EXPECT_EQ(t.present, itself);
+				EXPECT_EQ(t.rating, 9);
+				if (!itself) EXPECT_NE(tree.track_id("Different"), old);
+			}
+		}
 	}
 }
 

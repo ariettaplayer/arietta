@@ -647,7 +647,7 @@ ApplicationWindow {
                         }
                         Timer {
                             id: searchSoon
-                            interval: 175
+                            interval: 100
                             onTriggered: if (searchField.text.trim().length > 0) library.search(searchField.text)
                         }
                         Label2 {
