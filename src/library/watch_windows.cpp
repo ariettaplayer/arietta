@@ -178,10 +178,14 @@ struct FolderWatch::Impl {
 			now.push_back(std::move(w));
 			std::set<std::string> others = all;
 			others.erase(root);
-			walk_folders(root, others, [&](const WalkedFolder&) {
-				++folders;
-				return true;
-			});
+			try {
+				walk_folders(root, others, [&](const WalkedFolder&) {
+					++folders;
+					return true;
+				});
+			} catch (const std::exception&) {
+				// Nothing on a disk may end the program from this thread. The watch is there all the same.
+			}
 		}
 		watched = std::move(now);
 		const std::lock_guard<std::mutex> lock(mutex);

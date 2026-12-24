@@ -9,6 +9,9 @@ import QtQuick.Controls.Basic
 Item {
     id: page
     signal albumOpened(var albumId)
+    required property var composerKey
+    // (The store has one composer's works at a time: another's page may have been open over this one.)
+    StackView.onActivated: library.showComposer(composerKey)
     readonly property string heading: library.composerName
 
     Label2 {

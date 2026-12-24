@@ -4,6 +4,7 @@
 // The library as the window sees it: lists to show, and the scan in a thread of its own.
 #include <functional>
 #include <QObject>
+#include <QPointer>
 #include <QThreadPool>
 #include <QTimer>
 #include <QStringList>
@@ -112,7 +113,9 @@ public:
 	RowModel* foundAlbums() { return &found_albums_; }
 	RowModel* foundTracks() { return &found_tracks_; }
 	QStringList folders();
-	bool scanning() const { return scanning_; }
+	// Also between a scan and the one that follows it at once, because something changed that the first
+	// may have been past already: whoever waits for the names just kept waits for the second.
+	bool scanning() const { return scanning_ || scan_again_; }
 	QString scanText() const { return scan_text_; }
 	double scanProgress() const { return scan_progress_; }
 	QString watchText() const;
@@ -167,7 +170,14 @@ public:
 	Q_INVOKABLE QString viewRule(const QString& which);
 
 	Q_INVOKABLE void openAlbum(qint64 id);
+	// The tracks of an artist, a genre or a year ("artist", "genre", "year"): a list of the page's
+	// own, which is told of ratings and notes as the store's are, and read anew by `readRelated`.
 	Q_INVOKABLE RowModel* relatedTracks(const QString& kind, const QString& value);
+	Q_INVOKABLE void readRelated(RowModel* list, const QString& kind, const QString& value);
+	// Which page shows somebody ("page"), and their name ("name"): "albums" for an album artist, else
+	// "artist" (the tracks by them, a guest's), "composer" (their works), "credited" (the tracks they
+	// conducted, wrote the words of or played on). Empty for nobody the library knows.
+	Q_INVOKABLE QVariantMap personPage(qint64 person);
 	Q_INVOKABLE QVariantMap trackLinks(qint64 track);
 	Q_INVOKABLE void showArtist(qint64 person);
 	Q_INVOKABLE void cancelSearch();
@@ -249,6 +259,8 @@ public:
 	QJsonObject remotePlaylist(qint64 playlist);
 	bool hasPlaylist(qint64 playlist) const;
 	std::vector<arietta::QueueItem> trackItems(const QList<qint64>& tracks);
+	bool holds(qint64 track);                              // whether it is a track of the library (still)
+	qint64 trackAt(const arietta::TrackRef& ref);          // the library's track of that file and part, or 0
 	// The tracks of a folder: those directly in it, or with `below` those in the folders under it too.
 	std::vector<arietta::QueueItem> folderItems(const QString& key, bool below);
 	// A playlist's entries as the player takes them: those whose files are not there are left out.
@@ -265,6 +277,10 @@ private:
 
 public:
 	Q_INVOKABLE qint64 albumOfTrack(qint64 track);
+	// A disc with a stereo and a multichannel form: the lists show the first. The other form of
+	// tracks in them (a track of a single form is itself), and of a whole album (none: empty).
+	Q_INVOKABLE QVariantList otherForms(const QVariantList& tracks);
+	Q_INVOKABLE QVariantList otherFormOfAlbum(qint64 album);
 	// The picture of a track's album as the views ask for it ("" where there is none): for rows
 	// that know only the track (the queue's).
 	Q_INVOKABLE QString coverOfTrack(qint64 track);
@@ -517,6 +533,8 @@ private:
 	int searches_ = 0;
 	RowModel albums_, artists_, album_tracks_, artist_albums_, found_artists_, found_albums_, found_tracks_, playlists_, playlist_entries_, rule_tracks_, folder_folders_, folder_tracks_,
 	    stations_;
+	QList<QPointer<RowModel>> related_;                  // those handed out by relatedTracks() whose pages are still there
+	QList<RowModel*> trackLists();                       // every list of tracks a page may show
 	QVariantMap album_, playlist_, folder_;
 	QString open_folder_;
 	bool folder_shown_ = false;                          // the folders page has been looked at: its lists are kept up to date
@@ -548,7 +566,9 @@ private:
 	int shares_ = 0;                                     // library folders on a network share, as the last scan found
 	bool scan_again_ = false;                            // something changed while a scan was under way
 	std::thread measure_thread_;
-	std::atomic<bool> stop_measure_{false};
+	std::atomic<bool> stop_measure_{false};              // by the listener, or as this goes
+	std::atomic<bool> measure_anew_{false};              // what is being measured is no longer the library's: ended and begun again
+	bool measure_after_ = false;                         // asked for while measuring: looked again when that is done
 	bool measuring_ = false, keep_measured_ = false;
 	// Tracks that could not be measured since the start: their albums are left when the app
 	// measures by itself (after every scan), until the listener asks or Arietta starts again.

@@ -28,6 +28,7 @@ class About : public QObject {
 	Q_PROPERTY(QString system READ system CONSTANT)          // "Arch Linux (Linux 7.3.8, x86_64)"
 	Q_PROPERTY(QVariantList places READ places CONSTANT)     // { what, path } (what: "library", "state", "cache")
 	Q_PROPERTY(QString licenceText READ licenceText CONSTANT)
+	Q_PROPERTY(bool store READ store CONSTANT)               // installed from the Microsoft Store, which has rules of its own for donations
 	Q_PROPERTY(bool windows READ windows CONSTANT)           // the programs as a whole are GPL-3.0-only there (Steinberg's SDK)
 public:
 	// `library_file`, `state_file` and `cache`: where this start keeps them (empty: nowhere, as in a picture).
@@ -48,6 +49,7 @@ public:
 	QVariantList places() const { return places_; }
 	QString licenceText() const;
 	bool windows() const;
+	bool store() const;
 
 	// Version, commit, system and parts with their versions, a line each, in English (whoever
 	// reads a report reads it so).

@@ -244,7 +244,9 @@ public:
 		bool got = false;
 		if (send(space, to, order)) {
 			std::unique_lock lock(m_);
-			changed_.wait_until(lock, until, [&] { return broken_ || answers_.count(id); });
+			// (In pieces: whoever asks may be asked to give up meanwhile.)
+			while (!broken_ && !answers_.count(id) && !net::given_up() && Clock::now() < until)
+				changed_.wait_until(lock, std::min(until, Clock::now() + std::chrono::milliseconds(100)));
 			if (answers_.count(id)) {
 				answer = std::move(answers_[id]);
 				answers_.erase(id);
@@ -444,11 +446,34 @@ CastTalk::~CastTalk() = default;
 
 bool CastTalk::connected(int timeout_ms, std::string* error) {
 	if (link_ && !link_->broken()) return true;
+	Status& s = *status_;
+	const Clock::time_point until = Clock::now() + std::chrono::milliseconds(timeout_ms);
 	link_.reset();
-	status_->transport.clear();                   // to be connected to again on the new connection
-	status_->session.clear();
+	s.transport.clear();
 	link_ = open_link(options_.address, options_.port, options_.ping_ms, options_.silent_ms, timeout_ms, error);
-	return link_ != nullptr;
+	if (!link_) return false;
+	if (s.session.empty()) return true;
+	// The connection before was lost while our media player ran there: where that very one still
+	// runs, back to it (its media go on under the numbers they have). Another start of the same
+	// player is another sender's, and then nothing there is ours any more.
+	const Json status = link_->ask(kReceiver, kPlatform, Json::object().set("type", Json::text("GET_STATUS")), std::max(left_of(until), 1000), error);
+	std::string transport, session;
+	if (status.is_null()) {
+		link_.reset();                             // no answer: at the next order anew
+		return false;
+	}
+	if (app_in(status, options_.app, transport, session) && session == s.session) {
+		if (!link_->send(kConnection, transport, Json::object().set("type", Json::text("CONNECT")))) {
+			if (error) *error = "the connection to it was lost";
+			return false;
+		}
+		s.transport = transport;
+	} else {
+		s.session.clear();
+		s.media = -1;
+		s.state = s.content.empty() ? "NO_MEDIA_PRESENT" : "STOPPED";
+	}
+	return true;
 }
 
 bool CastTalk::app_up(int timeout_ms, std::string* error) {

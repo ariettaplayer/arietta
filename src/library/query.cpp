@@ -25,6 +25,31 @@ struct Fail {
 	std::string what;
 };
 
+// A moment by the listener's clock.
+std::tm by_the_clock(int64_t moment) {
+	const std::time_t then = (std::time_t)moment;
+	std::tm tm{};
+#ifdef _WIN32
+	localtime_s(&tm, &then);
+#else
+	localtime_r(&then, &tm);
+#endif
+	return tm;
+}
+
+// A number for the listener's day a moment lies in, another for every day.
+int64_t day_of(int64_t moment) {
+	const std::tm tm = by_the_clock(moment);
+	return (int64_t)tm.tm_year * 366 + tm.tm_yday;
+}
+
+// (The last step of the generator "splitmix64", which is public domain.)
+uint64_t mixed(uint64_t x) {
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9u;
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EBu;
+	return x ^ (x >> 31);
+}
+
 std::string lower(std::string_view s) {
 	std::string out(s);
 	for (char& c : out)
@@ -130,7 +155,7 @@ constexpr Flag kFlags[] = {
 	{"pcm", "t.bits != 1", false},               {"rated", "COALESCE(t.rating, 0) > 0", false}, {"unrated", "COALESCE(t.rating, 0) = 0", false},
 	{"played", "t.play_count > 0", false},       {"unplayed", "t.play_count = 0", false},      {"mono", "t.channels = 1", true},
 	{"stereo", "t.channels = 2", true},          {"multichannel", "t.channels > 2", true},     {"compilation", "t.compilation = 1", false},
-	{"guessed", "t.guessed != 0", false},
+	{"guessed", "(t.guessed & 31) != 0", false},   // (names; not a disc's number: GuessedDisc)
 };
 
 struct OrderKey {
@@ -407,13 +432,7 @@ struct Parser {
 				since = now - (int64_t)std::llround(count * 7 * 86400);
 			} else if (word("month") || word("months") || word("year") || word("years")) {
 				// By the calendar: a month ago is the same day of the month before.
-				std::time_t then = (std::time_t)now;
-				std::tm tm{};
-#ifdef _WIN32
-				localtime_s(&tm, &then);
-#else
-				localtime_r(&then, &tm);
-#endif
+				std::tm tm = by_the_clock(now);
 				const int months = (int)std::llround(count * (unit.low[0] == 'y' ? 12 : 1));
 				tm.tm_mon -= months;
 				tm.tm_isdst = -1;
@@ -630,7 +649,7 @@ struct Parser {
 				// Another order every day, the same within one: a list does not change at every look.
 				// The day is written into the order (it is no value typed), so that an order holds no
 				// value to bind and a rule can stand inside another one (in_playlist).
-				key = "((t.id + " + std::to_string(now / 86400) + ") * 2654435761) % 4294967291";
+				key = "at_random(t.id, " + std::to_string(day_of(now)) + ")";
 			} else if (const OrderKey* found = t.kind == Token::Kind::Word ? find(kOrderKeys, t.low) : nullptr) {
 				key = found->sql;
 			} else {
@@ -687,6 +706,8 @@ struct Parser {
 };
 
 }  // namespace
+
+int64_t at_random(int64_t id, int64_t seed) { return (int64_t)mixed(mixed((uint64_t)seed + 0x9E3779B97F4A7C15u) + (uint64_t)id); }
 
 bool parse_query(std::string_view text, int64_t now, TrackQuery& out, QueryError* error, const RuleContext* context) {
 	out = TrackQuery{};

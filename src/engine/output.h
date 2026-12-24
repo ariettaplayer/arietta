@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "engine/audio_format.h"
@@ -47,6 +48,16 @@ public:
 	// Queue audio in the format given to open(). Blocks while the buffer is full.
 	// Returns false if `abort` became true or the output failed.
 	virtual bool write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) = 0;
+	// Whether something the listener asked waits for the thread that writes (said by any thread; it
+	// must not wait). An output whose write() may wait for as long as somebody else likes (a player
+	// on the network, paused at its own remote) then takes what it is handed though it is full, and
+	// returns, so that it is carried out. Nothing is lost by it.
+	virtual void asked(bool waiting) { (void)waiting; }
+	// What somebody did at the device's own controls since the last call: paused what plays there
+	// (true) or set it going again (false). The output has followed it already (it is paused, or
+	// plays, as after set_paused()); whoever feeds it takes it on. A player on the network has a
+	// remote of its own. `words`: what the listener should know of it, if anything.
+	virtual std::optional<bool> paused_there(std::string* words) { (void)words; return {}; }
 	// Nothing more will be written for now: play out what is queued. Does not wait.
 	virtual void finish() = 0;
 	// True once everything written before finish() has been played. Writing again is allowed.
@@ -68,9 +79,17 @@ public:
 	// The sound system moved a playing stream without a reopen. Report once
 	// even if several changes came before the next player update.
 	virtual bool take_route_change() { return false; }
-	// Before reusing a stream for another track, check whether a move
-	// requires new channel placement or downmixing.
+	// Before reusing a stream for another track, check whether it must be opened anew all the same:
+	// a move requires new channel placement or downmixing, or the stream has gone out to its end
+	// or is near the longest it can be (a player on the network).
 	virtual bool needs_layout_update() const { return false; }
+	// The output refused DSD when it was last asked for it, and its stream leads to another device
+	// now than the one that refused (the system's default output has moved on, or back): worth
+	// asking again before a stream of PCM made from DSD is used for another track.
+	virtual bool takes_dsd_again() const { return false; }
+	// This stream can hold no more, also in the middle of a track: it is to play out, and what
+	// follows goes into a new one (needs_layout_update() is true then as well).
+	virtual bool full() const { return false; }
 
 	// What the device behind this output can do, as far as the output can tell before a stream is
 	// opened. Nothing known: an empty answer.
@@ -87,6 +106,11 @@ public:
 	// opened as "the default"): words for the listener, and opened again it plays there. The
 	// player does not count such a move among the failures it gives up after.
 	virtual std::string moved() const { return {}; }
+	// Opened again after a failure, how many seconds it must have gone on for its next failure to be a
+	// new one, and not the same again (recoveries.h). Longer than a failure takes to show here; and no
+	// longer than that, since a device may also ask to be opened anew each time the listener changes
+	// something in its settings (an ASIO driver, a device's format in Windows' settings).
+	virtual double steady_after() const { return 10; }
 	// Volume applied by the output itself as the samples leave for the device (see volume.h), so that
 	// a change is heard at once. 1.0 is full volume and leaves every sample alone. The setting stays
 	// for the streams that follow. False if this stream cannot have a volume (DSD that goes out as

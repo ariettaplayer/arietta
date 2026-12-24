@@ -53,6 +53,14 @@ struct ConvertTrack {
 	std::vector<NameChange> names;
 	std::string picture;               // the album's picture: an image file, or an audio file with it inside
 	bool picture_inside = false;
+	// The tracks of its disc that run on into it, in order (each the one before the next), and the one
+	// it runs on into: where a rate is changed, DSD becomes PCM or pre-emphasis is undone, what is made
+	// of the end of one and the beginning of the next goes on over the join, as it does when they are
+	// played one after the other. Without them a filter takes it that silence is there. (All that come
+	// before, since the samples of the new rate go on from track to track: where they lie in this one
+	// follows from the lengths of those.)
+	std::vector<TrackRef> before;
+	TrackRef after;                    // no path: none
 };
 
 struct ConvertResult {

@@ -63,6 +63,8 @@ PathFindings examine_path(const PathFacts& f) {
 		return r;
 	}
 
+	if (dop_for_another(f)) r.changes.push_back("it is allowed for another output, not for \"" + f.target + "\"");
+
 	// The rate of the sound system and of the device.
 	if (f.graph_rate == 0) {
 		r.unknown.push_back("the rate of the sound system");
@@ -70,6 +72,9 @@ PathFindings examine_path(const PathFacts& f) {
 		r.changes.push_back("resampled by the sound system, " + khz(f.stream.rate) + " to " + khz(f.graph_rate));
 		r.resampled = true;
 	}
+	// Two clocks of one rate are never quite of one rate: no other rate to ask for helps here.
+	if (!f.clock_of.empty()) r.changes.push_back("resampled by the sound system to follow the clock of \"" + f.clock_of + "\"");
+	else if (f.clock_open) r.unknown.push_back("whose clock the device follows");
 	if (f.have_target) {
 		if (!f.have_device_format) {
 			r.unknown.push_back("the device format");
@@ -154,6 +159,13 @@ PathFindings examine_path(const PathFacts& f) {
 	return r;
 }
 
+std::vector<std::string> windows_engine_unchecked(bool effects_off, const std::string& device) {
+	std::vector<std::string> all;
+	if (!effects_off) all.push_back("Windows' sound effects for " + device);
+	all.push_back("what Windows' audio engine does to the loudest samples (its limiter)");
+	return all;
+}
+
 std::string hardware_volume_words(const PathFacts& f) {
 	if (!f.have_hardware_volume || f.transport == PathFacts::Transport::Coded) return {};
 	if (f.hardware_muted) return "the device's own volume control is muted";
@@ -218,6 +230,8 @@ OutputPath describe_path(const PathFacts& f, const std::string& way) {
 	if (const std::string hw = hardware_volume_words(f); !hw.empty()) p.text += "; then " + hw;
 	return p;
 }
+
+bool dop_for_another(const PathFacts& f) { return !f.dop_for.empty() && f.have_target && f.target_id != f.dop_for; }
 
 std::string dop_blocker(const PathFacts& f, bool trust_virtual, bool* final_answer) {
 	if (final_answer) *final_answer = false;

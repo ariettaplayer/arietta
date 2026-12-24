@@ -41,7 +41,7 @@ struct EqProfile {
 	std::string name;
 	double preamp_db = 0;              // as the profile states it; 0: it states none
 	std::vector<EqBand> bands;
-	int passed_over = 0;               // lines of the file that looked like filters and were of no kind known here
+	int passed_over = 0;               // lines of the file that looked like filters and could not be taken for one: of no kind known here, or with a value that is no number or beyond any filter's
 
 	bool empty() const { return bands.empty(); }
 	// No filter in it changes anything (none at all, or none with a gain): audio need not go through it.

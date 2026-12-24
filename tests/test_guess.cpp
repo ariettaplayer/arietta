@@ -53,6 +53,10 @@ TEST(Guess, FileNames) {
 	EXPECT_EQ(guess("Band - Album/7 - Seconds.flac"), "Band | Album |  | 0.7 | Seconds");
 	EXPECT_EQ(guess("Band - Album/01_some_title.flac"), "Band | Album |  | 0.1 | some title");
 	EXPECT_EQ(guess("Band - Album/2-03 Title.flac"), "Band | Album |  | 2.3 | Title");
+	EXPECT_EQ(guess("Band - Album/11-02 Title.flac"), "Band | Album |  | 11.2 | Title");
+	EXPECT_EQ(guess("Band - Album/01-05 - Title.flac"), "Band | Album |  | 1.5 | Title");
+	EXPECT_EQ(guess("Band - Album/1-103.flac"), "Band | Album |  | 0.1 | 103");
+	EXPECT_EQ(guess("Band - Album/2011-02 Title.flac"), "Band | Album |  | 0.0 | 2011-02 Title");
 	EXPECT_EQ(guess("Band - Album/100.flac"), "Band | Album |  | 0.0 | 100");
 	EXPECT_EQ(guess("Band - Album/1999.flac"), "Band | Album |  | 0.0 | 1999");
 	// A dash in a title is a dash in a title, unless what stands before it is the folder's artist.

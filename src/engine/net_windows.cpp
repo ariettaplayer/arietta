@@ -43,14 +43,22 @@ enum Want { Read, Write };
 
 // True when the socket is ready for what is wanted, or has failed (the call that follows says which).
 bool wait_for(Socket fd, Want what, int timeout_ms) {
-	fd_set ready, failed;
-	FD_ZERO(&ready);
-	FD_ZERO(&failed);
-	FD_SET(s(fd), &ready);
-	FD_SET(s(fd), &failed);
-	timeval limit{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
-	const int r = ::select(0, what == Read ? &ready : nullptr, what == Write ? &ready : nullptr, &failed, timeout_ms < 0 ? nullptr : &limit);
-	return r > 0;
+	for (int left = timeout_ms; !given_up();) {
+		fd_set ready, failed;
+		FD_ZERO(&ready);
+		FD_ZERO(&failed);
+		FD_SET(s(fd), &ready);
+		FD_SET(s(fd), &failed);
+		const int now = one_wait(left);
+		timeval limit{now / 1000, (now % 1000) * 1000};
+		const int r = ::select(0, what == Read ? &ready : nullptr, what == Write ? &ready : nullptr, &failed, now < 0 ? nullptr : &limit);
+		if (r == 0 && now != left) {
+			if (left > 0) left -= now;
+			continue;
+		}
+		return r > 0;
+	}
+	return false;
 }
 
 bool would_block() {
@@ -118,6 +126,15 @@ long Stream::read(void* to, size_t n, int timeout_ms) {
 
 bool Stream::readable(int timeout_ms) const { return fd_ >= 0 && wait_for(fd_, Read, timeout_ms); }
 
+bool Stream::ended() const {
+	if (fd_ < 0) return true;
+	char one;                                      // (the socket never blocks: new_socket, accept)
+	const int got = ::recv(s(fd_), &one, 1, MSG_PEEK);
+	return got == 0 || (got < 0 && !would_block());
+}
+
+size_t Stream::unconfirmed() const { return 0; }       // (Windows does not say it in a simple way)
+
 bool Stream::write_all(const void* from, size_t n, int timeout_ms) {
 	const char* at = (const char*)from;
 	while (n > 0) {
@@ -152,6 +169,10 @@ std::string Stream::peer_address() const {
 }
 
 Stream connect_to(const std::string& host, uint16_t port, int timeout_ms, std::string* error) {
+	if (given_up()) {
+		say(error, host + " was asked no longer");
+		return Stream();
+	}
 	started();
 	addrinfo hints{};
 	hints.ai_family = AF_INET;
@@ -172,17 +193,16 @@ Stream connect_to(const std::string& host, uint16_t port, int timeout_ms, std::s
 	bool ok = r == 0;
 	std::string why;
 	if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
-		fd_set done, failed;
-		FD_ZERO(&done);
-		FD_ZERO(&failed);
-		FD_SET(s(fd), &done);
-		FD_SET(s(fd), &failed);
-		timeval limit{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
-		if (::select(0, nullptr, &done, &failed, &limit) > 0) {
+		if (wait_for(fd, Write, timeout_ms)) {
+			// Connected, or failed: select() says "something is wrong" of the latter alone.
+			fd_set done;
+			FD_ZERO(&done);
+			FD_SET(s(fd), &done);
+			timeval at_once{0, 0};
 			int code = 0;
 			int length = sizeof code;
 			::getsockopt(s(fd), SOL_SOCKET, SO_ERROR, (char*)&code, &length);
-			ok = code == 0 && FD_ISSET(s(fd), &done);
+			ok = code == 0 && ::select(0, nullptr, &done, nullptr, &at_once) > 0;
 			if (!ok) why = windows::error_text((unsigned long)(code ? code : WSAECONNREFUSED));
 		} else {
 			why = windows::error_text(WSAETIMEDOUT);

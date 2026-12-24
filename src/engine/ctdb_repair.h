@@ -14,6 +14,12 @@
 // Chien, Forney). The result is right only where the disc's CRC then agrees with the entry's:
 // ctdb_mended_crc() says so before anything is written.
 //
+// An answer checks itself only where words of the parity are left over once it is found (two of them:
+// one wrong answer in four thousand million). npar/2 errors use them all: then a column that is wrong
+// in some other way, as every one is where the entry is of another pressing, passes for one with
+// npar/2 errors by chance (with eight words some 3 in 1000 of a long disc's columns, with two words
+// half of them), and what it "puts right" was right. CtdbFix::checked says which kind a fix is of.
+//
 // After what CUETools (GPL-2.0-or-later) computes, as its sources and the research behind this
 // show; written anew.
 #include <cstddef>
@@ -58,6 +64,7 @@ struct CtdbFix {
 	int64_t frame = 0;
 	int channel = 0;
 	uint16_t error = 0;
+	bool checked = true;             // two words of the parity were left over to check its column's answer
 };
 
 // For a column beyond reach: an answer the parity gives with none of its words left over to check
@@ -78,6 +85,8 @@ struct CtdbRepair {
 	int columns = 0;                 // columns that had anything wrong
 	int beyond = 0;                  // of which more is wrong than the parity can put right
 	std::vector<int> beyond_columns; // which (word % kCtdbStrideWords, from track 1's start)
+	int unchecked = 0;               // columns whose answer nothing was left over to check: their fixes are to
+	                                 // be made only where a track's sums or the disc's CRC then prove them
 	int64_t erased = 0;              // samples taken as known to be doubtful (erasures)
 	std::vector<CtdbGuess> guesses;  // for the columns beyond reach, where they are few
 };

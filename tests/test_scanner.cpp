@@ -4,6 +4,10 @@
 // helper program and with one that misbehaves on demand (fake_probe.cpp).
 #include <gtest/gtest.h>
 
+#include <fileref.h>
+#include <tpropertymap.h>
+#include <tvariant.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -11,10 +15,13 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <tuple>
 #include <iterator>
 #include <map>
 #include <random>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -33,10 +40,12 @@
 #include "engine/m3u.h"
 #include "engine/numbers.h"
 #include "engine/source.h"
+#include "library/checked_stream.h"
 #include "library/convert.h"
 #include "library/cover.h"
 #include "library/loudness_job.h"
 #include "library/names_job.h"
+#include "library/playlist_file.h"
 #include "library/db.h"
 #include "library/file_signature.h"
 #include "library/guess.h"
@@ -45,7 +54,9 @@
 #include "library/probe_pool.h"
 #include "library/scanner.h"
 #include "library/tags.h"
+#include "library/text.h"
 #include "game_music_files.h"
+#include "older_library.h"
 #include "sacd_test_image.h"
 #include "tag_test_files.h"
 #include "portable.h"
@@ -862,7 +873,10 @@ TEST(Scanner, ASharedNameOrFolderDoesNotProveAMove) {
 	}
 }
 
-TEST(Scanner, ARecordingMustBeUniqueOnBothSidesOfAMove) {
+// One gone file and two new ones that could be it: neither is. Two gone ones of the same bytes are one
+// recording and the only new file is it: what is known of either goes to it (that both were left as gone
+// lost the rating).
+TEST(Scanner, ARecordingMustBeUniqueAmongTheNewOnesOfAMove) {
 	for (const int originals : {1, 2}) {
 		SCOPED_TRACE(originals);
 		Tree tree("scan-ambiguous");
@@ -882,13 +896,19 @@ TEST(Scanner, ARecordingMustBeUniqueOnBothSidesOfAMove) {
 		options.workers = 1;
 		options.step_seconds = 0;  // separate writes even for two quick probes
 		const ScanResult r = scan(tree.lib, options);
-		EXPECT_EQ(r.moved, 0u);
-		EXPECT_EQ(r.added, 3 - originals);
-		EXPECT_EQ(r.missing, originals);
+		EXPECT_EQ(r.moved, originals == 2 ? 1u : 0u);
+		EXPECT_EQ(r.added, originals == 2 ? 0u : 2u);
+		EXPECT_EQ(r.missing, originals == 2 ? 0u : 1u);
 		EXPECT_EQ(tree.scan().unchanged, 3 - originals);
 		TrackRow row;
-		ASSERT_TRUE(tree.lib.track(old, row));
-		EXPECT_FALSE(row.present);
+		if (originals == 2) {
+			ASSERT_TRUE(tree.lib.track(tree.track_id("One"), row));
+			EXPECT_TRUE(row.present);
+			EXPECT_TRUE(tree.lib.gone_files().empty());
+		} else {
+			ASSERT_TRUE(tree.lib.track(old, row));
+			EXPECT_FALSE(row.present);
+		}
 		EXPECT_EQ(row.rating, 9);
 	}
 }
@@ -1027,6 +1047,34 @@ TEST(Scanner, ChangedMovedRenamedAndDeletedFiles) {
 	AlbumRow album;
 	ASSERT_TRUE(tree.lib.album(tree.lib.search("autoamerican").albums.at(0).id, album));
 	EXPECT_EQ(album.tracks, 4);
+}
+
+// Music under a name that has no text (on Windows' disks: half of an emoji, where a program cut a
+// title short) is left out and named, and everything beside it is taken in: the whole scan ended
+// there, at every try, with nothing new taken in. What the library knew in the folder and is gone
+// is still seen to be gone.
+TEST(Scanner, AFileWhoseNameHasNoTextIsLeftOutAndNamed) {
+	Tree tree("scan-nameless");
+	tree.put("a/1.flac", song("One", "Band", "Album", 1));
+	tree.put("a/2.flac", song("Two", "Band", "Album", 2));
+	tree.put("a/half a name.flac", song("Three", "Band", "Album", 3));
+	tree.put("a/half a note.txt", {'x'});
+	tree.put("half a folder/4.flac", song("Four", "Band", "Other", 1));
+	test_system::set_variable("ARIETTA_TEST_NAMELESS", "half ");
+	ScanResult r = tree.scan();
+	EXPECT_EQ(r.added, 2u);
+	const std::string root = tree.root.generic_string();
+	EXPECT_EQ(r.nameless, (std::vector<std::string>{root + "/half a folder", root + "/a/half a name.flac"}));
+	EXPECT_TRUE(r.unlisted.empty());
+	fs::remove(tree.root / "a/2.flac");
+	r = tree.scan();
+	EXPECT_EQ(r.missing, 1u);
+	EXPECT_EQ(r.nameless.size(), 2u);
+	test_system::unset_variable("ARIETTA_TEST_NAMELESS");
+	// Given another name (here: it has a text again), it is taken in.
+	r = tree.scan();
+	EXPECT_EQ(r.added, 2u);
+	EXPECT_TRUE(r.nameless.empty());
 }
 
 // A folder below a library folder that cannot be listed (its permissions changed, a disk linked
@@ -1617,6 +1665,564 @@ TEST(Scanner, PlaylistsFoundInTheFolders) {
 	ASSERT_TRUE(tree.lib.playlist(copy, row));             // a copy is the listener's own
 }
 
+// The playlists found, each with its entries as they are shown.
+static Names lists_of(Library& lib) {
+	Names out;
+	for (const PlaylistRow& p : lib.playlists()) {
+		std::string said = p.name + ":";
+		for (const PlaylistEntry& e : lib.playlist_entries(p.id)) said += " " + e.track.title + (e.in_library ? "" : e.there ? " (not in the library)" : " (not there)");
+		out.push_back(said);
+	}
+	return out;
+}
+
+namespace {
+
+// A library in a file of its own, and scans as the app and the command line make them: each by a Library
+// that knows nothing but what the file says.
+struct FileTree {
+	fs::path dir;
+	std::string file;
+	Tree tree;
+	explicit FileTree(const std::string& name) : dir(emptied(name)), file((dir / "library.db").generic_string()), tree(name + "/music", file) {}
+	static fs::path emptied(const std::string& name) {
+		const fs::path dir = test_files::temp_dir() / name;
+		fs::remove_all(dir);
+		fs::create_directories(dir);
+		return dir;
+	}
+	ScanResult scan() {
+		Library lib(file);
+		ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		options.workers = 2;
+		return arietta::scan(lib, options);
+	}
+	void put_text(const std::string& inside, const std::string& text) { tree.put(inside, Bytes(text.begin(), text.end())); }
+};
+
+// The dice's seeds of the tests that make up what happens to a library: a few each time, others and more of
+// them with ARIETTA_TEST_LIBRARY_SEEDS="FROM:COUNT".
+std::vector<unsigned> dice_seeds() {
+	unsigned from = 1, count = 40;
+	if (const char* const asked = std::getenv("ARIETTA_TEST_LIBRARY_SEEDS")) std::sscanf(asked, "%u:%u", &from, &count);
+	std::vector<unsigned> out(count);
+	for (unsigned i = 0; i < count; ++i) out[i] = from + i;
+	return out;
+}
+
+// Every album as "2: 1/A 2/B": how many discs, and each track with its disc in the order it is played in.
+std::string discs_of(Library& lib) {
+	std::string out;
+	for (const AlbumRow& a : lib.albums()) {
+		out += (out.empty() ? "" : " | ") + std::to_string(a.discs) + ":";
+		for (const TrackRow& t : lib.album_tracks(a.id)) out += " " + std::to_string(t.disc) + "/" + t.title;
+	}
+	return out;
+}
+
+// A song whose sound is no other's, so that it is known by it when it lies somewhere else.
+Bytes own_song(const std::string& title, const std::string& album, int track, const test_files::Fields& more = {}) {
+	Bytes samples(2 * 12000);
+	std::mt19937 noise((unsigned)std::hash<std::string>{}(title));
+	for (uint8_t& b : samples) b = (uint8_t)noise();
+	test_files::Fields fields = {{"TITLE", title}, {"ARTIST", "Band"}, {"ALBUMARTIST", "Band"}, {"ALBUM", album}, {"TRACKNUMBER", std::to_string(track)}};
+	fields.insert(fields.end(), more.begin(), more.end());
+	return test_files::flac_with_block(test_files::flac_verbatim(1, 44100, samples), 4, test_files::vorbis_comments(fields));
+}
+
+}  // namespace
+
+// One line of one list in a music folder ended every scan of the library for as long as the list
+// lay there: tracks without albums in a new library, files that are gone still listed in an old one.
+TEST(Scanner, WhatIsNoLengthInAFoundListEndsNoScan) {
+	for (const char* length : {"NaN", "-nan", "inf", "1e300"}) {
+		SCOPED_TRACE(length);
+		Tree tree("scan-list-without-a-length");
+		const auto put_text = [&](const std::string& inside, const std::string& text) { tree.put(inside, Bytes(text.begin(), text.end())); };
+		tree.put("A/01.flac", song("One", "Band", "Album", 1));
+		tree.put("A/02.flac", song("Two", "Band", "Album", 2));
+		put_text("Lists/Evening.m3u8", std::string("#EXTM3U\n#EXTINF:") + length + ",Gone\ngone.mp3\n#EXTINF:12,One\n../A/01.flac\n");
+		put_text("Lists/Good.m3u", "../A/02.flac\n");
+		ASSERT_NO_THROW(tree.scan());
+		EXPECT_EQ(tree.track_titles(), (Names{"One", "Two"}));
+		EXPECT_EQ(lists_of(tree.lib), (Names{"Evening: Gone (not there) One", "Good: Two"}));
+		for (const PlaylistRow& p : tree.lib.playlists()) EXPECT_LT(p.seconds, 1000.0);
+		fs::remove(tree.root / "A/02.flac");
+		ScanResult r;
+		ASSERT_NO_THROW(r = tree.scan());
+		EXPECT_EQ(r.missing, 1u);
+		EXPECT_EQ(tree.track_titles(), (Names{"One"}));
+	}
+}
+
+// A list that cannot be kept, for whatever reason, takes nothing with it but itself: the albums,
+// what is gone and the other lists are the scan's own, and what the library said of it is said.
+TEST(Scanner, AListThatCannotBeKeptEndsAlone) {
+	const fs::path dir = test_files::temp_dir() / "scan-list-refused";
+	fs::remove_all(dir);
+	fs::create_directories(dir);
+	const std::string file = (dir / "library.db").generic_string();
+	Tree tree("scan-list-refused/music", file);
+	const auto put_text = [&](const std::string& inside, const std::string& text) { tree.put(inside, Bytes(text.begin(), text.end())); };
+	tree.put("A/01.flac", song("One", "Band", "Album", 1));
+	tree.put("A/02.flac", song("Two", "Band", "Album", 2));
+	tree.scan();
+	Db(file).exec("CREATE TRIGGER refused BEFORE INSERT ON playlist_items WHEN new.title = 'Bad' BEGIN SELECT RAISE(ABORT, 'made to fail'); END");
+	put_text("Lists/Bad.m3u", "#EXTINF:1,Bad\ngone.mp3\n");
+	put_text("Lists/Good.m3u", "../A/01.flac\n");
+	put_text("Lists/Zoo.m3u", "../A/01.flac\n../A/01.flac\n");
+	tree.put("B/01.flac", song("New", "Band", "New Album", 1));
+	fs::remove(tree.root / "A/02.flac");
+	std::string said;
+	try {
+		tree.scan();
+	} catch (const std::exception& e) {
+		said = e.what();
+	}
+	EXPECT_NE(said.find("made to fail"), std::string::npos) << "it was kept to itself: " << said;
+	Names titles = tree.track_titles();
+	std::sort(titles.begin(), titles.end());
+	EXPECT_EQ(titles, (Names{"New", "One"}));
+	EXPECT_EQ(tree.lib.summary().missing_files, 1);
+	EXPECT_EQ(lists_of(tree.lib), (Names{"Good: One", "Zoo: One One"}));
+	// Looked at again by the next scan, since nothing says that it was read.
+	Db(file).exec("DROP TRIGGER refused");
+	tree.scan();
+	EXPECT_EQ(lists_of(tree.lib), (Names{"Bad: Bad (not there)", "Good: One", "Zoo: One One"}));
+}
+
+#ifndef _WIN32
+// A list that cannot be read for once is still the playlist it was, and is read when it can be.
+TEST(Scanner, AListThatCannotBeReadForOnceIsKept) {
+	if (test_system::above_protection()) GTEST_SKIP() << "nothing is protected against this user";
+	Tree tree("scan-list-unreadable");
+	const auto put_text = [&](const std::string& inside, const std::string& text) { tree.put(inside, Bytes(text.begin(), text.end())); };
+	tree.put("A/01.flac", song("One", "Band", "Album", 1));
+	tree.put("A/02.flac", song("Two", "Band", "Album", 2));
+	put_text("Lists/Mix.m3u", "../A/01.flac\n");
+	tree.scan();
+	ASSERT_EQ(lists_of(tree.lib), (Names{"Mix: One"}));
+	put_text("Lists/Mix.m3u", "../A/02.flac\n../A/01.flac\n");
+	fs::permissions(tree.root / "Lists/Mix.m3u", fs::perms::none);
+	tree.scan();
+	EXPECT_EQ(lists_of(tree.lib), (Names{"Mix: One"}));
+	fs::permissions(tree.root / "Lists/Mix.m3u", fs::perms::owner_read | fs::perms::owner_write);
+	tree.scan();
+	EXPECT_EQ(lists_of(tree.lib), (Names{"Mix: Two One"}));
+}
+#endif
+
+// The names of files near a list as VLC writes them: the end of each one's address. Lists the
+// library read before it understood them are read again, once.
+TEST(Scanner, AListWithPercentEncodedNames) {
+	const fs::path dir = test_files::temp_dir() / "scan-list-percent";
+	fs::remove_all(dir);
+	fs::create_directories(dir);
+	const std::string file = (dir / "library.db").generic_string();
+	Tree tree("scan-list-percent/music", file);
+	const auto put_text = [&](const std::string& inside, const std::string& text) { tree.put(inside, Bytes(text.begin(), text.end())); };
+	tree.put("Mix/01 One Song.flac", song("One Song", "Band", "Mix", 1));
+	tree.put("Mix/02 Two.flac", song("Two", "Band", "Mix", 2));
+	tree.put("Mix/03.flac", song("Plain", "Band", "Mix", 3));
+	put_text("vlc.m3u", "#EXTM3U\n#EXTINF:0,Band - One Song\nMix/01%20One%20Song.flac\n#EXTINF:0,Band - Plain\nMix/03.flac\n");
+	put_text("vlc.pls", "[playlist]\nFile1=Mix/02%20Two.flac\nNumberOfEntries=1\n");
+	tree.scan();
+	Names lists = lists_of(tree.lib);
+	std::sort(lists.begin(), lists.end());
+	EXPECT_EQ(lists, (Names{"vlc: One Song Plain", "vlc: Two"}));
+	// As an Arietta before left it: the file's name as written, marked by the file's size and time alone.
+	Db(file).exec("UPDATE playlist_items SET track = NULL, path = replace(path, ' ', '%20'), title = 'as written'; UPDATE playlists SET found_mark = found_mark - 1");
+	ASSERT_EQ(lists_of(tree.lib).front(), "vlc: as written (not there) as written (not in the library)");
+	tree.scan();
+	lists = lists_of(tree.lib);
+	std::sort(lists.begin(), lists.end());
+	EXPECT_EQ(lists, (Names{"vlc: One Song Plain", "vlc: Two"}));
+}
+
+// A list that is there before its music is (a folder being copied while the scan runs, a disk that is away):
+// its entries are found when the music comes, also those written percent-encoded. They were looked for
+// as written only, for good.
+TEST(Scanner, AListWithPercentEncodedNamesReadBeforeItsMusic) {
+	FileTree t("scan-list-early");
+	t.tree.put("A/01.flac", song("There", "Band", "Album", 1));
+	t.put_text("vlc.m3u", "Mix/01%20One.flac\nMy%20Mix/02%20Two.flac\nMix/Bj%F6rk.flac\nMix/100%25.flac\nMix/gone%20for%20good.flac\n");
+	t.put_text("plain.m3u", "Mix/01 One.flac\n");
+	// A folder whose name has such signs itself, and beside the file meant one that is called as it is written.
+	t.put_text("5%20 Lists/vlc.m3u", "In%20Here.flac\nAs%20Written.flac\n");
+	t.scan();
+	// One the listener takes in meanwhile.
+	PlaylistImport made;
+	std::string error;
+	ASSERT_TRUE(import_playlist(t.tree.lib, (t.tree.root / "vlc.m3u").generic_string(), "Mine", made, &error)) << error;
+	EXPECT_EQ(made.in_library, 0);
+	t.tree.put("Mix/01 One.flac", song("One", "Band", "Mix", 1));
+	t.tree.put("My Mix/02 Two.flac", song("Two", "Band", "Mix", 2));
+	t.tree.put("Mix/Bj\xC3\xB6rk.flac", song("Three", "Band", "Mix", 3));
+	t.tree.put("Mix/100%.flac", song("Four", "Band", "Mix", 4));
+	t.tree.put("5%20 Lists/In Here.flac", song("Five", "Band", "Lists", 5));
+	t.tree.put("5%20 Lists/As Written.flac", song("Not This", "Band", "Lists", 6));
+	t.tree.put("5%20 Lists/As%20Written.flac", song("This", "Band", "Lists", 7));
+	t.scan();
+	Names lists = lists_of(t.tree.lib);
+	std::sort(lists.begin(), lists.end());
+	EXPECT_EQ(lists, (Names{"Mine: One Two Three Four gone%20for%20good (not there)", "plain: One", "vlc: Five This", "vlc: One Two Three Four gone%20for%20good (not there)"}));
+	// An entry found so is its file from then on, also when the library has lost the track.
+	fs::remove(t.tree.root / "Mix/01 One.flac");
+	t.scan();
+	t.tree.lib.finish_changes(0);
+	for (const PlaylistRow& p : t.tree.lib.playlists())
+		if (p.name == "Mine") EXPECT_EQ(t.tree.lib.playlist_entries(p.id).at(0).track.path, (t.tree.root / "Mix/01 One.flac").generic_string());
+	// Read while the music's folder is away: the library knows the files all the same.
+	fs::rename(t.tree.root / "My Mix", t.dir / "away");
+	t.put_text("late.m3u", "My%20Mix/02%20Two.flac\n");
+	t.scan();
+	for (const PlaylistRow& p : t.tree.lib.playlists())
+		if (p.name == "late") EXPECT_TRUE(t.tree.lib.playlist_entries(p.id).at(0).in_library);
+	EXPECT_EQ(lists_of(t.tree.lib).size(), 5u);
+}
+
+#ifdef __linux__
+// A list that opens and then cannot be read (a share that stumbles, a disk going bad) is no empty list.
+TEST(Scanner, AListWhoseReadingFailsIsKept) {
+	{
+		// A file every program can open and none can read from its beginning.
+		std::ifstream in("/proc/self/mem", std::ios::binary);
+		char c;
+		if (!in.is_open() || in.get(c)) GTEST_SKIP() << "no file here fails while it is read";
+	}
+	FileTree t("scan-list-stumbles");
+	t.tree.put("A/01.flac", song("One", "Band", "Album", 1));
+	t.tree.put("A/02.flac", song("Two", "Band", "Album", 2));
+	t.put_text("Lists/Mix.m3u", "../A/01.flac\n");
+	t.scan();
+	ASSERT_EQ(lists_of(t.tree.lib), (Names{"Mix: One"}));
+	fs::remove(t.tree.root / "Lists/Mix.m3u");
+	fs::create_symlink("/proc/self/mem", t.tree.root / "Lists/Mix.m3u");
+	PlaylistFile list;
+	std::string error;
+	EXPECT_FALSE(read_playlist((t.tree.root / "Lists/Mix.m3u").generic_string(), list, &error));
+	EXPECT_NE(error.find("Mix.m3u"), std::string::npos) << error;
+	t.scan();
+	EXPECT_EQ(lists_of(t.tree.lib), (Names{"Mix: One"}));
+	fs::remove(t.tree.root / "Lists/Mix.m3u");
+	t.put_text("Lists/Mix.m3u", "../A/02.flac\n");
+	t.scan();
+	EXPECT_EQ(lists_of(t.tree.lib), (Names{"Mix: Two"}));
+}
+#endif
+
+// A set of discs whose files carry everything but the disc's number, which only their folders (or the
+// files' names) say: played as "1, 1, 2, 2" until the folders were asked.
+TEST(Scanner, DiscsThatOnlyThePlaceNames) {
+	const auto set_of = [](Tree& tree, const std::vector<std::pair<std::string, int>>& files, const std::string& album = "Titled") {
+		int n = 0;
+		for (const auto& [inside, track] : files) tree.put(inside, song(std::to_string(++n), "Band", album, track));
+	};
+	const auto discs = [](Tree& tree) {
+		std::string out;
+		for (const AlbumRow& a : tree.lib.albums()) {
+			out += (out.empty() ? "" : " | ") + std::to_string(a.discs) + ":";
+			for (const TrackRow& t : tree.lib.album_tracks(a.id)) out += " " + std::to_string(t.disc) + "/" + t.title;
+		}
+		return out;
+	};
+	{
+		const fs::path dir = test_files::temp_dir() / "scan-discs-folders";
+		fs::remove_all(dir);
+		fs::create_directories(dir);
+		const std::string file = (dir / "library.db").generic_string();
+		Tree tree("scan-discs-folders/music", file);
+		set_of(tree, {{"Band - Titled/CD1/01.flac", 1}, {"Band - Titled/CD1/02.flac", 2}, {"Band - Titled/CD2/01.flac", 1}, {"Band - Titled/CD2/02.flac", 2}});
+		tree.scan();
+		EXPECT_EQ(discs(tree), "2: 1/1 1/2 2/3 2/4");
+		// A library an Arietta before read is put right by the next scan, though no file has changed.
+		Db(file).exec("UPDATE tracks SET disc = 0; UPDATE albums SET discs = 1");
+		ASSERT_EQ(discs(tree), "1: 0/1 0/3 0/2 0/4");
+		EXPECT_EQ(tree.scan().unchanged, 4u);
+		EXPECT_EQ(discs(tree), "2: 1/1 1/2 2/3 2/4");
+		// What the listener says goes first, "none" too.
+		ASSERT_TRUE(tree.lib.correct(tree.track_id("3"), "disc", "5"));
+		ASSERT_TRUE(tree.lib.correct(tree.track_id("4"), "disc", ""));
+		tree.scan();
+		EXPECT_EQ(discs(tree), "5: 0/4 1/1 1/2 5/3");
+	}
+	{
+		Tree tree("scan-discs-beside");
+		set_of(tree, {{"Titled (Disc 1)/01.flac", 1}, {"Titled (Disc 1)/02.flac", 2}, {"Titled (Disc 2)/01.flac", 1}});
+		tree.scan();
+		EXPECT_EQ(discs(tree), "2: 1/1 1/2 2/3");
+	}
+	{
+		// The first disc in the album's own folder.
+		Tree tree("scan-discs-second");
+		set_of(tree, {{"Titled/01.flac", 1}, {"Titled/02.flac", 2}, {"Titled/CD2/01.flac", 1}, {"Titled/CD2/02.flac", 2}});
+		tree.scan();
+		EXPECT_EQ(discs(tree), "2: 0/1 0/2 2/3 2/4");
+	}
+	{
+		Tree tree("scan-discs-names");
+		set_of(tree, {{"Titled/1-01 A.flac", 1}, {"Titled/1-02 B.flac", 2}, {"Titled/2-01 C.flac", 1}, {"Titled/2-02 D.flac", 2}});
+		tree.scan();
+		EXPECT_EQ(discs(tree), "2: 1/1 1/2 2/3 2/4");
+	}
+	{
+		// Numbers in front that are no discs: the tracks are numbered on over them.
+		Tree tree("scan-discs-works");
+		set_of(tree, {{"Titled/1-01 A.flac", 1}, {"Titled/1-02 B.flac", 2}, {"Titled/2-01 C.flac", 3}, {"Titled/2-02 D.flac", 4}});
+		tree.scan();
+		EXPECT_EQ(discs(tree), "1: 0/1 0/2 0/3 0/4");
+	}
+	{
+		// A box of albums each with a title of its own: none of them is "disc 7 of 7".
+		Tree tree("scan-discs-box");
+		set_of(tree, {{"Box/CD06/01.flac", 1}}, "Sixth");
+		set_of(tree, {{"Box/CD07/01.flac", 1}, {"Box/CD07/02.flac", 2}}, "Seventh");
+		tree.scan();
+		EXPECT_EQ(discs(tree), "1: 0/1 0/2 | 1: 0/1");
+	}
+	{
+		// The tags go before the folders.
+		Tree tree("scan-discs-tagged");
+		int n = 0;
+		for (const char* disc : {"2", "1"}) {
+			const std::string number = std::to_string(++n);
+			tree.put("Titled/CD" + number + "/01.flac", test_files::flac_tagged({{"TITLE", number}, {"ARTIST", "Band"}, {"ALBUM", "Titled"}, {"TRACKNUMBER", "1"}, {"DISCNUMBER", disc}}));
+		}
+		tree.scan();
+		EXPECT_EQ(discs(tree), "2: 1/2 2/1");
+	}
+	{
+		// Discs in one file each, cut up by their sheets: in folders, or side by side by their names.
+		for (const auto& [first, second] : {std::pair("Titled/CD1/image.flac", "Titled/CD2/image.flac"), std::pair("Titled/Titled CD1.flac", "Titled/Titled CD2.flac")}) {
+			SCOPED_TRACE(first);
+			Library lib(":memory:");
+			const int64_t root = lib.add_root(test_system::from_top("/no-such-music"));
+			int n = 0;
+			for (const char* path : {first, second}) {
+				FileRecord f;
+				f.size = f.mtime = ++n;
+				for (int i = 0; i < 2; ++i) {
+					TrackRecord t;
+					t.subtrack = i;
+					t.from = 100 * i;
+					t.to = 100 * (i + 1);
+					t.tags.title = std::to_string(2 * n - 1 + i);
+					t.tags.artists = {"Band"};
+					t.tags.album = "Titled";
+					t.tags.track = i + 1;
+					f.tracks.push_back(t);
+				}
+				lib.store(root, path, f);
+			}
+			lib.finish_changes();
+			ASSERT_EQ(lib.albums().size(), 1u);
+			Names titles;
+			for (const TrackRow& t : lib.album_tracks(lib.albums()[0].id)) titles.push_back(t.title);
+			EXPECT_EQ(titles, (Names{"1", "2", "3", "4"}));
+		}
+	}
+}
+
+// A disc's number that came from its folder is that folder's, also when the file lies in another one: it
+// stayed with the track for good, since a file that is only moved is not read again.
+TEST(Scanner, ADiscsNumberFollowsItsFolder) {
+	const auto fill = [](FileTree& t) {
+		for (const char* disc : {"A", "B"})
+			for (int i = 1; i <= 2; ++i) t.tree.put(std::string("Set/CD") + (*disc == 'A' ? "1" : "2") + "/0" + std::to_string(i) + " " + disc + ".flac", own_song(disc + std::to_string(i), "Set", i));
+		t.scan();
+		ASSERT_EQ(discs_of(t.tree.lib), "2: 1/A1 1/A2 2/B1 2/B2");
+	};
+	const auto rename = [](FileTree& t, const char* from, const char* to) {
+		fs::create_directories((t.tree.root / to).parent_path());
+		fs::rename(t.tree.root / from, t.tree.root / to);
+	};
+	{
+		FileTree t("scan-discs-moved");
+		fill(t);
+		rename(t, "Set/CD2", "Set/CD3");
+		for (int i = 1; i <= 2; ++i) t.tree.put("Set/CD2/0" + std::to_string(i) + " C.flac", own_song("C" + std::to_string(i), "Set", i));
+		EXPECT_EQ(t.scan().moved, 2u);
+		EXPECT_EQ(discs_of(t.tree.lib), "3: 1/A1 1/A2 2/C1 2/C2 3/B1 3/B2");
+	}
+	{
+		FileTree t("scan-discs-swapped");
+		fill(t);
+		rename(t, "Set/CD1", "Set/kept");
+		rename(t, "Set/CD2", "Set/CD1");
+		rename(t, "Set/kept", "Set/CD2");
+		// (Seen by the scan as four files gone and four come where the names differ.)
+		EXPECT_EQ(t.scan().moved, 4u);
+		EXPECT_EQ(discs_of(t.tree.lib), "2: 1/B1 1/B2 2/A1 2/A2");
+	}
+	{
+		// Out of the set, to be an album of its own: neither is a disc of two any more.
+		FileTree t("scan-discs-apart");
+		fill(t);
+		rename(t, "Set/CD2", "Other/CD2");
+		EXPECT_EQ(t.scan().moved, 2u);
+		EXPECT_EQ(discs_of(t.tree.lib), "1: 0/A1 0/A2 | 1: 0/B1 0/B2");
+	}
+	{
+		// The tags' number and the listener's stay wherever the file goes.
+		FileTree t("scan-discs-said");
+		t.tree.put("Set/CD1/01 A.flac", own_song("A", "Set", 1, {{"DISCNUMBER", "1"}}));
+		t.tree.put("Set/CD2/01 B.flac", own_song("B", "Set", 1, {{"DISCNUMBER", "2"}}));
+		t.tree.put("Set/CD3/01 C.flac", own_song("C", "Set", 1));
+		t.scan();
+		ASSERT_EQ(discs_of(t.tree.lib), "3: 1/A 2/B 3/C");
+		ASSERT_TRUE(t.tree.lib.correct(t.tree.track_id("C"), "disc", "3"));
+		t.scan();
+		rename(t, "Set/CD1", "Set/one");
+		rename(t, "Set/CD3", "Set/CD4");
+		t.scan();
+		EXPECT_EQ(discs_of(t.tree.lib), "3: 2/B 3/C | 1: 1/A");
+	}
+}
+
+// Where the tags and the places do not agree, or the places tell only some of the discs.
+TEST(Scanner, DiscsThatTagsAndPlacesNameOtherwise) {
+	{
+		// The second disc ripped by itself and tagged "1 of 1", the first without a number: the folders say both.
+		FileTree t("scan-discs-one-of-one");
+		for (int i = 1; i <= 2; ++i) {
+			t.tree.put("Set/CD1/0" + std::to_string(i) + ".flac", own_song("A" + std::to_string(i), "Set", i));
+			t.tree.put("Set/CD2/0" + std::to_string(i) + ".flac", own_song("B" + std::to_string(i), "Set", i, {{"DISCNUMBER", "1"}, {"DISCTOTAL", "1"}}));
+		}
+		t.scan();
+		EXPECT_EQ(discs_of(t.tree.lib), "2: 1/A1 1/A2 2/B1 2/B2");
+		EXPECT_EQ(t.scan().unchanged, 4u);
+		EXPECT_EQ(discs_of(t.tree.lib), "2: 1/A1 1/A2 2/B1 2/B2");
+		// The listener's word stands against the folders too.
+		for (const char* title : {"B1", "B2"}) ASSERT_TRUE(t.tree.lib.correct(t.tree.track_id(title), "disc", "7"));
+		t.scan();
+		EXPECT_EQ(discs_of(t.tree.lib), "7: 1/A1 1/A2 7/B1 7/B2");
+	}
+	{
+		// The same where one of the files lies in no disc's folder: nothing tells it all, so the tags are left alone.
+		FileTree t("scan-discs-one-elsewhere");
+		t.tree.put("Set/00.flac", own_song("Hidden", "Set", 1));
+		t.tree.put("Set/CD1/01.flac", own_song("A", "Set", 1));
+		t.tree.put("Set/CD2/01.flac", own_song("B", "Set", 1, {{"DISCNUMBER", "1"}}));
+		t.scan();
+		EXPECT_EQ(discs_of(t.tree.lib), "1: 0/Hidden 0/A 1/B");
+	}
+	{
+		// More than nine discs in one folder.
+		FileTree t("scan-discs-eleven");
+		for (int disc : {1, 2, 10, 11})
+			for (int i = 1; i <= 2; ++i)
+				t.tree.put("Set/" + std::to_string(disc) + "-0" + std::to_string(i) + " Song.flac", own_song(std::string(1, (char)('A' + disc)) + std::to_string(i), "Set", i));
+		t.scan();
+		EXPECT_EQ(discs_of(t.tree.lib), "11: 1/B1 1/B2 2/C1 2/C2 10/K1 10/K2 11/L1 11/L2");
+	}
+	{
+		// A track whose number the listener puts right is still on the disc its file's name says.
+		FileTree t("scan-discs-track-corrected");
+		for (int disc : {1, 2})
+			for (int i = 1; i <= 3; ++i) t.tree.put("Set/" + std::to_string(disc) + "-0" + std::to_string(i) + " Song.flac", own_song((disc == 1 ? "A" : "B") + std::to_string(i), "Set", i));
+		t.scan();
+		ASSERT_EQ(discs_of(t.tree.lib), "2: 1/A1 1/A2 1/A3 2/B1 2/B2 2/B3");
+		ASSERT_TRUE(t.tree.lib.correct(t.tree.track_id("B3"), "track", "4"));
+		t.scan();
+		EXPECT_EQ(discs_of(t.tree.lib), "2: 1/A1 1/A2 1/A3 2/B1 2/B2 2/B3");
+	}
+	{
+		// Names that tell only some: all are left as one, rather than those they do not tell played first.
+		FileTree t("scan-discs-some-named");
+		t.tree.put("Set/1-01 A.flac", own_song("A", "Set", 1));
+		t.tree.put("Set/2-01 B.flac", own_song("B", "Set", 1));
+		t.tree.put("Set/Bonus.flac", own_song("C", "Set", 2));
+		t.scan();
+		EXPECT_EQ(discs_of(t.tree.lib), "1: 0/A 0/B 0/C");
+		// With that one gone they tell all of them.
+		fs::remove(t.tree.root / "Set/Bonus.flac");
+		t.scan();
+		EXPECT_EQ(discs_of(t.tree.lib), "2: 1/A 2/B");
+	}
+}
+
+// Whatever way the files of a set come to lie where they lie, by moving them, tagging them anew or losing
+// some, their discs are those of a library that meets them there for the first time.
+TEST(Scanner, DiscsAreThoseOfALibraryReadAfresh) {
+	const Names folders = {"Set", "Set/CD1", "Set/CD2", "Set/CD3", "Set (Disc 2)", "Other", "Other/CD1", "Other/CD2"};
+	struct File {
+		std::string path;
+		int disc = 0, track = 0;       // as its tags say
+		bool there = true;
+	};
+	int sets_told = 0;
+	for (const unsigned seed : dice_seeds()) {
+		std::mt19937 dice(seed);
+		const auto roll = [&](int n) { return (int)(dice() % (unsigned)n); };
+		const int style = roll(3);     // files named "01 x", "2-01 x", or either
+		int n = 0;
+		const auto place = [&](int track) {
+			const std::string number = std::to_string(track);
+			const std::string disc = (style == 1 || (style == 2 && roll(2))) ? std::to_string(roll(4) == 0 ? 10 + roll(3) : 1 + roll(3)) + "-" : "";
+			return folders[(size_t)roll((int)folders.size())] + "/" + disc + "0" + number + " " + std::to_string(++n) + ".flac";
+		};
+		const auto tagged = [&] { return roll(3) == 0 ? 1 + roll(3) : 0; };
+		const auto record = [&](size_t which, const File& f) {
+			FileRecord r;
+			r.size = r.mtime = (int64_t)which + 1;
+			TrackRecord t;
+			t.tags.title = std::to_string(which);
+			t.tags.artists = t.tags.album_artists = {"Band"};
+			t.tags.album = "Set";
+			t.tags.track = f.track;
+			t.tags.disc = f.disc;
+			r.tracks.push_back(t);
+			return r;
+		};
+		Library lib(":memory:");
+		const int64_t root = lib.add_root(test_system::from_top("/no-such-music"));
+		std::vector<File> files((size_t)(2 + roll(5)));
+		const auto id_of = [&](const std::string& path) { return lib.known_files(root).at(path).id; };
+		for (size_t i = 0; i < files.size(); ++i) {
+			files[i].track = 1 + roll(3);
+			files[i].path = place(files[i].track);
+			files[i].disc = tagged();
+			lib.store(root, files[i].path, record(i, files[i]));
+		}
+		lib.finish_changes();
+		for (int round = 0; round < 6; ++round) {
+			const size_t i = (size_t)roll((int)files.size());
+			File& f = files[i];
+			if (const int what = roll(4); what == 0 && f.there) {
+				f.there = false;
+				lib.mark_missing(id_of(f.path));
+			} else if (what == 1) {
+				f.disc = tagged();
+				f.there = true;
+				lib.store(root, f.path, record(i, f));
+			} else {
+				const int64_t id = id_of(f.path);
+				f.path = place(f.track);
+				f.there = true;
+				lib.move_file(id, root, f.path);
+			}
+			lib.finish_changes();
+			Library fresh(":memory:");
+			const int64_t fresh_root = fresh.add_root(test_system::from_top("/no-such-music"));
+			for (size_t k = 0; k < files.size(); ++k)
+				if (files[k].there) fresh.store(fresh_root, files[k].path, record(k, files[k]));
+			fresh.finish_changes();
+			const auto discs = [&](Library& of) {
+				std::map<std::string, std::string> out;
+				for (const AlbumRow& a : of.albums())
+					for (const TrackRow& t : of.album_tracks(a.id))
+						if (t.present) out[t.path] = std::to_string(t.disc) + " of " + std::to_string(a.discs);
+				return out;
+			};
+			const auto now = discs(lib);
+			ASSERT_EQ(now, discs(fresh)) << "seed " << seed << ", round " << round;
+			for (const auto& [path, disc] : now) sets_told += disc.starts_with("2 of");
+		}
+	}
+	EXPECT_GE((size_t)sets_told, dice_seeds().size() / 2);         // (the dice made sets that are told apart, not only heaps)
+}
+
 // The same with the sheet kept inside the file, as a tag.
 TEST(Scanner, AlbumsInOneFileWithTheSheetInside) {
 	Tree tree("scan-cue-inside");
@@ -1910,6 +2516,7 @@ TEST(Loudness, WhatTheOldMeterMeasuredIsMeasuredAgain) {
 	}
 	{
 		Db old(db);
+		old.exec(test_files::kWithoutVersion21);
 		old.exec("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; PRAGMA user_version = 16");
 	}
 	Library lib(db);
@@ -2187,6 +2794,1311 @@ TEST(Convert, TheLibrarysOwnMusicIsNeverMadeAgain) {
 	fs::remove(link, e);
 }
 
+// A file the converter made and that is the library's own by now, its original gone (converted into
+// a folder of the library, then the original deleted): asked for in a lower quality into the same
+// folder, it was made anew from itself, and the only recording in full quality was gone. A copy
+// in the library whose original is still there is made anew from that, as anywhere.
+TEST(Convert, AFileIsNeverMadeAnewFromItself) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	Tree tree("convert-itself");
+	Bytes pcm(96000 * 2 * 3);
+	std::mt19937 r(1);
+	for (size_t i = 0; i < pcm.size(); i += 3) pcm[i] = (uint8_t)r(), pcm[i + 1] = (uint8_t)r(), pcm[i + 2] = (uint8_t)((int8_t)(r() % 32) - 16);
+	tree.put("Originals/Ann/One/01 Apple.wav", test_files::wav(2, 96000, 24, pcm));
+	tree.scan();
+	ASSERT_EQ(tree.lib.tracks_under(tree.id, "").size(), 1u);
+	ConvertJob job;
+	job.folder = (tree.root / "FLAC").generic_string();
+	job.helper = ARIETTA_PROBE_PATH;
+	job.workers = 1;
+	job.tracks = {tree.lib.tracks_under(tree.id, "")[0].id};
+	ASSERT_EQ(convert_tracks(tree.lib, job).made, 1u);
+	tree.scan();
+	// With the original there: another quality is made from it.
+	job.options.highest_rate = 48000;
+	EXPECT_EQ(convert_plan(tree.lib, job).outdated, 1u);
+	EXPECT_EQ(convert_tracks(tree.lib, job).made, 1u);
+	job.options.highest_rate = 0;
+	ASSERT_EQ(convert_tracks(tree.lib, job).made, 1u);
+
+	fs::remove_all(tree.root / "Originals");
+	tree.scan();
+	const std::vector<TrackRow> left = tree.lib.tracks_under(tree.id, "");
+	ASSERT_EQ(left.size(), 1u);
+	const auto bytes = [&] {
+		std::ifstream in(left[0].path, std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(in), {});
+	};
+	const std::string before = bytes();
+	job.tracks = {left[0].id};
+	for (const bool replace : {false, true})
+		for (const unsigned bits : {0u, 16u}) {
+			job.replace = replace;
+			job.options.bits = bits;
+			job.options.highest_rate = bits == 16 ? 48000 : 0;
+			const ConvertPlan plan = convert_plan(tree.lib, job);
+			EXPECT_EQ(plan.library, 1u) << replace << " " << bits;
+			EXPECT_EQ(plan.outdated + plan.current + plan.foreign + plan.fresh, 0u) << replace << " " << bits;
+			const ConvertReport report = convert_tracks(tree.lib, job);
+			EXPECT_EQ(report.made, 0u) << replace << " " << bits;
+			EXPECT_EQ(report.library, 1u) << replace << " " << bits;
+			EXPECT_TRUE(bytes() == before) << replace << " " << bits << ": the only recording was made anew from itself";
+		}
+}
+
+std::string file_bytes(const fs::path& path) {
+	std::ifstream in(path, std::ios::binary);
+	return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+Bytes some_noise(size_t frames, unsigned seed) {
+	std::mt19937 r(seed);
+	Bytes pcm(frames * 4);
+	for (size_t i = 0; i < frames * 2; ++i) {
+		const auto v = (int16_t)((int)(r() % 16001) - 8000);
+		std::memcpy(pcm.data() + i * 2, &v, 2);
+	}
+	return pcm;
+}
+
+#ifndef _WIN32
+// A disk that is full at whatever place of the new file: it is made whole, byte for byte as with
+// room enough, or it is not made, with a reason, and nothing of it is left. (While the names and the
+// picture went in nobody noticed: FLAC, MP3 and Opus files that could not be opened, the others
+// without their names or picture, were called made and put in place.)
+TEST(Convert, AFileIsWholeOrNotMadeWhereverTheDiskIsFull) {
+	const fs::path dir = test_files::temp_dir() / "convert-full";
+	fs::remove_all(dir);
+	fs::create_directories(dir);
+	const std::string music = test_files::write_file("convert-full/music.wav", test_files::wav(2, 44100, 16, some_noise(44100, 9)));
+	const std::string cover = test_files::write_file("convert-full/cover.jpg", test_files::jpeg_of(300000));
+	for (const char* word : {"flac", "alac", "wav", "mp3", "opus", "aac"}) {
+		const EncodeKind* kind = encode_kind(std::string(word));
+		if (!kind || !can_encode(kind->as)) continue;
+		SCOPED_TRACE(word);
+		ConvertTrack job;
+		job.ref.path = music;
+		job.out = (dir / (std::string("whole") + kind->ending)).generic_string();
+		job.names = {{"title", "A Title"}, {"artist", "One; Two"}, {"album", std::string(3000, 'a')}};
+		job.picture = cover;
+		ConvertOptions o;
+		o.as = kind->as;
+		const ConvertResult good = convert_track(job, o);
+		ASSERT_TRUE(good.ok) << good.problem;
+		const std::string whole = file_bytes(job.out);
+		ASSERT_GT(whole.size(), 300000u);
+		job.out = (dir / (std::string("cut") + kind->ending)).generic_string();
+		std::vector<uint64_t> full = {0, 1, 5000, whole.size() - 1, whole.size() - 100, whole.size() - 2000, whole.size() - 5000, whole.size(), whole.size() + 1};
+		for (int i = 1; i < 12; ++i) full.push_back(whole.size() * (uint64_t)i / 12);
+		int made = 0;
+		for (const uint64_t at : full) {
+			SCOPED_TRACE(at);
+			ConvertResult r;
+			{
+				const test_system::FullDisk disk(at);
+				r = convert_track(job, o);
+			}
+			made += r.ok;
+			EXPECT_EQ(r.ok, r.problem.empty());
+			if (at < whole.size()) { EXPECT_FALSE(r.ok); }
+			EXPECT_EQ(fs::exists(job.out), r.ok) << r.problem;
+			if (r.ok) { EXPECT_TRUE(file_bytes(job.out) == whole) << "called made, and not whole"; }
+			fs::remove(job.out);
+		}
+		EXPECT_GE(made, 1);
+		size_t left = 0;
+		for (const auto& f : fs::directory_iterator(dir)) left += f.path().filename().generic_string().starts_with(".");
+		EXPECT_EQ(left, 0u) << "work files left behind";
+	}
+}
+
+// By the job: a good copy that is there stays where the new one does not fit, and is made anew when
+// there is room again (it was replaced by a file that could not be opened, which the next run left).
+TEST(Convert, AGoodCopyIsNotReplacedByABrokenOne) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	Tree tree("convert-full-job");
+	tree.put("Ann/One/01 Apple.flac", test_files::flac_with_block(test_files::flac_verbatim(2, 44100, some_noise(44100, 4)), 4,
+	                                                               test_files::vorbis_comments({{"TITLE", "Apple"}, {"ARTIST", "Ann"}, {"ALBUM", "One"}, {"TRACKNUMBER", "1"}})));
+	fs::copy_file(test_files::write_file("convert-full-cover.jpg", test_files::jpeg_of(300000)), tree.root / "Ann/One/cover.jpg");
+	tree.scan();
+	const int64_t id = tree.track_id("Apple");
+	const fs::path card = test_files::temp_dir() / "convert-full-card";
+	fs::remove_all(card);
+	fs::create_directories(card);
+	ConvertJob job;
+	job.folder = card.generic_string();
+	job.helper = ARIETTA_PROBE_PATH;
+	job.workers = 1;
+	job.tracks = {id};
+	ASSERT_EQ(convert_tracks(tree.lib, job).made, 1u);
+	const fs::path file = card / "Ann/One/01 Apple.flac";
+	const std::string good = file_bytes(file);
+	tree.lib.correct(id, "genre", "Folk");
+	tree.scan();
+	{
+		const test_system::FullDisk disk(good.size() - 150000);
+		const ConvertReport r = convert_tracks(tree.lib, job);
+		EXPECT_EQ(r.made, 0u);
+		ASSERT_EQ(r.problems.size(), 1u);
+		EXPECT_NE(r.problems[0].second.find("whole"), std::string::npos) << r.problems[0].second;
+	}
+	EXPECT_TRUE(file_bytes(file) == good) << "the good copy is gone";
+	EXPECT_EQ(convert_plan(tree.lib, job).outdated, 1u);
+	EXPECT_EQ(convert_tracks(tree.lib, job).made, 1u);
+	Tags tags;
+	ASSERT_TRUE(read_tags(file.generic_string(), tags));
+	EXPECT_EQ(tags.genres, (Names{"Folk"}));
+}
+
+// The same on a file system that is really full: ARIETTA_TEST_SMALL_CARD names an empty folder on
+// one of some three megabytes.
+TEST(Convert, ACardThatFillsUp) {
+	const char* small = std::getenv("ARIETTA_TEST_SMALL_CARD");
+	if (!small) GTEST_SKIP() << "set ARIETTA_TEST_SMALL_CARD";
+	Tree tree("convert-small-card");
+	for (int i = 1; i <= 3; ++i)
+		tree.put("Ann/One/0" + std::to_string(i) + ".flac",
+		         test_files::flac_with_block(test_files::flac_verbatim(2, 44100, some_noise(44100, (unsigned)i)), 4,
+		                                     test_files::vorbis_comments({{"TITLE", "Song " + std::to_string(i)}, {"ARTIST", "Ann"}, {"ALBUM", "One"}, {"TRACKNUMBER", std::to_string(i)}})));
+	fs::copy_file(test_files::write_file("convert-small-cover.jpg", test_files::jpeg_of(1 << 20)), tree.root / "Ann/One/cover.jpg");
+	tree.scan();
+	for (const EncodeAs as : {EncodeAs::Flac, EncodeAs::Mp3}) {
+		if (!can_encode(as)) continue;
+		SCOPED_TRACE(encode_kind(as).ending);
+		ConvertJob job;
+		job.folder = small;
+		job.helper = ARIETTA_PROBE_PATH;
+		job.workers = 1;
+		job.options.as = as;
+		for (const TrackRow& t : tree.lib.tracks_under(tree.id, "")) job.tracks.push_back(t.id);
+		ASSERT_EQ(job.tracks.size(), 3u);
+		const ConvertReport r = convert_tracks(tree.lib, job);
+		EXPECT_LT(r.made, 3u) << "the card is larger than this test takes it for";
+		EXPECT_FALSE(r.problems.empty());
+		size_t whole = 0, there = 0;
+		for (const auto& f : fs::recursive_directory_iterator(small)) {
+			if (!f.is_regular_file() || f.path().filename().generic_string().starts_with(".arietta-converted")) continue;
+			++there;
+			std::vector<Picture> pictures;
+			Tags tags;
+			ASSERT_TRUE(read_tags(f.path().generic_string(), tags, nullptr, &pictures)) << f.path();
+			TrackRef ref;
+			ref.path = f.path().generic_string();
+			const auto source = open_source(ref);
+			whole += test_files::read_all(*source).size() / source->format().frame_bytes() == 44100 && source->damaged_frames() == 0 && pictures.size() == 1 && pictures[0].data.size() == 1 << 20;
+		}
+		EXPECT_EQ(r.made, whole);
+		EXPECT_EQ(there, whole) << "a file that is not whole was left on the card";
+		for (const auto& entry : fs::directory_iterator(small)) fs::remove_all(entry.path());
+	}
+}
+#endif
+
+// What TagLib writes through our own stream is what it writes through its own, to the byte, for
+// every kind of file the converter and the ripper write, with the new tags larger and smaller than
+// what is there.
+TEST(Convert, TagsGoInAsThroughTagLibsOwnFiles) {
+	const fs::path dir = test_files::temp_dir() / "convert-stream";
+	fs::remove_all(dir);
+	fs::create_directories(dir);
+	Bytes pcm(44100 * 4);
+	std::mt19937 r(3);
+	for (uint8_t& v : pcm) v = (uint8_t)r();
+	const std::string music = test_files::write_file("convert-stream/music.wav", test_files::wav(2, 44100, 16, pcm));
+	for (const char* word : {"flac", "alac", "wav", "mp3", "opus", "aac"}) {
+		const EncodeKind* kind = encode_kind(std::string(word));
+		if (!kind || !can_encode(kind->as)) continue;
+		SCOPED_TRACE(word);
+		ConvertTrack job;
+		job.ref.path = music;
+		job.out = (dir / (std::string("one-") + word + kind->ending)).generic_string();
+		ConvertOptions o;
+		o.as = kind->as;
+		ASSERT_TRUE(convert_track(job, o).ok);
+		const std::string other = (dir / (std::string("two-") + word + kind->ending)).generic_string();
+		fs::copy_file(job.out, other);
+		for (const size_t size : {(size_t)10, (size_t)700000, (size_t)20, (size_t)70000, (size_t)0}) {
+			SCOPED_TRACE(size);
+			const auto tag = [&](TagLib::File* file) {
+				TagLib::PropertyMap map;
+				map.replace("TITLE", TagLib::StringList(TagLib::String(std::string(size / 7 + 1, 't'))));
+				map.replace("ARTIST", TagLib::StringList("Somebody"));
+				file->setProperties(map);
+				TagLib::VariantMap p;
+				p["data"] = TagLib::ByteVector((unsigned)size, 'p');
+				p["mimeType"] = TagLib::String("image/jpeg");
+				p["pictureType"] = TagLib::String("Front Cover");
+				p["description"] = TagLib::String();
+				file->setComplexProperties("PICTURE", size > 0 ? TagLib::List<TagLib::VariantMap>{p} : TagLib::List<TagLib::VariantMap>{});
+			};
+			{
+				TagLib::FileRef ref(other.c_str(), false);
+				tag(ref.file());
+				ASSERT_TRUE(ref.save());
+			}
+			CheckedStream stream(job.out);
+			{
+				TagLib::FileRef ref(&stream, false);
+				ASSERT_FALSE(ref.isNull());
+				tag(ref.file());
+				ASSERT_TRUE(ref.save());
+			}
+			stream.close();
+			std::ifstream a(job.out, std::ios::binary), b(other, std::ios::binary);
+			EXPECT_TRUE(std::string(std::istreambuf_iterator<char>(a), {}) == std::string(std::istreambuf_iterator<char>(b), {}));
+		}
+	}
+}
+
+namespace {
+
+Bytes tagged_noise(const std::string& title, const std::string& artist, const std::string& album, int track, unsigned seed) {
+	Bytes pcm(4410 * 4);
+	std::mt19937 r(seed);
+	for (uint8_t& b : pcm) b = (uint8_t)r();
+	return test_files::flac_with_block(test_files::flac_verbatim(2, 44100, pcm), 4,
+	                                   test_files::vorbis_comments({{"TITLE", title}, {"ARTIST", artist}, {"ALBUM", album}, {"ALBUMARTIST", artist}, {"TRACKNUMBER", std::to_string(track)}}));
+}
+
+Bytes audio_in(const fs::path& path) {
+	TrackRef ref;
+	ref.path = path.generic_string();
+	return test_files::read_all(*open_source(ref));
+}
+
+std::vector<std::string> files_below(const fs::path& folder) {
+	std::vector<std::string> out;
+	std::error_code e;
+	for (const auto& f : fs::recursive_directory_iterator(folder, e))
+		if (f.is_regular_file() && !f.path().filename().generic_string().starts_with(".")) out.push_back(f.path().lexically_relative(folder).generic_string());
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+}  // namespace
+
+// Two editions of an album with the same names, written into one folder one after the other: the
+// second goes beside the first, and each keeps its files from then on, whichever is written again,
+// whatever is done to the music or its place, and with a library made anew. (The second was taken for
+// the first out of date, and written over it.)
+TEST(Convert, ASecondEditionGoesBesideTheFirst) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	Tree tree("convert-editions");
+	for (int i = 1; i <= 2; ++i) {
+		tree.put("CD/0" + std::to_string(i) + ".flac", tagged_noise("Song " + std::to_string(i), "Ann", "One", i, (unsigned)i));
+		tree.put("Remaster/0" + std::to_string(i) + ".flac", tagged_noise("Song " + std::to_string(i), "Ann", "One", i, (unsigned)i + 10));
+	}
+	tree.scan();
+	const fs::path card = test_files::temp_dir() / "convert-editions-card";
+	fs::remove_all(card);
+	fs::create_directories(card);
+	ConvertJob job;
+	job.folder = card.generic_string();
+	job.helper = ARIETTA_PROBE_PATH;
+	job.workers = 2;
+	job.in_step = true;
+	const auto ask = [&](Library& lib, int64_t root, const std::string& edition) {
+		job.tracks.clear();
+		for (const TrackRow& t : lib.tracks_under(root, "")) {
+			if (!t.path.ends_with("/" + edition + "/" + fs::path(t.path).filename().generic_string())) continue;
+			job.tracks.push_back(t.id);
+			job.owners.assign(job.tracks.size(), "album:" + std::to_string(t.album_id));
+		}
+		ASSERT_EQ(job.tracks.size(), 2u) << edition;
+	};
+	const auto run = [&](const std::string& edition, size_t made) {
+		SCOPED_TRACE(edition);
+		ask(tree.lib, tree.id, edition);
+		const ConvertPlan plan = convert_plan(tree.lib, job);
+		EXPECT_EQ(plan.fresh + plan.outdated, made);
+		EXPECT_EQ(plan.removed, 0u);
+		const ConvertReport r = convert_tracks(tree.lib, job);
+		EXPECT_EQ(r.made, made);
+		EXPECT_EQ(r.kept, 2 - made);
+		EXPECT_EQ(r.removed, 0u);
+	};
+	const auto same = [&](const std::string& on_card, const std::string& in_library) {
+		EXPECT_TRUE(audio_in(card / on_card) == audio_in(tree.root / in_library)) << on_card << " is not " << in_library;
+	};
+	const auto each_in_its_place = [&](const std::string& cd = "CD", const std::string& remaster = "Remaster") {
+		EXPECT_EQ(files_below(card), (Names{"Ann/One/01 Song 1 (2).flac", "Ann/One/01 Song 1.flac", "Ann/One/02 Song 2 (2).flac", "Ann/One/02 Song 2.flac"}));
+		same("Ann/One/01 Song 1.flac", cd + "/01.flac");
+		same("Ann/One/02 Song 2.flac", cd + "/02.flac");
+		same("Ann/One/01 Song 1 (2).flac", remaster + "/01.flac");
+		same("Ann/One/02 Song 2 (2).flac", remaster + "/02.flac");
+	};
+	run("CD", 2);
+	ask(tree.lib, tree.id, "Remaster");
+	EXPECT_EQ(convert_plan(tree.lib, job).outdated, 0u) << "another edition's file called out of date";
+	run("Remaster", 2);
+	each_in_its_place();
+	run("Remaster", 0);
+	run("CD", 0);
+	each_in_its_place();
+	// Another quality, the second first; and both in one job, the other way round.
+	job.options.highest_rate = 22050;
+	run("Remaster", 2);
+	run("CD", 2);
+	job.options.highest_rate = 0;
+	ask(tree.lib, tree.id, "CD");
+	const std::vector<int64_t> cd = job.tracks;
+	ask(tree.lib, tree.id, "Remaster");
+	job.tracks.insert(job.tracks.end(), cd.begin(), cd.end());
+	job.owners.clear();
+	EXPECT_EQ(convert_tracks(tree.lib, job).made, 4u);
+	each_in_its_place();
+
+	// The music at that place changed: made anew where it was. Renamed in the library: still its own.
+	tree.put("Remaster/01.flac", tagged_noise("Song 1", "Ann", "One", 1, 77));
+	tree.scan();
+	run("Remaster", 1);
+	each_in_its_place();
+	fs::rename(tree.root / "Remaster", tree.root / "Remaster 2019");
+	tree.scan();
+	run("Remaster 2019", 0);
+	job.options.highest_rate = 22050;
+	run("Remaster 2019", 2);
+	job.options.highest_rate = 0;
+	run("Remaster 2019", 2);
+	each_in_its_place("CD", "Remaster 2019");
+
+	// A library made anew, its tracks under other numbers and with another name for one: by its place.
+	{
+		Library again(":memory:");
+		again.set_clock([] { return (int64_t)std::time(nullptr) + 3600; });          // (made at another time than the first)
+		const int64_t gap = again.add_root((test_files::temp_dir() / "convert-editions-none").generic_string());
+		again.remove_root(gap);
+		const int64_t root = again.add_root(tree.root.generic_string());
+		ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		options.workers = 1;
+		arietta::scan(again, options);
+		ask(again, root, "Remaster 2019");
+		again.correct(job.tracks[0], "genre", "Folk");
+		again.correct(job.tracks[1], "genre", "Folk");
+		arietta::scan(again, options);
+		ask(again, root, "Remaster 2019");
+		EXPECT_EQ(convert_plan(again, job).outdated, 2u);
+		EXPECT_EQ(convert_tracks(again, job).made, 2u);
+		each_in_its_place("CD", "Remaster 2019");
+	}
+
+	// A third edition, converted with a library made anew that has other numbers for the first two: beside them.
+	{
+		tree.put("Vinyl/01.flac", tagged_noise("Song 1", "Ann", "One", 1, 21));
+		tree.put("Vinyl/02.flac", tagged_noise("Song 2", "Ann", "One", 2, 22));
+		Library again(":memory:");
+		again.set_clock([] { return (int64_t)std::time(nullptr) + 7200; });
+		const int64_t root = again.add_root(tree.root.generic_string());
+		ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		options.workers = 1;
+		arietta::scan(again, options);
+		const fs::path other = test_files::temp_dir() / "convert-editions-card-2";
+		fs::remove_all(other);
+		fs::copy(card, other, fs::copy_options::recursive);
+		job.folder = other.generic_string();
+		ask(again, root, "Vinyl");
+		EXPECT_EQ(convert_tracks(again, job).made, 2u);
+		EXPECT_EQ(files_below(other).size(), 6u);
+		EXPECT_TRUE(audio_in(other / "Ann/One/01 Song 1 (3).flac") == audio_in(tree.root / "Vinyl/01.flac"));
+		EXPECT_TRUE(audio_in(other / "Ann/One/01 Song 1.flac") == audio_in(tree.root / "CD/01.flac"));
+		job.folder = card.generic_string();
+		fs::remove_all(tree.root / "Vinyl");
+	}
+
+	// The first leaves the folder: the second stays where it is.
+	fs::remove(card / "Ann/One/01 Song 1.flac");
+	run("Remaster 2019", 2);                                    // (the genre again)
+	EXPECT_EQ(files_below(card), (Names{"Ann/One/01 Song 1 (2).flac", "Ann/One/02 Song 2 (2).flac", "Ann/One/02 Song 2.flac"}));
+	run("CD", 1);
+	each_in_its_place("CD", "Remaster 2019");
+}
+
+// The folder's record as Ariettas before wrote it says nothing of the music a file was made from: such
+// files are the track's of that name as they were, and are known by their music from then on. And what
+// is written now has the lines those know, so that they go on with it.
+TEST(Convert, ARecordOfAnAriettaBeforeIsGoneOnWith) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	Tree tree("convert-old-record");
+	tree.put("CD/01.flac", tagged_noise("Song", "Ann", "One", 1, 1));
+	tree.put("Remaster/01.flac", tagged_noise("Song", "Ann", "One", 1, 2));
+	tree.scan();
+	int64_t cd = 0, remaster = 0;
+	for (const TrackRow& t : tree.lib.tracks_under(tree.id, "")) (t.path.find("/CD/") != std::string::npos ? cd : remaster) = t.id;
+	const fs::path card = test_files::temp_dir() / "convert-old-record-card";
+	fs::remove_all(card);
+	fs::create_directories(card);
+	ConvertJob job;
+	job.folder = card.generic_string();
+	job.helper = ARIETTA_PROBE_PATH;
+	job.workers = 1;
+	job.tracks = {cd};
+	job.owners = {"album:1"};
+	ASSERT_EQ(convert_tracks(tree.lib, job).made, 1u);
+	const auto only_old_lines = [&] {
+		std::ifstream in(card / ".arietta-converted", std::ios::binary);
+		std::string line, kept;
+		size_t files = 0;
+		std::getline(in, line);
+		EXPECT_EQ(line, "arietta-converted 1");
+		kept = line + "\n";
+		while (std::getline(in, line))
+			if (std::count(line.begin(), line.end(), '\t') == 3) kept += line + "\n", ++files;
+		in.close();
+		std::ofstream(card / ".arietta-converted", std::ios::binary | std::ios::trunc) << kept;
+		return files;
+	};
+	EXPECT_EQ(only_old_lines(), 1u);
+	EXPECT_EQ(convert_plan(tree.lib, job).current, 1u);
+	job.options.highest_rate = 22050;
+	EXPECT_EQ(convert_plan(tree.lib, job).outdated, 1u);
+	job.options.highest_rate = 0;
+	EXPECT_EQ(convert_tracks(tree.lib, job).made, 0u);          // looked at, and known by its music now
+	job.tracks = {remaster};
+	job.owners = {"album:2"};
+	EXPECT_EQ(convert_tracks(tree.lib, job).made, 1u);
+	EXPECT_EQ(files_below(card), (Names{"Ann/One/01 Song (2).flac", "Ann/One/01 Song.flac"}));
+	EXPECT_EQ(only_old_lines(), 2u);
+}
+
+// A folder that does not tell capitals apart (a card with FAT or exFAT, Windows' and macOS' disks): an
+// album whose capitals are put right is made anew where it is. Written in step it was taken off the
+// card, since the old spelling was no longer part of it and names the same file; otherwise it was
+// taken for somebody else's and kept the old name for good. ARIETTA_TEST_CASELESS names such a folder.
+TEST(Convert, CapitalsPutRightDoNotTakeAnAlbumOffACard) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	const char* given = std::getenv("ARIETTA_TEST_CASELESS");
+	const fs::path card = (given ? fs::path(given) : test_files::temp_dir()) / "convert-capitals";
+	fs::remove_all(card);
+	fs::create_directories(card);
+	std::ofstream(card / "aB.probe") << "x";
+	const bool caseless = fs::exists(card / "Ab.PROBE");
+	fs::remove(card / "aB.probe");
+	if (!caseless) GTEST_SKIP() << "capitals are told apart here: set ARIETTA_TEST_CASELESS";
+	for (const bool in_step : {true, false}) {
+		SCOPED_TRACE(in_step);
+		fs::remove_all(card);
+		Tree tree("convert-capitals-music");
+		for (int i = 1; i <= 3; ++i) tree.put("wall/0" + std::to_string(i) + ".flac", tagged_noise("Song " + std::to_string(i), "Bj\xC3\xB6rn", "the wall", i, (unsigned)i));
+		tree.scan();
+		ConvertJob job;
+		job.folder = card.generic_string();
+		job.helper = ARIETTA_PROBE_PATH;
+		job.workers = 1;
+		job.in_step = in_step;
+		const auto ask = [&] {
+			job.tracks.clear();
+			for (const TrackRow& t : tree.lib.tracks_under(tree.id, "")) job.tracks.push_back(t.id);
+			job.owners.assign(job.tracks.size(), "album:1");
+		};
+		ask();
+		ASSERT_EQ(convert_tracks(tree.lib, job).made, 3u);
+		for (const int64_t id : job.tracks) tree.lib.correct(id, "album", "The Wall");
+		tree.lib.correct(job.tracks[0], "albumartist", "BJ\xC3\x96RN");
+		tree.lib.correct(job.tracks[1], "albumartist", "BJ\xC3\x96RN");
+		tree.lib.correct(job.tracks[2], "albumartist", "BJ\xC3\x96RN");
+		tree.scan();
+		ask();
+		const ConvertPlan plan = convert_plan(tree.lib, job);
+		EXPECT_EQ(plan.removed, 0u);
+		EXPECT_EQ(plan.outdated, 3u);
+		ConvertReport r = convert_tracks(tree.lib, job);
+		EXPECT_EQ(r.made, 3u);
+		EXPECT_EQ(r.removed, 0u);
+		const std::vector<std::string> files = files_below(card);
+		EXPECT_EQ(files.size(), 3u);
+		for (const std::string& f : files) {
+			Tags t;
+			ASSERT_TRUE(read_tags((card / f).generic_string(), t));
+			EXPECT_EQ(t.album, "The Wall");
+		}
+		r = convert_tracks(tree.lib, job);
+		EXPECT_EQ(r.made, 0u);
+		EXPECT_EQ(r.kept, 3u);
+		EXPECT_EQ(files_below(card).size(), 3u);
+		// A record that has a file under both spellings (an Arietta before left some so).
+		{
+			std::ifstream in(card / ".arietta-converted", std::ios::binary);
+			std::string text((std::istreambuf_iterator<char>(in)), {}), line;
+			in.close();
+			std::istringstream lines(text);
+			while (std::getline(lines, line))
+				if (const size_t at = line.find("The Wall"); at != std::string::npos) text += line.replace(at, 8, "THE WALL") + "\n";
+			std::ofstream(card / ".arietta-converted", std::ios::binary | std::ios::trunc) << text;
+		}
+		EXPECT_EQ(convert_plan(tree.lib, job).removed, 0u);
+		EXPECT_EQ(convert_tracks(tree.lib, job).removed, 0u);
+		EXPECT_EQ(files_below(card).size(), 3u);
+		// Another edition whose names differ in capitals only is another all the same.
+		for (int i = 1; i <= 3; ++i) tree.put("other/0" + std::to_string(i) + ".flac", tagged_noise("Song " + std::to_string(i), "Bj\xC3\xB6rn", "THE WALL", i, (unsigned)i + 10));
+		tree.scan();
+		job.tracks.clear();
+		for (const TrackRow& t : tree.lib.tracks_under(tree.id, ""))
+			if (t.path.find("/other/") != std::string::npos) job.tracks.push_back(t.id);
+		job.owners.assign(job.tracks.size(), "album:2");
+		ASSERT_EQ(job.tracks.size(), 3u);
+		EXPECT_EQ(convert_tracks(tree.lib, job).made, 3u);
+		EXPECT_EQ(files_below(card).size(), 6u);
+	}
+	fs::remove_all(card);
+}
+
+// In step into a folder of the library itself: a file made here, whose original is gone since, is the
+// only recording by now, and stays though it is no longer part of what it was made for. With its
+// original there it is a copy, and goes.
+TEST(Convert, InStepNeverRemovesTheLibrarysOnlyRecording) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	Tree tree("convert-only-recording");
+	tree.put("Originals/01.flac", tagged_noise("Apple", "Ann", "One", 1, 1));
+	tree.put("Originals/02.flac", tagged_noise("Berry", "Ann", "One", 2, 2));
+	tree.put("Elsewhere/03.flac", tagged_noise("Cherry", "Bea", "Two", 1, 3));
+	tree.scan();
+	const int64_t apple = tree.track_id("Apple"), berry = tree.track_id("Berry"), cherry = tree.track_id("Cherry");
+	ConvertJob job;
+	job.folder = (tree.root / "Copies").generic_string();
+	job.helper = ARIETTA_PROBE_PATH;
+	job.workers = 1;
+	job.in_step = true;
+	job.options.bits = 16;
+	job.options.highest_rate = 22050;                           // (so that a scan does not take the copy for the original moved)
+	const auto run = [&](std::vector<int64_t> tracks) {
+		job.tracks = std::move(tracks);
+		job.owners.assign(job.tracks.size(), "playlist:1");
+		const size_t planned = convert_plan(tree.lib, job).removed;
+		const ConvertReport r = convert_tracks(tree.lib, job);
+		EXPECT_EQ(planned, r.removed);
+		return r;
+	};
+	ASSERT_EQ(run({apple, berry, cherry}).made, 3u);
+	tree.scan();
+	fs::remove(tree.root / "Originals/01.flac");
+	tree.scan();
+	const ConvertReport r = run({cherry});
+	EXPECT_EQ(r.removed, 1u);
+	EXPECT_TRUE(fs::exists(tree.root / "Copies/Ann/One/01 Apple.flac")) << "the only recording left was removed";
+	EXPECT_FALSE(fs::exists(tree.root / "Copies/Ann/One/02 Berry.flac")) << "a copy no longer part of it, its original there";
+	EXPECT_EQ(run({cherry}).removed, 0u);
+	EXPECT_TRUE(fs::exists(tree.root / "Copies/Ann/One/01 Apple.flac"));
+}
+
+// The same where the scan takes the copy for the original moved, and so gives it the original's place in
+// the library (a collection converted into a folder of the library or one that becomes one, and the old one
+// deleted), and where nothing was scanned since: the copy is not the original it was made from. (It counted
+// as that, and the only recording was removed.)
+TEST(Convert, ACopyTheLibraryTakesForTheOriginalStaysInStep) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	for (const std::string how : {"a folder of the library", "one that becomes one", "not scanned since"}) {
+		SCOPED_TRACE(how);
+		Tree tree("convert-moved-row");
+		tree.put("Originals/01.flac", tagged_noise("Apple", "Ann", "One", 1, 1));
+		tree.put("Elsewhere/03.flac", tagged_noise("Cherry", "Bea", "Two", 1, 3));
+		tree.scan();
+		const int64_t apple = tree.track_id("Apple"), cherry = tree.track_id("Cherry");
+		const bool beside = how == "one that becomes one";
+		const fs::path copies = beside ? test_files::temp_dir() / "convert-moved-row-new" : tree.root / "Copies";
+		fs::remove_all(copies);
+		fs::create_directories(copies);
+		ConvertJob job;
+		job.folder = copies.generic_string();
+		job.helper = ARIETTA_PROBE_PATH;
+		job.workers = 1;
+		job.in_step = true;
+		job.tracks = {apple, cherry};
+		job.owners = {"playlist:1", "playlist:1"};
+		ASSERT_EQ(convert_tracks(tree.lib, job).made, 2u);
+		fs::remove(tree.root / "Originals/01.flac");
+		if (beside) tree.lib.add_root(copies.generic_string());
+		if (how != "not scanned since") {
+			EXPECT_EQ(tree.scan().moved, 1u);
+			TrackRow row;
+			ASSERT_TRUE(tree.lib.track(apple, row));
+			EXPECT_TRUE(fs::equivalent(row.path, copies / "Ann/One/01 Apple.flac"));
+		}
+		job.tracks = {cherry};
+		job.owners = {"playlist:1"};
+		EXPECT_EQ(convert_plan(tree.lib, job).removed, 0u);
+		EXPECT_EQ(convert_tracks(tree.lib, job).removed, 0u);
+		EXPECT_TRUE(fs::exists(copies / "Ann/One/01 Apple.flac")) << "the only recording was removed";
+	}
+}
+
+// Nor is such a file written over by another edition's music that has its names, whatever the folder's
+// record says of it: nothing (as Ariettas before left it), or a track whose number the scan has given to the
+// other edition meanwhile. On a card outside the library the file is a copy as any, and is made anew.
+TEST(Convert, AnotherEditionIsNotWrittenOverTheLibrarysOnlyRecording) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	for (const bool old_record : {false, true})
+		for (const bool scan_between : {false, true})
+			for (const bool in_library : {true, false}) {
+				SCOPED_TRACE(std::string(old_record ? "a record of before" : "a record of now") + (scan_between ? ", scanned between" : "") + (in_library ? ", in the library" : ", a card"));
+				Tree tree("convert-two-rips");
+				tree.put("CD/01.flac", tagged_noise("Song", "Ann", "One", 1, 1));
+				tree.scan();
+				const fs::path copies = in_library ? tree.root / "Copies" : test_files::temp_dir() / "convert-two-rips-card";
+				fs::remove_all(copies);
+				ConvertJob job;
+				job.folder = copies.generic_string();
+				job.helper = ARIETTA_PROBE_PATH;
+				job.workers = 1;
+				job.tracks = {tree.track_id("Song")};
+				job.owners = {"album:1"};
+				ASSERT_EQ(convert_tracks(tree.lib, job).made, 1u);
+				const fs::path copy = copies / "Ann/One/01 Song.flac";
+				if (old_record) {
+					std::ifstream in(copies / ".arietta-converted", std::ios::binary);
+					std::string line, kept;
+					while (std::getline(in, line))
+						if (std::count(line.begin(), line.end(), '\t') != 4) kept += line + "\n";
+					in.close();
+					std::ofstream(copies / ".arietta-converted", std::ios::binary | std::ios::trunc) << kept;
+				}
+				tree.scan();
+				const Bytes cd = audio_in(copy);
+				fs::remove(tree.root / "CD/01.flac");
+				if (scan_between) tree.scan();
+				tree.put("Vinyl/01.flac", tagged_noise("Song", "Ann", "One", 1, 2));
+				tree.scan();
+				int64_t vinyl = 0;
+				for (const TrackRow& t : tree.lib.tracks_under(tree.id, ""))
+					if (t.path.find("/Vinyl/") != std::string::npos) vinyl = t.id;
+				ASSERT_NE(vinyl, 0);
+				job.tracks = {vinyl};
+				job.owners = {"album:2"};
+				const ConvertPlan plan = convert_plan(tree.lib, job);
+				const ConvertReport r = convert_tracks(tree.lib, job);
+				const Bytes music = audio_in(tree.root / "Vinyl/01.flac");
+				if (!in_library) {
+					EXPECT_EQ(plan.outdated, 1u);
+					EXPECT_EQ(files_below(copies), (Names{"Ann/One/01 Song.flac"}));
+					EXPECT_TRUE(audio_in(copy) == music);
+					continue;
+				}
+				EXPECT_EQ(plan.outdated, 0u);
+				EXPECT_TRUE(audio_in(copy) == cd) << "the only recording of the CD was written over";
+				if (old_record) {
+					EXPECT_EQ(r.library, 1u);                      // nobody knows what it was made from: left, and said
+				} else {
+					EXPECT_EQ(files_below(copies), (Names{"Ann/One/01 Song (2).flac", "Ann/One/01 Song.flac"}));
+					EXPECT_TRUE(fs::exists(copies / "Ann/One/01 Song (2).flac") && audio_in(copies / "Ann/One/01 Song (2).flac") == music);
+				}
+			}
+}
+
+// A rip replaced by a better one in another folder takes the old one's place on a card, also where its
+// tracks are not as long as before to the second, so that the library has them as others. (The old music
+// stayed under the song's name, and the new went beside it as "(2)".) What the old file was there for
+// is what the new one is there for.
+TEST(Convert, ABetterRipTakesThePlaceOfTheOneThatIsGone) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	const auto tagged = [](int n, unsigned seed, size_t frames) {
+		return test_files::flac_with_block(test_files::flac_verbatim(2, 44100, some_noise(frames, seed)), 4,
+		                                   test_files::vorbis_comments({{"TITLE", "Song " + std::to_string(n)}, {"ARTIST", "Ann"}, {"ALBUM", "One"}, {"TRACKNUMBER", std::to_string(n)}}));
+	};
+	const Names three = {"Ann/One/01 Song 1.flac", "Ann/One/02 Song 2.flac", "Ann/One/03 Song 3.flac"};
+	for (const bool in_step : {false, true}) {
+		SCOPED_TRACE(in_step);
+		Tree tree("convert-better-rip");
+		for (int i = 1; i <= 3; ++i) tree.put("Old rip/0" + std::to_string(i) + ".flac", tagged(i, (unsigned)i, 44100));
+		tree.scan();
+		const fs::path card = test_files::temp_dir() / "convert-better-rip-card";
+		fs::remove_all(card);
+		ConvertJob job;
+		job.folder = card.generic_string();
+		job.helper = ARIETTA_PROBE_PATH;
+		job.workers = 2;
+		job.in_step = in_step;
+		const auto run = [&](const std::string& owner) {
+			job.tracks.clear();
+			for (const TrackRow& t : tree.lib.tracks_under(tree.id, "")) job.tracks.push_back(t.id);
+			job.owners.assign(job.tracks.size(), owner);
+			return convert_tracks(tree.lib, job);
+		};
+		ASSERT_EQ(run("playlist:1").made, 3u);
+		ASSERT_EQ(run("playlist:2").made, 0u);
+		fs::remove_all(tree.root / "Old rip");
+		for (int i = 1; i <= 3; ++i) tree.put("New rip/0" + std::to_string(i) + ".flac", tagged(i, (unsigned)i + 10, i == 2 ? 44100 * 8 / 5 : 44100));
+		tree.scan();
+		EXPECT_EQ(run("playlist:1").made, 3u);
+		EXPECT_EQ(files_below(card), three);
+		for (int i = 1; i <= 3; ++i) EXPECT_TRUE(audio_in(card / three[(size_t)i - 1]) == audio_in(tree.root / ("New rip/0" + std::to_string(i) + ".flac"))) << i;
+		// No longer part of the one, and the other has not been written since.
+		job.in_step = true;
+		job.tracks = {job.tracks[0]};
+		job.owners = {"playlist:1"};
+		EXPECT_EQ(convert_tracks(tree.lib, job).removed, 0u);
+		EXPECT_EQ(files_below(card), three);
+	}
+}
+
+// Numbers put right so that two tracks of an album have each other's names now: each file is made anew with
+// the music that has its name, and none goes beside it. (Both were made as "(2)", and the old files
+// stayed with the wrong music under the right names.)
+TEST(Convert, TracksThatChangeNamesWithEachOther) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	for (const bool in_step : {false, true}) {
+		SCOPED_TRACE(in_step);
+		Tree tree("convert-swap");
+		tree.put("A/a.flac", tagged_noise("Untitled", "Ann", "One", 1, 1));
+		tree.put("A/b.flac", tagged_noise("Untitled", "Ann", "One", 2, 2));
+		tree.scan();
+		int64_t a = 0, b = 0;
+		for (const TrackRow& t : tree.lib.tracks_under(tree.id, "")) (t.path.ends_with("a.flac") ? a : b) = t.id;
+		const fs::path card = test_files::temp_dir() / "convert-swap-card";
+		fs::remove_all(card);
+		ConvertJob job;
+		job.folder = card.generic_string();
+		job.helper = ARIETTA_PROBE_PATH;
+		job.workers = 2;
+		job.in_step = in_step;
+		job.tracks = {b};
+		job.owners = {"playlist:1"};                      // the second for a playlist as well
+		ASSERT_EQ(convert_tracks(tree.lib, job).made, 1u);
+		job.tracks = {a, b};
+		job.owners = {"album:1", "album:1"};
+		ASSERT_EQ(convert_tracks(tree.lib, job).made, 1u);
+		tree.lib.correct(a, "track", "2");
+		tree.lib.correct(b, "track", "1");
+		tree.scan();
+		EXPECT_EQ(convert_plan(tree.lib, job).outdated, 2u);
+		EXPECT_EQ(convert_tracks(tree.lib, job).made, 2u);
+		EXPECT_EQ(files_below(card), (Names{"Ann/One/01 Untitled.flac", "Ann/One/02 Untitled.flac"}));
+		EXPECT_TRUE(audio_in(card / "Ann/One/01 Untitled.flac") == audio_in(tree.root / "A/b.flac"));
+		EXPECT_TRUE(audio_in(card / "Ann/One/02 Untitled.flac") == audio_in(tree.root / "A/a.flac"));
+		EXPECT_EQ(convert_tracks(tree.lib, job).made, 0u);
+		// The album is empty of them now: what the playlist has stays, under its new name.
+		tree.put("C/c.flac", tagged_noise("Other", "Bea", "Two", 1, 3));
+		tree.scan();
+		job.in_step = true;
+		job.tracks = {tree.track_id("Other")};
+		job.owners = {"album:1"};
+		EXPECT_EQ(convert_tracks(tree.lib, job).removed, 1u);
+		EXPECT_EQ(files_below(card), (Names{"Ann/One/01 Untitled.flac", "Bea/Two/01 Other.flac"}));
+	}
+}
+
+// A title that ends in a large number in brackets (a date) is no reason to look for a file of every number
+// up to it: a card or a network folder was asked for twenty million files, which takes hours.
+TEST(Convert, ATitleThatEndsInALargeNumber) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	Tree tree("convert-large-number");
+	tree.put("a.flac", tagged_noise("Interview (20231224)", "Ann", "Talks", 0, 1));
+	tree.put("b.flac", tagged_noise("Interview", "Ann", "Talks", 0, 2));
+	tree.put("c.flac", tagged_noise("Interview (2)", "Ann", "Talks", 0, 3));
+	tree.scan();
+	const fs::path card = test_files::temp_dir() / "convert-large-number-card";
+	fs::remove_all(card);
+	ConvertJob job;
+	job.folder = card.generic_string();
+	job.helper = ARIETTA_PROBE_PATH;
+	job.workers = 1;
+	job.tracks = {tree.track_id("Interview (20231224)"), tree.track_id("Interview (2)")};
+	ASSERT_EQ(convert_tracks(tree.lib, job).made, 2u);
+	job.tracks = {tree.track_id("Interview")};
+	const auto begun = std::chrono::steady_clock::now();
+	EXPECT_EQ(convert_plan(tree.lib, job).fresh, 1u);
+	EXPECT_LT(std::chrono::steady_clock::now() - begun, std::chrono::seconds(10));
+	EXPECT_EQ(convert_tracks(tree.lib, job).made, 1u);
+	EXPECT_EQ(files_below(card), (Names{"Ann/Talks/Interview (2).flac", "Ann/Talks/Interview (20231224).flac", "Ann/Talks/Interview.flac"}));
+	EXPECT_EQ(convert_plan(tree.lib, job).current, 1u);
+}
+
+// Made-up listeners who do what listeners do in an order of chance: rip albums with the same names, delete, move
+// and rename files, put names right, convert this and that into a folder of the library and onto a card in one
+// quality and another, in step and not, and go on with a record from before or a library made anew. After each
+// job everything on the disk is looked at. What must hold whatever was done before:
+// - no recording is gone from the library's folders, nor there in a lower quality only than before;
+// - a file the converter did not make is as it was, to the byte;
+// - the names of the job's tracks lead to their music, and the same job again has nothing to do;
+// - what was written for another playlist is still there while the library has its music.
+// Every recording is a tone of a loudness of its own, by which it is known in any quality.
+// ARIETTA_TEST_CONVERT_SEEDS="from:count" runs others than the usual ones: thousands after a change to what a
+// job does with the files that are there.
+namespace {
+
+struct Heard {
+	int recording = -1;
+	uint32_t rate = 0;
+	bool operator<(const Heard& o) const { return std::tie(recording, rate) < std::tie(o.recording, o.rate); }
+};
+
+double loudness_of(int recording) { return 900.0 * std::pow(1.09, recording); }
+
+Bytes tone(int recording, double seconds) {
+	Bytes pcm;
+	for (size_t i = 0; i < (size_t)(44100 * seconds); ++i) {
+		const auto v = (uint16_t)(int16_t)std::lround(loudness_of(recording) * std::sin(2 * M_PI * 441.0 * (double)i / 44100));
+		for (int channel = 0; channel < 2; ++channel) pcm.push_back((uint8_t)v), pcm.push_back((uint8_t)(v >> 8));
+	}
+	return pcm;
+}
+
+Heard heard_in(const fs::path& path) {
+	TrackRef ref;
+	ref.path = path.generic_string();
+	const auto source = open_source(ref);
+	const Bytes b = test_files::read_all(*source);
+	const AudioFormat f = source->format();
+	const size_t frame = f.frame_bytes(), step = frame / f.channels, frames = b.size() / frame, period = f.rate / 441;
+	double sum = 0;
+	size_t n = 0;
+	for (size_t i = frames / 4; n < frames / 2 / period * period; ++i, ++n) {
+		const double v = (int16_t)(b[i * frame + step - 2] | b[i * frame + step - 1] << 8);
+		sum += v * v;
+	}
+	const double r = std::log(std::sqrt(2 * sum / (double)std::max<size_t>(1, n)) / 900.0) / std::log(1.09);
+	return {std::fabs(r - std::round(r)) < 0.2 ? (int)std::lround(r) : -1, f.rate};
+}
+
+struct MadeUpListener {
+	explicit MadeUpListener(unsigned seed) : r(seed * 2654435761u + 11), base(test_files::temp_dir() / "convert-torture") {
+		fs::remove_all(base);
+		fs::create_directories(base / "Music/Copies");
+		fs::create_directories(base / "Card");
+		open_library();
+	}
+	std::mt19937 r;
+	fs::path base;
+	std::unique_ptr<Library> lib;
+	int libraries = 0, recordings = 0, files = 0;
+	bool card_is_music = false;
+	std::map<std::pair<std::string, std::string>, std::map<std::string, std::pair<int, std::string>>> last;     // what was written into a folder for a playlist, where, and from which file
+	std::string story;
+
+	int n(int lo, int hi) { return lo + (int)(r() % (unsigned)(hi - lo + 1)); }
+	bool maybe(int percent) { return n(1, 100) <= percent; }
+	void tell(const std::string& what) { story += "\n  " + what; }
+
+	void open_library() {
+		lib = std::make_unique<Library>(":memory:");
+		lib->set_clock([later = 1000 * ++libraries] { return (int64_t)std::time(nullptr) + later; });
+		lib->add_root((base / "Music").generic_string());
+		if (card_is_music) lib->add_root((base / "Card").generic_string());
+	}
+	void scan() {
+		ScanOptions options;
+		options.helper = "/nonexistent/arietta-probe";                       // read here: quicker, for files this small
+		options.workers = 1;
+		arietta::scan(*lib, options);
+	}
+	std::vector<fs::path> music(const std::string& under) {
+		std::vector<fs::path> out;
+		for (const std::string& f : files_below(base / under))
+			if (f.ends_with(".flac")) out.push_back(base / under / f);
+		return out;
+	}
+	std::vector<TrackRow> tracks() {
+		std::vector<TrackRow> out;
+		for (const Library::Root& root : lib->roots())
+			for (TrackRow& t : lib->tracks_under(root.id, "")) out.push_back(std::move(t));
+		std::sort(out.begin(), out.end(), [](const TrackRow& a, const TrackRow& b) { return a.path < b.path; });     // (the same story for the same seed)
+		return out;
+	}
+	void write(const fs::path& path, const Bytes& data) {
+		fs::create_directories(path.parent_path());
+		std::ofstream(path, std::ios::binary | std::ios::trunc).write((const char*)data.data(), (std::streamsize)data.size());
+		fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::hours(24 * 30) + std::chrono::seconds(10 * ++files));
+	}
+	std::string short_name(const fs::path& path) { return path.lexically_relative(base).generic_string(); }
+
+	void rip() {
+		const std::string title = maybe(80) ? "Song" : "Song (2)";
+		const int number = n(0, 2);
+		const double seconds = maybe(70) ? 0.1 : 1.3;
+		const fs::path path = base / "Music" / ("Rip " + std::to_string(n(1, 4))) / ("x" + std::to_string(files) + ".flac");
+		test_files::Fields names = {{"TITLE", title}, {"ARTIST", "Ann"}, {"ALBUM", "One"}};
+		if (number > 0) names.emplace_back("TRACKNUMBER", std::to_string(number));
+		tell("rip " + std::to_string(recordings) + " to " + short_name(path) + ": " + std::to_string(number) + " " + title + (seconds > 1 ? ", longer" : ""));
+		write(path, test_files::flac_with_block(test_files::flac_verbatim(2, 44100, tone(recordings++, seconds)), 4, test_files::vorbis_comments(names)));
+	}
+	std::map<std::string, std::string> all_bytes() {
+		std::map<std::string, std::string> out;
+		for (const char* under : {"Music", "Card"})
+			for (const fs::path& f : music(under)) out[f.generic_string()] = file_bytes(f);
+		return out;
+	}
+	// The recordings in the library's folders and the best quality each is there in.
+	std::map<int, uint32_t> in_library() {
+		std::map<int, uint32_t> out;
+		for (const char* under : {"Music", "Card"})
+			if (std::string(under) == "Music" || card_is_music)
+				for (const fs::path& f : music(under)) {
+					const Heard h = heard_in(f);
+					out[h.recording] = std::max(out[h.recording], h.rate);
+				}
+		return out;
+	}
+	std::set<int> on(const fs::path& folder) {
+		std::set<int> out;
+		for (const std::string& f : files_below(folder))
+			if (f.ends_with(".flac")) out.insert(heard_in(folder / f).recording);
+		return out;
+	}
+	// The files its record says were made there, that are as they were made.
+	std::set<std::string> made_in(const fs::path& folder) {
+		std::set<std::string> out;
+		std::ifstream in(folder / ".arietta-converted", std::ios::binary);
+		std::string line;
+		while (std::getline(in, line)) {
+			std::vector<std::string> f;
+			for (size_t at = 0, tab; at != std::string::npos; at = tab == std::string::npos ? tab : tab + 1) tab = line.find('\t', at), f.push_back(line.substr(at, tab - at));
+			std::error_code e;
+			if (f.size() == 4 && std::to_string(fs::file_size(folder / f[0], e)) == f[2]) out.insert((folder / f[0]).generic_string());
+		}
+		return out;
+	}
+
+	static std::vector<fs::file_time_type> times_of(const std::vector<TrackRow>& all) {
+		std::vector<fs::file_time_type> out;
+		std::error_code e;
+		for (const TrackRow& t : all) out.push_back(fs::last_write_time(t.path, e));
+		return out;
+	}
+
+	// One job, and what is wrong with what it did.
+	std::string convert() {
+		std::vector<TrackRow> all = tracks();
+		if (all.empty()) return {};
+		std::shuffle(all.begin(), all.end(), r);
+		all.resize((size_t)n(1, (int)std::min<size_t>(all.size(), 5)));
+		const std::string list = std::to_string(n(1, 2));
+		const fs::path folder = base / (maybe(50) ? "Music/Copies" : "Card");
+		ConvertJob job;
+		job.helper = "/nonexistent/arietta-probe";
+		job.folder = folder.generic_string();
+		job.options.highest_rate = maybe(30) ? 22050 : 0;
+		job.in_step = maybe(60);
+		job.replace = maybe(15);
+		job.playlist = "List " + list;
+		std::string words = "convert into " + short_name(folder) + (job.options.highest_rate ? " at 22 kHz" : "") + (job.in_step ? " in step" : "") + (job.replace ? " again" : "") + " for " + list + ":";
+		std::vector<int> wanted;
+		for (const TrackRow& t : all) {
+			job.tracks.push_back(t.id);
+			job.owners.push_back("playlist:" + list);
+			std::error_code e;
+			wanted.push_back(fs::exists(t.path, e) ? heard_in(t.path).recording : -1);
+			words += " " + std::to_string(wanted.back()) + " (track " + std::to_string(t.id) + ", " + std::to_string(t.track) + " " + t.title + ", " + short_name(t.path) + ")";
+		}
+		tell(words);
+		const std::map<std::string, std::string> before = all_bytes();
+		const std::map<int, uint32_t> had = in_library();
+		const std::set<std::string> mine = made_in(folder);
+		std::map<std::string, std::set<int>> there;                                // for each other playlist, what its files hold
+		for (const auto& [where, files_of] : last)
+			if (where.first == job.folder && where.second != list)
+				for (const auto& [file, music] : files_of)
+					if (const auto& [recording, from] = music; before.count(from) && heard_in(from).recording == recording && before.count(file) && mine.count(file) && heard_in(file).recording == recording) there[where.second].insert(recording);
+		const std::vector<fs::file_time_type> music_times = times_of(all);
+		const ConvertPlan plan = convert_plan(*lib, job);
+		const ConvertReport report = convert_tracks(*lib, job);
+		const std::map<std::string, std::string> after = all_bytes();
+		std::string wrong;
+		for (const auto& [file, bytes] : after)
+			if (!before.count(file) || before.at(file) != bytes) tell("  made " + short_name(file) + " (" + std::to_string(heard_in(file).recording) + ")");
+		for (const auto& [file, bytes] : before)
+			if (!after.count(file)) tell("  removed " + short_name(file));
+		const std::map<int, uint32_t> has = in_library();
+		for (const auto& [recording, rate] : had)
+			if (!has.count(recording)) wrong += "\nrecording " + std::to_string(recording) + " is gone from the library";
+			else if (has.at(recording) < rate) wrong += "\nrecording " + std::to_string(recording) + " is there in a lower quality only";
+		for (const auto& [file, bytes] : before) {
+			if (mine.count(file)) continue;
+			const bool same = after.count(file) && after.at(file) == bytes;
+			const bool asked = job.replace && !card_is_music && file.starts_with((base / "Card").generic_string());      // "are made again"
+			if (!same && !(asked && after.count(file))) wrong += "\n" + short_name(file) + " was not made here, and is not as it was";
+		}
+		if (plan.removed != report.removed) wrong += "\n" + std::to_string(report.removed) + " removed, " + std::to_string(plan.removed) + " planned";
+		if (!report.problems.empty()) {
+			// (A file that went without a scan: the only thing that can go wrong here.)
+			last.erase({job.folder, list});
+			for (size_t i = 0; i < wanted.size(); ++i)
+				if (wanted[i] < 0) return wrong;
+			return wrong + "\n" + report.problems[0].first + ": " + report.problems[0].second;
+		}
+		// Each name of the playlist leads to its track's music, but for files that are left whatever they are.
+		std::map<std::string, std::pair<int, std::string>> written;
+		if (plan.foreign + plan.library == 0) {
+			std::ifstream in(report.playlist_file, std::ios::binary);
+			std::string line;
+			size_t i = 0;
+			while (std::getline(in, line)) {
+				if (line.empty() || line[0] == '#') continue;
+				const int heard = heard_in(folder / line).recording;
+				if (i < all.size()) written[(folder / line).generic_string()] = {heard, all[i].path};
+				if (i >= wanted.size() || (heard != wanted[i] && wanted[i] >= 0)) wrong += "\n" + line + " holds " + std::to_string(heard) + ", not " + (i < wanted.size() ? std::to_string(wanted[i]) : "one of the job's");
+				++i;
+			}
+			if (i != wanted.size()) wrong += "\nthe playlist has " + std::to_string(i) + " files";
+		}
+		// (Where the music of one is a file that another was made into, that one has changed.)
+		// (By what is in it too: the C++ library for Windows gives a file's time in whole seconds.)
+		bool made_from_made = music_times != times_of(all);
+		for (const TrackRow& t : all)
+			if (const auto was = before.find(t.path); was != before.end() && (!fs::exists(t.path) || file_bytes(t.path) != was->second)) made_from_made = true;
+		job.replace = false;
+		const ConvertPlan again = convert_plan(*lib, job);
+		if (!made_from_made && plan.foreign + plan.library == 0 && again.fresh + again.outdated + again.removed != 0)
+			wrong += "\nthe same again has something to do: " + std::to_string(again.fresh) + " to make, " + std::to_string(again.outdated) + " to make anew, " + std::to_string(again.removed) + " to remove";
+		const std::set<int> now = on(folder);
+		for (const auto& [whose, what] : there)
+			for (const int recording : what)
+				if (!now.count(recording)) wrong += "\n" + std::to_string(recording) + ", written for " + whose + ", is gone from " + short_name(folder);
+		if (!wrong.empty()) {
+			tell("and once more:");
+			convert_tracks(*lib, job);
+			const std::map<std::string, std::string> then = all_bytes();
+			for (const auto& [file, bytes] : then)
+				if (!after.count(file) || after.at(file) != bytes) tell("  made " + short_name(file) + " (" + std::to_string(heard_in(file).recording) + ")");
+			std::ifstream in(folder / ".arietta-converted", std::ios::binary);
+			for (std::string line; std::getline(in, line);) tell("  " + line);
+		}
+		last[{job.folder, list}] = written;
+		return wrong;
+	}
+
+	// The listener has moved, removed or replaced it: nobody expects it there any more.
+	void forget(const fs::path& file) {
+		for (auto& [where, files_of] : last) files_of.erase(file.generic_string());
+	}
+
+	std::string live(int steps) {
+		rip(), rip(), scan();
+		for (int i = 0; i < steps; ++i) {
+			const int what = n(1, 100);
+			if (what <= 14) {
+				rip();
+				if (maybe(80)) scan();
+			} else if (what <= 26) {
+				const std::vector<fs::path> all = music(card_is_music && maybe(30) ? "Card" : "Music");
+				if (all.empty()) continue;
+				const fs::path& gone = all[(size_t)n(0, (int)all.size() - 1)];
+				tell("delete " + short_name(gone) + " (" + std::to_string(heard_in(gone).recording) + ")");
+				fs::remove(gone);
+				forget(gone);
+				if (maybe(75)) scan();
+			} else if (what <= 32) {
+				const std::vector<fs::path> all = music("Music");
+				if (all.empty()) continue;
+				const fs::path& from = all[(size_t)n(0, (int)all.size() - 1)];
+				const fs::path to = base / "Music" / ("Moved " + std::to_string(n(1, 3))) / ("m" + std::to_string(++files) + ".flac");
+				tell("move " + short_name(from) + " to " + short_name(to));
+				fs::create_directories(to.parent_path());
+				fs::rename(from, to);
+				forget(from);
+				if (maybe(75)) scan();
+			} else if (what <= 44) {
+				const std::vector<TrackRow> all = tracks();
+				if (all.empty()) continue;
+				const TrackRow& t = all[(size_t)n(0, (int)all.size() - 1)];
+				const std::string number = std::to_string(n(0, 2));
+				tell("track " + std::to_string(t.id) + " (" + short_name(t.path) + ") is number " + number);
+				lib->correct(t.id, "track", number);
+				scan();
+			} else if (what <= 47) {
+				const fs::path folder = base / (maybe(50) ? "Music/Copies" : "Card");
+				std::ifstream in(folder / ".arietta-converted", std::ios::binary);
+				if (!in) continue;
+				tell("the record in " + short_name(folder) + " is one of before");
+				std::string line, kept;
+				while (std::getline(in, line))
+					if (std::count(line.begin(), line.end(), '\t') != 4) kept += line + "\n";
+				in.close();
+				std::ofstream(folder / ".arietta-converted", std::ios::binary | std::ios::trunc) << kept;
+				// (Nobody knows any more what its files were made from, so another edition may take their names.)
+				for (const char* list : {"1", "2"}) last.erase({folder.generic_string(), list});
+			} else if (what <= 50) {
+				tell("a library made anew");
+				open_library();
+				scan();
+			} else if (what <= 52 && !card_is_music) {
+				tell("the card is a folder of the library");
+				card_is_music = true;
+				lib->add_root((base / "Card").generic_string());
+				if (maybe(70)) scan();
+			} else if (what <= 55) {
+				// A file of the listener's own under the name of one that was made.
+				const std::vector<fs::path> all = music(maybe(50) ? "Music/Copies" : "Card");
+				if (all.empty()) continue;
+				const fs::path& over = all[(size_t)n(0, (int)all.size() - 1)];
+				tell("the listener puts " + std::to_string(recordings) + " over " + short_name(over));
+				write(over, test_files::flac_with_block(test_files::flac_verbatim(2, 44100, tone(recordings++, 0.12)), 4, test_files::vorbis_comments({{"TITLE", "Mine"}, {"ARTIST", "Me"}})));
+				forget(over);
+				if (maybe(60)) scan();
+			} else if (what <= 60) {
+				scan();
+			} else if (const std::string wrong = convert(); !wrong.empty()) {
+				return wrong;
+			}
+		}
+		return {};
+	}
+};
+
+}  // namespace
+
+TEST(ConvertTorture, NoRecordingIsLostAndEveryNameLeadsToItsMusic) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	int from = 1, count = 60, wrong = 0;
+	if (const char* seeds = std::getenv("ARIETTA_TEST_CONVERT_SEEDS")) std::sscanf(seeds, "%d:%d", &from, &count);
+	for (int seed = from; seed < from + count && wrong < 10; ++seed) {
+		MadeUpListener listener((unsigned)seed);
+		if (const std::string what = listener.live(24); !what.empty()) ADD_FAILURE() << "listener " << seed << ":" << what << "\nwhat was done:" << listener.story, ++wrong;
+	}
+}
+
+// An album whose tracks run on into each other, written as files at another rate or, from DSD, as PCM:
+// the files one after the other are what the whole recording in one file becomes, sample for sample
+// but for the dither, also at the joins, and one written again by itself fits in as before. (Each file
+// was made as if silence were on both sides of it, so the filters let the sound dip for some
+// milliseconds at every join: a tick in live albums and operas.)
+TEST(Convert, TracksThatRunOnMeetWithoutASeam) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	struct Case {
+		const char* name;
+		uint32_t rate;
+		bool dsd;
+		uint32_t ceiling;                  // the highest rate asked for
+		std::vector<size_t> frames;        // of each track (DSD: bytes a channel)
+	};
+	// (Tracks of odd lengths, whose joins fall between two samples of the new rate; one shorter than what
+	// the filters look at.)
+	const std::vector<Case> cases = {
+		{"96 to 44.1 kHz, joins that fall on a sample", 96000, false, 44100, {32000, 25600, 28800}},
+		{"96 to 44.1 kHz", 96000, false, 44100, {30011, 700, 25003, 28001}},
+		{"96 to 48 kHz", 96000, false, 48000, {30011, 25003, 28001}},
+		{"DSD to 88.2 kHz", 2822400, true, 0, {100003, 90002, 110000}},
+		{"DSD to 48 kHz", 2822400, true, 48000, {100003, 90002, 110000}},
+	};
+	for (const Case& c : cases) {
+		SCOPED_TRACE(c.name);
+		Tree tree("convert-joins");
+		std::mt19937 r(7);
+		size_t frames = 0;
+		for (const size_t n : c.frames) frames += n;
+		const size_t frame = c.dsd ? 2 : 6;
+		Bytes all(frames * frame);
+		if (c.dsd) for (uint8_t& b : all) b = (uint8_t)r();
+		else for (size_t i = 0; i < all.size(); i += 3) all[i] = (uint8_t)r(), all[i + 1] = (uint8_t)r(), all[i + 2] = (uint8_t)((int8_t)(r() % 64) - 32);
+		const auto file = [&](size_t from, size_t n) {
+			const Bytes part(all.begin() + (std::ptrdiff_t)(from * frame), all.begin() + (std::ptrdiff_t)((from + n) * frame));
+			return c.dsd ? test_files::dsf(2, part, c.rate) : test_files::wav(2, c.rate, 24, part);
+		};
+		const std::string ending = c.dsd ? ".dsf" : ".wav";
+		size_t from = 0;
+		for (size_t i = 0; i < c.frames.size(); from += c.frames[i++]) tree.put("Ann - Live/0" + std::to_string(i + 1) + " Part " + std::to_string(i + 1) + ending, file(from, c.frames[i]));
+		tree.put("Bea - Whole/01 All" + ending, file(0, frames));
+		// The same as the tracks of a sheet beside one file (whose tracks cannot be so short).
+		const bool with_sheet = !c.dsd && *std::min_element(c.frames.begin(), c.frames.end()) > 5000;
+		if (with_sheet) {
+			std::string sheet = "PERFORMER \"Cy\"\nTITLE \"Sheet\"\nFILE \"image.wav\" WAVE\n";
+			size_t at = 0;
+			for (size_t i = 0; i < c.frames.size(); at += c.frames[i++]) {
+				const size_t cd = at * 75 / c.rate;                 // (a sheet counts in 75ths of a second)
+				char index[64];
+				std::snprintf(index, sizeof index, "    INDEX 01 00:%02zu:%02zu\n", cd / 75, cd % 75);
+				sheet += "  TRACK 0" + std::to_string(i + 1) + " AUDIO\n    TITLE \"Piece " + std::to_string(i + 1) + "\"\n" + index;
+			}
+			tree.put("Cy/image.cue", Bytes(sheet.begin(), sheet.end()));
+			tree.put("Cy/image.wav", file(0, frames));
+		}
+		// The same numbers in another rate beside them, and another disc: nobody's neighbours.
+		tree.put("Ann - Live/CD2/01 Other.wav", test_files::wav(2, 44100, 16, Bytes(44100 * 4, 3)));
+		tree.scan();
+		ConvertJob job;
+		job.folder = (test_files::temp_dir() / "convert-joins-out").generic_string();
+		fs::remove_all(job.folder);
+		job.helper = ARIETTA_PROBE_PATH;
+		job.workers = 3;
+		job.options.highest_rate = c.ceiling;
+		for (const TrackRow& t : tree.lib.tracks_under(tree.id, "")) job.tracks.push_back(t.id);
+		const size_t of_sheet = with_sheet ? c.frames.size() : 0;
+		ASSERT_EQ(job.tracks.size(), c.frames.size() + 2 + of_sheet);
+		ConvertReport report = convert_tracks(tree.lib, job);
+		for (const auto& [track, problem] : report.problems) ADD_FAILURE() << track << ": " << problem;
+		const fs::path out = job.folder;
+		const auto part = [&](size_t i) { return out / ("Ann/Live/0" + std::to_string(i + 1) + " Part " + std::to_string(i + 1) + ".flac"); };
+		const Bytes whole = audio_in(out / "Bea/Whole/01 All.flac");
+		TrackRef ref;
+		ref.path = part(0).generic_string();
+		const uint32_t rate = open_source(ref)->format().rate;
+		const auto check = [&](const char* when, bool sheet = false) {
+			SCOPED_TRACE(when);
+			Bytes joined;
+			for (size_t i = 0; i < c.frames.size(); ++i) {
+				const Bytes one = audio_in(sheet ? out / ("Cy/Sheet/0" + std::to_string(i + 1) + " Piece " + std::to_string(i + 1) + ".flac") : part(i));
+				if (!sheet) { EXPECT_NEAR((double)one.size() / 8, (double)c.frames[i] * rate / (c.dsd ? c.rate / 8 : c.rate), 1.0) << "track " << i + 1; }
+				joined.insert(joined.end(), one.begin(), one.end());
+			}
+			ASSERT_EQ(joined.size(), whole.size()) << "the length of the album";
+			int64_t most = 0;
+			size_t where = 0;
+			for (size_t i = 0; i + 4 <= whole.size(); i += 4) {
+				int32_t a, b;
+				std::memcpy(&a, joined.data() + i, 4);
+				std::memcpy(&b, whole.data() + i, 4);
+				const int64_t off = std::abs(((int64_t)a - b) >> 8);         // in steps of 24 bits
+				if (off > most) most = off, where = i / 8;
+			}
+			EXPECT_LE(most, 4) << "at frame " << where << " of " << whole.size() / 8 << ": " << 20 * std::log10((double)most / (1 << 23)) << " dBFS";
+		};
+		check("the album in one job");
+		if (with_sheet) check("the tracks of a sheet", true);
+		// One of them by itself, its name put right: the others are not made, and it fits as before.
+		job.tracks = {tree.track_id("Part 2")};
+		job.replace = true;
+		report = convert_tracks(tree.lib, job);
+		EXPECT_EQ(report.made, 1u);
+		check("one of them made again by itself");
+	}
+}
+
+// The same where the treble of a disc mastered with pre-emphasis is set right on the way.
+TEST(Convert, DeEmphasisRunsOnOverTheJoins) {
+	if (!can_encode(EncodeAs::Flac)) GTEST_SKIP() << "this FFmpeg cannot make FLAC";
+	Tree tree("convert-joins-pre");
+	const Bytes pcm = [] {
+		std::mt19937 r(11);
+		Bytes b(44100 * 4 * 3);
+		for (size_t i = 0; i < b.size(); i += 2) b[i] = (uint8_t)r(), b[i + 1] = (uint8_t)((int8_t)(r() % 64) - 32);
+		return b;
+	}();
+	const auto put = [&](const std::string& folder, const std::string& sheet) {
+		tree.put(folder + "/image.wav", test_files::wav(2, 44100, 16, pcm));
+		tree.put(folder + "/image.cue", Bytes(sheet.begin(), sheet.end()));
+	};
+	put("Parts", "PERFORMER \"Cy\"\nTITLE \"Parts\"\nFILE \"image.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    FLAGS PRE\n    INDEX 01 00:00:00\n"
+	             "  TRACK 02 AUDIO\n    TITLE \"Two\"\n    FLAGS PRE\n    INDEX 01 00:01:11\n  TRACK 03 AUDIO\n    TITLE \"Three\"\n    INDEX 01 00:02:00\n");
+	put("Whole", "PERFORMER \"Cy\"\nTITLE \"Whole\"\nFILE \"image.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"All\"\n    FLAGS PRE\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Rest\"\n    INDEX 01 00:02:00\n");
+	tree.scan();
+	ConvertJob job;
+	job.folder = (test_files::temp_dir() / "convert-joins-pre-out").generic_string();
+	job.helper = ARIETTA_PROBE_PATH;
+	job.workers = 2;
+	for (const TrackRow& t : tree.lib.tracks_under(tree.id, "")) job.tracks.push_back(t.id);
+	ASSERT_EQ(job.tracks.size(), 5u);
+	ASSERT_EQ(convert_tracks(tree.lib, job).made, 5u);
+	const fs::path out = job.folder;
+	Bytes joined = audio_in(out / "Cy/Parts/01 One.flac");
+	const Bytes two = audio_in(out / "Cy/Parts/02 Two.flac"), whole = audio_in(out / "Cy/Whole/01 All.flac");
+	const size_t join = joined.size() / 4;
+	joined.insert(joined.end(), two.begin(), two.end());
+	ASSERT_EQ(whole.size(), 2 * 44100u * 4) << "in the 16 bits it has";
+	EXPECT_FALSE(whole == Bytes(pcm.begin(), pcm.begin() + 2 * 44100 * 4)) << "not set right at all";
+	ASSERT_EQ(joined.size(), whole.size());
+	int most = 0;
+	for (size_t i = 0; i + 2 <= whole.size(); i += 2) {
+		int16_t a, b;
+		std::memcpy(&a, joined.data() + i, 2);
+		std::memcpy(&b, whole.data() + i, 2);
+		most = std::max(most, std::abs(a - b));
+	}
+	// (Its dither is shaped and another in each file, some twenty steps at most; without the track
+	// before, it was 571 off.)
+	EXPECT_LE(most, 60) << "the join is at frame " << join;
+	// The track that says nothing of it is as it was, and nobody's neighbour here.
+	EXPECT_TRUE(audio_in(out / "Cy/Parts/03 Three.flac") == Bytes(pcm.end() - 44100 * 4, pcm.end()));
+}
+
 // A playlist of that name in the folder chosen that the converter did not make (the listener's
 // own on a phone or a card) is left as it is: the converter's goes beside it under a name of its
 // own, and is the one written again next time. It wrote over any file of that name.
@@ -2434,6 +4346,39 @@ TEST(Loudness, WhatWasMeasuredGoesIntoTheFilesWhenAsked) {
 	measure_library(tree.lib, measure);
 	EXPECT_EQ(tree.lib.loudness_tags_work().size(), 2u);
 	EXPECT_EQ(names_plan(tree.lib, 0, 0, Written::Loudness).written, 2u);
+}
+
+// Over a whole library: a WAV file whose artist is in Windows' letters is left as it is to the byte and
+// named with the reason, and the others are written. (It came back without its artist and album, and
+// was counted among those written.)
+TEST(Loudness, WritingItIntoALibraryCostsNoFileItsTexts) {
+	Tree tree("loudness-old-letters");
+	Bytes pcm(44100 * 4 * 3);
+	std::mt19937 r(3);
+	for (size_t i = 0; i < pcm.size(); i += 2) pcm[i] = (uint8_t)r(), pcm[i + 1] = (uint8_t)((int8_t)(r() % 32) - 16);
+	const Bytes old = test_files::wav_with_info({{"INAM", "Song"}, {"IART", "\xD0or\xF0" "e \x8Eivi\xE6"}, {"IPRD", "Pjesme"}}, pcm);
+	tree.put("Folk/Old/01 Song.wav", old);
+	tree.put("Folk/New/01 Song.wav", test_files::wav_with_info({{"INAM", "Other"}, {"IART", "Ann"}, {"IPRD", "Pjesme 2"}}, pcm));
+	tree.scan();
+	MeasureOptions measure;
+	measure.helper = ARIETTA_PROBE_PATH;
+	measure.workers = 1;
+	measure_library(tree.lib, measure);
+	ASSERT_EQ(tree.lib.loudness_tags_work().size(), 2u);
+	NamesOptions options;
+	options.helper = ARIETTA_PROBE_PATH;
+	options.what = Written::Loudness;
+	const NamesResult result = write_library_names(tree.lib, 0, 0, options);
+	EXPECT_EQ(result.written, 1u);
+	ASSERT_EQ(result.kept.size(), 1u);
+	EXPECT_NE(result.kept[0].first.find("Old/01 Song.wav"), std::string::npos);
+	EXPECT_NE(result.kept[0].second.find("(IART)"), std::string::npos) << result.kept[0].second;
+	std::ifstream in(tree.root / "Folk/Old/01 Song.wav", std::ios::binary);
+	EXPECT_TRUE(Bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()) == old);
+	Tags tags;
+	ASSERT_TRUE(read_tags((tree.root / "Folk/New/01 Song.wav").generic_string(), tags));
+	EXPECT_TRUE(tags.track_gain.known);
+	EXPECT_EQ(tags.artists, (Names{"Ann"}));
 }
 
 TEST(Scanner, DiscImagesFoldersInsideFoldersAndLinks) {
@@ -2844,6 +4789,428 @@ TEST(Scanner, AScanThatFailsAtAnyWriteIsMadeWholeByTheNext) {
 	std::printf("(%lld writes, the scan failed at each and was made whole)\n", (long long)writes);
 }
 
+// Albums, artists and genres are told apart by their names with capitals and accents aside, and their
+// lists showed the spelling met first for as long as the row lived: names put right in nothing but
+// their capitals seemed not to have been.
+TEST(Corrections, CapitalsAndAccentsPutRightAreSeenInTheLists) {
+	Tree tree("corr-spelling");
+	const auto of = [](const std::string& title, const std::string& artist, const std::string& album, int track, const std::string& composer, const std::string& genre) {
+		return test_files::flac_tagged({{"TITLE", title}, {"ARTIST", artist}, {"ALBUM", album}, {"TRACKNUMBER", std::to_string(track)}, {"ALBUMARTIST", artist}, {"COMPOSER", composer}, {"GENRE", genre}});
+	};
+	const auto lists = [&] {
+		std::string out;
+		for (const AlbumRow& a : tree.lib.albums()) out += a.artist + ": " + a.title + "; ";
+		for (const Role role : {Role::AlbumArtist, Role::Artist, Role::Composer}) {
+			for (const PersonRow& p : tree.lib.people(role)) out += p.name + " ";
+			out += "/ ";
+		}
+		for (const auto& g : tree.lib.genres()) out += g.name + " ";
+		return out;
+	};
+	tree.put("A/01.flac", of("One", "floyd", "the wall", 1, "beyonce", "post rock"));
+	tree.put("A/02.flac", of("Two", "floyd", "the wall", 2, "beyonce", "post rock"));
+	tree.scan();
+	ASSERT_EQ(lists(), "floyd: the wall; floyd / floyd / beyonce / post rock ");
+	for (const char* title : {"One", "Two"}) {
+		const int64_t track = tree.track_id(title);
+		for (const auto& [field, value] : {std::pair("album", "The Wall"), std::pair("artist", "Floyd"), std::pair("albumartist", "Floyd"), std::pair("composer", "Beyonc\xC3\xA9"), std::pair("genre", "Post Rock")})
+			ASSERT_TRUE(tree.lib.correct(track, field, value)) << field;
+	}
+	const int64_t album = tree.lib.albums().at(0).id;
+	tree.scan();
+	EXPECT_EQ(lists(), "Floyd: The Wall; Floyd / Floyd / Beyonc\xC3\xA9 / Post Rock ");
+	EXPECT_EQ(tree.lib.albums().at(0).id, album);
+	// Taken back, the files' own spelling is there again.
+	for (const char* title : {"One", "Two"}) tree.lib.uncorrect(tree.track_id(title));
+	tree.scan();
+	EXPECT_EQ(lists(), "floyd: the wall; floyd / floyd / beyonce / post rock ");
+}
+
+// One album put right of an artist with more of them: the listener's word goes before the files', and
+// stays when other files are read again.
+TEST(Corrections, TheListenersSpellingGoesFirst) {
+	Tree tree("corr-spelling-one");
+	const auto of = [](const std::string& title, const std::string& album, int track, const std::string& mood) {
+		return test_files::flac_tagged({{"TITLE", title}, {"ARTIST", "floyd"}, {"ALBUM", album}, {"TRACKNUMBER", std::to_string(track)}, {"ALBUMARTIST", "floyd"}, {"COMPOSER", "waters"}, {"GENRE", "rock"}, {"MOOD", mood}});
+	};
+	const auto shown = [&] {
+		std::string out;
+		for (const Role role : {Role::AlbumArtist, Role::Artist, Role::Composer})
+			for (const PersonRow& p : tree.lib.people(role)) out += p.name + " ";
+		for (const GenreRow& g : tree.lib.genres()) out += g.name;
+		return out;
+	};
+	for (int i = 1; i <= 5; ++i) tree.put("Old/0" + std::to_string(i) + ".flac", of("Old " + std::to_string(i), "Old", i, "calm"));
+	tree.put("New/01.flac", of("New", "New", 1, "calm"));
+	tree.scan();
+	ASSERT_EQ(shown(), "floyd floyd waters rock");
+	const int64_t track = tree.track_id("New");
+	for (const auto& [field, value] : {std::pair("artist", "Floyd"), std::pair("albumartist", "Floyd"), std::pair("composer", "Waters"), std::pair("genre", "Rock")}) ASSERT_TRUE(tree.lib.correct(track, field, value));
+	tree.scan();
+	EXPECT_EQ(shown(), "Floyd Floyd Waters Rock");
+	for (int i = 1; i <= 5; ++i) tree.put("Old/0" + std::to_string(i) + ".flac", of("Old " + std::to_string(i), "Old", i, "wild"));
+	EXPECT_EQ(tree.scan().changed, 5u);
+	EXPECT_EQ(shown(), "Floyd Floyd Waters Rock");
+	// With the correction taken back it is what most of the files write.
+	tree.lib.uncorrect(track);
+	tree.scan();
+	EXPECT_EQ(shown(), "floyd floyd waters rock");
+}
+
+// A correction taken back leaves nothing of itself in the lists, also where every scan is made by a
+// Library of its own, as in the app: the corrected spelling of a genre or a composer stayed for
+// the whole library, with no file and no correction that wrote it.
+TEST(Corrections, TakenBackTheListsAreAsTheyWere) {
+	const auto of = [](const std::string& title, const std::string& album, int track, const std::string& genre, const std::string& mood = "calm") {
+		return test_files::flac_tagged({{"TITLE", title}, {"ARTIST", "floyd"}, {"ARTIST", "guest"}, {"ALBUM", album}, {"TRACKNUMBER", std::to_string(track)}, {"ALBUMARTIST", "floyd"},
+		                                {"COMPOSER", "waters"}, {"GENRE", genre}, {"MOOD", mood}});
+	};
+	const auto shown = [](Library& lib) {
+		std::string out;
+		for (const Role role : {Role::AlbumArtist, Role::Artist, Role::Composer}) {
+			for (const PersonRow& p : lib.people(role)) out += p.name + " ";
+			out += "/ ";
+		}
+		for (const GenreRow& g : lib.genres()) out += g.name + " ";
+		return out;
+	};
+	const auto album = [](Library& lib, const std::string& title) {
+		for (const AlbumRow& a : lib.albums())
+			if (a.title == title) return a.id;
+		return (int64_t)0;
+	};
+	// Three tracks on "wall" and five on "animals".
+	const auto fill = [&](FileTree& t, const std::string& wall, const std::string& animals) {
+		for (int i = 1; i <= 3; ++i) t.tree.put("wall/0" + std::to_string(i) + ".flac", of("W" + std::to_string(i), "wall", i, wall));
+		for (int i = 1; i <= 5; ++i) t.tree.put("animals/0" + std::to_string(i) + ".flac", of("A" + std::to_string(i), "animals", i, animals));
+		t.scan();
+	};
+	const std::string files = "floyd / floyd guest / waters / rock ";
+	{
+		FileTree t("corr-back");
+		Library& lib = t.tree.lib;
+		fill(t, "rock", "rock");
+		ASSERT_EQ(shown(lib), files);
+		for (const auto& [field, value] : {std::pair("genre", "ROCK"), std::pair("composer", "WATERS"), std::pair("artist", "FLOYD; GUEST"), std::pair("albumartist", "FLOYD")})
+			ASSERT_TRUE(lib.correct_album(album(lib, "wall"), field, value));
+		t.scan();
+		EXPECT_EQ(shown(lib), "FLOYD / FLOYD GUEST / WATERS / ROCK ");
+		// The others read again meanwhile, and the corrected ones too: the listener's word stands.
+		for (int i = 1; i <= 5; ++i) t.tree.put("animals/0" + std::to_string(i) + ".flac", of("A" + std::to_string(i), "animals", i, "rock", "wild"));
+		t.tree.put("wall/01.flac", of("W1", "wall", 1, "rock", "wild"));
+		EXPECT_EQ(t.scan().changed, 6u);
+		EXPECT_EQ(shown(lib), "FLOYD / FLOYD GUEST / WATERS / ROCK ");
+		lib.uncorrect_album(album(lib, "wall"));
+		t.scan();
+		EXPECT_EQ(shown(lib), files);
+		EXPECT_EQ(t.scan().unchanged, 8u);
+		EXPECT_EQ(shown(lib), files);
+	}
+	{
+		// Another word in its place, one field alone, and one track after the other.
+		FileTree t("corr-back-otherwise");
+		Library& lib = t.tree.lib;
+		fill(t, "rock", "rock");
+		ASSERT_TRUE(lib.correct_album(album(lib, "wall"), "genre", "ROCK"));
+		ASSERT_TRUE(lib.correct_album(album(lib, "wall"), "composer", "WATERS"));
+		t.scan();
+		ASSERT_EQ(shown(lib), "floyd / floyd guest / WATERS / ROCK ");
+		ASSERT_TRUE(lib.correct_album(album(lib, "wall"), "genre", "Jazz"));
+		t.scan();
+		EXPECT_EQ(shown(lib), "floyd / floyd guest / WATERS / Jazz rock ");
+		for (const char* title : {"W1", "W2", "W3"}) {
+			EXPECT_EQ(shown(lib), "floyd / floyd guest / WATERS / Jazz rock ") << title;
+			lib.uncorrect(t.tree.track_id(title), "composer");
+			t.scan();
+		}
+		EXPECT_EQ(shown(lib), "floyd / floyd guest / waters / Jazz rock ");
+	}
+	{
+		// Two albums put right, one of them taken back, then the other.
+		FileTree t("corr-back-two");
+		Library& lib = t.tree.lib;
+		fill(t, "rock", "rock");
+		t.tree.put("third/01.flac", of("T1", "third", 1, "rock"));
+		t.scan();
+		ASSERT_TRUE(lib.correct_album(album(lib, "wall"), "genre", "ROCK"));
+		t.scan();
+		ASSERT_TRUE(lib.correct_album(album(lib, "third"), "genre", "ROCK"));
+		t.scan();
+		lib.uncorrect_album(album(lib, "wall"));
+		t.scan();
+		EXPECT_EQ(shown(lib), "floyd / floyd guest / waters / ROCK ");
+		lib.uncorrect_album(album(lib, "third"));
+		t.scan();
+		EXPECT_EQ(shown(lib), files);
+	}
+	{
+		// The files of the corrected album say something else altogether.
+		FileTree t("corr-back-other-word");
+		Library& lib = t.tree.lib;
+		fill(t, "Jazz", "rock");
+		ASSERT_TRUE(lib.correct_album(album(lib, "wall"), "genre", "ROCK"));
+		t.scan();
+		ASSERT_EQ(shown(lib), "floyd / floyd guest / waters / ROCK ");
+		lib.uncorrect_album(album(lib, "wall"));
+		t.scan();
+		EXPECT_EQ(shown(lib), "floyd / floyd guest / waters / Jazz rock ");
+	}
+	{
+		// What most files write anyway was not the correction's doing and stays.
+		FileTree t("corr-back-most");
+		Library& lib = t.tree.lib;
+		fill(t, "rock", "ROCK");
+		ASSERT_EQ(shown(lib), "floyd / floyd guest / waters / ROCK ");
+		ASSERT_TRUE(lib.correct_album(album(lib, "wall"), "genre", "ROCK"));
+		t.scan();
+		lib.uncorrect_album(album(lib, "wall"));
+		t.scan();
+		EXPECT_EQ(shown(lib), "floyd / floyd guest / waters / ROCK ");
+	}
+	{
+		// The files of the others tagged anew while the correction stood: what they say now.
+		FileTree t("corr-back-retagged");
+		Library& lib = t.tree.lib;
+		fill(t, "rock", "rock");
+		ASSERT_TRUE(lib.correct_album(album(lib, "wall"), "genre", "ROCK"));
+		t.scan();
+		for (int i = 1; i <= 5; ++i) t.tree.put("animals/0" + std::to_string(i) + ".flac", of("A" + std::to_string(i), "animals", i, "Rock"));
+		t.scan();
+		EXPECT_EQ(shown(lib), "floyd / floyd guest / waters / ROCK ");
+		lib.uncorrect_album(album(lib, "wall"));
+		t.scan();
+		EXPECT_EQ(shown(lib), "floyd / floyd guest / waters / Rock ");
+	}
+	{
+		// Written into the files it is not taken back.
+		FileTree t("corr-back-written");
+		Library& lib = t.tree.lib;
+		fill(t, "rock", "rock");
+		ASSERT_TRUE(lib.correct_album(album(lib, "wall"), "genre", "ROCK"));
+		t.scan();
+		NamesOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		ASSERT_EQ(write_library_names(lib, 0, 0, options).written, 3u);
+		t.scan();
+		EXPECT_EQ(shown(lib), "floyd / floyd guest / waters / ROCK ");
+	}
+}
+
+// The same for corrections given, replaced and taken back in any order, on tracks and albums, scanned or not
+// in between: while one of the listener's stands it is shown, and with the last of them gone the
+// lists are as they were, letter for letter.
+TEST(Corrections, InAnyOrderNothingOfThemIsLeft) {
+	const fs::path dir = FileTree::emptied("corr-any-order");
+	const std::string file = (dir / "library.db").generic_string();
+	const Names spellings = {"rock", "Rock", "ROCK", "R\xC3\xB6" "ck", "Jazz", "JAZZ", "Rock; Punk rock", "punk ROCK; jazz", ""};
+	int shown_otherwise = 0;
+	for (const unsigned seed : dice_seeds()) {
+		std::mt19937 dice(seed);
+		const auto roll = [&](int n) { return (int)(dice() % (unsigned)n); };
+		// The files of one library in three write a name now so, now so: then a correction that takes tracks
+		// from it can make another spelling that of most, and all that holds is that somebody writes it.
+		const bool files_agree = seed % 3 != 0;
+		// In one in four some changes are not followed by a scan, as every one is in the programs: what a name
+		// was before two of the listener's words nothing may know then, until the files are read again.
+		const bool scans_left_out = seed % 4 == 0;
+		const Names in_files = files_agree ? Names{spellings[(size_t)roll(4)], spellings[(size_t)(4 + roll(2))], "Punk Rock"} : spellings;
+		const auto of_a_file = [&] { return names_in(in_files[(size_t)roll((int)in_files.size())]); };
+		for (const char* tail : {"", "-wal", "-shm"}) fs::remove(file + tail);
+		std::vector<FileRecord> records((size_t)(3 + roll(5)));
+		const auto path_of = [&](size_t i) { return std::string(i % 3 == 0 ? "A" : "B") + "/" + std::to_string(i) + ".flac"; };
+		int64_t root = 0;
+		std::vector<int64_t> tracks;
+		{
+			Library lib(file);
+			root = lib.add_root(test_system::from_top("/no-such-music"));
+			for (size_t i = 0; i < records.size(); ++i) {
+				TrackRecord t;
+				t.tags.title = std::to_string(i);
+				t.tags.album = i % 3 == 0 ? "A" : "B";
+				t.tags.artists = of_a_file();
+				t.tags.composers = of_a_file();
+				t.tags.genres = of_a_file();
+				records[i].size = records[i].mtime = (int64_t)i + 1;
+				records[i].tracks.push_back(t);
+				lib.store(root, path_of(i), records[i]);
+			}
+			lib.finish_changes();
+			for (size_t i = 0; i < records.size(); ++i) tracks.push_back(lib.search(std::to_string(i)).tracks.at(0).id);
+		}
+		// What a scan does of its own: the marked files read again, by a library that knows only its file.
+		const auto scan = [&] {
+			Library lib(file);
+			const auto known = lib.known_files(root);
+			for (size_t i = 0; i < records.size(); ++i)
+				if (known.at(path_of(i)).mtime != records[i].mtime) lib.store(root, path_of(i), records[i]);
+			lib.look_at_corrections();
+			lib.finish_changes();
+		};
+		const auto lists = [&] {
+			Library lib(file);
+			std::map<std::string, std::string> out;
+			for (const PersonRow& p : lib.people(Role::Artist)) out["person " + fold(p.name)] = p.name;
+			for (const PersonRow& p : lib.people(Role::Composer)) out["person " + fold(p.name)] = p.name;
+			for (const GenreRow& g : lib.genres()) out["genre " + fold(g.name)] = g.name;
+			return out;
+		};
+		const auto as_files_say = lists();
+		std::set<std::string> written;
+		for (const FileRecord& r : records)
+			for (const Names& names : {r.tracks[0].tags.artists, r.tracks[0].tags.composers, r.tracks[0].tags.genres}) written.insert(names.begin(), names.end());
+		for (int round = 0; round < 10; ++round) {
+			{
+				Library lib(file);
+				const std::string field = std::vector<std::string>{"artist", "composer", "genre"}[(size_t)roll(3)];
+				const int64_t track = tracks[(size_t)roll((int)tracks.size())];
+				TrackRow row;
+				ASSERT_TRUE(lib.track(track, row));
+				switch (roll(5)) {
+				case 0: lib.uncorrect(track, roll(2) ? field : std::string()); break;
+				case 1: lib.uncorrect_album(row.album_id, roll(2) ? field : std::string()); break;
+				case 2: ASSERT_TRUE(lib.correct_album(row.album_id, field, spellings[(size_t)roll((int)spellings.size())])); break;
+				default: ASSERT_TRUE(lib.correct(track, field, spellings[(size_t)roll((int)spellings.size())]));
+				}
+			}
+			if (scans_left_out && roll(2) == 0) continue;
+			scan();
+			// Each name a correction has is shown as one of them has it.
+			std::map<std::string, std::set<std::string>> own;
+			{
+				Library lib(file);
+				for (const int64_t track : tracks)
+					for (const auto& [field, value] : lib.corrections(track))
+						for (const std::string& name : names_in(value)) own[(field == "genre" ? "genre " : "person ") + fold(name)].insert(name);
+			}
+			const auto now = lists();
+			for (const auto& [name, own_spellings] : own) EXPECT_TRUE(own_spellings.count(now.at(name))) << name << " is shown as " << now.at(name) << ", seed " << seed << ", round " << round;
+			for (const auto& [name, spelling] : now) {
+				if (own.count(name) || scans_left_out) continue;
+				if (files_agree) EXPECT_EQ(spelling, as_files_say.at(name)) << "seed " << seed << ", round " << round;
+				else EXPECT_TRUE(written.count(spelling)) << spelling << ", seed " << seed << ", round " << round;
+			}
+			shown_otherwise += now != as_files_say;
+			if (HasFailure()) return;
+		}
+		{
+			Library lib(file);
+			for (const int64_t track : tracks) lib.uncorrect(track);
+		}
+		scan();
+		if (files_agree) ASSERT_EQ(lists(), as_files_say) << "seed " << seed;
+		Db db(file);
+		Statement left = db.prepare("SELECT COUNT(*) FROM track_tags");
+		ASSERT_TRUE(left.step());
+		EXPECT_EQ(left.integer(0), 0) << "seed " << seed;
+	}
+	EXPECT_GE((size_t)shown_otherwise, dice_seeds().size() / 2);
+}
+
+// The listener's word is looked for as whole names: "Rock; Punk rock" does not hold "rock".
+TEST(Corrections, ASpellingInsideAnotherNameIsNotTheListeners) {
+	FileTree t("corr-inside");
+	t.tree.put("A/01.flac", test_files::flac_tagged({{"TITLE", "One"}, {"ARTIST", "abba"}, {"ALBUM", "First"}, {"GENRE", "rock"}, {"COMPOSER", "ann"}}));
+	t.tree.put("A/02.flac", test_files::flac_tagged({{"TITLE", "Two"}, {"ARTIST", "abba"}, {"ALBUM", "First"}, {"GENRE", "rock"}, {"COMPOSER", "ann"}}));
+	t.scan();
+	ASSERT_TRUE(t.tree.lib.correct(t.tree.track_id("One"), "genre", "Rock; Punk rock"));
+	ASSERT_TRUE(t.tree.lib.correct(t.tree.track_id("One"), "composer", "Ann; Joanne"));
+	t.scan();
+	Names names;
+	for (const GenreRow& g : t.tree.lib.genres()) names.push_back(g.name);
+	for (const PersonRow& p : t.tree.lib.people(Role::Composer)) names.push_back(p.name);
+	std::sort(names.begin(), names.end());
+	EXPECT_EQ(names, (Names{"Ann", "Joanne", "Punk rock", "Rock"}));
+}
+
+// Corrections an Arietta before took and did not show are shown by the next scan, though no file is read.
+TEST(Corrections, SpellingsPutRightBeforeAreShownByTheNextScan) {
+	FileTree t("corr-older");
+	const auto lists = [&] {
+		std::string out;
+		for (const AlbumRow& a : t.tree.lib.albums()) out += a.artist + ": " + a.title + "; ";
+		for (const Role role : {Role::AlbumArtist, Role::Artist, Role::Composer})
+			for (const PersonRow& p : t.tree.lib.people(role)) out += p.name + " ";
+		for (const GenreRow& g : t.tree.lib.genres()) out += g.name;
+		return out;
+	};
+	for (int i = 1; i <= 3; ++i)
+		t.tree.put("A/0" + std::to_string(i) + ".flac", test_files::flac_tagged({{"TITLE", std::to_string(i)}, {"ARTIST", "floyd"}, {"ALBUMARTIST", "floyd"}, {"ALBUM", "the wall"}, {"TRACKNUMBER", std::to_string(i)}, {"COMPOSER", "waters"}, {"GENRE", "rock"}}));
+	t.scan();
+	const std::string files = lists();
+	ASSERT_EQ(files, "floyd: the wall; floyd floyd waters rock");
+	const int64_t album = t.tree.lib.albums().at(0).id;
+	for (const auto& [field, value] : {std::pair("album", "The Wall"), std::pair("artist", "Floyd"), std::pair("albumartist", "Floyd"), std::pair("composer", "Waters"), std::pair("genre", "Rock")})
+		ASSERT_TRUE(t.tree.lib.correct_album(album, field, value));
+	t.scan();
+	const std::string corrected = "Floyd: The Wall; Floyd Floyd Waters Rock";
+	ASSERT_EQ(lists(), corrected);
+	// As 0.6.3 left it: the tracks as corrected, the lists as they were.
+	Db(t.file).exec("UPDATE albums SET title = 'the wall'; UPDATE people SET name = lower(name); UPDATE genres SET name = 'rock'; DELETE FROM track_tags");
+	ASSERT_NE(lists(), corrected);
+	EXPECT_EQ(t.scan().unchanged, 3u);
+	EXPECT_EQ(lists(), corrected);
+	// And these can be taken back as any.
+	t.tree.lib.uncorrect_album(album);
+	t.scan();
+	EXPECT_EQ(lists(), files);
+}
+
+// An album whose files are gone for the most part (a disk being sorted) is called what the listener says,
+// and else what those say that are there.
+TEST(Corrections, AnAlbumsTitleIsNotThatOfTheFilesThatAreGone) {
+	FileTree t("corr-title-gone");
+	const auto title = [&] { return t.tree.lib.albums().at(0).title; };
+	for (int i = 1; i <= 5; ++i) t.tree.put("A/0" + std::to_string(i) + ".flac", song(std::to_string(i), "floyd", "the wall", i));
+	t.scan();
+	for (int i = 3; i <= 5; ++i) fs::remove(t.tree.root / ("A/0" + std::to_string(i) + ".flac"));
+	t.scan();
+	ASSERT_EQ(title(), "the wall");
+	ASSERT_TRUE(t.tree.lib.correct_album(t.tree.lib.albums().at(0).id, "album", "The Wall"));
+	t.scan();
+	EXPECT_EQ(title(), "The Wall");
+	t.tree.lib.uncorrect_album(t.tree.lib.albums().at(0).id);
+	t.scan();
+	EXPECT_EQ(title(), "the wall");
+	// The two that are there tagged anew.
+	for (int i = 1; i <= 2; ++i) t.tree.put("A/0" + std::to_string(i) + ".flac", song(std::to_string(i), "Floyd", "THE WALL", i));
+	t.scan();
+	EXPECT_EQ(title(), "THE WALL");
+	Names people;
+	for (const PersonRow& p : t.tree.lib.people(Role::AlbumArtist)) people.push_back(p.name);
+	EXPECT_EQ(people, (Names{"Floyd"}));
+	// One track put right by the listener speaks for the album.
+	ASSERT_TRUE(t.tree.lib.correct(t.tree.track_id("1"), "album", "The Wall"));
+	t.scan();
+	EXPECT_EQ(title(), "The Wall");
+}
+
+// The spelling most tracks have is the one shown, whichever was met first; as many of both leave it.
+TEST(Scanner, NamesAreShownAsMostOfTheirTracksWriteThem) {
+	Tree tree("scan-spelling");
+	const auto names = [&](Role role) {
+		Names out;
+		for (const PersonRow& p : tree.lib.people(role)) out.push_back(p.name);
+		return out;
+	};
+	tree.put("A/01.flac", song("One", "THE BAND", "FIRST", 1));
+	tree.scan();
+	tree.put("A/02.flac", song("Two", "The Band", "First", 2));
+	tree.scan();
+	EXPECT_EQ(tree.lib.albums().at(0).title, "FIRST");
+	EXPECT_EQ(names(Role::AlbumArtist), (Names{"THE BAND"}));
+	tree.put("A/03.flac", song("Three", "The Band", "First", 3));
+	tree.scan();
+	ASSERT_EQ(tree.lib.albums().size(), 1u);
+	EXPECT_EQ(tree.lib.albums().at(0).title, "First");
+	EXPECT_EQ(names(Role::AlbumArtist), (Names{"The Band"}));
+	EXPECT_EQ(names(Role::Artist), (Names{"The Band"}));
+	// The one entry for albums of many artists keeps its name, however a file writes it.
+	for (int i = 1; i <= 3; ++i) tree.put("V/0" + std::to_string(i) + ".flac", song("V" + std::to_string(i), "VARIOUS ARTISTS", "Many", i));
+	tree.scan();
+	EXPECT_EQ(names(Role::AlbumArtist), (Names{"The Band", "Various Artists"}));
+	EXPECT_EQ(names(Role::Artist), (Names{"The Band", "Various Artists"}));
+}
+
 #ifndef _WIN32
 // The command line keeps corrections only where every one it is given can be kept: with one field
 // it does not know after another, it kept the first, said that it had failed, and did not scan.
@@ -2883,6 +5250,70 @@ TEST(Corrections, TheCommandLineKeepsNoneWhereOneIsWrong) {
 	TrackRow row;
 	ASSERT_TRUE(lib.track(track, row));
 	EXPECT_EQ(row.title, "Right");
+}
+
+// A folder taken out takes the ratings, counts, notes, corrections and places of its tracks with it.
+// The command line did that at once and said "taken out of the library": it says what would be lost
+// now, and does it when asked again with --yes.
+TEST(LibraryCommand, RemoveSaysWhatAFolderTakesWithIt) {
+	const fs::path dir = test_files::temp_dir() / "remove-cli";
+	fs::remove_all(dir);
+	fs::create_directories(dir);
+	const std::string file = (dir / "library.db").generic_string();
+	std::string said;
+	const auto run = [&](const std::string& arguments) {
+		said.clear();
+		std::FILE* p = popen(("'" ARIETTA_LIBRARY_TOOL "' --db '" + file + "' " + arguments + " 2>&1 </dev/null").c_str(), "r");
+		if (!p) return -1;
+		char part[512];
+		while (std::fgets(part, sizeof part, p)) said += part;
+		const int status = pclose(p);
+		return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+	};
+	const std::string folder = "'" + (dir / "music").generic_string() + "'";
+	const std::vector<std::pair<std::string, std::function<void(Library&, int64_t)>>> known = {
+		{"a rating", [](Library& lib, int64_t track) { lib.set_rating(track, 8); }},
+		{"a play", [](Library& lib, int64_t track) { lib.count_play(track); }},
+		{"a note", [](Library& lib, int64_t track) { lib.set_track_note(track, "the take with the long ending"); }},
+		{"a correction", [](Library& lib, int64_t track) { ASSERT_TRUE(lib.correct(track, "title", "First Song")); }},
+		{"a place", [](Library& lib, int64_t track) { lib.note_left(track, 1500, 3600, false); }},
+	};
+	for (const auto& [what, use] : known) {
+		SCOPED_TRACE(what);
+		fs::remove(file);
+		Tree tree("remove-cli/music", file);
+		tree.put("A/01.flac", song("Frist Song", "Band", "Record", 1));
+		tree.put("A/02.flac", song("Second Song", "Band", "Record", 2));
+		tree.scan();
+		const int64_t track = tree.track_id("Frist Song");
+		ASSERT_NE(track, 0);
+		use(tree.lib, track);
+		EXPECT_NE(run("remove " + folder), 0) << said;
+		EXPECT_NE(said.find("1 track"), std::string::npos) << said;
+		EXPECT_NE(said.find("ratings"), std::string::npos) << said;
+		EXPECT_NE(said.find("--yes"), std::string::npos) << said;
+		EXPECT_NE(said.find("Find it elsewhere"), std::string::npos) << said;
+		// (The window moves a folder only to a place that is no folder of the library.)
+		EXPECT_NE(said.find("If you have added the new place already"), std::string::npos) << said;
+		EXPECT_EQ(tree.lib.roots().size(), 1u);
+		TrackRow row;
+		EXPECT_TRUE(tree.lib.track(track, row));
+	}
+	EXPECT_EQ(run("remove " + folder + " --yes"), 0) << said;
+	EXPECT_TRUE(Library(file).roots().empty());
+	EXPECT_NE(said.find("taken out of the library"), std::string::npos) << said;
+	// Nothing known but what the files say, which a scan reads again: it goes at once. And a folder
+	// that is none of the library's is said, as before.
+	Tree tree("remove-cli/music", file);
+	tree.put("A/01.flac", song("One", "Band", "Record", 1));
+	tree.scan();
+	EXPECT_NE(run("remove '" + (dir / "elsewhere").generic_string() + "' --yes"), 0);
+	EXPECT_EQ(run("remove " + folder), 0) << said;
+	EXPECT_TRUE(Library(file).roots().empty());
+	run("--help");
+	const size_t at = said.find("  remove FOLDER");
+	ASSERT_NE(at, std::string::npos);
+	EXPECT_NE(said.substr(at, said.find("  scan  ", at) - at).find("ratings"), std::string::npos);
 }
 #endif
 
@@ -3244,6 +5675,119 @@ TEST(Corrections, WrittenIntoTheFilesTheyAreTheFilesOwn) {
 	ASSERT_TRUE(tree.lib.track(sheet_one, row));
 	EXPECT_EQ(row.title, "Sheet One");
 	EXPECT_TRUE(hidden_files(tree.root).empty());
+}
+
+// Four stars and a half written into the files: into every kind that keeps halves, also where the
+// file says five by now (it was said to say so already, and kept them), and the listener's own half
+// stays in the library whatever is changed in the file afterwards (where a kind keeps whole stars
+// only, the library noted the half as the file's, took the file's five for another program's
+// rating at the next reading, and the listener's half was gone).
+TEST(Corrections, AHalfStarIsWrittenAndStays) {
+	using namespace test_files;
+	Tree tree("corr-half-star");
+	const auto popm = [](const std::string& who, uint8_t rating) {
+		Bytes c(who.begin(), who.end());
+		c.push_back(0);
+		c.push_back(rating);
+		c.insert(c.end(), 4, 0);
+		return id3_frame("POPM", c);
+	};
+	tree.put("vorbis.flac", flac_tagged({{"TITLE", "Vorbis"}, {"ARTIST", "Ann"}, {"FMPS_RATING", "1.0"}}));
+	tree.put("popm.dsf", dsf_tagged(id3_tag({id3_text("TIT2", {"Popm"}), id3_text("TPE1", {"Ann"}), popm("Windows Media Player 9 Series", 255)})));
+	tree.put("traktor.dsf", dsf_tagged(id3_tag({id3_text("TIT2", {"Traktor"}), id3_text("TPE1", {"Ann"}), popm("traktor@native-instruments.de", 153)})));      // whole stars only
+	tree.put("both.dsf", dsf_tagged(id3_tag({id3_text("TIT2", {"Both"}), id3_text("TPE1", {"Ann"}), popm("traktor@native-instruments.de", 255), popm("", 196)})));
+	tree.put("texts.dsf", dsf_tagged(id3_tag({id3_text("TIT2", {"Texts"}), id3_text("TPE1", {"Ann"}), popm("traktor@native-instruments.de", 255), id3_user_text("FMPS_Rating", {"1.0"}), id3_user_text("RATING", {"5"})})));
+	size_t files = 5;
+#ifndef _WIN32
+	for (const auto& [name, how] : std::vector<std::pair<std::string, std::string>>{{"wma.wma", "-c:a wmav2 -metadata title=Wma"}, {"mp4.m4a", "-c:a alac -metadata title=Mp4"}}) {
+		const std::string path = (tree.root / name).generic_string();
+		const std::string make = "ffmpeg -nostdin -v error -y -f lavfi -i anoisesrc=d=0.3:c=pink:a=0.1:r=44100 -ac 2 " + how + " -metadata artist=Ann '" + path + "' > /dev/null 2>&1";
+		if (std::system(make.c_str()) == 0) ++files;
+	}
+#endif
+	tree.scan();
+	const std::vector<TrackRow> all = tree.lib.tracks_under(tree.id, "");
+	ASSERT_EQ(all.size(), files);
+	for (const TrackRow& t : all) tree.lib.set_rating(t.id, 9);
+	NamesOptions options;
+	options.helper = ARIETTA_PROBE_PATH;
+	options.what = Written::Ratings;
+	EXPECT_EQ(names_plan(tree.lib, 0, 0, Written::Ratings).written, files);
+	NamesResult r = write_library_names(tree.lib, 0, 0, options);
+	EXPECT_EQ(r.written, files);
+	EXPECT_TRUE(r.kept.empty());
+	const auto check = [&](const char* when) {
+		tree.scan();
+		for (const TrackRow& t : all) {
+			SCOPED_TRACE(t.title + ", " + when);
+			const bool whole = t.title == "Traktor" || t.title == "Both" || t.title == "Texts";       // (the reader takes the first frame's)
+			Tags tags;
+			ASSERT_TRUE(read_tags(t.path, tags));
+			EXPECT_EQ(tags.rating, whole ? 10 : 9);
+			TrackRow now;
+			ASSERT_TRUE(tree.lib.track(t.id, now));
+			EXPECT_EQ(now.rating, 9) << "the listener's own half star";
+		}
+	};
+	check("written");
+	{
+		// (A star beside Traktor's that says more than its frame can is no whole one.)
+		TagLib::FileRef texts((tree.root / "texts.dsf").c_str(), false);
+		ASSERT_FALSE(texts.isNull());
+		EXPECT_EQ(texts.file()->properties()["FMPS_RATING"].toString().to8Bit(true), "0.9");
+		EXPECT_EQ(texts.file()->properties()["RATING"].toString().to8Bit(true), "4.5");
+	}
+	// Nothing is left to write: a file that keeps whole stars says it as well as it can.
+	r = write_library_names(tree.lib, 0, 0, options);
+	EXPECT_EQ(r.written, 0u);
+	EXPECT_TRUE(r.kept.empty());
+	EXPECT_EQ(names_plan(tree.lib, 0, 0, Written::Ratings).written, 0u);
+	for (const TrackRow& t : all) {
+		const NamesWrite w = write_names(t.path, {{"composer", "Somebody Else"}});
+		ASSERT_TRUE(w.ok) << t.title << ": " << w.problem;
+	}
+	check("after another tag was changed");
+}
+
+// The same where the library says of a file that it holds the half, since an Arietta before 0.6.4 noted what
+// it had asked for and not what the file says: the listener's half stays at the file's next reading too. What
+// another program gives after that is taken as ever.
+TEST(Corrections, AHalfStarNotedByAnOlderAriettaStays) {
+	using namespace test_files;
+	Tree tree("corr-half-star-before");
+	const auto rated = [&](uint8_t stars, const std::string& label) {
+		Bytes frame;
+		put_text(frame, "traktor@native-instruments.de");
+		frame.push_back(0);
+		frame.push_back(stars);
+		frame.insert(frame.end(), 4, 0);
+		tree.put("a.dsf", dsf_tagged(id3_tag({id3_text("TIT2", {"One"}), id3_text("TPE1", {"Ann"}), id3_text("TPUB", {label}), id3_frame("POPM", frame)})));
+		tree.scan();
+	};
+	const auto rating = [&] {
+		TrackRow row;
+		EXPECT_TRUE(tree.lib.track(tree.track_id("One"), row));
+		return row.rating;
+	};
+	rated(153, "One");
+	EXPECT_EQ(rating(), 6);
+	const int64_t id = tree.track_id("One");
+	tree.lib.set_rating(id, 9);
+	tree.lib.file_says_rating(id, 9);
+	rated(255, "Another");
+	EXPECT_EQ(rating(), 9);
+	EXPECT_EQ(names_plan(tree.lib, 0, 0, Written::Ratings).written, 0u) << "it says it as well as it can";
+	rated(255, "And another");
+	EXPECT_EQ(rating(), 9);
+	rated(102, "Rated anew");
+	EXPECT_EQ(rating(), 4);
+	rated(255, "And again");
+	EXPECT_EQ(rating(), 10);
+	// Not where the listener's rating here is another by now, and not more than the one step.
+	tree.lib.set_rating(id, 7);
+	tree.lib.file_says_rating(id, 7);
+	rated(255, "Two stars more");
+	EXPECT_EQ(rating(), 10);
 }
 
 // What goes wrong with one file is that file's matter: it is as it was, it keeps its correction,

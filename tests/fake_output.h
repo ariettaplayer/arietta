@@ -3,6 +3,7 @@
 #pragma once
 // An Output for tests. It records what would be heard, per stream, and lets a test decide when
 // audio is "played", so the player's behaviour can be checked without a sound system.
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -10,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "engine/net.h"
 #include "engine/output.h"
 
 namespace fake {
@@ -27,9 +29,20 @@ struct State {
 	bool manual = false;               // false: everything written is heard at once
 	size_t capacity = SIZE_MAX;        // manual: how much the buffer holds before write() waits
 	bool refuse_dsd = false;           // open() fails for DSD formats
+	int refuse_dsd_first = 0;          // open() fails for DSD so many times, and takes it from then on
+	bool dsd_again = false;            // what takes_dsd_again() says
 	uint32_t refuse_dsd_above = 0;     // if set: open() fails for DSD of a higher rate
 	bool refuse_all = false;           // open() fails for everything (a device busy, a receiver that says no)
 	std::vector<arietta::Output::Heard> shown;   // what the player said is heard now, in order
+	// What it plays to is off, or takes the connection and says nothing: open() and capabilities()
+	// wait for an answer this long (ms) and get none, unless whoever asks gives up (net::GiveUp).
+	std::atomic<int> unanswered{0};
+	bool answered() const {
+		if (unanswered == 0) return true;
+		for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(unanswered); std::chrono::steady_clock::now() < until && !arietta::net::given_up();)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		return false;
+	}
 	bool gone = false;                 // fail_for_good(): open() fails until come_back()
 	double starved = 0;                // what starved_seconds() reports
 	uint64_t recovered = 0;            // what recovered_underruns() reports
@@ -40,6 +53,7 @@ struct State {
 	// What happened.
 	bool open = false, paused = false, finishing = false, failed = false, retry = false;
 	std::string moved;                 // what moved() says after move_to()
+	double steady = 10;                // seconds after which its next failure is a new one (Output::steady_after)
 	uint64_t written = 0, played = 0;
 	int opens = 0, dsd_open_attempts = 0, discards = 0;
 	bool refuse_coded = false;         // open() turns a coded stream away though capabilities() offered it
@@ -130,8 +144,13 @@ public:
 	explicit Output(std::shared_ptr<State> state) : s_(std::move(state)) {}
 
 	bool open(const arietta::AudioFormat& fmt, std::string* error) override {
+		const bool answered = s_->answered();
 		std::lock_guard lock(s_->mutex);
 		++s_->opens;
+		if (!answered) {
+			if (error) *error = "the test output did not answer";
+			return false;
+		}
 		if (s_->refuse_all) {
 			if (error) *error = "the test output says no";
 			return false;
@@ -142,7 +161,7 @@ public:
 		}
 		if (fmt.kind == arietta::SampleKind::DSD) {
 			++s_->dsd_open_attempts;
-			if (s_->refuse_dsd) {
+			if (s_->refuse_dsd || s_->dsd_open_attempts <= s_->refuse_dsd_first) {
 				if (error) *error = "the test output takes no DSD";
 				return false;
 			}
@@ -256,7 +275,12 @@ public:
 		return s_->failed;
 	}
 	std::string last_error() const override { return "the test output was told to fail"; }
+	bool takes_dsd_again() const override {
+		std::lock_guard lock(s_->mutex);
+		return s_->dsd_again;
+	}
 	arietta::DeviceCaps capabilities() const override {
+		if (!s_->answered()) return {};
 		std::lock_guard lock(s_->mutex);
 		return s_->caps;
 	}
@@ -275,6 +299,10 @@ public:
 	std::string moved() const override {
 		std::lock_guard lock(s_->mutex);
 		return s_->moved;
+	}
+	double steady_after() const override {
+		std::lock_guard lock(s_->mutex);
+		return s_->steady;
 	}
 	arietta::OutputPath path() const override {
 		arietta::OutputPath p;

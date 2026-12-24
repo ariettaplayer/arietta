@@ -15,7 +15,6 @@ BrowsePage {
     readonly property bool smart: list.smart ?? false
     readonly property bool found: list.found ?? false        // a playlist file in a music folder: it is as the file says
     readonly property bool byHand: !smart && !found
-    property bool sure: false          // "remove" was asked once
     // Files and folders dropped on the window while this page is shown go into the playlist
     // (the window asks: see Main.qml), unless a rule or a file decides what it holds.
     readonly property bool takesDrops: byHand && list.playlistId !== undefined
@@ -76,15 +75,11 @@ BrowsePage {
         }
         TextButton { text: qsTr("Write as a file"); enabledNow: (page.list.entries ?? 0) > 0; onClicked: exporter.open() }
         TextButton { text: qsTr("Write as other files"); enabledNow: (page.list.entries ?? 0) > 0; onClicked: ApplicationWindow.window.openConvert({ playlistId: page.list.playlistId }) }
-        TextButton {
+        SureButton {
             visible: !page.found
-            text: page.sure ? qsTr("Really remove it?") : qsTr("Remove")
-            lit: page.sure
-            onClicked: {
-                if (!page.sure) {
-                    page.sure = true
-                    return
-                }
+            text: sure ? qsTr("Really remove it?") : qsTr("Remove")
+            what: page.list.playlistId
+            onConfirmed: {
                 library.removePlaylist(page.list.playlistId)
                 page.removed()
             }

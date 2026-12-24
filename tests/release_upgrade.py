@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Linux: python3 tests/release_upgrade.py BUILD_OLD BUILD_CURRENT
-Use a 0.4.0 (schema 17) or 0.5.0 (schema 19) build as BUILD_OLD.
+Use a 0.4.0 (schema 17), 0.5.0 (19) or 0.6.0 to 0.6.3 (20) build as BUILD_OLD.
 Both builds need arietta, arietta-library and arietta-probe. Requires bubblewrap.
 Only the bounded tmpfs inside the private namespace is writable.
 """
@@ -74,7 +74,7 @@ class Upgrade(unittest.TestCase):
         picture.write_bytes(self.picture)
         with closing(sqlite3.connect(self.db)) as db:
             self.old_schema = db.execute("PRAGMA user_version").fetchone()[0]
-            self.assertIn(self.old_schema, (17, 19))
+            self.assertIn(self.old_schema, (17, 19, 20))
             self.copy = self.home / f"library.db.before-v{self.old_schema}"
             db.execute("UPDATE tracks SET rating=9, play_count=1 WHERE id=1")
             db.execute("INSERT INTO listens(at,track,seconds,counted) VALUES(1,1,30,1)")
@@ -102,7 +102,7 @@ class Upgrade(unittest.TestCase):
             self.assertEqual(cover.read_bytes(), self.picture)
 
     def check_profile(self, folder):
-        self.check_db(folder / "library.db", 20)
+        self.check_db(folder / "library.db", 21)
         state = json.loads((folder / "session.json").read_bytes())
         for key in ("index", "repeat", "shuffle"):
             self.assertEqual(state[key], self.session[key])

@@ -44,11 +44,11 @@ std::string trimmed(std::string_view s) {
 	return std::string(s);
 }
 
-// "%20" and its kind in an address.
+// "%20" and its kind in an address. ("%00" stays as it is: no file's name holds such a byte.)
 std::string percent_decoded(std::string_view s) {
 	std::string out;
 	for (size_t i = 0; i < s.size(); ++i) {
-		if (s[i] == '%' && i + 2 < s.size() && std::isxdigit((unsigned char)s[i + 1]) && std::isxdigit((unsigned char)s[i + 2])) {
+		if (s[i] == '%' && i + 2 < s.size() && std::isxdigit((unsigned char)s[i + 1]) && std::isxdigit((unsigned char)s[i + 2]) && s.compare(i, 3, "%00") != 0) {
 			out += (char)std::strtol(std::string(s.substr(i + 1, 2)).c_str(), nullptr, 16);
 			i += 2;
 		} else {
@@ -58,8 +58,56 @@ std::string percent_decoded(std::string_view s) {
 	return out;
 }
 
+// The length a list says a track has, in seconds; 0 for what is none ("-1" for one nobody knows,
+// a number no music is as long as).
+double length_said(double seconds) { return seconds > 0 && seconds < 1e7 ? seconds : 0; }
+
+// Whether a file a list in `folder` names is there. One on another computer than the list's is not
+// looked for (path_text.h).
+bool is_there(const std::string& file, const std::string& folder) {
+	std::error_code ec;
+	return !names_another_computer(file, folder) && fs::exists(fs::path(file), ec);
+}
+
+// The full path `place` makes of a name that was percent-encoded. Its bytes are UTF-8 as good as
+// always; those of an old code page ("Bj%F6rk") are read as any old text is, by the file that is
+// there (text_in.h). What comes out is always UTF-8, without which a name is no path on Windows
+// (std::filesystem throws there), but where names are bytes and a file is called just so.
+// Trying the code pages takes a thousandth of a second or two and a look for a file in each, so a list
+// has `tries` for all its names together: one that leads to its file costs one of them, one that
+// does not ten; without any left the likeliest of them is taken.
+constexpr int kPageTries = 500;
+template <typename Place>
+std::string place_of_bytes(const std::string& bytes, const std::string& folder, int& tries, Place place) {
+	if (valid_utf8(bytes)) return place(bytes);
+#ifndef _WIN32
+	if (const std::string file = place(bytes); is_there(file, folder)) return file;
+#endif
+	if (tries <= 0) return place(western_to_utf8(bytes));
+	const std::string file = place(text_to_utf8(bytes, [&](const std::string& reading) {
+		std::vector<std::string> files{place(reading)};
+		if (names_another_computer(files[0], folder)) files.clear();
+		return files;
+	}));
+	tries -= is_there(file, folder) ? 1 : 10;
+	return file;
+}
+
+// The file a name without a scheme means, as a full path.
+std::string file_named(std::string name, const std::string& folder) {
+	// A name written on Windows: backslashes between folders. (A name with both kinds is taken as it is.)
+	if (name.find('\\') != std::string::npos && name.find('/') == std::string::npos) {
+		for (char& c : name)
+			if (c == '\\') c = '/';
+		// "C:/Music/..." names a drive this computer does not have under that letter: the line
+		// stays as written, and whoever plays it finds no such file.
+	}
+	const fs::path path(name);
+	return (path.is_absolute() ? path : fs::path(folder) / path).lexically_normal().generic_string();
+}
+
 // The file a line names, as a full path; empty for what is not a file on this computer.
-std::string file_of(std::string line, const std::string& folder) {
+std::string file_of(const std::string& line, const std::string& folder, int& tries) {
 	const std::string start = lower(line.substr(0, 8));
 	if (start.rfind("file:", 0) == 0) {
 		// "file:///path", "file://localhost/path", "file:/path"; "file:///C:/Music/..." for a
@@ -73,21 +121,19 @@ std::string file_of(std::string line, const std::string& folder) {
 			rest = rest.substr(slash);
 		}
 		if (rest.empty() || rest[0] != '/') return {};
-		std::string path = percent_decoded(rest);
-		if (path.size() >= 3 && std::isalpha((unsigned char)path[1]) && path[2] == ':') path.erase(0, 1);
-		else if (!host.empty() && host != "localhost") path = "//" + host + path;
-		return fs::path(path).lexically_normal().generic_string();
+		return place_of_bytes(percent_decoded(rest), folder, tries, [&](std::string path) {
+			if (path.size() >= 3 && std::isalpha((unsigned char)path[1]) && path[2] == ':') path.erase(0, 1);
+			else if (!host.empty() && host != "localhost") path = "//" + host + path;
+			return fs::path(path).lexically_normal().generic_string();
+		});
 	}
 	if (line.find("://") != std::string::npos && line.find("://") < 12) return {};
-	// A name written on Windows: backslashes between folders. (A name with both kinds is taken as it is.)
-	if (line.find('\\') != std::string::npos && line.find('/') == std::string::npos) {
-		for (char& c : line)
-			if (c == '\\') c = '/';
-		// "C:/Music/..." names a drive this computer does not have under that letter: the line
-		// stays as written, and whoever plays it finds no such file.
-	}
-	const fs::path path(line);
-	return (path.is_absolute() ? path : fs::path(folder) / path).lexically_normal().generic_string();
+	const std::string written = file_named(line, folder);
+	// VLC writes the names of files near the list as the end of their addresses, percent-encoded
+	// ("01%20One.flac"). A percent sign may be part of a name too, so the files say which it is.
+	if (const std::string decoded = percent_decoded(line); decoded != line && !names_another_computer(written, folder) && !is_there(written, folder))
+		if (const std::string meant = place_of_bytes(decoded, folder, tries, [&](const std::string& name) { return file_named(name, folder); }); is_there(meant, folder)) return meant;
+	return written;
 }
 
 // "track=3,area=multichannel,from=12.5,to=40.25": Arietta's own line about the file that follows.
@@ -175,7 +221,7 @@ std::string uri_encoded(std::string_view name, bool colon) {
 
 // The file or station an XSPF location names: an address, or a name relative to the playlist
 // (percent-encoded); empty for any other kind of address.
-std::string location_of(std::string_view written, const std::string& folder) {
+std::string location_of(std::string_view written, const std::string& folder, int& tries) {
 	const std::string location = trimmed(written);
 	if (location.empty()) return {};
 	if (is_stream_url(location)) return location;
@@ -184,8 +230,10 @@ std::string location_of(std::string_view written, const std::string& folder) {
 	size_t scheme = 0;
 	while (scheme < location.size() && (std::isalnum((unsigned char)location[scheme]) || location[scheme] == '+' || location[scheme] == '-' || location[scheme] == '.')) ++scheme;
 	if (scheme >= 2 && scheme < location.size() && location[scheme] == ':' && std::isalpha((unsigned char)location[0]))
-		return lower(location.substr(0, scheme)) == "file" ? file_of(location, folder) : std::string();
-	return file_of(percent_decoded(location), folder);
+		return lower(location.substr(0, scheme)) == "file" ? file_of(location, folder, tries) : std::string();
+	const std::string name = percent_decoded(location);
+	if (name.find("://") != std::string::npos && name.find("://") < 12) return {};
+	return place_of_bytes(name, folder, tries, [&](const std::string& n) { return file_named(n, folder); });
 }
 
 bool write_text(const std::string& path, const std::string& text, std::string* error) {
@@ -213,6 +261,33 @@ bool is_playlist_file(std::string_view name) {
 	return ending == ".m3u" || ending == ".m3u8" || ending == ".pls" || ending == ".xspf";
 }
 
+namespace {
+
+constexpr int kNamesRead = 32;         // so many folders deep a file may lie below its list
+constexpr size_t kLongestPath = 32768;
+
+}  // namespace
+
+std::vector<std::string> percent_readings(const std::string& path) {
+	std::vector<std::string> out;
+	size_t end = path.size();
+	std::string decoded;               // what lies behind `end`, with its slash
+	// (Not without a limit: a list is anybody's to write.)
+	for (int names = 0; names < kNamesRead && path.size() <= kLongestPath && end > 0 && path.find('%') < end; ++names) {
+		const size_t slash = path.rfind('/', end - 1);
+		const size_t from = slash == std::string::npos ? 0 : slash + 1;
+		const std::string written = path.substr(from, end - from);
+		std::string name = percent_decoded(written);
+		if (!valid_utf8(name)) name = western_to_utf8(name);
+		decoded = name + decoded;
+		if (name != written) out.push_back(path.substr(0, from) + decoded);
+		if (slash == std::string::npos) break;
+		decoded = "/" + decoded;
+		end = slash;
+	}
+	return out;
+}
+
 PlaylistKind playlist_kind(std::string_view name) {
 	const size_t dot = name.rfind('.');
 	const std::string ending = dot == std::string_view::npos ? std::string() : lower(name.substr(dot));
@@ -221,20 +296,22 @@ PlaylistKind playlist_kind(std::string_view name) {
 
 namespace {
 
-PlaylistFile parse_utf8(std::string_view text, const std::string& folder);
-PlaylistFile parse_pls_utf8(std::string_view text, const std::string& folder);
-PlaylistFile parse_xspf_utf8(std::string_view text, const std::string& folder);
+PlaylistFile parse_utf8(std::string_view text, const std::string& folder, int& tries);
+PlaylistFile parse_pls_utf8(std::string_view text, const std::string& folder, int& tries);
+PlaylistFile parse_xspf_utf8(std::string_view text, const std::string& folder, int& tries);
 
 // These files came from players of every age and system: whatever they are written in, it is
 // UTF-8 from here on; and where that is in doubt, the reading under which the files it names
 // are there is the right one (see text_in.h).
-PlaylistFile parse_any(std::string_view text, const std::string& folder, PlaylistFile (*parse)(std::string_view, const std::string&)) {
+PlaylistFile parse_any(std::string_view text, const std::string& folder, PlaylistFile (*parse)(std::string_view, const std::string&, int&)) {
+	int tries = kPageTries;
 	return parse(text_to_utf8(text, [&](const std::string& reading) {
 		std::vector<std::string> files;
-		for (const PlaylistFileEntry& entry : parse(reading, folder).entries)
+		int none = 0;                  // the text's own code page is asked about here, by the names written in it
+		for (const PlaylistFileEntry& entry : parse(reading, folder, none).entries)
 			if (!names_another_computer(entry.ref.path, folder)) files.push_back(entry.ref.path);   // (on Windows looking one up signs in there)
 		return files;
-	}), folder);
+	}), folder, tries);
 }
 
 }  // namespace
@@ -245,7 +322,7 @@ PlaylistFile parse_xspf(std::string_view text, const std::string& folder) { retu
 
 namespace {
 
-PlaylistFile parse_utf8(std::string_view text, const std::string& folder) {
+PlaylistFile parse_utf8(std::string_view text, const std::string& folder, int& tries) {
 	PlaylistFile list;
 	PlaylistFileEntry next;            // what the lines before a file's line said about it
 	std::set<std::string> games;       // the files of games named so far
@@ -260,8 +337,7 @@ PlaylistFile parse_utf8(std::string_view text, const std::string& folder) {
 			if (starts_with_word(line, "#EXTINF:")) {
 				// "#EXTINF:215,Title" and "#EXTINF:215 key=value,Title"; -1 for a length nobody knows.
 				const size_t comma = line.find(',');
-				next.seconds = parse_number(std::string_view(line).substr(8));
-				if (next.seconds < 0) next.seconds = 0;
+				next.seconds = length_said(parse_number(std::string_view(line).substr(8)));
 				next.title = comma == std::string::npos ? std::string() : trimmed(std::string_view(line).substr(comma + 1));
 			} else if (starts_with_word(line, "#PLAYLIST:")) {
 				list.name = trimmed(std::string_view(line).substr(10));
@@ -273,13 +349,13 @@ PlaylistFile parse_utf8(std::string_view text, const std::string& folder) {
 		// A line of a game's list of songs ("game.nsf::NSF,3,Title,2:30"): the game's file, once,
 		// whose songs are the list's where it lies beside the file (game_music.h).
 		if (std::string game; names_a_game_song(line, &game)) {
-			next.ref.path = file_of(game, folder);
+			next.ref.path = file_of(game, folder, tries);
 			if (!next.ref.path.empty() && games.insert(next.ref.path).second) list.entries.push_back(std::move(next));
 			next = PlaylistFileEntry{};
 			continue;
 		}
 		// A station is kept as its address (radio.h); other addresses are passed over.
-		next.ref.path = is_stream_url(line) ? line : file_of(line, folder);
+		next.ref.path = is_stream_url(line) ? line : file_of(line, folder, tries);
 		if (next.ref.path.empty()) ++list.passed_over;
 		else list.entries.push_back(std::move(next));
 		next = PlaylistFileEntry{};
@@ -289,7 +365,7 @@ PlaylistFile parse_utf8(std::string_view text, const std::string& folder) {
 
 // "[playlist]", then "File1=...", "Title1=...", "Length1=..." in any order (and "Arietta1=" for
 // the part of a file), the entries in the order of their numbers.
-PlaylistFile parse_pls_utf8(std::string_view text, const std::string& folder) {
+PlaylistFile parse_pls_utf8(std::string_view text, const std::string& folder, int& tries) {
 	PlaylistFile list;
 	std::map<long, PlaylistFileEntry> said;
 	std::map<long, std::string> files;
@@ -311,12 +387,12 @@ PlaylistFile parse_pls_utf8(std::string_view text, const std::string& folder) {
 		};
 		if (const long n = numbered("file"); n >= 0) files[n] = value;
 		else if (const long t = numbered("title"); t >= 0) said[t].title = value;
-		else if (const long l = numbered("length"); l >= 0) said[l].seconds = std::max(0.0, parse_number(value, 0));
+		else if (const long l = numbered("length"); l >= 0) said[l].seconds = length_said(parse_number(value));
 		else if (const long a = numbered("arietta"); a >= 0) read_own_line(value, said[a].ref);
 	}
 	for (auto& [n, file] : files) {
 		PlaylistFileEntry e = std::move(said[n]);
-		e.ref.path = is_stream_url(file) ? file : file_of(file, folder);
+		e.ref.path = is_stream_url(file) ? file : file_of(file, folder, tries);
 		if (e.ref.path.empty()) ++list.passed_over;
 		else list.entries.push_back(std::move(e));
 	}
@@ -325,7 +401,7 @@ PlaylistFile parse_pls_utf8(std::string_view text, const std::string& folder) {
 
 // <playlist><title/><trackList><track><location/><title/><creator/><album/><duration/>
 // <meta rel="..."/></track>...</trackList></playlist>
-PlaylistFile parse_xspf_utf8(std::string_view text, const std::string& folder) {
+PlaylistFile parse_xspf_utf8(std::string_view text, const std::string& folder, int& tries) {
 	PlaylistFile list;
 	// The playlist's own title stands before its tracks (each of which may have one too).
 	list.name = trimmed(xml_value(text.substr(0, text.find("trackList")), "title"));
@@ -336,7 +412,7 @@ PlaylistFile parse_xspf_utf8(std::string_view text, const std::string& folder) {
 		// Of several locations, the first that names a file there, else the first that names anything.
 		const std::vector<std::string> locations = xml_elements(track, "location");
 		for (const std::string& written : locations) {
-			const std::string named = location_of(xml_unescape(written), folder);
+			const std::string named = location_of(xml_unescape(written), folder, tries);
 			if (named.empty()) continue;
 			std::error_code ec;
 			if (e.ref.path.empty()) e.ref.path = named;
@@ -353,8 +429,7 @@ PlaylistFile parse_xspf_utf8(std::string_view text, const std::string& folder) {
 		e.title = trimmed(xml_value(track, "title"));
 		e.artist = trimmed(xml_value(track, "creator"));
 		e.album = trimmed(xml_value(track, "album"));
-		const double ms = parse_number(trimmed(xml_value(track, "duration")), 0);
-		if (ms > 0 && ms < 1e12) e.seconds = ms / 1000;
+		e.seconds = length_said(parse_number(trimmed(xml_value(track, "duration"))) / 1000);
 		for (const std::string& part : xml_elements_with(track, "meta", "rel", kPartRel)) read_own_line(xml_unescape(part), e.ref);
 		list.entries.push_back(std::move(e));
 	}
@@ -374,7 +449,13 @@ bool read_playlist(const std::string& path, PlaylistFile& out, std::string* erro
 	char buffer[65536];
 	size_t n;
 	while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0 && all.size() < (64u << 20)) all.append(buffer, n);
+	// (What came before a fault is a part of the list, or nothing of it.)
+	const bool whole = std::ferror(f) == 0;
 	std::fclose(f);
+	if (!whole) {
+		if (error) *error = "cannot read " + path;
+		return false;
+	}
 	const std::string folder = fs::absolute(fs::path(path)).parent_path().generic_string();
 	switch (playlist_kind(path)) {
 	case PlaylistKind::Pls: out = parse_pls(all, folder); break;

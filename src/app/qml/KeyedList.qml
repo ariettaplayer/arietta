@@ -17,7 +17,7 @@ import "ViewKeys.js" as ViewKeys
 // row they land on while no more than one is chosen. A row asks `isChosen(its key)` (bound to
 // `chosenVersion`). While more than one is chosen, a bar under the rows offers `manyDeeds()`
 // ([{ text, act, enabled }]: `act(over)`, over the button pressed or the row), and so does the
-// row menu of a chosen row; `trackDeeds(ids)` makes those for tracks of the library.
+// row menu of a chosen row; `trackDeeds(ids, played)` makes those for tracks of the library.
 ListView {
     id: view
     property string name                   // the list's own name, for a screen reader
@@ -28,8 +28,10 @@ ListView {
     signal menuAsked(int index, Item over)
     signal otherKey(var event)             // a key the list itself did not take (the page may: a rating)
 
-    // What is chosen, by the rows' keys; what leaves the list leaves the choice.
-    property var chosenKeys: new Set()
+    // What is chosen, by the rows' keys (key: true); what leaves the list leaves the choice.
+    // A plain object, not a Set: QML's Set goes through all it holds for each key put in, 11 s
+    // for a library of 100,000 tracks, in the window's thread.
+    property var chosenKeys: ({})
     property int chosenCount: 0
     property int chosenVersion: 0
     property real chosenSeconds: 0
@@ -39,50 +41,61 @@ ListView {
 
     function offer(actions, over) { menu.offer(actions, over) }
     function keyAt(index) { return index >= 0 && index < count ? model.value(index, keyRole) : undefined }
-    function isChosen(key) { return chosenVersion >= 0 && chosenKeys.has(key) }
+    function isChosen(key) { return chosenVersion >= 0 && chosenKeys[key] === true }
     function isChosenAt(index) { return keyRole.length > 0 && isChosen(keyAt(index)) }
-    function setChosen(keys) {
+    function setChosen(keys, many) {
         chosenKeys = keys
-        chosenCount = keys.size
+        chosenCount = many
         chosenVersion++
         chosenSeconds = chosenCount > 1 ? chosenValues("seconds").reduce((sum, s) => sum + (Number(s) || 0), 0) : 0
     }
     function chooseOnly(index) {
         anchor = index
-        setChosen(index >= 0 && index < count ? new Set([keyAt(index)]) : new Set())
+        const there = index >= 0 && index < count
+        setChosen(there ? { [keyAt(index)]: true } : {}, there ? 1 : 0)
     }
     function toggleAt(index) {
-        const keys = new Set(chosenKeys), key = keyAt(index)
-        if (keys.has(key)) keys.delete(key)
-        else keys.add(key)
+        const keys = Object.assign({}, chosenKeys), key = keyAt(index), was = keys[key] === true
+        if (was) delete keys[key]
+        else keys[key] = true
         anchor = index
-        setChosen(keys)
+        setChosen(keys, chosenCount + (was ? -1 : 1))
     }
     // The rows from `from` to `to`, with what was chosen before (`keep`) or alone.
     function chooseRange(from, to, keep) {
-        const all = model.values(keyRole), keys = keep ? new Set(chosenKeys) : new Set()
-        for (let i = Math.max(0, Math.min(from, to)); i <= Math.min(count - 1, Math.max(from, to)); ++i) keys.add(all[i])
-        setChosen(keys)
+        const all = model.values(keyRole), keys = keep ? Object.assign({}, chosenKeys) : {}
+        let n = keep ? chosenCount : 0
+        for (let i = Math.max(0, Math.min(from, to)); i <= Math.min(all.length - 1, Math.max(from, to)); ++i) {
+            if (keys[all[i]] === true) continue
+            keys[all[i]] = true
+            ++n
+        }
+        setChosen(keys, n)
     }
-    function chooseAll() { setChosen(new Set(model.values(keyRole))) }
-    function chooseNone() { setChosen(new Set()) }
+    function chooseAll() { chooseRange(0, count - 1, false) }
+    function chooseNone() { setChosen({}, 0) }
     // The places of the rows chosen, and one of their values, in the order of the list.
     function chosenRows() {
         const all = model.values(keyRole), rows = []
-        for (let i = 0; i < all.length; ++i) if (chosenKeys.has(all[i])) rows.push(i)
+        for (let i = 0; i < all.length; ++i) if (chosenKeys[all[i]] === true) rows.push(i)
         return rows
     }
     function chosenValues(role) {
         if (chosenCount === 0) return []
         const all = model.values(keyRole), values = model.values(role), out = []
-        for (let i = 0; i < all.length; ++i) if (chosenKeys.has(all[i])) out.push(values[i])
+        for (let i = 0; i < all.length; ++i) if (chosenKeys[all[i]] === true) out.push(values[i])
         return out
     }
     function prune() {
         if (keyRole.length === 0 || chosenCount === 0) return
-        const there = new Set(model.values(keyRole)), keys = new Set()
-        for (const k of chosenKeys) if (there.has(k)) keys.add(k)
-        if (keys.size !== chosenCount) setChosen(keys)
+        const all = model.values(keyRole), keys = {}
+        let n = 0
+        for (let i = 0; i < all.length && n < chosenCount; ++i) {
+            if (chosenKeys[all[i]] !== true || keys[all[i]] === true) continue
+            keys[all[i]] = true
+            ++n
+        }
+        if (n !== chosenCount) setChosen(keys, n)
         if (anchor >= count) anchor = -1
     }
 
@@ -107,16 +120,19 @@ ListView {
         else menuAsked(index, over)
     }
 
-    // What can be done with tracks of the library chosen in a list; `ids()` gives them when it is done.
-    function trackDeeds(ids) {
-        const deeds = [{ text: qsTr("Play"), act: () => playback.playTracks(ids(), 0) },
-                       { text: qsTr("Play next"), act: () => playback.queueTracks(ids(), true) },
-                       { text: qsTr("Add to the queue"), act: () => playback.queueTracks(ids(), false) },
-                       { text: qsTr("Add to a playlist…"), act: () => ApplicationWindow.window.choosePlaylist(ids(), 0, false) },
+    // What can be done with tracks of the library chosen in a list; `ids()` gives them when it is
+    // done, `played()` the tracks to be heard for them, where those are others (the multichannel
+    // form of a disc's tracks).
+    function trackDeeds(ids, played) {
+        const heard = played ?? ids
+        const deeds = [{ text: qsTr("Play"), act: () => playback.playTracks(heard(), 0) },
+                       { text: qsTr("Play next"), act: () => playback.queueTracks(heard(), true) },
+                       { text: qsTr("Add to the queue"), act: () => playback.queueTracks(heard(), false) },
+                       { text: qsTr("Add to a playlist…"), act: () => ApplicationWindow.window.choosePlaylist(heard(), 0, false) },
                        { text: qsTr("Rate…"), act: over => Qt.callLater(() => view.offer(view.ratingDeeds(ids), over || view.currentItem)) },
                        { text: qsTr("Show in the file manager"), act: () => library.showFiles(ids()) }]
         for (const tool of (playback.setting("tools", []) || [])) deeds.push({ text: qsTr("Open in %1").arg(tool.name), act: () => library.runToolOn(tool, ids()) })
-        deeds.push({ text: qsTr("Write as other files…"), act: () => ApplicationWindow.window.openConvert({ tracks: ids() }) })
+        deeds.push({ text: qsTr("Write as other files…"), act: () => ApplicationWindow.window.openConvert({ tracks: heard() }) })
         return deeds
     }
     function ratingDeeds(ids) {

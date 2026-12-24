@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cmath>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <random>
 #include <set>
@@ -17,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "engine/net.h"
 #include "engine/null_output.h"
 #include "engine/pcm_to_dsd.h"
 #include "engine/player.h"
@@ -946,4 +948,584 @@ TEST(Session, EntriesAreRenamedWhereTheyAre) {
 	// Nothing changed: no new queue.
 	rig.session->rename([](QueueItem&) { return false; });
 	EXPECT_TRUE(rig.session->state(after.queue_version).queue_kept);
+}
+
+// Changes of the queue while nothing is heard, or while the entry asked for is still being opened
+// (a receiver, a player on the network: seconds), go by the entry "play" goes on with, as they go
+// by the one being heard while one is.
+namespace {
+
+// t0 .. t9, each with samples of its own; and by them, what was heard.
+struct Ten {
+	std::vector<Tune> tunes;
+	std::vector<QueueItem> items;
+	Tune added = tune("NEW", 0.1, 200, 11);
+	Ten() {
+		for (int i = 0; i < 10; ++i) {
+			tunes.push_back(tune("t" + std::to_string(i), 0.1, 100 + (unsigned)i, i + 1));
+			items.push_back(tunes.back().item);
+		}
+	}
+	// The names of the tunes heard, whole and one after the other; "?" for anything else.
+	Names heard(Rig& rig) const {
+		const Bytes all = rig.all_heard();
+		Names names;
+		for (size_t at = 0; at < all.size();) {
+			const auto is_at = [&](const Tune& t) { return at + t.audio.size() <= all.size() && std::equal(t.audio.begin(), t.audio.end(), all.begin() + (long)at); };
+			const auto found = std::find_if(tunes.begin(), tunes.end(), is_at);
+			if (found == tunes.end() && !is_at(added)) {
+				names.push_back("?");
+				break;
+			}
+			const Tune& t = found == tunes.end() ? added : *found;
+			names.push_back(t.item.title);
+			at += t.audio.size();
+		}
+		return names;
+	}
+	// "Play" with what the queue is now, to its end.
+	Names play(Rig& rig) const {
+		rig.session->resume();
+		EXPECT_TRUE(wait_for([&] { return !rig.all_heard().empty(); }));
+		EXPECT_TRUE(rig.idle());
+		return heard(rig);
+	}
+};
+
+// An output that takes a while to open.
+struct SlowToOpen final : Output {
+	fake::Output in;
+	std::chrono::milliseconds takes;
+	SlowToOpen(std::shared_ptr<fake::State> s, std::chrono::milliseconds t) : in(std::move(s)), takes(t) {}
+	bool open(const AudioFormat& f, std::string* e) override {
+		std::this_thread::sleep_for(takes);
+		return in.open(f, e);
+	}
+	void close() override { in.close(); }
+	bool is_open() const override { return in.is_open(); }
+	const AudioFormat& format() const override { return in.format(); }
+	bool write(const uint8_t* d, size_t b, const std::atomic<bool>& a) override { return in.write(d, b, a); }
+	void finish() override { in.finish(); }
+	bool finished() const override { return in.finished(); }
+	void discard() override { in.discard(); }
+	void set_paused(bool p) override { in.set_paused(p); }
+	double bytes_per_second() const override { return in.bytes_per_second(); }
+	uint64_t written_bytes() const override { return in.written_bytes(); }
+	uint64_t played_bytes() const override { return in.played_bytes(); }
+	bool failed() const override { return in.failed(); }
+	std::string last_error() const override { return in.last_error(); }
+	bool set_gain(double g) override { return in.set_gain(g); }
+	OutputPath path() const override { return in.path(); }
+};
+
+}  // namespace
+
+TEST(Session, TheQueueChangedWhileNothingPlays) {
+	const Ten ten;
+	const auto restored = [&](Rig& rig) { rig.session->restore(ten.items, 4, 0.05); };
+	{
+		Rig rig;                                     // nothing changed: from the place in t4 on
+		restored(rig);
+		rig.session->resume();
+		ASSERT_TRUE(wait_for([&] { return !rig.all_heard().empty(); }));
+		ASSERT_TRUE(rig.idle());
+		EXPECT_EQ(rig.all_heard().size(), ten.tunes[4].audio.size() * 11 / 2);
+	}
+	{
+		Rig rig;
+		rig.session->restore(ten.items, 4, 0);
+		rig.session->play_next({ten.added.item});
+		EXPECT_EQ(rig.titles(), (Names{"t0", "t1", "t2", "t3", "t4", "NEW", "t5", "t6", "t7", "t8", "t9"}));
+		EXPECT_EQ(ten.play(rig), (Names{"t4", "NEW", "t5", "t6", "t7", "t8", "t9"}));
+	}
+	{
+		Rig rig;
+		rig.session->restore(ten.items, 4, 0);
+		EXPECT_EQ(rig.session->move_next({rig.id_of("t8"), rig.id_of("t4"), rig.id_of("t1")}), 2u);     // (t4 stays where it is)
+		EXPECT_EQ(ten.play(rig), (Names{"t4", "t1", "t8", "t5", "t6", "t7", "t9"}));
+	}
+	// The entry to go on with taken out: the one that followed it, from its beginning.
+	for (const bool several : {false, true}) {
+		Rig rig;
+		restored(rig);
+		if (several) EXPECT_EQ(rig.session->remove(std::vector<uint64_t>{rig.id_of("t4"), rig.id_of("t2"), rig.id_of("t5")}), 3u);
+		else rig.session->remove(rig.id_of("t4"));
+		const SessionState s = rig.session->state();
+		ASSERT_GE(s.resume, 0);
+		EXPECT_EQ(s.queue[(size_t)s.resume].title, several ? "t6" : "t5");
+		EXPECT_EQ(s.resume_seconds, 0);
+		EXPECT_EQ(ten.play(rig), several ? (Names{"t6", "t7", "t8", "t9"}) : (Names{"t5", "t6", "t7", "t8", "t9"}));
+	}
+	{
+		Rig rig;                                     // another one taken out: the place stays
+		restored(rig);
+		rig.session->remove(rig.id_of("t1"));
+		EXPECT_EQ(rig.session->remove(std::vector<uint64_t>{rig.id_of("t0"), rig.id_of("t9")}), 2u);
+		const SessionState s = rig.session->state();
+		EXPECT_EQ(s.queue[(size_t)s.resume].title, "t4");
+		EXPECT_NEAR(s.resume_seconds, 0.05, 1e-9);
+	}
+}
+
+TEST(Session, ShufflingWhileNothingPlaysLosesNothingOfWhatWasToCome) {
+	const Ten ten;
+	int last = 0, last_of_an_ended_queue = 0;
+	for (uint32_t seed = 1; seed <= 30; ++seed) {
+		Session session(std::make_unique<NullOutput>(), {});
+		session.seed_shuffle(seed);
+		session.restore(ten.items, 4, 0);
+		session.set_shuffle_mode(Shuffle::Tracks);
+		SessionState s = session.state();
+		ASSERT_EQ(s.resume, 4);
+		std::set<std::string> to_come;
+		for (size_t i = 4; i < s.queue.size(); ++i) to_come.insert(s.queue[i].title);
+		EXPECT_EQ(to_come, (std::set<std::string>{"t4", "t5", "t6", "t7", "t8", "t9"}));
+		// What is added is mixed into what is to come (session.h, restore).
+		session.append({ten.added.item});
+		s = session.state();
+		EXPECT_EQ(s.queue[(size_t)s.resume].title, "t4");
+		last += s.queue.back().title == "NEW";
+		// The same for a queue that has played out: "play" begins at its first entry.
+		Session ended(std::make_unique<NullOutput>(), {});
+		ended.seed_shuffle(seed);
+		ended.restore(ten.items, SIZE_MAX, 0, Shuffle::Tracks);
+		ended.append({ten.added.item});
+		s = ended.state();
+		EXPECT_EQ(s.queue.front().title, "t0");
+		last_of_an_ended_queue += s.queue.back().title == "NEW";
+	}
+	EXPECT_LT(last, 20);
+	EXPECT_LT(last_of_an_ended_queue, 20);
+}
+
+TEST(Session, TheQueueChangedWhileTheOutputIsStillOpening) {
+	const Ten ten;
+	const auto slow = [&](Rig& rig) { rig.session = std::make_unique<Session>(std::make_unique<SlowToOpen>(rig.out, std::chrono::milliseconds(400)), SessionEvents{}); };
+	const auto to_the_end = [&](Rig& rig, const std::string& last) {
+		return wait_for([&] {
+			const Names heard = ten.heard(rig);
+			return !heard.empty() && heard.back() == last && !rig.session->state().playing && !rig.out->snapshot_open();
+		});
+	};
+	{
+		Rig rig;
+		slow(rig);
+		rig.session->play({ten.items[0], ten.items[1], ten.items[2]}, 1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		EXPECT_EQ(rig.session->state().resume, 1);      // what was asked for, until it is heard
+		rig.session->play_next({ten.added.item});
+		EXPECT_TRUE(to_the_end(rig, "t2"));
+		EXPECT_EQ(ten.heard(rig), (Names{"t1", "NEW", "t2"}));
+		EXPECT_EQ(rig.session->state().resume, 0);      // played out: from the beginning again
+	}
+	{
+		Rig rig;                                     // the entry asked for goes, and one before it
+		slow(rig);
+		rig.session->restore(ten.items, 0, 0);
+		rig.session->play_entry(rig.id_of("t5"));
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		EXPECT_EQ(rig.session->remove(std::vector<uint64_t>{rig.id_of("t2"), rig.id_of("t5"), rig.id_of("t7")}), 3u);
+		EXPECT_TRUE(to_the_end(rig, "t9"));
+		EXPECT_EQ(ten.heard(rig), (Names{"t6", "t8", "t9"}));
+	}
+	{
+		// Another entry asked for while one is heard: "play next" is behind the one asked for.
+		Rig rig(true);
+		slow(rig);
+		std::vector<QueueItem> items(ten.items.begin(), ten.items.begin() + 3);
+		items.push_back(tune("other-rate", 0.1, 210).item);
+		items[3].ref = {test_files::write_file("session-other-rate.wav", test_files::wav(1, 16000, 16, Bytes(1600)))};
+		items.push_back(ten.items[4]);
+		rig.session->play(items);
+		ASSERT_TRUE(wait_for([&] {
+			rig.out->play(16);
+			return rig.current() == "t0";
+		}));
+		rig.session->play_entry(rig.id_of("other-rate"));
+		ASSERT_TRUE(wait_for([&] { return !rig.out->snapshot_open(); }));     // the new stream is being opened
+		rig.session->play_next({ten.added.item});
+		EXPECT_EQ(rig.titles(), (Names{"t0", "t1", "t2", "other-rate", "NEW", "t4"}));
+		rig.play_out();
+	}
+	// The same where the next track begins to be heard in the very moment another is asked for:
+	// that it does is news from before the listener's word, which holds.
+	for (int time = 0; time < 5; ++time) {
+		Rig rig(true);
+		slow(rig);
+		std::vector<QueueItem> items(ten.items.begin(), ten.items.begin() + 4);
+		items[3].ref = {test_files::write_file("session-other-rate.wav", test_files::wav(1, 16000, 16, Bytes(1600)))};
+		rig.session->play(items);
+		ASSERT_TRUE(wait_for([&] {
+			rig.out->play(16);
+			return rig.current() == "t0";
+		}));
+		const uint64_t third = rig.id_of("t3");
+		rig.out->play(ten.tunes[0].audio.size());
+		rig.session->play_entry(third);
+		ASSERT_TRUE(wait_for([&] { return !rig.out->snapshot_open(); }));
+		rig.session->play_next({ten.added.item});
+		EXPECT_EQ(rig.titles(), (Names{"t0", "t1", "t2", "t3", "NEW"}));
+		rig.play_out();
+	}
+}
+
+// What is asked while the output of the next entry is being opened, however that entry came to be
+// next: the one before it had ended, or "next", "previous" or a click left it.
+namespace {
+
+// The fake output, held in open() for as long as the test says. With `gives_up` it lets go when
+// whoever waits gives up, as a player on the network does; else it takes its time all the same, as
+// a sound card does.
+struct Held {
+	std::shared_ptr<fake::State> out = std::make_shared<fake::State>();
+	std::atomic<bool> hold{false};
+	std::atomic<int> opening{0};           // how often open() was entered
+	bool gives_up = false;
+};
+struct HeldOutput final : Output {
+	fake::Output in;
+	std::shared_ptr<Held> held;
+	explicit HeldOutput(std::shared_ptr<Held> h) : in(h->out), held(std::move(h)) {}
+	bool open(const AudioFormat& f, std::string* e) override {
+		++held->opening;
+		for (int ms = 0; held->hold && ms < 20000; ++ms) {
+			if (held->gives_up && net::given_up()) return false;
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return in.open(f, e);
+	}
+	void close() override { in.close(); }
+	bool is_open() const override { return in.is_open(); }
+	const AudioFormat& format() const override { return in.format(); }
+	bool write(const uint8_t* d, size_t b, const std::atomic<bool>& a) override { return in.write(d, b, a); }
+	void finish() override { in.finish(); }
+	bool finished() const override { return in.finished(); }
+	void discard() override { in.discard(); }
+	void set_paused(bool p) override { in.set_paused(p); }
+	double bytes_per_second() const override { return in.bytes_per_second(); }
+	uint64_t written_bytes() const override { return in.written_bytes(); }
+	uint64_t played_bytes() const override { return in.played_bytes(); }
+	bool failed() const override { return in.failed(); }
+	std::string last_error() const override { return in.last_error(); }
+	bool set_gain(double g) override { return in.set_gain(g); }
+	OutputPath path() const override { return in.path(); }
+};
+
+// A session on it that notes what is heard, entry by entry, and what is said of each when it is left.
+struct Watched {
+	std::shared_ptr<Held> held = std::make_shared<Held>();
+	std::mutex mutex;
+	struct Heard {
+		std::string name;
+		int opening;                       // how many times the output had been opened then: the stream it is in
+	};
+	std::vector<Heard> heard;              // as each becomes audible
+	std::vector<Listened> left;
+	std::map<int64_t, std::vector<bool>> counted;   // on_heard: a play or a skip, by the library's track
+	std::unique_ptr<Session> session;
+	std::atomic<Session*> itself{nullptr};     // (the pointer above is empty while the session is made and while it goes, and it speaks then too)
+
+	explicit Watched(bool gives_up) {
+		held->out->manual = true;
+		held->gives_up = gives_up;
+		SessionEvents on;
+		on.on_track = [this] {
+			const Session* now = itself;
+			if (now == nullptr) return;
+			const SessionState s = now->state();
+			std::lock_guard lock(mutex);
+			if (s.playing) heard.push_back({fs::path(s.now.ref.path).stem().string().substr(8), held->opening});
+		};
+		on.on_listened = [this](const Listened& l) {
+			std::lock_guard lock(mutex);
+			left.push_back(l);
+		};
+		on.on_heard = [this](int64_t track, bool whole) {
+			std::lock_guard lock(mutex);
+			counted[track].push_back(whole);
+		};
+		session = std::make_unique<Session>(std::make_unique<HeldOutput>(held), std::move(on));
+		itself = session.get();
+	}
+	~Watched() {
+		held->hold = false;
+		session.reset();
+	}
+	uint64_t id_of(const std::string& title) const {
+		for (const QueueItem& i : session->state().queue)
+			if (i.title == title) return i.id;
+		return 0;
+	}
+	Names names() {
+		std::lock_guard lock(mutex);
+		Names n;
+		for (const Heard& h : heard) n.push_back(h.name);
+		return n;
+	}
+	// The first entry is heard, a moment of it.
+	bool begins() {
+		return wait_for([&] {
+			held->out->play(16);
+			return !names().empty();
+		});
+	}
+	bool plays_out() {
+		return wait_for([&] {
+			held->out->play(400);
+			return !session->state().playing && !held->out->snapshot_open() && session->state().stop_after == false;
+		}, 15000);
+	}
+};
+
+// `name`, at a rate of its own if `rate` is another than the usual one.
+Tune at_rate(const std::string& name, double seconds, unsigned seed, int64_t library_track, uint32_t rate) {
+	Tune t = tune(name, seconds, seed, library_track);
+	t.audio.resize((size_t)(seconds * rate) * 2, 7);
+	t.item.ref = {test_files::write_file("session-" + name + ".wav", test_files::wav(1, rate, 16, t.audio))};
+	return t;
+}
+
+}  // namespace
+
+TEST(Session, WhatIsAskedWhileTheNextOutputOpens) {
+	const Tune one = tune("one", 0.4, 301, 1), two = at_rate("two", 0.2, 302, 2, 16000), three = tune("three", 0.2, 303, 3), added = tune("NEW", 0.1, 304, 4);
+	using Ask = std::function<void(Watched&)>;
+	struct Case {
+		const char* asked;
+		Ask ask;
+		Names after_its_end;               // heard, where "one" had ended by itself
+		Names after_next;                  // ... and where "next" was pressed in it
+	};
+	const auto eq = std::make_shared<EqProfile>(parse_eq("Filter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4"));
+	const std::vector<Case> cases = {
+		{"nothing", [](Watched&) {}, {"one", "two", "three"}, {"one", "two", "three"}},
+		// "Next" is about what is heard: the window shows "one" until "two" sounds. Pressed once
+		// before, it is about the one it went to.
+		{"next", [](Watched& w) { w.session->next(); }, {"one", "two", "three"}, {"one", "three"}},
+		{"next, then play next", [&](Watched& w) { w.session->next(); w.session->play_next({added.item}); }, {"one", "two", "NEW", "three"}, {"one", "three", "NEW"}},
+		{"play next", [&](Watched& w) { w.session->play_next({added.item}); }, {"one", "two", "NEW", "three"}, {"one", "two", "NEW", "three"}},
+		{"added", [&](Watched& w) { w.session->append({added.item}); }, {"one", "two", "three", "NEW"}, {"one", "two", "three", "NEW"}},
+		{"moved to play next", [](Watched& w) { w.session->move_next({w.id_of("three")}); }, {"one", "two", "three"}, {"one", "two", "three"}},
+		// Dragged between the two: it stands behind what is heard, and so it comes.
+		{"dragged before it", [](Watched& w) { w.session->move(w.id_of("three"), 1); }, {"one", "three", "two"}, {"one", "three", "two"}},
+		{"taken out", [](Watched& w) { w.session->remove(w.id_of("two")); }, {"one", "three"}, {"one", "three"}},
+		{"the one before taken out", [](Watched& w) { w.session->remove(w.id_of("one")); }, {"one", "two", "three"}, {"one", "two", "three"}},
+		{"both taken out", [](Watched& w) { w.session->remove(std::vector<uint64_t>{w.id_of("one"), w.id_of("two")}); }, {"one", "three"}, {"one", "three"}},
+		{"the last one clicked", [](Watched& w) { w.session->play_entry(w.id_of("three")); }, {"one", "three"}, {"one", "three"}},
+		{"an equaliser", [&](Watched& w) { w.session->set_equaliser(eq); }, {"one", "two", "three"}, {"one", "two", "three"}},
+		{"everything equally loud", [](Watched& w) { w.session->set_level(LevelMode::Track); }, {"one", "two", "three"}, {"one", "two", "three"}},
+		{"stop", [](Watched& w) { w.session->halt(); }, {"one"}, {"one"}},
+		// It had ended: that is where it stops. After "next" it is about "two".
+		{"stop after this track", [](Watched& w) { w.session->set_stop_after(true); }, {"one"}, {"one", "two"}},
+	};
+	// (Side by side: they mostly wait.)
+	std::vector<std::thread> each;
+	for (const bool gives_up : {false, true})
+		for (const bool twice : {false, true})             // the output opened again at the system's rate, as PipeWire's is
+			for (const bool pressed : {false, true})
+				each.emplace_back([&, gives_up, twice, pressed] {
+				for (const Case& c : cases) {
+					SCOPED_TRACE(std::string(c.asked) + (pressed ? ", after \"next\"" : ", after its end") + (gives_up ? ", an output that can be given up" : "") + (twice ? ", opened twice" : ""));
+					Watched w(gives_up);
+					w.session->play({one.item, two.item, three.item});
+					ASSERT_TRUE(w.begins());
+					if (twice) {
+						std::lock_guard lock(w.held->out->mutex);
+						w.held->out->system_rate = 48000;
+					}
+					const int before = w.held->opening;
+					w.held->hold = true;
+					if (pressed) w.session->next();
+					ASSERT_TRUE(wait_for([&] {
+						if (!pressed) w.held->out->play(400);
+						return w.held->opening > before;
+					}));
+					c.ask(w);
+					std::this_thread::sleep_for(std::chrono::milliseconds(20));
+					w.held->hold = false;
+					ASSERT_TRUE(w.plays_out());
+					EXPECT_EQ(w.names(), pressed ? c.after_next : c.after_its_end);
+					// "one" was heard to its end, or left: said once, and rightly, whatever came then.
+					std::lock_guard lock(w.mutex);
+					EXPECT_EQ(w.counted[1], std::vector<bool>{!pressed});
+					ASSERT_FALSE(w.left.empty());
+					EXPECT_EQ(w.left[0].title, "one");
+					EXPECT_EQ(w.left[0].ended, !pressed);
+					if (!pressed) EXPECT_NEAR(w.left[0].left_at, 0.4, 1e-6);
+					else EXPECT_LT(w.left[0].left_at, 0.4);
+					for (size_t i = 1; i < w.left.size(); ++i) EXPECT_TRUE(w.left[i].ended) << w.left[i].title;
+				}
+				});
+	for (std::thread& t : each) t.join();
+	// What is heard is taken out, and something put to play next while the one that follows opens: it
+	// comes behind that one. The same with several taken out at once, and with "next" pressed besides.
+	for (const int how : {0, 1, 2}) {
+		SCOPED_TRACE(how);
+		Watched w(false);
+		w.session->play({one.item, two.item, three.item});
+		ASSERT_TRUE(w.begins());
+		const int before = w.held->opening;
+		w.held->hold = true;
+		const std::vector<QueueItem> queue = w.session->state().queue;
+		if (how == 2) w.session->next();
+		if (how == 1) w.session->remove(std::vector<uint64_t>{queue[0].id});
+		else w.session->remove(queue[0].id);
+		ASSERT_TRUE(wait_for([&] { return w.held->opening > before; }));
+		w.session->play_next({added.item});
+		w.held->hold = false;
+		ASSERT_TRUE(w.plays_out());
+		EXPECT_EQ(w.names(), (Names{"one", "two", "NEW", "three"}));
+	}
+	// The entry before is clicked, and "next" pressed while it opens: that leads to the one heard
+	// before, and what is put to play next then comes behind it.
+	{
+		Watched w(true);
+		w.session->play({two.item, one.item, three.item}, 1);
+		ASSERT_TRUE(w.begins());
+		const int before = w.held->opening;
+		w.held->hold = true;
+		w.session->play_entry(w.id_of("two"));
+		ASSERT_TRUE(wait_for([&] { return w.held->opening > before; }));
+		w.session->next();
+		w.held->hold = false;
+		ASSERT_TRUE(wait_for([&] { return w.names().size() > 1; }));
+		w.session->play_next({added.item});
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));      // (the sound stands meanwhile)
+		ASSERT_TRUE(w.plays_out());
+		Names heard = w.names();
+		heard.erase(std::unique(heard.begin(), heard.end()), heard.end());       // (one opened anew is the same one)
+		EXPECT_EQ(heard, (Names{"one", "NEW", "three"}));
+	}
+	// "Previous" leads to the entry before: "play next" is behind that one.
+	{
+		Watched w(false);
+		w.session->play({two.item, one.item, three.item}, 1);
+		ASSERT_TRUE(w.begins());
+		const int before = w.held->opening;
+		w.held->hold = true;
+		w.session->previous();
+		ASSERT_TRUE(wait_for([&] { return w.held->opening > before; }));
+		w.session->play_next({added.item});
+		w.held->hold = false;
+		ASSERT_TRUE(w.plays_out());
+		EXPECT_EQ(w.names(), (Names{"one", "two", "NEW", "one", "three"}));
+	}
+	// What it stopped at is where "play" goes on.
+	{
+		Watched w(false);
+		w.session->play({one.item, two.item, three.item});
+		ASSERT_TRUE(wait_for([&] { return w.held->out->is_finishing(); }));
+		w.held->hold = true;
+		ASSERT_TRUE(wait_for([&] {
+			w.held->out->play(400);
+			return w.held->opening > 1;
+		}));
+		w.session->set_stop_after(true);
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		w.held->hold = false;
+		ASSERT_TRUE(w.plays_out());
+		EXPECT_EQ(w.session->state().resume, 1);
+		w.session->resume();
+		ASSERT_TRUE(wait_for([&] { return w.session->state().playing; }));
+		ASSERT_TRUE(w.plays_out());
+		EXPECT_EQ(w.names(), (Names{"one", "two", "three"}));
+	}
+}
+
+// The same at random: what is asked at any moment, of an output that takes any time to open. Once
+// nothing more is asked, what is heard is the queue as it stands then, from some place in it to its
+// end, and what was put to play next or added is among it.
+TEST(Session, WhateverIsAskedAndWheneverNothingOfTheQueueIsLost) {
+	unsigned first = 1, count = 48;                    // more: ARIETTA_TEST_QUEUE_SEEDS="FROM:COUNT"
+	if (const char* more = std::getenv("ARIETTA_TEST_QUEUE_SEEDS")) std::sscanf(more, "%u:%u", &first, &count);
+	std::vector<Tune> tunes;
+	for (int i = 0; i < 6; ++i) tunes.push_back(at_rate("q" + std::to_string(i), 0.05 + 0.03 * i, 400 + (unsigned)i, i + 1, i % 3 == 1 ? 16000 : 8000));
+	std::vector<Tune> added;
+	for (int i = 0; i < 12; ++i) added.push_back(at_rate("n" + std::to_string(i), 0.05, 420 + (unsigned)i, 10 + i, i % 2 ? 16000 : 8000));
+	const auto profile = std::make_shared<EqProfile>(parse_eq("Filter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4"));
+	std::atomic<unsigned> next{first};
+	const auto runs = [&] {
+		for (unsigned seed; (seed = next++) < first + count;) {
+			SCOPED_TRACE("seed " + std::to_string(seed));
+			std::mt19937 rng(seed);
+			const auto one_of = [&](unsigned n) { return (unsigned)(rng() % n); };
+			Watched w(one_of(2) == 0);
+			if (one_of(2) == 0) w.held->out->system_rate = 48000;
+			std::vector<QueueItem> items;
+			for (const Tune& t : tunes) items.push_back(t.item);
+			w.session->play(items, one_of(3));
+			std::atomic<bool> over{false};
+			// The sound goes on by itself, and each opening takes a while.
+			std::thread time([&, slow = one_of(3) != 0] {
+				for (int ms = 0; !over; ++ms) {
+					w.held->out->play(96);
+					if (slow) w.held->hold = ms % 40 < 30;
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				w.held->hold = false;
+			});
+			std::string asked;
+			std::string wanted;                        // what the last thing asked put into the queue to be heard
+			size_t heard_before = 0;
+			bool goes_back = false, stopped = false;
+			const unsigned things = 2 + one_of(5);
+			for (unsigned k = 0; k < things; ++k) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(one_of(3) == 0 ? 0 : one_of(60)));
+				const SessionState s = w.session->state();
+				stopped = !s.playing;
+				const uint64_t some = s.queue[one_of((unsigned)s.queue.size())].id;
+				heard_before = w.names().size();
+				wanted.clear();
+				switch (one_of(9)) {
+				case 0:
+				case 1: asked += " next"; w.session->next(); break;
+				case 2: asked += " previous"; goes_back = true; w.session->previous(); break;
+				case 3:
+				case 4: asked += " play-next"; wanted = added[k].item.title; w.session->play_next({added[k].item}); break;
+				case 5: asked += " add"; wanted = added[k].item.title; w.session->append({added[k].item}); break;
+				case 6: asked += " take-out"; if (s.queue.size() > 3) w.session->remove(some); break;
+				case 7: asked += " click"; goes_back = true; w.session->play_entry(some); break;
+				default: asked += " equaliser"; w.session->set_equaliser(k % 2 ? profile : nullptr); break;
+				}
+			}
+			// Still going on when the last was asked, and a while after?
+			std::this_thread::sleep_for(std::chrono::milliseconds(120));
+			const bool goes_on = w.names().size() > heard_before && w.session->state().playing;
+			const bool ended = wait_for([&] { return !w.session->state().playing && !w.held->out->snapshot_open(); }, 20000);
+			over = true;
+			time.join();
+			ASSERT_TRUE(ended) << asked;
+			Names queue, heard;
+			for (const QueueItem& i : w.session->state().queue) queue.push_back(i.title);
+			for (const std::string& n : w.names())
+				if (heard.empty() || heard.back() != n) heard.push_back(n);        // (one opened anew is the same one)
+			std::string all = asked + "; heard";
+			for (const std::string& n : heard) all += " " + n;
+			all += "; the queue";
+			for (const std::string& n : queue) all += " " + n;
+			// The queue's end is heard as it stands: the longest stretch of it that was.
+			size_t same = 0;
+			while (same < std::min(queue.size(), heard.size()) && queue[queue.size() - 1 - same] == heard[heard.size() - 1 - same]) ++same;
+			if (goes_on && !wanted.empty()) {
+				const auto at = std::find(queue.begin(), queue.end(), wanted);
+				ASSERT_NE(at, queue.end());
+				// (Asked in the very moment one track gives way to the next in the same stream, it was
+				// put behind the one that had just ended. That is no matter of an output that opens.)
+				std::lock_guard lock(w.mutex);
+				const bool gave_way = heard_before > 0 && w.heard[heard_before].opening == w.heard[heard_before - 1].opening && std::find(at, queue.end(), w.heard[heard_before].name) != queue.end();
+				// (And where it had come to its end, "play next" is what a new start begins with; a
+				// "previous" pressed just before may lead further.)
+				if (!gave_way && !stopped) EXPECT_GE(same, (size_t)(queue.end() - at)) << wanted << " was to be heard:" << all;
+			}
+			if (goes_on) EXPECT_GE(same, 1u) << all;
+			if (!goes_back) EXPECT_EQ(std::set<std::string>(heard.begin(), heard.end()).size(), heard.size()) << "one heard twice:" << all;
+			// Every entry left is said once each time it was heard, and those heard to their end so.
+			std::lock_guard lock(w.mutex);
+			for (const Listened& l : w.left)
+				if (!l.ended) EXPECT_LT(l.left_at, l.duration + 0.001) << l.title << all;
+		}
+	};
+	std::vector<std::thread> each;
+	for (int i = 0; i < 8; ++i) each.emplace_back(runs);
+	for (std::thread& t : each) t.join();
 }

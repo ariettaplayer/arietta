@@ -27,6 +27,7 @@
 #if QT_CONFIG(ssl)
 #include <QSslConfiguration>
 #endif
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QUrlQuery>
 #include <QTcpSocket>
@@ -47,6 +48,7 @@
 #include <clocale>
 #include <cstring>
 #include <cmath>
+#include <random>
 #include <filesystem>
 #include <thread>
 #include <QRegularExpression>
@@ -109,6 +111,7 @@
 #include "library/tags.h"
 #include "app/remote.h"
 #include "engine/http_lite.h"
+#include "engine/net.h"
 #include "library/db.h"
 #include "engine/tls_stream.h"
 #include "engine/null_output.h"
@@ -123,6 +126,7 @@
 #include "test_files.h"
 #include "cd_test_image.h"
 #include "engine/cd_drive.h"
+#include "engine/system_audio.h"
 
 namespace fs = std::filesystem;
 using test_files::Bytes;
@@ -178,6 +182,85 @@ OutputChoice nowhere() {
 }
 
 }  // namespace
+
+// Songs still in the queue when their folder is taken out are no longer the library's. The number they
+// had in it was given to the next folder's music: plays, ratings and the level went there.
+TEST(App, MusicOfAFolderTakenOutIsNotTakenForAnothers) {
+	using namespace arietta;
+	Shelf shelf("taken-out");
+	const std::string other = (shelf.dir / "other").generic_string();
+	for (const char* name : {"Quiet Trio - Quiet Album (1999)/01 - Quiet One.wav", "Quiet Trio - Quiet Album (1999)/02 - Quiet Two.wav"}) {
+		shelf.put(name, 1.0);
+		fs::create_directories((fs::path(other) / name).parent_path());
+		fs::rename(shelf.dir / "music" / name, fs::path(other) / name);
+	}
+	const auto measured = [&] {
+		Library library(shelf.db.toStdString());
+		std::vector<Library::TrackLoudness> rows;
+		for (const TrackRow& t : library.tracks_of_albums()) rows.push_back({t.id, -40.0, 0.02});
+		library.store_loudness(rows, -40.0, 0.02);
+	};
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+		ASSERT_TRUE(until([&] { return playback.playing() && playback.title() == "First"; }));
+		playback.stop();
+		ASSERT_TRUE(until([&] { return !playback.playing(); }));
+		const QString first = library.folders().at(0);
+		library.removeFolder(first);
+		library.addFolder(QUrl::fromLocalFile(QString::fromStdString(other)));
+		library.waitForScan();
+		ASSERT_EQ(library.albums()->count(), 1);
+		playback.playEntry(playback.queue()->value(0, "entryId").toLongLong());
+		ASSERT_TRUE(until([&] { return playback.playing() && playback.title() == "First"; }));
+		playback.rateWhatPlays(4);
+		EXPECT_TRUE(playback.message().contains("Only a track of the library")) << playback.message().toStdString();
+		ASSERT_TRUE(until([&] { return playback.title() == "Second"; }));         // "First" was heard to its end
+		playback.stop();
+		ASSERT_TRUE(until([&] { return !playback.playing(); }));
+		for (const TrackRow& t : library.own().tracks_of_albums()) {
+			EXPECT_EQ(t.rating, 0) << t.title;
+			EXPECT_EQ(t.play_count, 0) << t.title;
+		}
+		playback.setLevelMode(1);
+		library.stopMeasuring();
+		library.waitForMeasuring();
+	}
+	measured();
+	const std::string state = shelf.state.toStdString();
+	for (const char* file : {"", ".queue"}) fs::copy_file(state + file, state + file + ".then");
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		ASSERT_TRUE(until([&] { return playback.waiting(); }));
+		playback.togglePause();
+		ASSERT_TRUE(until([&] { return playback.playing() && !playback.pathText().isEmpty(); }));
+		EXPECT_FALSE(playback.pathText().contains("by Arietta (")) << playback.pathText().toStdString();
+		playback.stop();
+		ASSERT_TRUE(until([&] { return !playback.playing(); }));
+	}
+	// A library begun anew beside the same state file counts from one again: an entry is what lies in its place.
+	for (const char* file : {"", ".queue"}) fs::copy_file(state + file + ".then", state + file, fs::copy_options::overwrite_existing);
+	fs::remove(shelf.db.toStdString());
+	{
+		Library anew(shelf.db.toStdString());
+		ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		anew.add_root(other);
+		scan(anew, options);
+		anew.add_root((shelf.dir / "music").generic_string());
+		scan(anew, options);
+	}
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	ASSERT_TRUE(until([&] { return playback.waiting(); }));
+	for (int i = 0; i < playback.queue()->count(); ++i) {
+		TrackRow t;
+		ASSERT_TRUE(library.own().track(playback.queue()->value(i, "trackId").toLongLong(), t)) << i;
+		EXPECT_EQ(QString::fromStdString(t.title), playback.queue()->value(i, "title").toString());
+	}
+}
 
 TEST(App, NewSearchReplacesOlderResults) {
 	Shelf shelf("search-again");
@@ -1206,6 +1289,45 @@ TEST(App, WhatCouldNotBeMeasuredIsLeftUntilAsked) {
 	library.keepMeasured(false);
 }
 
+// A folder taken out while its music is measured, and another added: what was measured is not given
+// to the other's music, and that is measured too, without a scan or a start in between.
+TEST(App, AFolderTakenOutWhileItIsMeasured) {
+	Shelf shelf("measured-taken-out");
+	const auto tones = [&](const char* folder, const char* name, double amplitude, int seconds) {
+		Bytes pcm((size_t)seconds * 8000 * 2);
+		for (size_t i = 0; i < pcm.size() / 2; ++i) {
+			const auto v = (int16_t)std::lround(std::sin(2 * 3.14159265358979323846 * 1000.0 * (double)i / 8000.0) * amplitude * 32767.0);
+			std::memcpy(pcm.data() + i * 2, &v, 2);
+		}
+		const std::string first = test_files::write_file(std::string(name) + ".wav", test_files::wav(1, 8000, 16, pcm));
+		for (int a = 10; a < 40; ++a) {
+			const fs::path path = shelf.dir / folder / (std::string(name) + " Band - " + name + " " + std::to_string(a) + " (2020)") / ("01 - " + std::string(name) + ".wav");
+			fs::create_directories(path.parent_path());
+			fs::create_hard_link(first, path);
+		}
+	};
+	tones("loud", "Loud", 0.9, 200);
+	tones("quiet", "Quiet", 0.02, 5);
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	library.removeFolder(library.folders().at(0));
+	library.addFolder(QUrl::fromLocalFile(QString::fromStdString((shelf.dir / "loud").generic_string())));
+	library.waitForScan();
+	ASSERT_EQ(library.albums()->count(), 30);
+	playback.setLevelMode(1);
+	ASSERT_TRUE(until([&] { return library.loudnessText().startsWith("Measuring the loudness"); }));
+	library.removeFolder(library.folders().at(0));
+	EXPECT_FALSE(library.measurementStopped());                // (that is for the listener to say)
+	library.addFolder(QUrl::fromLocalFile(QString::fromStdString((shelf.dir / "quiet").generic_string())));
+	library.waitForScan();
+	ASSERT_EQ(library.albums()->count(), 30);
+	library.waitForMeasuring();
+	EXPECT_TRUE(library.loudnessText().contains("all 30 tracks")) << library.loudnessText().toStdString();
+	int quiet = 0;
+	for (const arietta::TrackRow& t : library.own().tracks_of_albums()) quiet += t.loudness.has_track && t.loudness.track_gain_db > 0;
+	EXPECT_EQ(quiet, 30);
+}
+
 TEST(App, InterruptedMeasurementResumesWithoutReplayGain) {
 	Shelf shelf("app-resume-loudness");
 	{
@@ -1240,6 +1362,55 @@ TEST(App, InterruptedMeasurementResumesWithoutReplayGain) {
 		EXPECT_FALSE(library.measurementStopped());
 		library.waitForMeasuring();
 	}
+}
+
+// A loud lossy file measured by the library is played lower, for its peaks alone, with levelling
+// off: whoever asks why the bars are not lit is not told that "everything equally loud" is on.
+TEST(App, ALossyFileLoweredForItsPeaksIsNotCalledLevelled) {
+	Shelf shelf("app-lossy");
+	const fs::path dir = shelf.dir / "music" / "Loud Band - Loud Album (2021)";
+	fs::create_directories(dir);
+	// Four seconds of noise, driven into full scale as loud masters are.
+	std::mt19937 random(1);
+	std::normal_distribution<double> noise(0.0, 2.0);
+	Bytes audio;
+	double low = 0;
+	for (size_t i = 0; i < 44100 * 2 * 4; ++i) {
+		low += 0.3 * (noise(random) - low);
+		const auto v = (int16_t)std::lround(32767 * std::clamp(low, -1.0, 1.0));
+		audio.push_back((uint8_t)v);
+		audio.push_back((uint8_t)(v >> 8));
+	}
+	arietta::AudioFormat format;
+	format.rate = 44100;
+	format.channels = 2;
+	format.pcm = arietta::PcmFormat::S16;
+	format.bits = 16;
+	{
+		arietta::Encoder encoder((dir / "01 - Loud.m4a").generic_string(), format, {arietta::EncodeAs::Aac});
+		encoder.write(audio.data(), audio.size());
+		encoder.finish();
+	}
+	LibraryStore library(shelf.db);
+	Playback playback(&library, {}, nowhere());
+	library.rescan();
+	library.waitForScan();
+	library.measureLoudness();
+	library.waitForMeasuring();
+	qint64 loud = 0;
+	for (int i = 0; i < library.albums()->count(); ++i)
+		if (library.albums()->value(i, "title").toString() == "Loud Album") loud = library.albums()->value(i, "albumId").toLongLong();
+	ASSERT_NE(loud, 0);
+	EXPECT_EQ(playback.levelMode(), 0);
+	playback.playAlbum(loud);
+	ASSERT_TRUE(until([&] { return playback.playing() && !playback.pathText().isEmpty(); }));
+	ASSERT_TRUE(playback.pathText().contains("lower by Arietta (room for its peaks")) << playback.pathText().toStdString();
+	EXPECT_FALSE(playback.exactWhy().contains("everything equally loud")) << playback.exactWhy().toStdString();
+	EXPECT_TRUE(playback.exactWhy().contains("dB lower, so that peaks above full scale")) << playback.exactWhy().toStdString();
+	// Levelled, it is that again.
+	playback.setLevelMode(1);
+	ASSERT_TRUE(until([&] { return playback.pathText().contains("the track's loudness"); })) << playback.pathText().toStdString();
+	EXPECT_TRUE(playback.exactWhy().contains("everything equally loud")) << playback.exactWhy().toStdString();
 }
 
 TEST(App, EverythingEquallyLoud) {
@@ -4568,6 +4739,35 @@ TEST(App, QuittingWhileAPlayerIsLookedFor) {
 	SUCCEED();
 }
 
+// A second address is looked at while the first, mistyped, is still being asked: the window does not
+// wait for it, nor does quitting. It waited until the first had been given up, some twenty seconds
+// where nothing answers at an address, and the window stood still that long.
+TEST(App, AddingAnotherPlayerDoesNotWaitForTheFirst) {
+	Shelf shelf("app-add-two");
+	fake::Renderer device({.name = "Shelf Player"});
+	arietta::net::Listener silent;             // takes the connection and never answers
+	std::string why;
+	ASSERT_TRUE(silent.listen(0, &why, true)) << why;
+	const QString typo = QStringLiteral("http://127.0.0.1:%1/").arg(silent.port());
+	LibraryStore library(shelf.db);
+	auto playback = std::make_unique<Playback>(&library, shelf.state, nowhere());
+	QElapsedTimer clock;
+	clock.start();
+	playback->addPlayer(typo);
+	until([] { return false; }, 200);
+	clock.restart();
+	playback->addPlayer(QString::fromStdString(device.description()));
+	EXPECT_LT(clock.elapsed(), 100) << "the window's thread waited for the first look";
+	ASSERT_TRUE(until([&] { return playback->message().contains("Found: Shelf Player"); }, 3000)) << playback->message().toStdString();
+	// The same address again while it is being asked: no second look at it.
+	playback->addPlayer(typo);
+	playback->addPlayer(typo);
+	until([] { return false; }, 200);
+	clock.restart();
+	playback.reset();
+	EXPECT_LT(clock.elapsed(), 1500) << "quitting waited for a look nobody wants any more";
+}
+
 TEST(App, PlaysToAPlayerOnTheNetwork) {
 	Shelf shelf("app-network");
 	fake::Renderer device({.name = "Shelf Player"});
@@ -4654,6 +4854,126 @@ TEST(App, PlaysToAPlayerOnTheNetwork) {
 		playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
 		ASSERT_TRUE(until([&] { return playback.message().contains("Picky did not take what it was sent"); }, 12000)) << playback.message().toStdString();
 	}
+}
+
+// An output on the network that takes the connection and says nothing is chosen, and playing begun:
+// another output, another setting of it and quitting wait for none of its answers. Until
+// 2026-12-24 the window stood still until the last of them was given up (an endpoint: 14.8 s).
+namespace {
+
+// Something on the network that takes a connection and never says a word (a computer that hangs,
+// or another program at that port), or, silent == false, a port nobody listens at, which refuses
+// at once.
+struct Mute {
+	QTcpServer server;
+	QString at;
+	explicit Mute(bool silent = true) {
+		server.listen(QHostAddress::LocalHost, 0);
+		at = QStringLiteral("127.0.0.1:%1").arg(server.serverPort());
+		if (!silent) server.close();
+	}
+	QString id(const QString& kind) const { return kind == QLatin1String("network") ? QStringLiteral("http://%1/description.xml").arg(at) : at; }
+};
+
+// Does `deed` in the window's thread, as a click does, and says for how long that thread did
+// nothing else: the longest pause between two ticks of a clock of its own.
+double stood_still(const std::function<void()>& deed) {
+	QElapsedTimer since;
+	qint64 longest = 0;
+	bool done = false;
+	QTimer tick;
+	tick.setTimerType(Qt::PreciseTimer);
+	QObject::connect(&tick, &QTimer::timeout, [&] {
+		longest = std::max(longest, since.restart());
+	});
+	since.start();
+	tick.start(10);
+	QTimer::singleShot(50, [&] {
+		deed();
+		done = true;
+	});
+	until([&] { return done; }, 60000);
+	const qint64 to = longest;
+	until([&] { return longest != to || since.elapsed() > 100; }, 200);
+	return (double)std::max(longest, since.elapsed()) / 1000.0;
+}
+
+struct Unanswered : testing::TestWithParam<const char*> {};
+
+}  // namespace
+
+TEST_P(Unanswered, AnotherOutputIsChosenAtOnce) {
+	const QString kind = QString::fromLatin1(GetParam());
+	Shelf shelf("app-unanswered");
+	LibraryStore library(shelf.db);
+	Mute mute;
+	Playback playback(&library, shelf.state, nowhere());
+	const qint64 album = library.albums()->value(0, "albumId").toLongLong();
+	playback.chooseOutput(kind, mute.id(kind));
+	ASSERT_EQ(playback.outputKind(), kind);
+	playback.playAlbum(album);
+	ASSERT_TRUE(until([&] { return mute.server.hasPendingConnections(); })) << "Arietta never asked it";
+	until([] { return false; }, 300);
+	const double still = stood_still([&] { playback.chooseOutput("none", ""); });
+	std::printf("    %-8s takes the connection, says nothing: another output chosen, the window stood still for %.2f s\n", GetParam(), still);
+	int times = 0;
+	until([&] {
+		while (mute.server.nextPendingConnection()) ++times;
+		return false;
+	}, 100);
+	std::printf("             (it was asked by %d connections, one after the other)\n", times);
+	EXPECT_EQ(playback.outputKind(), "none");
+	EXPECT_LT(still, 1.0);
+}
+
+// The same way with one that refuses at once: what the choice itself costs.
+TEST_P(Unanswered, OneThatRefusesHoldsNothingUp) {
+	const QString kind = QString::fromLatin1(GetParam());
+	Shelf shelf("app-refused");
+	LibraryStore library(shelf.db);
+	Mute gone(false);
+	Playback playback(&library, shelf.state, nowhere());
+	playback.chooseOutput(kind, gone.id(kind));
+	playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+	until([] { return false; }, 300);
+	const double still = stood_still([&] { playback.chooseOutput("none", ""); });
+	std::printf("    %-8s refuses at once: another output chosen, the window stood still for %.2f s\n", GetParam(), still);
+	EXPECT_LT(still, 1.0);
+}
+
+TEST_P(Unanswered, QuittingDoesNotWaitForIt) {
+	const QString kind = QString::fromLatin1(GetParam());
+	Shelf shelf("app-unanswered-quit");
+	LibraryStore library(shelf.db);
+	Mute mute;
+	auto playback = std::make_unique<Playback>(&library, shelf.state, nowhere());
+	playback->chooseOutput(kind, mute.id(kind));
+	playback->playAlbum(library.albums()->value(0, "albumId").toLongLong());
+	ASSERT_TRUE(until([&] { return mute.server.hasPendingConnections(); })) << "Arietta never asked it";
+	// (An endpoint just chosen is looked at beside the player, for three seconds: not what is asked here.)
+	until([] { return false; }, kind == QLatin1String("endpoint") ? 3300 : 300);
+	QElapsedTimer clock;
+	clock.start();
+	playback.reset();                              // as run() in main.cpp ends
+	std::printf("    %-8s takes the connection, says nothing: quitting took %.2f s\n", GetParam(), (double)clock.elapsed() / 1000.0);
+	EXPECT_LT(clock.elapsed(), 1000);
+}
+
+INSTANTIATE_TEST_SUITE_P(App, Unanswered, testing::Values("endpoint", "cast", "network", "airplay"), [](const auto& i) { return std::string(i.param); });
+
+// A setting of the output in use makes its session anew the same way.
+TEST(App, ASettingOfAnOutputThatDoesNotAnswerIsTakenAtOnce) {
+	Shelf shelf("app-unanswered-setting");
+	LibraryStore library(shelf.db);
+	Mute mute;
+	Playback playback(&library, shelf.state, nowhere());
+	playback.chooseOutput("airplay", mute.at);
+	playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+	ASSERT_TRUE(until([&] { return mute.server.hasPendingConnections(); }));
+	until([] { return false; }, 300);
+	const double still = stood_still([&] { playback.setAirplayDelay(1.0); });
+	std::printf("    airplay  takes the connection, says nothing: its delay changed, the window stood still for %.2f s\n", still);
+	EXPECT_LT(still, 1.0);
 }
 
 // A Google Cast device and an AirPlay receiver, each added by its address and played to: the
@@ -5669,6 +5989,45 @@ TEST(App, FilesOpenedTogetherAreTakenAsOne) {
 	carry_out(playback, {{"do", "open"}, {"paths", QJsonArray{path("1 - Alpha.wav")}}, {"how", 0}}, doors);
 	ASSERT_TRUE(until([&] { return playback.queue()->count() == 1 && playback.title() == "Alpha"; }));
 	playback.stop();
+}
+
+// A start that comes while the last Arietta ends (it may wait up to two seconds for a server to take
+// the last play, and goes round in a loop of events for that) is not answered by it any more: it
+// waits until that one has gone and is the one itself. Answered, a file opened then was lost.
+TEST(App, AStartWhileTheLastOneEndsWaitsForItsPlace) {
+	const fs::path run = test_files::temp_dir() / "app-ending";
+	fs::remove_all(run);
+	fs::create_directories(run);
+	fs::permissions(run, fs::perms::owner_all);
+#ifdef _WIN32
+	const char* const place = "TMP";      // (as in the test below)
+#else
+	const char* const place = "XDG_RUNTIME_DIR";
+#endif
+	const QByteArray before = qgetenv(place);
+	qputenv(place, QByteArray::fromStdString(run.generic_string()));
+	const QString state = QString::fromStdString((run / "state.json").generic_string());
+	{
+		auto ending = std::make_unique<Instance>(state);
+		ASSERT_TRUE(ending->claim());
+		int answered = 0;
+		ASSERT_TRUE(ending->serve([&](const QJsonObject&) { return QJsonObject{{"ok", ++answered > 0}}; }));
+		ending->stopServing();
+		EXPECT_FALSE(Instance(state).claim());             // its queue is not another's yet
+		Instance next(state);
+		Instance::Outcome came = Instance::Outcome::Failed;
+		QJsonObject answer;
+		std::unique_ptr<QThread> asking(QThread::create([&] { came = next.hand_over({{"do", "open"}}, &answer); }));
+		asking->start();
+		EXPECT_FALSE(until([&] { return asking->isFinished(); }, 700));
+		ending.reset();
+		EXPECT_TRUE(until([&] { return asking->isFinished(); }, 8000));
+		asking->wait();
+		EXPECT_EQ(came, Instance::Outcome::Became);
+		EXPECT_EQ(answered, 0);
+		EXPECT_TRUE(next.serve([](const QJsonObject&) { return QJsonObject{{"ok", true}}; }));
+	}
+	before.isNull() ? qunsetenv(place) : qputenv(place, before);
 }
 
 TEST(App, ASecondStartHandsOverToTheOneThatRuns) {
@@ -6728,6 +7087,118 @@ TEST(App, AReportAboutTheOutputNamesNoMusic) {
 }
 
 #ifdef ARIETTA_FAKE_ALSA_PLUGIN
+// "DSD over PCM" said of the system's default output is a word about the device that is the default
+// then: it is kept with that device's name, and an older state file, which names none, asks for it
+// again (the words went to whatever was the default later, which played them as noise).
+TEST(App, DsdOverPcmOnTheDefaultOutputIsForOneDevice) {
+	Shelf shelf("app-dop-default");
+	// No PipeWire here, and ALSA's default device a stand-in of the tests' own: nothing is played.
+	const QByteArray run_before = qgetenv("PIPEWIRE_RUNTIME_DIR"), remote_before = qgetenv("PIPEWIRE_REMOTE");
+	const fs::path nothing = shelf.dir / "no-pipewire";
+	fs::create_directories(nothing);
+	qputenv("PIPEWIRE_RUNTIME_DIR", QByteArray::fromStdString(nothing.generic_string()));
+	qunsetenv("PIPEWIRE_REMOTE");
+	FakeDevices devices("app-dop-default", "");
+	const std::string gone = devices.path("gone");                   // while it is there the device is not
+	devices.as_default("{ type arietta_fake  rates [ 44100 48000 ]  formats [ S32_LE ]  gone_file \"" + gone + "\" }");
+	const arietta::DeviceCaps now = arietta::default_output_now();
+	ASSERT_FALSE(now.id.empty());
+	const auto state_with = [&](const char* output, const char* outputs) {
+		QFile file(shelf.state);
+		EXPECT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+		file.write(QByteArray(R"({"version":1,"queue":[],"index":-1,"position":0,"volumeDb":0,"repeat":0,"loudness":0,"output":)") + output + R"(,"outputs":)" + outputs + "}");
+	};
+	const auto kept = [&] {
+		QFile file(shelf.state);
+		EXPECT_TRUE(file.open(QIODevice::ReadOnly));
+		return QJsonDocument::fromJson(file.readAll()).object();
+	};
+	{
+		// Switched on with the version before: for no device in particular.
+		state_with(R"({"kind":"default","id":"","dop":true})", R"({"default:":{"dop":true}})");
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, {});
+		EXPECT_FALSE(playback.dop());
+		EXPECT_TRUE(playback.message().contains("Switch it on again")) << playback.message().toStdString();
+		playback.setDop(true);
+		EXPECT_TRUE(playback.dop());
+		EXPECT_EQ(playback.dopFor(), QString::fromStdString(now.name));
+	}
+	EXPECT_EQ(kept().value("output").toObject().value("dopFor").toString(), QString::fromStdString(now.id));
+	EXPECT_EQ(kept().value("outputs").toObject().value("default:").toObject().value("dopFor").toString(), QString::fromStdString(now.id));
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, {});
+		EXPECT_TRUE(playback.dop());                                 // remembered, for that device
+		EXPECT_EQ(playback.dopFor(), QString::fromStdString(now.name));
+		EXPECT_FALSE(playback.message().contains("Switch it on again"));
+		playback.chooseOutput("none", "");
+		EXPECT_FALSE(playback.dop());
+		EXPECT_EQ(playback.dopFor(), "");
+		playback.setDop(true);                                       // an output chosen by its name is that one always
+		EXPECT_TRUE(playback.dop());
+		EXPECT_EQ(playback.dopFor(), "");
+		playback.chooseOutput("default", "");
+		EXPECT_TRUE(playback.dop());
+		EXPECT_EQ(playback.dopFor(), QString::fromStdString(now.name));
+	}
+	{
+		// Allowed for a DAC that is not the default now: it stays that DAC's, until it is said of this one.
+		state_with(R"({"kind":"default","id":"","dop":true,"dopFor":"alsa_output.some-dac","dopName":"Some DAC"})", "{}");
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, {});
+		EXPECT_TRUE(playback.dop());
+		EXPECT_EQ(playback.dopFor(), "Some DAC");
+		playback.setDop(true);
+		EXPECT_EQ(playback.dopFor(), QString::fromStdString(now.name));
+		playback.setDop(false);
+		EXPECT_FALSE(playback.dop());
+		EXPECT_EQ(playback.dopFor(), "");
+	}
+	{
+		// An older file whose default output is chosen later on.
+		state_with(R"({"kind":"none","id":"","dop":false})", R"({"default:":{"dop":true}})");
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, {});
+		EXPECT_EQ(playback.message(), "");
+		playback.chooseOutput("default", "");
+		EXPECT_FALSE(playback.dop());
+		EXPECT_TRUE(playback.message().contains("Switch it on again")) << playback.message().toStdString();
+		// No default device to say it of.
+		std::ofstream(gone) << "gone";
+		playback.setDop(true);
+		EXPECT_FALSE(playback.dop());
+		EXPECT_TRUE(playback.message().contains("cannot be told")) << playback.message().toStdString();
+	}
+	if (run_before.isNull()) qunsetenv("PIPEWIRE_RUNTIME_DIR");
+	else qputenv("PIPEWIRE_RUNTIME_DIR", run_before);
+	if (!remote_before.isNull()) qputenv("PIPEWIRE_REMOTE", remote_before);
+}
+
+// "On" is a word about the device the music plays on. That is another than the system's default where
+// the listener has moved Arietta there in the desktop's mixer, which the session manager keeps for
+// the next start: until this was seen, the default was allowed DSD over PCM and the DAC was not.
+// Run by pw_integration.py (the_app_keeps_dop_to_the_device_it_was_switched_on_for), in its private
+// sound system: the default is "Loudspeakers", and Arietta's stream leads to "My DoP DAC".
+TEST(App, DsdOverPcmIsForTheDeviceTheMusicPlaysOn) {
+	const char* music = std::getenv("ARIETTA_PRIVATE_PW_DSD");
+	if (!music) GTEST_SKIP() << "needs the private server of pw_integration.py";
+	Shelf shelf("app-dop-moved");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, {});
+	playback.open({QUrl::fromLocalFile(QString::fromLocal8Bit(music))});
+	ASSERT_TRUE(until([&] { return playback.playing() && playback.pathText().contains("to My DoP DAC"); }, 10000)) << playback.pathText().toStdString();
+	playback.setDop(true);
+	EXPECT_EQ(playback.dopFor(), "My DoP DAC");
+	EXPECT_TRUE(until([&] { return playback.pathText() == "DSD over PCM (DoP, 176.4 kHz) to My DoP DAC"; }, 10000)) << playback.pathText().toStdString();
+	until([] { return false; }, 2000);
+	// Nothing plays, and no stream says where it leads: the system's default is meant.
+	playback.stop();
+	ASSERT_TRUE(until([&] { return !playback.playing(); }));
+	playback.setDop(true);
+	EXPECT_EQ(playback.dopFor(), "Loudspeakers");
+}
+
 // A silent check of the output in use, from the app (engine/device_check.h): the session lets go
 // of the device for it and takes it again afterwards, with the queue as it was. The device is a
 // stand-in of the tests' own (tests/fake_alsa_device.h): nothing is heard anywhere.
@@ -7027,6 +7498,245 @@ TEST(App, ListensOfADisconnectedAccountNeverGoToTheNext) {
 	for (const QByteArray& body : sent) EXPECT_FALSE(body.contains("Old Song")) << body.toStdString();
 	EXPECT_TRUE(sent.join().contains("New Song"));
 	EXPECT_FALSE(playback.setting("listenbrainzForgetUntil").isValid() && !playback.setting("listenbrainzForgetUntil").isNull());
+}
+
+// A token (ListenBrainz) or a session (Last.fm) that is no longer taken is given anew without
+// disconnecting first: what waited meanwhile goes, where it is the same account, whatever the
+// capitals of its name. Another account is never sent what waited for the one before.
+TEST(App, AnAccountConnectedAgainIsSentOnlyWhatWaitedForItself) {
+	const auto heard = [](const std::string& title) {
+		arietta::Listened l;
+		l.title = title;
+		l.artist = "Band";
+		l.path = "/music/x.flac";
+		l.counted = true;
+		l.seconds = l.duration = 200;
+		return l;
+	};
+	for (const bool same : {true, false}) {
+		SCOPED_TRACE(same ? "the same account" : "another account");
+		const QByteArray next = same ? "Tester" : "somebody else";
+		Shelf shelf("app-account-again");
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		QByteArray good = "1";       // the token or session the service takes
+		QStringList arrived;
+		FakeCatalogue service;
+		service.answer_asked = [&](const FakeCatalogue::Asked& a) -> std::pair<int, QByteArray> {
+			if (a.path == "/1/validate-token") return {200, R"({"code": 200, "valid": true, "user_name": ")" + (a.auth == "Token tok-1" ? QByteArray("tester") : next) + R"("})"};
+			if (a.path == "/1/submit-listens") {
+				if (a.auth != "Token tok-" + good) return {401, "{}"};
+				for (const QJsonValue& v : QJsonDocument::fromJson(a.body).object().value("payload").toArray())
+					arrived << v.toObject().value("track_metadata").toObject().value("track_name").toString();
+				return {200, "{}"};
+			}
+			QMap<QString, QString> p;
+			for (const auto& [n, v] : QUrlQuery(QString::fromUtf8(a.body)).queryItems(QUrl::FullyDecoded)) p[n] = v;
+			if (p["method"] == "auth.getToken") return {200, R"({"token": "tok"})"};
+			if (p["method"] == "auth.getSession") return {200, R"({"session": {"name": ")" + (good == "1" ? QByteArray("tester") : next) + R"(", "key": "sk-)" + good + R"("}})"};
+			if (p["sk"] != "sk-" + good) return {403, R"({"error": 9, "message": "Invalid session key"})"};
+			for (int i = 0; p.contains(QStringLiteral("track[%1]").arg(i)); ++i) arrived << p[QStringLiteral("track[%1]").arg(i)];
+			return {200, R"({"scrobbles": {"@attr": {"accepted": 1, "ignored": 0}}})"};
+		};
+		{
+			ListenBrainz lb(&playback, &library);
+			lb.setAddress(service.address());
+			lb.connectWith("tok-1");
+			ASSERT_TRUE(until([&] { return lb.on() && !lb.busy(); }));
+			good = "2";
+			lb.listened(heard("One"));
+			lb.listened(heard("Two"));
+			ASSERT_TRUE(until([&] { return lb.failed() && lb.waiting() == 2; }));
+			lb.connectWith("tok-2");
+			ASSERT_TRUE(until([&] { return lb.user().toUtf8() == next; }));
+			if (!same) EXPECT_TRUE(lb.said().contains("that waited for the account before will not be sent")) << lb.said().toStdString();
+			lb.listened(heard("Three"));
+			ASSERT_TRUE(until([&] { return lb.waiting() == 0 && arrived.contains("Three"); })) << lb.said().toStdString();
+			EXPECT_EQ(arrived.join(", ").toStdString(), same ? "One, Two, Three" : "Three");
+			EXPECT_FALSE(lb.failed());
+		}
+		arrived.clear();
+		good = "1";
+		LastFm fm(&playback, &library);
+		fm.setKey("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
+		fm.setAddresses(service.address() + "/2.0/", service.address() + "/allow");
+		fm.setAskEvery(50);
+		fm.setOpenPage([](const QUrl&) { return true; });      // the listener allows it at once
+		fm.connectAccount();
+		ASSERT_TRUE(until([&] { return fm.on(); }));
+		good = "2";
+		fm.listened(heard("One"));
+		fm.listened(heard("Two"));
+		ASSERT_TRUE(until([&] { return fm.failed() && fm.waiting() == 2; }));
+		EXPECT_FALSE(fm.said().contains("disconnect")) << fm.said().toStdString();       // that would throw away what waits
+		fm.connectAccount();
+		ASSERT_TRUE(until([&] { return fm.user().toUtf8() == next; }));
+		if (!same) EXPECT_TRUE(fm.said().contains("that waited for the account before will not be sent")) << fm.said().toStdString();
+		fm.listened(heard("Three"));
+		ASSERT_TRUE(until([&] { return fm.waiting() == 0 && arrived.contains("Three"); })) << fm.said().toStdString();
+		EXPECT_EQ(arrived.join(", ").toStdString(), same ? "One, Two, Three" : "Three");
+	}
+}
+
+// Disconnected while another token is being looked at: nothing connects the account afterwards.
+TEST(App, DisconnectedWhileATokenIsLookedAtItStaysSo) {
+	Shelf shelf("app-token-checked");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	FakeCatalogue service;
+	service.answer_asked = [&](const FakeCatalogue::Asked&) -> std::pair<int, QByteArray> { return {200, R"({"code": 200, "valid": true, "user_name": "tester", "token": "tok"})"}; };
+	ListenBrainz lb(&playback, &library);
+	lb.setAddress(service.address());
+	lb.connectWith("tok-1");
+	lb.forget();
+	until([] { return false; }, 500);
+	EXPECT_FALSE(lb.on());
+	EXPECT_FALSE(lb.busy());
+	bool opened = false;
+	LastFm fm(&playback, &library);
+	fm.setKey("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
+	fm.setAddresses(service.address() + "/2.0/", service.address() + "/allow");
+	fm.setOpenPage([&](const QUrl&) { return opened = true; });
+	fm.connectAccount();
+	fm.forget();
+	until([] { return false; }, 500);
+	EXPECT_FALSE(opened);
+	EXPECT_FALSE(fm.waitingForYou());
+}
+
+// The track that is heard as Arietta quits counts like any other: the library, ListenBrainz, Last.fm
+// and the server it comes from are told, though the program ends. The objects are those of main.cpp,
+// made and gone in its order. The accounts were gone before the session said what was heard, so every
+// evening's last track was missing there; and the place to go on from is still the one it was left at.
+TEST(App, TheTrackHeardAsAriettaQuitsIsSaidToEverybody) {
+	Shelf shelf("app-quit-heard");
+	shelf.put("Long Band - Long Album (2021)/01 - Long.wav", 40);
+	{
+		arietta::Library library(shelf.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(library, options);
+	}
+	FakeCatalogue down;            // both services: what they are to get waits in the library
+	down.answer = [](const QString&) { return std::pair<int, QByteArray>{503, "{}"}; };
+	FakeCatalogue server;
+	const Bytes pcm((size_t)4 * 8000 * 2, 0), wav = test_files::wav(1, 8000, 16, pcm);
+	const QByteArray song(reinterpret_cast<const char*>(wav.data()), (qsizetype)wav.size());
+	int plays = 0;
+	server.answer = [&](const QString& path) -> std::pair<int, QByteArray> {
+		const QByteArray album = R"({"id": "al-1", "name": "Server Album", "artist": "Server Band", "songCount": 1, "song": [{"id": "so-1", "title": "Song", "artist": "Server Band", "albumId": "al-1", "track": 1, "duration": 4, "suffix": "wav"}]})";
+		if (path.startsWith("/rest/stream.view")) return {200, song};
+		if (path.startsWith("/System/")) return {404, ""};
+		plays += path.startsWith("/rest/scrobble.view");
+		QByteArray more;
+		if (path.startsWith("/rest/getAlbumList2.view")) more = R"(, "albumList2": {"album": [)" + album + "]}";
+		if (path.startsWith("/rest/getAlbum.view")) more = R"(, "album": )" + album;
+		return {200, R"({"subsonic-response": {"status": "ok", "version": "1.16.1")" + more + "}}"};
+	};
+	{
+		QFile state(shelf.state);
+		ASSERT_TRUE(state.open(QIODevice::WriteOnly));
+		state.write(R"({"version": 1, "settings": {"listenbrainzToken": "tok", "listenbrainzUser": "tester", "lastfmSession": "sk-1", "lastfmUser": "tester",
+		             "servers": [{"key": "k1", "product": "navidrome", "address": ")" + server.address().toLatin1() + R"(", "user": "me", "salt": "s", "token": "t"}]}})");
+	}
+	const auto a_run = [&](const std::function<void(LibraryStore&, Playback&, Servers&)>& hears) {
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		ListenBrainz listenbrainz(&playback, &library);
+		listenbrainz.setAddress(down.address());
+		LastFm lastfm(&playback, &library);
+		lastfm.setKey("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
+		lastfm.setAddresses(down.address(), down.address());
+		Servers servers(&playback, {});
+		const auto ending = qScopeGuard([&playback] { playback.endSession(); });
+		ASSERT_TRUE(listenbrainz.on() && lastfm.on());
+		ASSERT_EQ(servers.kept()->count(), 1);
+		hears(library, playback, servers);
+	};
+	a_run([&](LibraryStore& library, Playback& playback, Servers&) {
+		qint64 album = 0;
+		for (int i = 0; i < library.albums()->count(); ++i)
+			if (library.albums()->value(i, "title").toString() == "Long Album") album = library.albums()->value(i, "albumId").toLongLong();
+		playback.playAlbum(album);
+		ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 0.1; }));
+		playback.seek(25);
+		ASSERT_TRUE(until([&] { return playback.position() > 26 && playback.position() < 30; }));
+	});
+	{
+		arietta::Library library(shelf.db.toStdString());
+		EXPECT_EQ(library.waiting(ListenBrainz::kService), 1);
+		EXPECT_EQ(library.waiting(LastFm::kService), 1);
+		for (const arietta::AlbumRow& a : library.albums({}))
+			if (a.title == "Long Album") EXPECT_EQ(library.album_tracks(a.id, false).at(0).play_count, 1);
+	}
+	a_run([&](LibraryStore&, Playback& playback, Servers& servers) {
+		// Where the one before was left: queue and place are as they were as it ended.
+		ASSERT_TRUE(until([&] { return playback.queue()->count() == 1; }));
+		EXPECT_FALSE(playback.playing());
+		playback.togglePause();
+		ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 20; }));
+		EXPECT_LT(playback.position(), 32);
+		servers.show("k1");
+		ASSERT_TRUE(until([&] { return servers.albums()->count() == 1; }));
+		servers.playAlbum("al-1");
+		ASSERT_TRUE(until([&] { return playback.title() == "Song" && playback.position() > 2.6; }, 12000));
+		EXPECT_EQ(plays, 0);
+	});
+	EXPECT_EQ(plays, 1);
+}
+
+// What was set for the output is kept as it was, whatever is still kept after the session has ended:
+// the servers are waited for then for up to two seconds, in which the state's own timer, a phone or
+// Last.fm may have the state written. Mono, the levels of a mix and the filter of DSD made into PCM
+// were then written as those of a new output, and were gone at the next start.
+TEST(App, WhatIsKeptAfterTheSessionHasEndedLeavesTheOutputsSettings) {
+	Shelf shelf("app-quit-settings");
+	LibraryStore library(shelf.db);
+	QJsonObject as_it_ended;
+	const auto outputs = [&] {
+		QFile state(shelf.state);
+		return state.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(state.readAll()).object().value("outputs").toObject() : QJsonObject();
+	};
+	{
+		Playback playback(&library, shelf.state, nowhere());
+		playback.setMono(true);
+		playback.setMixLevels(-4.5, -6, true);
+		playback.setDsdToPcm(1, true);
+		playback.setCrossfeed(2);
+		playback.setUpsampling(true);
+		playback.setToDsd(128);
+		playback.endSession();
+		as_it_ended = outputs();
+		ASSERT_EQ(as_it_ended.size(), 1);
+		playback.setSetting("window", QVariantMap{{"x", 1}});
+		EXPECT_EQ(QJsonDocument(outputs()).toJson().toStdString(), QJsonDocument(as_it_ended).toJson().toStdString());
+	}
+	Playback again(&library, shelf.state, nowhere());
+	EXPECT_EQ(again.setting("window").toMap().value("x").toInt(), 1);
+	EXPECT_TRUE(again.mono());
+	EXPECT_EQ(again.mixCentre(), -4.5);
+	EXPECT_EQ(again.mixSurrounds(), -6);
+	EXPECT_TRUE(again.mixLfe());
+	EXPECT_EQ(again.dsdFilter(), 1);
+	EXPECT_TRUE(again.dsdUp());
+	EXPECT_EQ(again.crossfeed(), 2);
+	EXPECT_TRUE(again.upsampling());
+	EXPECT_EQ(again.toDsd(), 128);
+}
+
+// ... and main.cpp ends the session after the window has gone and before any of those it tells.
+TEST(App, TheSessionEndsBeforeThoseItTells) {
+	std::ifstream in(fs::path(ARIETTA_SOURCE_DIR) / "src" / "app" / "main.cpp");
+	const std::string text((std::istreambuf_iterator<char>(in)), {});
+	if (text.empty()) GTEST_SKIP() << "the sources are not here";
+	const size_t end = text.find("playback.endSession();");
+	ASSERT_NE(end, std::string::npos) << "the session ends with `playback`, after everybody who is to be told of the last track";
+	for (const char* who : {"\tListenBrainz listenbrainz(", "\tLastFm lastfm(", "\tServers servers("}) {
+		const size_t made = text.find(who);
+		ASSERT_NE(made, std::string::npos) << who;
+		EXPECT_LT(made, end) << who << ": made after it, so gone before it";
+	}
+	EXPECT_GT(text.find("\tQQmlApplicationEngine engine;"), end) << "the window would be shown an empty session as it goes";
 }
 
 // What was heard is scrobbled to the listener's own Last.fm account: only in a build with the
@@ -8337,9 +9047,25 @@ TEST(App, AServerIsAskedWhereItIsSafest) {
 
 	// Typed without a scheme: HTTPS first.
 	EXPECT_EQ(kept_at(QString("127.0.0.1:%1/music").arg(safe.serverPort())), (safe.address() + "/music").toStdString());
-	// Plain HTTP where HTTPS is not spoken, after one try.
-	EXPECT_EQ(kept_at(QString("127.0.0.1:%1/music").arg(plain.serverPort())), (plain.address() + "/music").toStdString());
-	EXPECT_EQ(plain.tls_hellos, 1);
+	// Where HTTPS is not spoken it is said, and nothing of the listener's goes there ...
+	EXPECT_EQ(kept_at(QString("127.0.0.1:%1/music").arg(plain.serverPort())),
+	          "failed: The server does not offer encryption (HTTPS), so your name and password were not sent to it. To ask it without encryption, type http:// in front of its address.");
+	EXPECT_EQ(plain.tls_hellos, 2);       // the question, and the look at what refused it
+	ASSERT_FALSE(plain.asked.empty());
+	for (const FakeCatalogue::Asked& q : plain.asked) {
+		EXPECT_EQ(q.path, "/music/System/Info/Public");
+		EXPECT_TRUE(q.auth.isEmpty() && q.body.isEmpty());
+	}
+	// ... until http:// is typed.
+	EXPECT_EQ(kept_at(plain.address() + "/music"), (plain.address() + "/music").toStdString());
+	// Nobody there at all is another matter.
+	QTcpServer nobody;
+	ASSERT_TRUE(nobody.listen(QHostAddress::LocalHost));
+	const quint16 closed = nobody.serverPort();
+	nobody.close();
+#ifndef _WIN32                              // (Wine never reports a refused connection)
+	EXPECT_EQ(kept_at(QString("127.0.0.1:%1/music").arg(closed)).substr(0, 41), "failed: The server could not be reached (");
+#endif
 	// Sent on to HTTPS: kept there, and nothing but the first question went to the plain address.
 	EXPECT_EQ(kept_at(moving.address() + "/music"), (safe.address() + "/music").toStdString());
 	// Only the question anybody may ask (Qt under Wine sometimes sends it twice, where a
@@ -8349,6 +9075,97 @@ TEST(App, AServerIsAskedWhereItIsSafest) {
 		EXPECT_EQ(q.path, "/music/System/Info/Public");
 		EXPECT_TRUE(q.auth.isEmpty() && q.body.isEmpty());
 	}
+#endif
+}
+
+// A server typed without a scheme that does speak HTTPS is never asked in the clear, whatever comes
+// of asking it: a certificate nobody vouches for was taken for "no HTTPS here", and the name and
+// token (and the password itself, where what answered in the clear took no tokens or said it was a
+// Jellyfin) went out in the clear to whoever answered at that port. The words name the certificate.
+TEST(App, AServerThatSpeaksHttpsIsNeverAskedInTheClear) {
+#if !QT_CONFIG(ssl)
+	GTEST_SKIP() << "Qt was built without TLS";
+#else
+	if (!QSslSocket::supportsSsl()) GTEST_SKIP() << "no TLS here";
+	std::string certificate, key;
+	if (!arietta::TlsStream::make_certificate(certificate, key, "127.0.0.1")) GTEST_SKIP() << "built without OpenSSL";
+	Shelf shelf("app-server-in-the-clear");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	Servers servers(&playback, {});
+	const auto subsonic = [](const QByteArray& rest) { return BothWays::http(200, R"({"subsonic-response": {"version": "1.16.1", )" + rest + "}}"); };
+	const QByteArray fine = subsonic(R"("status": "ok", "albumList2": {})");
+	const auto add = [&](BothWays& server, const QString& scheme = {}) {
+		servers.add(scheme + QStringLiteral("127.0.0.1:%1").arg(server.serverPort()), "me", "secret-words");
+		ASSERT_TRUE(until([&] { return !servers.busy(); }, 20000));
+		EXPECT_GE(server.hellos, 1);
+		EXPECT_EQ(server.in_the_clear().join('\n').toStdString(), "");
+	};
+	// What it says to somebody who asks in the clear: "this is HTTPS", "no tokens here", "I am a Jellyfin".
+	const std::vector<std::function<QByteArray(const BothWays::Asked&)>> in_the_clear{
+		[](const BothWays::Asked&) { return BothWays::http(400, "Client sent an HTTP request to an HTTPS server.\n"); },
+		[&](const BothWays::Asked& a) { return a.first.contains("/System/") ? BothWays::http(404) : subsonic(R"("status": "failed", "error": {"code": 41, "message": "no"})"); },
+		[](const BothWays::Asked& a) { return a.first.contains("/System/Info/Public") ? BothWays::http(200, R"({"ProductName": "Jellyfin Server", "Id": "abc", "ServerName": "x"})") : BothWays::http(401, "{}"); },
+	};
+	for (const auto& plain : in_the_clear) {
+		BothWays server(QByteArray::fromStdString(certificate), QByteArray::fromStdString(key));
+		server.answer = [&](const BothWays::Asked& a) { return a.safe ? fine : plain(a); };
+		add(server);
+		EXPECT_TRUE(servers.failed());
+		EXPECT_TRUE(servers.said().contains("certificate")) << servers.said().toStdString();
+		EXPECT_TRUE(servers.said().endsWith("To ask it without encryption, type http:// in front of its address.")) << servers.said().toStdString();
+		EXPECT_EQ(servers.kept()->count(), 0);
+		// Typed with its scheme, the reason is the same.
+		add(server, "https://");
+		EXPECT_TRUE(servers.failed());
+		EXPECT_TRUE(servers.said().contains("certificate")) << servers.said().toStdString();
+		EXPECT_EQ(servers.kept()->count(), 0);
+	}
+
+	// A certificate that is good, and a server that closes the connection over the question anybody
+	// may ask (a proxy that knows no such address): it is asked on by HTTPS, and kept where it lets in.
+	const QSslConfiguration before = QSslConfiguration::defaultConfiguration();
+	QSslConfiguration with = before;
+	with.addCaCertificate(QSslCertificate(QByteArray::fromStdString(certificate)));
+	QSslConfiguration::setDefaultConfiguration(with);
+	{
+		BothWays server(QByteArray::fromStdString(certificate), QByteArray::fromStdString(key));
+		server.answer = [&](const BothWays::Asked& a) { return a.safe ? QByteArray() : BothWays::http(400); };
+		add(server);
+		EXPECT_TRUE(servers.failed());
+		EXPECT_EQ(servers.kept()->count(), 0);
+		server.answer = [&](const BothWays::Asked& a) { return a.first.contains("/System/") ? QByteArray() : fine; };
+		add(server);
+		EXPECT_FALSE(servers.failed()) << servers.said().toStdString();
+		EXPECT_EQ(servers.kept()->count(), 1);
+		EXPECT_EQ(servers.kept()->value(0, "address").toString(), QStringLiteral("https://127.0.0.1:%1").arg(server.serverPort()));
+	}
+	// One whose TLS does not get as far as its certificate: Qt says of it what it says of a server
+	// without HTTPS (no status, neither of its two signs).
+	for (const BothWays::Hello hello : {BothWays::Hello::OtherVersion, BothWays::Hello::WantsCertificate}) {
+		BothWays server(QByteArray::fromStdString(certificate), QByteArray::fromStdString(key));
+		server.hello = hello;
+		server.answer = [&](const BothWays::Asked& a) { return a.first.contains("/System/") ? BothWays::http(404) : fine; };
+		add(server);
+		EXPECT_TRUE(servers.failed());
+		EXPECT_TRUE(servers.said().contains("could not be reached")) << servers.said().toStdString();
+		EXPECT_EQ(servers.kept()->count(), 1);
+	}
+	// One that keeps its connections: a wrong password, and as it is added again nothing comes any
+	// more. Over a connection that is there already Qt does not say again that it is HTTPS.
+	{
+		BothWays server(QByteArray::fromStdString(certificate), QByteArray::fromStdString(key));
+		server.keeps = true;
+		server.answer = [&](const BothWays::Asked& a) { return a.first.contains("/System/") ? BothWays::http(404) : subsonic(R"("status": "failed", "error": {"code": 40, "message": "no"})"); };
+		add(server);
+		EXPECT_TRUE(servers.said().contains("password")) << servers.said().toStdString();
+		server.hangs = true;
+		servers.setWait(1500);
+		add(server);
+		EXPECT_TRUE(servers.failed());
+		EXPECT_TRUE(servers.said().contains("could not be reached")) << servers.said().toStdString();
+	}
+	QSslConfiguration::setDefaultConfiguration(before);
 #endif
 }
 
@@ -8368,6 +9185,7 @@ TEST(App, AJellyfinServerOfTheListenersOwn) {
 	}();
 	FakeCatalogue server;
 	QList<QByteArray> signed_in_as;
+	bool withdrawn = false;                 // the token is good no longer (ended on the server)
 	server.answer_asked = [&](const FakeCatalogue::Asked& a) -> std::pair<int, QByteArray> {
 		const QUrl url("http://x" + a.path);
 		const QUrlQuery q(url);
@@ -8381,10 +9199,11 @@ TEST(App, AJellyfinServerOfTheListenersOwn) {
 			if (a.method != "POST" || a.auth.contains("Token=")) return {400, ""};
 			const QJsonObject body = QJsonDocument::fromJson(a.body).object();
 			signed_in_as << a.body;
+			withdrawn = false;
 			if (body.value("Username").toString() != "me" || body.value("Pw").toString() != "jelly words") return {401, ""};
 			return {200, R"({"User": {"Name": "me", "Id": "u-77"}, "AccessToken": "tok-123", "ServerId": "f00d"})"};
 		}
-		if (!a.path.contains("ApiKey=tok-123") && !a.auth.contains(R"(Token="tok-123")")) return {401, ""};
+		if (withdrawn || (!a.path.contains("ApiKey=tok-123") && !a.auth.contains(R"(Token="tok-123")"))) return {401, ""};
 		if (path == "/jf/Sessions/Logout") return {204, ""};
 		if (path.startsWith("/jf/UserPlayedItems/")) return a.method == "POST" && q.queryItemValue("userId") == "u-77" ? std::pair<int, QByteArray>{200, "{}"} : std::pair<int, QByteArray>{400, ""};
 		if (path.startsWith("/jf/Audio/so-")) return q.queryItemValue("static") == "true" ? std::pair<int, QByteArray>{200, song} : std::pair<int, QByteArray>{400, ""};
@@ -8485,6 +9304,19 @@ TEST(App, AJellyfinServerOfTheListenersOwn) {
 	EXPECT_EQ(servers.kept()->value(0, "key").toString(), key);
 	EXPECT_EQ(servers.kept()->value(0, "address").toString(), elsewhere);
 	EXPECT_TRUE(servers.said().contains("is among your servers already")) << servers.said().toStdString();
+
+	// The server takes the token no longer: said, with what mends it. Added again it is the one that is
+	// there, so the songs of it in the queue play on (forgotten first, it would come back as another).
+	withdrawn = true;
+	servers.showAlbums();
+	ASSERT_TRUE(until([&] { return servers.failed(); }));
+	EXPECT_TRUE(servers.said().contains("add it again")) << servers.said().toStdString();
+	EXPECT_FALSE(servers.said().contains("forget")) << servers.said().toStdString();
+	servers.add(elsewhere, "me", "jelly words");
+	ASSERT_TRUE(until([&] { return !servers.busy(); }, 10000));
+	EXPECT_FALSE(servers.failed()) << servers.said().toStdString();
+	ASSERT_EQ(servers.kept()->count(), 1);
+	EXPECT_EQ(servers.kept()->value(0, "key").toString(), key);
 
 	// Kept: the token, not the password.
 	playback.saveState();
@@ -8780,6 +9612,30 @@ void idle_for(int ms) { until([] { return false; }, ms); }
 // A newer Arietta: nobody is asked unless the listener switches it on or presses "Look now"; of
 // the answer only a version in the tag is taken, the page is made from the project's address and
 // never from the answer, and a newer release is said once in the bar and then under the setting.
+// From the Microsoft Store: it brings newer ones, so nobody is asked, whatever was set before.
+TEST(App, AnAriettaFromTheStoreLooksForNoReleases) {
+	Shelf shelf("app-releases-store");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	playback.setSetting(QStringLiteral("releases"), true);
+	FakeCatalogue github;
+	qputenv("ARIETTA_TEST_STORE", "1");
+	{
+		ReleaseWatch releases(&playback, 0);
+		releases.setAddress(github.address() + "/repos/ariettaplayer/arietta");
+		releases.setMayAsk(true);
+		EXPECT_TRUE(releases.store());
+		EXPECT_FALSE(releases.on());
+		EXPECT_FALSE(releases.askFirst());
+		releases.lookNow();
+		releases.lookIfDue();
+		idle_for(300);
+	}
+	qunsetenv("ARIETTA_TEST_STORE");
+	EXPECT_TRUE(github.asked.isEmpty());
+	EXPECT_FALSE(ReleaseWatch(&playback, 60000).store());
+}
+
 TEST(App, ANewerReleaseIsSaidOnlyWhereAsked) {
 	Shelf shelf("app-releases");
 	LibraryStore library(shelf.db);

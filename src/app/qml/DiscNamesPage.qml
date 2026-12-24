@@ -29,14 +29,16 @@ Item {
         }
         return { title: album.text, artist: albumArtist.text, year: year.text, genre: genre.text, tracks: tracks }
     }
+    // (Spaces typed around a name are no change, and neither are those the disc itself has there.)
+    function differs(text, was) { return text !== (was ?? "") && text.trim() !== (was ?? "") }
     function same() {
         const now = collect()
         const was = start.tracks ?? []
-        if (now.title.trim() !== (start.title ?? "") || now.artist.trim() !== (start.artist ?? "")
-            || now.year.trim() !== (start.year ?? "") || now.genre.trim() !== (start.genre ?? "") || now.tracks.length !== was.length)
+        if (differs(now.title, start.title) || differs(now.artist, start.artist) || differs(now.year, start.year)
+            || differs(now.genre, start.genre) || now.tracks.length !== was.length)
             return false
         for (let i = 0; i < was.length; ++i)
-            if (now.tracks[i].title.trim() !== (was[i].title ?? "") || now.tracks[i].artist.trim() !== (was[i].artist ?? "")) return false
+            if (differs(now.tracks[i].title, was[i].title) || differs(now.tracks[i].artist, was[i].artist)) return false
         return true
     }
     function fill() {

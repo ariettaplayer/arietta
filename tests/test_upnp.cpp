@@ -9,9 +9,11 @@
 #include <chrono>
 #include <cstring>
 #include <functional>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "engine/http_lite.h"
@@ -19,8 +21,10 @@
 #include "engine/net.h"
 #include "engine/session.h"
 #include "engine/source.h"
+#include "engine/tap.h"
 #include "engine/upnp.h"
 #include "engine/dsd_stream.h"
+#include "engine/endpoint_output.h"
 #include "engine/upnp_output.h"
 #include "engine/xml_lite.h"
 #include "fake_renderer.h"
@@ -79,6 +83,63 @@ bool write_all(UpnpOutput& out, const Bytes& audio, size_t piece = 6000) {
 	return true;
 }
 
+// Somebody at the player itself: its own remote, or another program that plays to it.
+void at_the_player(const fake::Renderer& player, const std::string& order) {
+	const UpnpPlayer p = player.player();
+	EXPECT_TRUE(upnp_tell(p.transport, p.transport_kind, order, {{"InstanceID", "0"}, {"Speed", "1"}}).ok) << order;
+}
+
+// Until the output has taken nothing for a while: what it keeps, and the sockets, are full.
+bool takes_nothing(const Output& out, int for_ms = 1000, int ms = 20000) {
+	uint64_t last = out.written_bytes();
+	std::chrono::steady_clock::time_point moved = std::chrono::steady_clock::now();
+	return wait_for([&] {
+		if (const uint64_t now = out.written_bytes(); now != last) {
+			last = now;
+			moved = std::chrono::steady_clock::now();
+		}
+		return std::chrono::steady_clock::now() - moved > std::chrono::milliseconds(for_ms);
+	}, ms);
+}
+
+// A file of audio nobody looks at, and what a session says while it plays such files.
+QueueItem a_file(const std::string& title, uint32_t rate, unsigned bits, double seconds) {
+	QueueItem q;
+	q.ref = {test_files::write_file("upnp-" + title + ".wav", test_files::wav(2, rate, bits, Bytes((size_t)(rate * seconds) * 2 * bits / 8, 3)))};
+	q.title = title;
+	return q;
+}
+struct Said {
+	std::mutex mutex;
+	Names errors, notices;
+	SessionEvents events() {
+		SessionEvents on;
+		on.on_error = [this](const std::string& e) {
+			std::lock_guard lock(mutex);
+			errors.push_back(e);
+		};
+		on.on_notice = [this](const std::string& n) {
+			std::lock_guard lock(mutex);
+			notices.push_back(n);
+		};
+		return on;
+	}
+	Names failures() {
+		std::lock_guard lock(mutex);
+		return errors;
+	}
+	Names all() {
+		std::lock_guard lock(mutex);
+		Names both = errors;
+		both.insert(both.end(), notices.begin(), notices.end());
+		return both;
+	}
+};
+std::string title_of(const Session& session) {
+	const SessionState s = session.state();
+	return s.current >= 0 ? s.queue[(size_t)s.current].title : std::string();
+}
+
 // What a WAV stream holds behind its header.
 Bytes audio_of(const fake::Renderer::Fetch& fetch) { return fetch.body.size() > 44 ? Bytes(fetch.body.begin() + 44, fetch.body.end()) : Bytes(); }
 
@@ -103,6 +164,60 @@ void put64(Bytes& b, size_t at, uint64_t v, bool highest_first) {
 }
 
 }  // namespace
+
+// A look at the network that nobody wants any more ends soon, whatever it waits for: something to
+// read, a connection, a device's page, an answer to a question asked of everybody. The time given is
+// kept to all the same where nothing is given up.
+TEST(Net, ALookThatIsGivenUpEndsSoon) {
+	using Clock = std::chrono::steady_clock;
+	const auto ms_since = [](Clock::time_point t) { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count(); };
+	net::Listener listener;                    // takes connections, says nothing
+	std::string why;
+	ASSERT_TRUE(listener.listen(0, &why, true)) << why;
+	const std::string at = "http://127.0.0.1:" + std::to_string(listener.port()) + "/";
+	std::atomic<bool> asked{false};
+	{
+		const net::GiveUp until_asked(asked);
+		EXPECT_FALSE(net::given_up());
+		net::Stream s = net::connect_to("127.0.0.1", listener.port(), 1000, &why);
+		ASSERT_TRUE(s.valid()) << why;
+		char c = 0;
+		const auto begun = Clock::now();
+		EXPECT_LE(s.read(&c, 1, 300), 0);
+		EXPECT_GE(ms_since(begun), 290);
+		EXPECT_LT(ms_since(begun), 1500);
+	}
+	for (int what = 0; what < 3; ++what) {
+		SCOPED_TRACE(what);
+		asked = false;
+		std::thread later([&] {
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			asked = true;
+		});
+		const auto begun = Clock::now();
+		{
+			const net::GiveUp until_asked(asked);
+			if (what == 0) {
+				net::Stream s = net::connect_to("127.0.0.1", listener.port(), 1000, &why);
+				char c = 0;
+				EXPECT_LE(s.read(&c, 1, 20000), 0);
+			} else if (what == 1) {
+				UpnpPlayer player;
+				EXPECT_FALSE(upnp_at(at, player, &why));
+			} else {
+				std::string id;
+				EndpointPlace place;
+				EXPECT_FALSE(endpoint_at("127.0.0.1:" + std::to_string(listener.port()), "", place, &why));
+			}
+			EXPECT_TRUE(net::given_up());
+			EXPECT_FALSE(net::connect_to("127.0.0.1", listener.port(), 1000, &why).valid());
+		}
+		EXPECT_LT(ms_since(begun), 1500);
+		EXPECT_GE(ms_since(begun), 150);
+		later.join();
+		EXPECT_FALSE(net::given_up());          // only while it stood
+	}
+}
 
 TEST(Net, AddressesQuestionsAndAnswers) {
 	Url u = parse_url("http://192.168.1.20:8080/a/b.xml?c=d");
@@ -1256,6 +1371,100 @@ TEST(UpnpOutput, APlayerIsLeftAtRestBeforeItIsToldSomethingNew) {
 	for (size_t i = 0; i + 1 < orders.size(); ++i) EXPECT_FALSE(orders[i] == "Stop" && orders[i + 1] == "Stop") << "told to stop twice in a row, at " << i;
 }
 
+// Whoever waits for the output may give that up (net::GiveUp: another entry was clicked). Then only
+// a question is dropped. A player told to stop has stopped before it is told anything else, and it is
+// not told to play what nobody wants any more.
+TEST(UpnpOutput, APlayerIsLeftAtRestAlsoWhereTheOpeningIsGivenUp) {
+	fake::Renderer device({.stop_takes_ms = 700});
+	net::Listener somewhere;                   // (takes its connection, and says nothing)
+	{
+		// Somebody else plays something to it.
+		const UpnpPlayer player = device.player();
+		ASSERT_TRUE(somewhere.listen(0, nullptr, true));
+		const std::string address = "http://127.0.0.1:" + std::to_string(somewhere.port()) + "/x.wav";
+		ASSERT_TRUE(upnp_tell(player.transport, player.transport_kind, "SetAVTransportURI", {{"InstanceID", "0"}, {"CurrentURI", address}, {"CurrentURIMetaData", ""}}).ok);
+		ASSERT_TRUE(upnp_tell(player.transport, player.transport_kind, "Play", {{"InstanceID", "0"}, {"Speed", "1"}}).ok);
+		ASSERT_EQ(device.state(), "PLAYING");
+	}
+	UpnpOutput out(to(device));
+	std::string why;
+	std::atomic<bool> leaving{false};
+	std::thread elsewhere([&] {
+		wait_for([&] { return device.orders().back() == "Stop"; });
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		leaving = true;
+	});
+	{
+		const net::GiveUp unless_wanted(leaving);
+		EXPECT_FALSE(out.open(pcm(44100, PcmFormat::S16, 16), &why));
+	}
+	elsewhere.join();
+	EXPECT_EQ(device.state(), "STOPPED");
+	EXPECT_EQ(device.orders(), (Names{"SetAVTransportURI", "Play", "Stop"}));
+	// What was asked for instead.
+	ASSERT_TRUE(out.open(pcm(44100, PcmFormat::S16, 16), &why)) << why;
+	EXPECT_EQ(device.orders(), (Names{"SetAVTransportURI", "Play", "Stop", "SetAVTransportURI", "Play"}));
+	EXPECT_TRUE(device.faults().empty()) << device.faults()[0];
+}
+
+// Given up while it was asked what it takes, a player has not said that it takes no DSD: it is asked
+// again for the next track, and gets its DSD as DSD.
+TEST(UpnpOutput, WhatAPlayerTakesIsAskedAgainWhereThatWasGivenUp) {
+	fake::Renderer device({.says_dsd = true});
+	UpnpOutput::Options options = to(device);
+	// Its page comes from a door of its own here, the first time late.
+	HttpAnswer page;
+	ASSERT_TRUE(http_ask("GET", device.description(), {}, {}, page, 3000));
+	const std::string at = "http://127.0.0.1:" + std::to_string(parse_url(device.description()).port);
+	for (const char* control : {"/control/play", "/control/takes"}) {
+		const size_t where = page.body.find(std::string("<controlURL>") + control);
+		ASSERT_NE(where, std::string::npos);
+		page.body.insert(where + 12, at);
+	}
+	net::Listener door;
+	ASSERT_TRUE(door.listen(0, nullptr, true));
+	std::atomic<bool> leaving{false}, over{false};
+	std::atomic<int> asked{0};
+	std::thread pages([&] {
+		while (!over) {
+			net::Stream in = door.accept(20);
+			HttpRequest request;
+			if (!in.valid() || !read_request(in, request, 1000)) continue;
+			if (++asked == 1) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+				leaving = true;                       // and nobody waits for it any more
+				std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			}
+			const std::string head = http_head(200, {{"Content-Type", "text/xml"}, {"Content-Length", std::to_string(page.body.size())}, {"Connection", "close"}});
+			in.write_all(head.data(), head.size(), 1000);
+			in.write_all(page.body.data(), page.body.size(), 1000);
+		}
+	});
+	options.player.description = "http://127.0.0.1:" + std::to_string(door.port()) + "/desc/player.xml";
+	options.player.takes.clear();
+	AudioFormat dsd;
+	dsd.kind = SampleKind::DSD;
+	dsd.rate = 2822400;
+	dsd.channels = 2;
+	{
+		UpnpOutput out(options);
+		std::string why;
+		{
+			const net::GiveUp unless_wanted(leaving);
+			EXPECT_FALSE(out.open(dsd, &why));
+		}
+		EXPECT_EQ(asked, 1);
+		EXPECT_TRUE(device.orders().empty());
+		EXPECT_TRUE(out.open(dsd, &why)) << why;
+		EXPECT_EQ(asked, 2);
+		out.close();
+		EXPECT_TRUE(out.open(dsd, &why)) << why;                 // it has said it now
+		EXPECT_EQ(asked, 2);
+	}
+	over = true;
+	pages.join();
+}
+
 // A player that is gone while it plays (switched off, off the network, its network part
 // stopped): said, in words that tell what to do.
 TEST(UpnpOutput, APlayerThatGoesAwayIsSaid) {
@@ -1557,6 +1766,557 @@ TEST(UpnpOutput, APlayerThatWouldTakeMoreIsGivenItInPieces) {
 	writer.join();
 	out.close();
 	EXPECT_FALSE(out.failed()) << out.last_error();
+}
+
+// A player paused at its own remote takes nothing more, for as long as somebody likes. What is
+// asked here meanwhile is done all the same (until 2026-12-24 next, stop and another album waited
+// until somebody pressed "play" at the player: the output waited for room, and the player's thread
+// with it).
+TEST(UpnpOutput, WhatIsAskedIsDoneWhileThePlayerIsPausedAtItsOwnRemote) {
+	fake::Renderer device;
+	Said said;
+	// As the app has it: behind the output that keeps a copy for the pictures.
+	auto made = std::make_unique<TapOutput>(std::make_unique<UpnpOutput>(to(device)), std::make_shared<Tap>());
+	const Output& out = *made;
+	Session session(std::move(made), said.events());
+	session.play({a_file("paused-one", 96000, 24, 30), a_file("paused-two", 96000, 24, 30)});
+	ASSERT_TRUE(wait_for([&] { return title_of(session) == "paused-one" && device.played_seconds() > 0.5; }, 10000));
+	at_the_player(device, "Pause");
+	ASSERT_TRUE(takes_nothing(out));
+	EXPECT_EQ(device.state(), "PAUSED_PLAYBACK");
+	session.next();
+	// Asked before the pause at the player was taken over here, the next one plays; after that it is
+	// a pause like Arietta's own: the next one is there at once and waits for "play".
+	EXPECT_TRUE(wait_for([&] { return title_of(session) == "paused-two"; }, 8000)) << title_of(session);
+	if (session.state().paused) session.set_paused(false);
+	EXPECT_TRUE(wait_for([&] { return title_of(session) == "paused-two" && device.fetched().size() == 2 && device.played_seconds() > 0.5; }, 8000)) << title_of(session);
+	at_the_player(device, "Pause");
+	ASSERT_TRUE(takes_nothing(out));
+	session.halt();
+	EXPECT_TRUE(wait_for([&] { return !session.state().playing; }, 8000));
+	EXPECT_TRUE(wait_for([&] { return device.state() == "STOPPED"; }));
+	EXPECT_EQ(said.all(), Names{});
+	EXPECT_EQ(device.faults(), Names{});
+}
+
+// And such a pause ends with the player's own "play", however long it was and whatever was asked
+// here meanwhile: the same stream goes on, nothing is said, and not a sample is missing.
+TEST(UpnpOutput, APauseAtThePlayersOwnRemoteEndsWithItsPlay) {
+	fake::Renderer device;
+	Said said;
+	auto made = std::make_unique<UpnpOutput>(to(device));
+	const UpnpOutput& out = *made;
+	Session session(std::move(made), said.events());
+	const Bytes audio = noise(192000 * 6 * 11, 61);
+	QueueItem item;
+	item.ref = {test_files::write_file("upnp-paused.wav", test_files::wav(2, 192000, 24, audio))};
+	item.title = "paused";
+	session.play({item});
+	ASSERT_TRUE(wait_for([&] { return device.played_seconds() > 0.5; }, 10000));
+	at_the_player(device, "Pause");
+	ASSERT_TRUE(takes_nothing(out));
+	const uint64_t held = out.written_bytes();
+	EXPECT_LT(held, audio.size() / 6 * 8);                       // there is more to come (24 bits travel in 32)
+	for (int i = 0; i < 20; ++i) {
+		session.set_volume_db(0);                             // (as it is: nothing that is heard)
+		std::this_thread::sleep_for(std::chrono::milliseconds(60));
+	}
+	EXPECT_GT(out.written_bytes(), held);
+	std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+	EXPECT_EQ(device.state(), "PAUSED_PLAYBACK");
+	EXPECT_TRUE(session.state().playing);
+	at_the_player(device, "Play");
+	ASSERT_TRUE(wait_for([&] { return !session.state().playing; }, 20000));
+	ASSERT_EQ(device.fetched().size(), 1u);
+	EXPECT_TRUE(audio_of(device.fetched()[0]) == audio);
+	EXPECT_EQ(said.all(), Names{});
+}
+
+// A player that has played what it is sent for a while and stops in the middle of it was stopped:
+// at its own remote, or by another program that plays to it. It is left at that, and said: a pause here
+// too, and "play" goes on from there, with the audio as it is. (Until 2026-12-24 it was taken for one that does
+// not take the audio: made to play again four seconds later, at 48 kHz and 16 bits, and so were all
+// files after that.)
+TEST(UpnpOutput, AStopAtThePlayerIsLeftAtThat) {
+	fake::Renderer device;
+	Said said;
+	auto made = std::make_unique<UpnpOutput>(to(device));
+	const UpnpOutput& out = *made;
+	Session session(std::move(made), said.events());
+	session.play({a_file("stopped", 96000, 24, 40)});
+	ASSERT_TRUE(wait_for([&] { return device.played_seconds() > 6.5 && session.state().position > 6.2; }, 20000));
+	at_the_player(device, "Stop");
+	ASSERT_TRUE(wait_for([&] { return session.state().paused; }, 9000));
+	EXPECT_EQ(said.all(), Names{"Test Player was stopped at its own controls, or something else plays on it now: paused here, and \"play\" goes on from this place"});
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	EXPECT_EQ(device.orders(), (Names{"SetAVTransportURI", "Play", "Stop"}));      // the stop is the one at the player
+	EXPECT_EQ(out.capabilities().rates.back(), 192000u);
+	EXPECT_EQ(out.capabilities().max_bits, 24u);
+	session.set_paused(false);
+	ASSERT_TRUE(wait_for([&] { return device.fetched().size() == 2 && device.fetched()[1].body.size() > 44; }, 8000));
+	const Bytes second = device.fetched()[1].body;
+	EXPECT_EQ(second[24] | second[25] << 8 | second[26] << 16, 96000);
+	EXPECT_EQ(second[34], 24);
+	EXPECT_TRUE(wait_for([&] { return session.state().position > 6.3; }));
+	EXPECT_LT(session.state().position, 10.0);
+}
+
+// So is a stop while it fills up for the next track: it is known to play such audio, there is music
+// for it here, and it was at it. (It was told to play the same again, three times over, since
+// nothing of the new stream had been seen playing yet.)
+TEST(UpnpOutput, AStopWhileThePlayerFillsUpIsLeftAtThat) {
+	fake::Renderer device({.starts_after = 2.5, .playing_while_filling = false});
+	Said said;
+	Session session(std::make_unique<UpnpOutput>(to(device)), said.events());
+	session.play({a_file("fills-one", 96000, 24, 40), a_file("fills-two", 96000, 24, 40)});
+	ASSERT_TRUE(wait_for([&] { return session.state().position > 6.6; }, 20000));
+	session.next();
+	ASSERT_TRUE(wait_for([&] { return device.fetched().size() == 2 && device.fetched()[1].body.size() > 100000; }, 8000));
+	std::this_thread::sleep_for(std::chrono::milliseconds(700));
+	EXPECT_EQ(device.state(), "TRANSITIONING");
+	at_the_player(device, "Stop");
+	ASSERT_TRUE(wait_for([&] { return session.state().paused; }, 9000));
+	EXPECT_EQ(said.all(), Names{"Test Player was stopped at its own controls, or something else plays on it now: paused here, and \"play\" goes on from this place"});
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	EXPECT_EQ(device.fetched().size(), 2u);
+	EXPECT_EQ(device.state(), "STOPPED");
+	// And "play" begins that track, as it is.
+	session.set_paused(false);
+	ASSERT_TRUE(wait_for([&] { return device.fetched().size() == 3 && device.fetched()[2].body.size() > 44; }, 8000));
+	EXPECT_EQ(title_of(session), "fills-two");
+	EXPECT_EQ(device.fetched()[2].body[34], 24);
+}
+
+// How much a player has in hand is its own affair: one that holds half a second at a high rate is
+// stopped as well as one that holds ten. (What it had was measured by a second and a half, and it got
+// 48 kHz and 16 bits from then on.)
+TEST(UpnpOutput, AStopAtAPlayerThatHoldsLittleIsLeftAtThat) {
+	fake::Renderer device({.holds = 0.5, .narrow = true});
+	Said said;
+	auto made = std::make_unique<UpnpOutput>(to(device));
+	const UpnpOutput& out = *made;
+	Session session(std::move(made), said.events());
+	session.play({a_file("little", 192000, 24, 25)});
+	ASSERT_TRUE(wait_for([&] { return device.played_seconds() > 7.2; }, 20000));
+	at_the_player(device, "Stop");
+	ASSERT_TRUE(wait_for([&] { return session.state().paused; }, 9000));
+	EXPECT_EQ(said.all(), Names{"Test Player was stopped at its own controls, or something else plays on it now: paused here, and \"play\" goes on from this place"});
+	EXPECT_EQ(device.fetched().size(), 1u);
+	EXPECT_EQ(out.capabilities().max_bits, 24u);
+}
+
+// What tells such a stop from a network that has become too slow is that the player had what it
+// mostly has. One that had less and less of it, with music waiting here, is sent what takes less.
+TEST(UpnpOutput, APlayerWhoseNetworkIsTooSlowIsSentLess) {
+#ifdef _WIN32
+	GTEST_SKIP() << "Windows does not say how much of what was sent has arrived";
+#endif
+	fake::Renderer device({.holds = 0.5, .narrow = true, .slow_after = 6.5, .slow_rate = 192000 * 6 * 0.85});
+	Said said;
+	Session session(std::make_unique<UpnpOutput>(to(device)), said.events());
+	session.play({a_file("starved", 192000, 24, 25)});
+	ASSERT_TRUE(wait_for([&] { return device.fetched().size() == 2 && device.fetched()[1].body.size() > 44; }, 25000));
+	EXPECT_GT(session.state().position, 6.5);
+	const Bytes second = device.fetched()[1].body;
+	EXPECT_EQ(second[24] | second[25] << 8 | second[26] << 16, 48000);
+	EXPECT_EQ(second[34], 16);
+	EXPECT_EQ(said.failures(), Names{});
+}
+
+// A player that says "playing" at zero for seconds, plays nothing, and stops: nothing of that is its
+// playing it well, though Arietta's own clock runs meanwhile. It is sent something else, as one that
+// gives up at once is. (It was left at the stop, and sent the same again at every "play".)
+TEST(UpnpOutput, APlayerThatOnlySaysItPlaysIsSentSomethingElse) {
+	fake::Renderer high({.only_plain = true, .pretends_for = 7, .holds = 30});
+	fake::Renderer dsd({.says_dsd = true, .drops_dsd = true, .pretends_for = 7, .holds = 30});
+	Said of_high, of_dsd;
+	Session one(std::make_unique<UpnpOutput>(to(high)), of_high.events());
+	Session other(std::make_unique<UpnpOutput>(to(dsd)), of_dsd.events());
+	one.play({a_file("pretended", 96000, 24, 40)});
+	QueueItem bits;
+	bits.ref = {test_files::write_file("upnp-pretended.dsf", test_files::dsf(2, Bytes(705600 * 60, 0x69)))};
+	bits.title = "pretended";
+	other.play({bits});
+	EXPECT_TRUE(wait_for([&] { return high.played_seconds() > 1; }, 20000));
+	EXPECT_EQ(of_high.failures(), Names{});
+	ASSERT_EQ(high.fetched().size(), 2u);
+	const Bytes second = high.fetched()[1].body;
+	EXPECT_EQ(second[24] | second[25] << 8 | second[26] << 16, 48000);
+	EXPECT_EQ(second[34], 16);
+	EXPECT_TRUE(wait_for([&] { return dsd.played_seconds() > 1; }, 30000));
+	EXPECT_EQ(of_dsd.failures(), Names{});
+	ASSERT_EQ(dsd.fetched().size(), 3u);
+	EXPECT_EQ(fake::Renderer::dsd_of(dsd.fetched()[0]).form, "dsf");
+	EXPECT_EQ(fake::Renderer::dsd_of(dsd.fetched()[1]).form, "dff");
+	EXPECT_EQ(dsd.fetched()[2].kind, "audio/wav");
+}
+
+// One that gives no time at all and plays is believed too, once it has gone on so for half a minute
+// (here six seconds): a stop there is a stop.
+TEST(UpnpOutput, APlayerThatGivesNoTimeIsBelievedLater) {
+	fake::Renderer device({.says_where = false});
+	UpnpOutput::Options options = to(device);
+	options.timeless_ms = 6000;
+	Said said;
+	Session session(std::make_unique<UpnpOutput>(options), said.events());
+	session.play({a_file("timeless", 96000, 24, 30)});
+	ASSERT_TRUE(wait_for([&] { return device.played_seconds() > 8; }, 20000));
+	at_the_player(device, "Stop");
+	ASSERT_TRUE(wait_for([&] { return session.state().paused; }, 9000));
+	EXPECT_EQ(said.all(), Names{"Test Player was stopped at its own controls, or something else plays on it now: paused here, and \"play\" goes on from this place"});
+	EXPECT_EQ(device.fetched().size(), 1u);
+}
+
+// Nor is one that says no once to what it has played before (it was busy with something) sent
+// anything plainer from then on: it is asked again.
+TEST(UpnpOutput, ANoToWhatItHasPlayedBeforeIsNotAboutTheAudio) {
+	fake::Renderer device;
+	UpnpOutput out(to(device));
+	std::string why;
+	const AudioFormat high = pcm(96000, PcmFormat::S32, 24);
+	ASSERT_TRUE(out.open(high, &why)) << why;
+	ASSERT_TRUE(write_all(out, Bytes(96000 * 8 * 8, 0)));
+	ASSERT_TRUE(wait_for([&] { return out.played_bytes() > 96000 * 8 * 63 / 10; }, 12000));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1100));       // (seen at the next question)
+	device.refuse_once();
+	ASSERT_TRUE(out.open(high, &why)) << why;
+	EXPECT_NE(out.path().text.find("(WAV, 96 kHz, 24 bits)"), std::string::npos) << out.path().text;
+	EXPECT_EQ(out.capabilities().max_bits, 24u);
+}
+
+// The same with DSD: the form it played stays the one for it.
+TEST(UpnpOutput, AStopAtThePlayerDoesNotCostTheFormOfDsdItPlayed) {
+	fake::Renderer device({.says_dsd = true});
+	UpnpOutput out(to(device));
+	std::string why;
+	ASSERT_TRUE(out.open(dsd_format(), &why)) << why;
+	std::atomic<bool> end{false};
+	std::thread writer([&] {
+		const Bytes silence(14112, 0x69);
+		while (!end && out.write(silence.data(), silence.size(), end)) {}
+	});
+	EXPECT_TRUE(wait_for([&] { return device.played_seconds() > 6.5; }, 20000));
+	at_the_player(device, "Stop");
+	EXPECT_TRUE(wait_for([&] { return out.paused_there(nullptr) == true; }, 9000));
+	EXPECT_FALSE(out.failed()) << out.last_error();
+	end = true;
+	writer.join();
+	EXPECT_FALSE(out.can_retry());
+	out.close();
+	ASSERT_TRUE(out.open(dsd_format(), &why)) << why;
+	ASSERT_TRUE(write_all(out, Bytes(352800, 0x69)));
+	ASSERT_TRUE(wait_for([&] { return device.fetched().size() == 2 && device.fetched()[1].body.size() > 1000; }, 8000));
+	EXPECT_EQ(fake::Renderer::dsd_of(device.fetched()[0]).form, "dsf");
+	EXPECT_EQ(fake::Renderer::dsd_of(device.fetched()[1]).form, "dsf");
+}
+
+// A player that stops because no music came for a while (a disk that woke up, a server that was
+// slow) goes on by itself when there is some, with what it is known to play as it is.
+TEST(UpnpOutput, APlayerThatRanDryIsSentTheSameAgain) {
+	fake::Renderer device;
+	UpnpOutput out(to(device));
+	std::string why;
+	ASSERT_TRUE(out.open(pcm(96000, PcmFormat::S32, 24), &why)) << why;
+	ASSERT_TRUE(write_all(out, Bytes((size_t)(96000 * 8 * 5.8), 0)));
+	ASSERT_TRUE(wait_for([&] { return device.played_seconds() > 5.75; }, 12000));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1200));       // (asked once a second: seen at its last sample)
+	at_the_player(device, "Stop");
+	ASSERT_TRUE(wait_for([&] { return out.failed(); }, 9000));
+	EXPECT_TRUE(out.can_retry());
+	EXPECT_EQ(out.capabilities().rates.back(), 192000u);
+	EXPECT_EQ(out.capabilities().max_bits, 24u);
+}
+
+// A player that lets go of its stream while it is paused here (many do after a while, and somebody
+// may stop it there) is given a new one from the place when the pause ends. Told to play on, it
+// begins the old stream again from its beginning, or does nothing.
+// The pause key of an AV receiver's remote stops a stream that names no end, and its play key fetches
+// the stream anew from the first byte and counts from zero. The music goes on where it was, and the
+// time shown is right. (On 2026-12-24 the owner of one heard the song from its beginning while
+// the time here went on from the middle, and after some more presses playing failed.)
+class UpnpRemoteKeys : public testing::TestWithParam<std::tuple<const char*, bool>> {};
+TEST_P(UpnpRemoteKeys, APlayerPausedAndSetGoingAtItsRemoteGoesOnFromThePlace) {
+	const Bytes audio = noise(44100 * 4 * 40, 64);
+	const auto [key, open] = GetParam();
+	const std::string path = test_files::write_file(std::string("upnp-remote-keys-") + key + (open ? "-open" : "") + ".wav", test_files::wav(2, 44100, 16, audio));
+	fake::Renderer device({.whole_seconds = true, .begins_again = true, .keeps_old_open = open});
+	Said said;
+	Session session(std::make_unique<TapOutput>(std::make_unique<UpnpOutput>(to(device)), std::make_shared<Tap>()), said.events());
+	QueueItem item;
+	item.ref = {path};
+	item.title = "remote keys";
+	session.play({item});
+	// Between two looks at the player (one a second), when it has been seen to count two seconds on: a stop
+	// before that is not told from a player that does not take the stream.
+	ASSERT_TRUE(wait_for([&] { return session.state().position > 4.3; }, 15000));
+	for (size_t round = 1; round <= 2; ++round) {
+		SCOPED_TRACE(round);
+		at_the_player(device, key);
+		// It is a pause here too, and stands.
+		ASSERT_TRUE(wait_for([&] { return session.state().paused; }, 6000));
+		EXPECT_TRUE(session.state().playing);
+		const double at = session.state().position;
+		std::this_thread::sleep_for(std::chrono::milliseconds(700));
+		EXPECT_NEAR(session.state().position, at, 0.05);
+		at_the_player(device, "Play");
+		ASSERT_TRUE(wait_for([&] { return !session.state().paused; }, 4000));
+		ASSERT_TRUE(wait_for([&] { return device.fetched().size() == round + 1 && device.played_seconds() > 1.6; }, 8000));
+		// What it plays now is the file from there on, whole, behind a beginning of its own ...
+		const Bytes sent = device.fetched()[round].body;
+		ASSERT_GT(sent.size(), 100000u);
+		EXPECT_EQ(std::memcmp(sent.data(), "RIFF", 4), 0);
+		const auto found = std::search(audio.begin(), audio.end(), sent.begin() + 44, sent.begin() + 44 + 64);
+		ASSERT_NE(found, audio.end());
+		const double from = (double)(found - audio.begin()) / (44100 * 4);
+		EXPECT_EQ((found - audio.begin()) % 4, 0);
+		EXPECT_NEAR(from, at, 0.3);
+		EXPECT_TRUE(std::equal(sent.begin() + 44, sent.end(), found));
+		// ... and the time here is that of what is heard.
+		EXPECT_NEAR(session.state().position, from + device.played_seconds(), 1.1);
+	}
+	for (const std::string& what : said.all()) EXPECT_EQ(what, "Test Player was stopped at its own controls, or something else plays on it now: paused here, and \"play\" goes on from this place");
+	EXPECT_EQ(said.all().size(), key == std::string("Stop") ? 2u : 0u);
+	const Names told = device.orders();
+	EXPECT_EQ(std::count(told.begin(), told.end(), "SetAVTransportURI"), 1);      // never told anew from here
+	// Paused there and gone on with here.
+	at_the_player(device, key);
+	ASSERT_TRUE(wait_for([&] { return session.state().paused; }, 6000));
+	const double at = session.state().position;
+	session.set_paused(false);
+	ASSERT_TRUE(wait_for([&] { return device.played_seconds() > 1.2 && device.state() == "PLAYING" && session.state().position > at + 0.8; }, 8000));
+	EXPECT_LT(session.state().position, at + 5);
+	// Paused here and set going there.
+	std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+	session.set_paused(true);
+	ASSERT_TRUE(wait_for([&] { return device.state() == "PAUSED_PLAYBACK"; }));
+	std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+	EXPECT_TRUE(session.state().paused);
+	at_the_player(device, "Play");
+	EXPECT_TRUE(wait_for([&] { return !session.state().paused; }, 5000));
+	EXPECT_EQ(device.faults(), Names{});
+}
+INSTANTIATE_TEST_SUITE_P(TheKeysOfAnAvReceiver, UpnpRemoteKeys, testing::Combine(testing::Values("Stop", "Pause"), testing::Bool()));
+
+// A player that looks at the stream beside playing it (for its kind, or its names) is not one that begins again.
+TEST(UpnpOutput, ALookAtTheStreamBesidePlayingItMovesNothing) {
+	fake::Renderer device;
+	Said said;
+	Session session(std::make_unique<UpnpOutput>(to(device)), said.events());
+	session.play({a_file("looked-at", 44100, 16, 30)});
+	ASSERT_TRUE(wait_for([&] { return session.state().position > 4.0; }, 15000));
+	const Url to_stream = parse_url(device.fetched()[0].address);
+	{
+		net::Stream look = net::connect_to(to_stream.host, to_stream.port, 2000);
+		const std::string ask = "GET " + to_stream.path + " HTTP/1.1\r\nHost: x\r\n\r\n";
+		ASSERT_TRUE(look.write_all(ask.data(), ask.size(), 2000));
+		char some[300];
+		EXPECT_GT(look.read(some, sizeof some, 2000), 0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	EXPECT_NEAR(session.state().position, device.played_seconds(), 0.6);
+	EXPECT_EQ(device.fetched().size(), 1u);
+	EXPECT_EQ(device.state(), "PLAYING");
+	EXPECT_EQ(said.all(), Names{});
+}
+
+TEST(UpnpOutput, APlayerThatStopsDuringAPauseGoesOnFromThePlace) {
+	fake::Renderer device;
+	Said said;
+	Session session(std::make_unique<UpnpOutput>(to(device)), said.events());
+	const Bytes audio = noise(44100 * 4 * 4, 63);
+	QueueItem item;
+	item.ref = {test_files::write_file("upnp-let-go.wav", test_files::wav(2, 44100, 16, audio))};
+	item.title = "let go";
+	session.play({item});
+	ASSERT_TRUE(wait_for([&] { return session.state().position > 1.5; }, 10000));
+	session.set_paused(true);
+	ASSERT_TRUE(wait_for([&] { return device.state() == "PAUSED_PLAYBACK"; }));
+	const double at = session.state().position;
+	at_the_player(device, "Stop");
+	std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+	EXPECT_EQ(said.all(), Names{});
+	EXPECT_TRUE(session.state().paused);
+	session.set_paused(false);
+	ASSERT_TRUE(wait_for([&] { return device.fetched().size() == 2; }, 3000));
+	ASSERT_TRUE(wait_for([&] { return !session.state().playing; }, 12000));
+	ASSERT_EQ(device.fetched().size(), 2u);
+	// The rest of the file from there (its first fifteen milliseconds come up from silence).
+	const Bytes rest = audio_of(device.fetched()[1]);
+	ASSERT_LT(rest.size(), audio.size());
+	EXPECT_NEAR((double)(audio.size() - rest.size()) / (44100 * 4), at, 0.3);
+	EXPECT_TRUE(std::equal(rest.begin() + 44100 * 4 / 50, rest.end(), audio.end() - (long)rest.size() + 44100 * 4 / 50));
+	EXPECT_EQ(said.all(), Names{"Test Player let go of the stream during the pause; it is sent the music anew from the same place"});
+}
+
+// Another program that plays to the same player takes it over: said, instead of a time running on
+// here for music nobody hears, and the other's music is not stopped.
+TEST(UpnpOutput, APlayerThatPlaysSomethingElseNowIsLeftToIt) {
+	fake::Renderer device;
+	Said said;
+	Session session(std::make_unique<UpnpOutput>(to(device)), said.events());
+	session.play({a_file("taken", 44100, 16, 60)});
+	ASSERT_TRUE(wait_for([&] { return session.state().position > 1.5; }, 10000));
+	UpnpOutput other(to(device));
+	std::string why;
+	ASSERT_TRUE(other.open(pcm(44100, PcmFormat::S16, 16), &why)) << why;
+	ASSERT_TRUE(write_all(other, Bytes(44100 * 4 * 12, 0)));
+	ASSERT_TRUE(wait_for([&] { return device.fetched().size() == 2; }));
+	ASSERT_TRUE(wait_for([&] { return !session.state().playing; }, 9000));
+	EXPECT_EQ(said.all(), Names{"output failed: Test Player plays something else now (another program plays to it)"});
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	EXPECT_EQ(device.state(), "PLAYING");
+	EXPECT_FALSE(other.failed()) << other.last_error();
+}
+
+// The lengths in a WAV file's head end at 4 GiB, and a player may take them at their word (one that
+// reads WAV with GStreamer stops there: 62 minutes at 192 kHz and 24 bits). So a stream is never
+// longer: a new one begins between two tracks in good time, and in the middle of a track that is
+// longer than that by itself, where the old one has played out. Here with a length of three seconds.
+TEST(UpnpOutput, AStreamIsNoLongerThanAWavFileCanBe) {
+	fake::Renderer device;
+	UpnpOutput::Options options = to(device);
+	options.longest_wav = 44100 * 4 * 3;
+	Said said;
+	std::mutex mutex;
+	std::vector<Listened> listened;
+	SessionEvents on = said.events();
+	on.on_listened = [&](const Listened& l) {
+		std::lock_guard lock(mutex);
+		listened.push_back(l);
+	};
+	Session session(std::make_unique<UpnpOutput>(options), on);
+	const Bytes one = noise(44100 * 4 * 5 / 2, 64), two = noise(44100 * 4 * 7, 65);
+	QueueItem a, b;
+	a.ref = {test_files::write_file("upnp-long-one.wav", test_files::wav(2, 44100, 16, one))};
+	a.title = "one";
+	b.ref = {test_files::write_file("upnp-long-two.wav", test_files::wav(2, 44100, 16, two))};
+	b.title = "two";
+	session.play({a, b});
+	ASSERT_TRUE(wait_for([&] { return session.state().playing; }, 8000));
+	double before = 0;
+	bool back = false;                                              // the place in the second track only ever goes on
+	ASSERT_TRUE(wait_for([&] {
+		const SessionState s = session.state();
+		if (s.playing && s.current == 1) {
+			back = back || s.position < before - 0.1;
+			before = s.position;
+		}
+		return !s.playing;
+	}, 40000));
+	EXPECT_FALSE(back);
+	const std::vector<fake::Renderer::Fetch> fetched = device.fetched();
+	ASSERT_EQ(fetched.size(), 4u);
+	EXPECT_TRUE(audio_of(fetched[0]) == one);                       // a new one at the join
+	Bytes all;
+	for (size_t i = 1; i < fetched.size(); ++i) {
+		const Bytes part = audio_of(fetched[i]);
+		EXPECT_LE(part.size(), (size_t)(44100 * 4 * 3.2)) << i;
+		// (What goes on in mid-music comes up from silence for fifteen milliseconds, as after a jump.)
+		const size_t soft = i == 1 ? 0 : 44100 * 4 / 50;
+		ASSERT_GT(part.size(), soft);
+		ASSERT_LE(all.size() + part.size(), two.size());
+		EXPECT_TRUE(std::equal(part.begin() + (long)soft, part.end(), two.begin() + (long)(all.size() + soft))) << i;
+		all.insert(all.end(), part.begin(), part.end());
+	}
+	EXPECT_EQ(all.size(), two.size());                              // nothing left out, nothing twice
+	EXPECT_EQ(said.all(), Names{});
+	EXPECT_EQ(device.faults(), Names{});
+	std::lock_guard lock(mutex);
+	ASSERT_EQ(listened.size(), 2u);
+	EXPECT_TRUE(listened[1].ended);
+	EXPECT_NEAR(listened[1].seconds, 7.0, 0.5);
+}
+
+// A song put into the queue while the last seconds of the one before it play out at the player:
+// they are heard to their end. (All of that stream has gone out, and its end; the song cannot join
+// it, and began a new one at once.)
+TEST(UpnpOutput, ASongAddedInTheLastSecondsWaitsForThem) {
+	fake::Renderer device;
+	Said said;
+	Session session(std::make_unique<UpnpOutput>(to(device)), said.events());
+	session.play({a_file("last", 44100, 16, 4)});
+	ASSERT_TRUE(wait_for([&] { return session.state().position > 1; }, 10000));
+	session.append({a_file("added", 44100, 16, 1)});
+	double heard = 0;
+	ASSERT_TRUE(wait_for([&] {
+		if (device.fetched().size() == 2) return true;
+		heard = std::max(heard, device.played_seconds());
+		return false;
+	}, 12000));
+	EXPECT_GT(heard, 3.8);
+	EXPECT_TRUE(wait_for([&] { return title_of(session) == "added"; }));
+	EXPECT_TRUE(wait_for([&] { return !session.state().playing; }, 12000));
+	EXPECT_EQ(said.all(), Names{});
+}
+
+// The last seconds of a queue have all gone out to the player, which plays them out: a pause then,
+// here or at the player's own remote, does not end them, however long it is (the time a player that
+// says nothing of its end is given ran on through the pause, and the end was cut off when it was over).
+TEST(UpnpOutput, APauseInTheLastSecondsLosesNothingOfThem) {
+	for (const bool here : {true, false}) {
+		SCOPED_TRACE(here ? "paused here" : "paused at the player");
+		fake::Renderer device;
+		UpnpOutput out(to(device));
+		std::string why;
+		ASSERT_TRUE(out.open(pcm(44100, PcmFormat::S16, 16), &why)) << why;
+		ASSERT_TRUE(write_all(out, noise(44100 * 4 * 3 / 2, 62)));
+		out.finish();
+		ASSERT_TRUE(wait_for([&] { return device.played_seconds() > 0.2 && out.played_bytes() > 0; }));
+		if (here) out.set_paused(true);
+		else at_the_player(device, "Pause");
+		ASSERT_TRUE(wait_for([&] { return device.state() == "PAUSED_PLAYBACK"; }));
+		const double at = device.played_seconds();
+		ASSERT_LT(at, 1.0);
+		if (here) std::this_thread::sleep_for(std::chrono::milliseconds(5500));     // (nobody asks a paused output whether it has finished)
+		else EXPECT_FALSE(wait_for([&] { return out.finished(); }, 5500)) << "finished at " << at << " s of 1.5";
+		if (here) out.set_paused(false);
+		else at_the_player(device, "Play");
+		EXPECT_FALSE(out.finished());
+		EXPECT_TRUE(wait_for([&] { return out.finished(); }, 6000));
+		EXPECT_GT(device.played_seconds(), 1.4);
+		EXPECT_FALSE(out.failed()) << out.last_error();
+	}
+}
+
+// A player that comes for its stream and goes on filling up for ever: what is asked is done, and
+// after half a minute (here four seconds) it is said, instead of silence without a word.
+TEST(UpnpOutput, APlayerThatNeverGetsGoingIsSaid) {
+	fake::Renderer device({.starts_after = 1e5, .playing_while_filling = false});
+	Said said;
+	UpnpOutput::Options options = to(device);
+	options.filling_ms = 4000;
+	auto made = std::make_unique<UpnpOutput>(options);
+	const UpnpOutput& out = *made;
+	Session session(std::move(made), said.events());
+	session.play({a_file("filling-one", 96000, 24, 30), a_file("filling-two", 44100, 16, 30)});
+	ASSERT_TRUE(wait_for([&] { return device.fetched().size() == 1 && device.state() == "TRANSITIONING"; }, 8000));
+	ASSERT_TRUE(takes_nothing(out, 500));
+	session.next();
+	EXPECT_TRUE(wait_for([&] { return title_of(session) == "filling-two" || device.fetched().size() == 2; }, 3000));
+	ASSERT_TRUE(wait_for([&] { return !session.state().playing; }, 12000));
+	EXPECT_EQ(said.all(), Names{"output failed: Test Player has been filling up for 4 seconds and does not begin to play what it was sent (WAV, 44.1 kHz, 16 bits)"});
+	EXPECT_TRUE(wait_for([&] { return device.state() == "STOPPED"; }));
+}
+
+// Many say "playing" while they fill up. One that gives no time above zero and takes nothing more of
+// what waits for it is filling up as well: one that plays, without saying where, takes music all the
+// time, and is let alone.
+TEST(UpnpOutput, OneThatNeverGetsGoingAndSaysItPlaysIsSaidToo) {
+	fake::Renderer stuck({.starts_after = 1e5, .holds = 3, .narrow = true});
+	fake::Renderer plays({.says_where = false, .holds = 3, .narrow = true});
+	Said of_stuck, of_plays;
+	UpnpOutput::Options options = to(stuck), others = to(plays);
+	options.filling_ms = others.filling_ms = 4000;
+	Session one(std::make_unique<UpnpOutput>(options), of_stuck.events());
+	Session other(std::make_unique<UpnpOutput>(others), of_plays.events());
+	one.play({a_file("stuck", 96000, 24, 30)});
+	other.play({a_file("untold", 96000, 24, 30)});
+	EXPECT_TRUE(wait_for([&] { return !of_stuck.all().empty(); }, 15000));
+	EXPECT_EQ(of_stuck.all(), Names{"output failed: Test Player has been filling up for 4 seconds and does not begin to play what it was sent (WAV, 96 kHz, 24 bits)"});
+	EXPECT_TRUE(wait_for([&] { return plays.played_seconds() > 10; }, 15000));
+	EXPECT_TRUE(other.state().playing);
+	EXPECT_EQ(of_plays.all(), Names{});
 }
 
 // More channels than two, to a player on the network: mixed down by Arietta, and the words say

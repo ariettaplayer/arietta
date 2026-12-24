@@ -4,6 +4,7 @@
 // written anew here.
 #include "engine/accuraterip.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 
@@ -119,37 +120,33 @@ AccurateRipMatch accuraterip_match(const std::vector<AccurateRipPressing>& press
 	return m;
 }
 
-bool accuraterip_offset(const std::vector<AccurateRipPressing>& pressings, const std::vector<std::vector<uint8_t>>& around, int reach, int& offset,
-                        int* tracks_agreeing) {
-	std::map<int, int> votes;
+std::vector<AccurateRipOffset> accuraterip_offsets(const std::vector<AccurateRipPressing>& pressings, const std::vector<std::vector<uint8_t>>& around, int reach) {
+	std::map<int, AccurateRipOffset> votes;
 	int usable = 0;
 	for (size_t t = 0; t < around.size(); ++t) {
 		const std::vector<uint8_t>& w = around[t];
 		if (w.size() < (size_t)(2 * reach + kCdSectorFrames) * 4) continue;
-		std::vector<uint32_t> wanted;
+		std::map<uint32_t, int> wanted;             // the sector's checksums, and how many rips came to each
 		for (const AccurateRipPressing& p : pressings)
-			if (t < p.size() && p[t].crc450 != 0 && p[t].confidence > 0) wanted.push_back(p[t].crc450);
+			if (t < p.size() && p[t].crc450 != 0 && p[t].confidence > 0) wanted[p[t].crc450] += p[t].confidence;
 		if (wanted.empty()) continue;
 		++usable;
 		for (int o = -reach; o <= reach; ++o) {
-			const uint32_t crc = accuraterip_crc450(w.data() + (size_t)(reach + o) * 4);
-			for (uint32_t x : wanted)
-				if (x == crc) {
-					++votes[o];
-					break;
-				}
+			const auto x = wanted.find(accuraterip_crc450(w.data() + (size_t)(reach + o) * 4));
+			if (x == wanted.end()) continue;
+			AccurateRipOffset& v = votes[o];
+			v.offset = o;
+			++v.tracks;
+			v.confidence += x->second;
 		}
 	}
-	int best = 0, most = 0;
-	for (const auto& [o, n] : votes)
-		if (n > most) {
-			most = n;
-			best = o;
-		}
-	if (tracks_agreeing) *tracks_agreeing = most;
-	if (most == 0 || (most < 2 && usable > 1)) return false;
-	offset = best;
-	return true;
+	std::vector<AccurateRipOffset> out;
+	for (const auto& [o, v] : votes)
+		if (v.tracks >= 2 || usable == 1) out.push_back(v);
+	std::stable_sort(out.begin(), out.end(), [](const AccurateRipOffset& a, const AccurateRipOffset& b) {
+		return a.tracks != b.tracks ? a.tracks > b.tracks : a.confidence > b.confidence;
+	});
+	return out;
 }
 
 }  // namespace arietta

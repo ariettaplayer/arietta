@@ -20,7 +20,9 @@ public:
 	size_t read(uint8_t* dst, size_t max_bytes) override;
 	bool seek(double seconds) override;
 	uint64_t damaged_frames() const override { return inner_->damaged_frames(); }
+	std::string not_read() const override { return inner_->not_read(); }
 	bool converted_from_dsd() const override { return inner_->converted_from_dsd(); }
+	bool lossy() const override { return inner_->lossy(); }
 	CodedStream coded_stream() const override { return inner_->coded_stream(); }
 	bool again() const override { return inner_->again(); }
 	bool go_on(double& from) override;

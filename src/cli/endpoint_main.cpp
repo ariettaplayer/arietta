@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -207,7 +208,9 @@ int main(int argc, char** argv) {
 		std::printf("%s", without_ids(output_report(route, device)).c_str());
 		return 0;
 	}
-	// An output for each Arietta that comes: never another than the one named, as everywhere.
+	// An output for each Arietta that comes: never another than the one named, as everywhere. With
+	// none named, "--dop" is a word about the first device the music is led to, for as long as this runs.
+	output_options.default_device = std::make_shared<DefaultDevice>();
 	options.make_output = [route, device, output_options](std::string* why) { return open_output(route, device, output_options, why); };
 	options.say = say;
 	endpoint::Server server(options);

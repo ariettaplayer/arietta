@@ -46,6 +46,8 @@ public:
 	void said(double now, const std::string& state, double seconds, bool of_this = true);
 	// Our own order to pause, or to go on: the place stands at once, whatever the next answer says.
 	void pause(double now, bool paused);
+	// It stopped here, `seconds` into the stream, before it was asked again (its connection ended then).
+	void stopped_at(double now, double seconds);
 	// Seconds of the stream heard at `now`. Never more than `fetched`, the seconds of the stream
 	// the player has come for.
 	double at(double now, double fetched) const;
@@ -53,6 +55,12 @@ public:
 	bool playing() const { return playing_; }
 	// Whether the first sound has come, as far as can be told (until then the place is nothing).
 	bool counting() const { return started_; }
+	// How far into the stream the player has got by its own count: the last time it gave, once its
+	// times have moved on by some seconds. 0 while it has given none that says anything (nothing at
+	// all, zero for ever, a time that stands still, how far it has read). The place above may be our
+	// clock alone, which runs for a player that says "playing" and plays nothing as well; this is
+	// what the player itself shows for it.
+	double counted() const { return counted_; }
 
 private:
 	double clock(double now) const;
@@ -67,6 +75,8 @@ private:
 	bool fine_ = false;            // it says fractions of seconds
 	double base_ = 0, base_at_ = 0;        // the clock: so many seconds at that moment
 	double playing_since_ = -1;    // when it first said "playing"
+	double counted_from_ = -1;     // the least time above zero it gave
+	double counted_ = 0;           // the last one, once they have moved on
 	// Answers that are far from the clock, and whether they agree with each other.
 	int doubts_ = 0;
 	double doubt_ = 0, doubt_at_ = 0;      // the last of them

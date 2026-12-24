@@ -22,7 +22,9 @@
 #include <QHash>
 #include <QHostAddress>
 #include <QSet>
+#include <QSslError>
 #include <QSysInfo>
+#include <QTcpSocket>
 #include <QTimeZone>
 #include <QTimer>
 #include <QUrl>
@@ -153,7 +155,7 @@ bool jellyfin_answer(QNetworkReply* reply, QJsonObject& out, QString& why, bool 
 	}
 	if (status == 401) {
 		why = signing_in ? Servers::tr("The server does not know that name with that password.")
-		                 : Servers::tr("The server no longer lets Arietta in: forget it here and add it again.");
+		                 : Servers::tr("The server no longer lets Arietta in: add it again, with the same address, your name and your password.");
 		return false;
 	}
 	if (status == 403) {
@@ -200,6 +202,47 @@ QString jellyfin_names(const QJsonValue& v) {
 	return names.join(QStringLiteral(", ")).left(500);
 }
 
+// What a client of TLS says first (RFC 5246, 7.4.1.2) to an address: TLS 1.2 at most, with the ciphers
+// in common use. A server that wants other versions or ciphers says so in TLS as well (an alert).
+QByteArray tls_hello(const QUrl& url) {
+	const auto two = [](qsizetype n) { return QByteArray(1, (char)(n >> 8)) + QByteArray(1, (char)n); };
+	const auto counted = [&two](const QByteArray& what) { return two(what.size()) + what; };
+	const QByteArray name = url.host(QUrl::FullyEncoded).toLatin1();
+	QByteArray more;
+	if (QHostAddress(url.host()).isNull()) more += two(0) + counted(counted('\0' + counted(name)));       // server_name
+	more += two(10) + counted(counted(QByteArray::fromHex("001d00170018")));                               // supported_groups
+	more += two(11) + counted(QByteArray::fromHex("0100"));                                                // ec_point_formats
+	more += two(13) + counted(counted(QByteArray::fromHex("04030503060308040805080604010501060102030201")));   // signature_algorithms
+	QByteArray hello = QByteArray::fromHex("0303") + QByteArray::fromHex(random_hex(32).toLatin1()) + '\0';
+	hello += counted(QByteArray::fromHex("c02bc02fc02cc030cca9cca8c009c013c00ac014009c009d002f0035000a")) + QByteArray::fromHex("0100") + counted(more);
+	return QByteArray::fromHex("160301") + counted(QByteArray::fromHex("0100") + counted(hello));
+}
+
+// Whether a server speaks TLS, by the first byte it answers to that with: a message of TLS (its part
+// of the handshake, or an alert: no such version, no such name), or anything else. `then` is told
+// once, false where nothing comes; not at all once `whose` has gone.
+void ask_for_tls(QObject* whose, const QUrl& url, int ms, std::function<void(bool)> then) {
+	auto* socket = new QTcpSocket(whose);
+	auto* limit = new QTimer(socket);
+	const auto said = [socket, limit, then = std::move(then)](bool tls) {
+		limit->stop();
+		socket->disconnect();
+		socket->abort();
+		socket->deleteLater();
+		then(tls);
+	};
+	QObject::connect(socket, &QTcpSocket::connected, socket, [socket, url] { socket->write(tls_hello(url)); });
+	QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, said] {
+		const QByteArray first = socket->peek(1);
+		if (!first.isEmpty()) said(first[0] == '\x15' || first[0] == '\x16');
+	});
+	QObject::connect(socket, &QTcpSocket::errorOccurred, socket, [said] { said(false); });
+	QObject::connect(limit, &QTimer::timeout, socket, [said] { said(false); });
+	limit->setSingleShot(true);
+	limit->start(ms);
+	socket->connectToHost(url.host(), (quint16)url.port(443));
+}
+
 }  // namespace
 
 Servers::Servers(Playback* playback, const QString& pictures, QObject* parent) : QObject(parent), playback_(playback), pictures_(pictures) {
@@ -213,14 +256,16 @@ Servers::~Servers() {
 	playback_->alsoWhenListened(this, {});
 	for (const QPointer<QNetworkReply>& r : asking_)
 		if (r) r->abort();
-	// A server forgotten a moment before the program ends: its sign-out is given two seconds to
-	// get there, or the token it ends stays good on the server.
-	const auto waiting = [&] { return std::any_of(signing_out_.begin(), signing_out_.end(), [](const QPointer<QNetworkReply>& r) { return r && r->isRunning(); }); };
+	// The song that was heard as the program ended, and a server forgotten a moment before: the play
+	// and the sign-out are given two seconds to get there, or the server never counts the one and the
+	// token the other ends stays good.
+	const auto waiting = [&] { return std::any_of(leaving_.begin(), leaving_.end(), [](const QPointer<QNetworkReply>& r) { return r && r->isRunning(); }); };
 	if (waiting()) {
 		QEventLoop loop;
 		QTimer::singleShot(2000, &loop, &QEventLoop::quit);
-		for (const QPointer<QNetworkReply>& r : signing_out_)
-			if (r) connect(r, &QNetworkReply::finished, &loop, [&] { if (!waiting()) loop.quit(); });
+		QTimer look;                       // (one that ends may bring another: a play to an older Jellyfin)
+		connect(&look, &QTimer::timeout, &loop, [&] { if (!waiting()) loop.quit(); });
+		look.start(20);
 		loop.exec();
 	}
 }
@@ -456,24 +501,62 @@ void Servers::add(const QString& given, const QString& user, const QString& pass
 	adding_ = true;
 	s.name = name_of(s);
 	say(tr("Asking %1.").arg(url.host()), false);
-	probe(s, password, !way_named);
+	probe(s, password, way_named ? Way::AsTyped : Way::HttpsFirst);
 }
 
 // Which kind of server: Jellyfin says so to anybody who asks, before a name or password goes to it.
 // The same question settles where the server is asked from then on: where the address was typed
-// without a way, by plain HTTP only if nothing answers by HTTPS (`plain_after`); and a server that
-// sends the question on to HTTPS is kept at the address where it ended. Nothing that names the
-// listener then goes to an address less safe than that.
-void Servers::probe(Server s, const QString& password, bool plain_after) {
+// without a way, by HTTPS only: where nothing of TLS comes from there, it is said that the server
+// offers no encryption, and that http:// has to be typed to go without (the owner's decision of
+// 2026-12-24: until then plain HTTP was gone on with by itself). A server that sends the question on to
+// HTTPS is kept at the address where it ended. Nothing that names the listener goes to an address less
+// safe than what was typed.
+void Servers::probe(Server s, const QString& password, Way way) {
 	static const QString kInfo = QStringLiteral("/System/Info/Public");
-	QNetworkReply* info = net_.get(request_of(s.address + kInfo));
-	connect(info, &QNetworkReply::finished, this, [this, info, s, password, plain_after]() mutable {
-		info->deleteLater();
+	QNetworkRequest question = request_of(s.address + kInfo);
+	question.setTransferTimeout(wait_);
+	// Over a connection of its own: on one kept from a moment before (the server added again after a
+	// wrong password) Qt does not say again what is noted below.
+	auto* net = new QNetworkAccessManager(this);
+	QNetworkReply* info = net->get(question);
+	// Whether HTTPS is spoken there, whatever came of the question. An answer missing for want of a
+	// certificate that is trusted, or since the server closed the connection over it, looks like that
+	// of a server without HTTPS (no status; the same error, even), and is none: gone on by plain HTTP,
+	// the name and token (and the password, asked for in the clear) went to whoever answered.
+	struct Https {
+		bool spoken = false;
+		QString distrusted;              // what is wrong with its certificate
+	};
+	const auto https = std::make_shared<Https>();
+#if QT_CONFIG(ssl)
+	connect(info, &QNetworkReply::encrypted, info, [https] { https->spoken = true; });
+	connect(info, &QNetworkReply::sslErrors, info, [https](const QList<QSslError>& wrong) {
+		https->spoken = true;
+		https->distrusted = wrong.isEmpty() ? QStringLiteral("?") : wrong.first().errorString();
+	});
+#endif
+	connect(info, &QNetworkReply::finished, this, [this, net, info, s, password, way, https]() mutable {
+		net->deleteLater();                   // and `info` with it
 		const int status = info->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-		if (status == 0 && plain_after) {
-			// Nothing answered by HTTPS there (a server that speaks plain HTTP refuses the hello).
-			s.address.replace(0, 5, QStringLiteral("http"));
-			probe(s, password, false);
+		if (!https->distrusted.isEmpty()) {
+			adding_ = false;
+			QString words = tr("The server's certificate is not trusted (%1), so your name and password were not sent to it.").arg(https->distrusted);
+			if (s.address.startsWith(QStringLiteral("https://"))) words += QLatin1Char(' ') + tr("To ask it without encryption, type http:// in front of its address.");
+			say(words, true);
+			return;
+		}
+		if (status == 0 && way == Way::HttpsFirst && !https->spoken) {
+			// A server that speaks plain HTTP refuses the hello. So does one of HTTPS that ends it before
+			// its certificate is looked at (older versions of TLS only, a certificate asked of the
+			// listener), of which Qt says nothing else: what it is, the first byte it answers with tells.
+			ask_for_tls(this, QUrl(s.address), std::min(wait_, 10000), [this, s, password](bool tls) mutable {
+				if (tls) {                    // asked on by HTTPS, which says why it cannot be reached
+					ping_subsonic(s, password);
+					return;
+				}
+				s.address.replace(0, 5, QStringLiteral("http"));
+				probe(s, password, Way::LookOnly);
+			});
 			return;
 		}
 		const QUrl ended = info->url();
@@ -489,6 +572,12 @@ void Servers::probe(Server s, const QString& password, bool plain_after) {
 			s.address = there.toString(QUrl::FullyEncoded);
 			while (s.address.endsWith(QLatin1Char('/'))) s.address.chop(1);
 			s.name = name_of(s);
+		}
+		if (way == Way::LookOnly && s.address.startsWith(QStringLiteral("http://"))) {
+			adding_ = false;
+			if (status == 0) say(tr("The server could not be reached (%1).").arg(info->errorString()), true);
+			else say(tr("The server does not offer encryption (HTTPS), so your name and password were not sent to it.") + QLatin1Char(' ') + tr("To ask it without encryption, type http:// in front of its address."), true);
+			return;
 		}
 		const QJsonObject o = status == 200 ? QJsonDocument::fromJson(info->read(1 << 20)).object() : QJsonObject();
 		if (o.value(QStringLiteral("ProductName")).toString().contains(QStringLiteral("Jellyfin")) && !o.value(QStringLiteral("Id")).toString().isEmpty()) {
@@ -507,7 +596,9 @@ void Servers::ping_subsonic(Server s, const QString& password) {
 	s.token = md5_hex(password + s.salt);
 	// The token first; a server that takes none is asked again with the password.
 	const auto ping = [this](const Server& s, auto again) -> void {
-		QNetworkReply* reply = net_.get(request_of(address_of(s, QStringLiteral("ping"), {{QStringLiteral("f"), QStringLiteral("json")}})));
+		QNetworkRequest question = request_of(address_of(s, QStringLiteral("ping"), {{QStringLiteral("f"), QStringLiteral("json")}}));
+		question.setTransferTimeout(wait_);
+		QNetworkReply* reply = net_.get(question);
 		connect(reply, &QNetworkReply::finished, this, [this, reply, s, again] {
 			reply->deleteLater();
 			QJsonObject answer;
@@ -570,10 +661,13 @@ void Servers::sign_in_jellyfin(Server s, const QString& password) {
 
 void Servers::sign_out(const Server& s) {
 	if (s.kind != kJellyfin || s.token.isEmpty()) return;
-	QNetworkReply* reply = net_.post(jellyfin_request(s, s.address + QStringLiteral("/Sessions/Logout")), QByteArray());
+	see_out(net_.post(jellyfin_request(s, s.address + QStringLiteral("/Sessions/Logout")), QByteArray()));
+}
+
+void Servers::see_out(QNetworkReply* reply) {
 	connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
-	signing_out_.removeAll(nullptr);
-	signing_out_.push_back(reply);
+	leaving_.removeAll(nullptr);
+	leaving_.push_back(reply);
 }
 
 void Servers::kept_now(Server kept) {
@@ -1083,18 +1177,15 @@ void Servers::listened(const arietta::Listened& what) {
 			                                                                       {{QStringLiteral("datePlayed"), when}}));
 			QNetworkReply* reply = net_.post(now, QByteArray());
 			connect(reply, &QNetworkReply::finished, this, [this, reply, older] {
-				reply->deleteLater();
-				if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 404) return;
-				QNetworkReply* again = net_.post(older, QByteArray());
-				connect(again, &QNetworkReply::finished, again, &QObject::deleteLater);
+				if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 404) see_out(net_.post(older, QByteArray()));
 			});
+			see_out(reply);
 			return;
 		}
 		address = address_of(*s, QStringLiteral("scrobble"),
 		                     {{QStringLiteral("id"), text(item)}, {QStringLiteral("submission"), QStringLiteral("true")}, {QStringLiteral("time"), QString::number(began)}});
 	}
-	QNetworkReply* reply = net_.get(request_of(address));
-	connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+	see_out(net_.get(request_of(address)));
 }
 
 // ---- the pictures

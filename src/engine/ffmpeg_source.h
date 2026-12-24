@@ -73,8 +73,9 @@ public:
 	bool can_seek() const;
 	bool again() const override { return changed_ != nullptr; }
 	bool go_on(double& from) override;
-	uint64_t damaged_frames() const override { return bad_frames_; }
+	uint64_t damaged_frames() const override { return bad_frames_ - behind_the_end(); }
 	bool converted_from_dsd() const override { return converted_from_dsd_; }
+	bool lossy() const override;
 	CodedStream coded_stream() const override { return coded_; }
 	// FFmpeg took the samples of a PCM WAV for a coded stream (a DTS CD as a WAV): carried.h reads
 	// such a file from its samples, which can be jumped in to the sample.
@@ -86,6 +87,12 @@ public:
 
 private:
 	bool decode_more();
+	// The stream's next packet in pkt_ (`packet_ready_`), read if it is not there yet; false at the file's end.
+	bool read_packet();
+	// The decoder's next frame into frame_, as avcodec_receive_frame() (looked one ahead in FLAC files).
+	int receive();
+	// So many frames before what lies at `before` in pending_ did not come: silence in their place, and counted.
+	void lose(int64_t frames, size_t before);
 	bool another_kind(const AVFrame* f) const;    // of another format than format_
 	void release();
 	void append(const AVFrame* frame);
@@ -103,6 +110,7 @@ private:
 	size_t pending_pos_ = 0;
 	bool input_eof_ = false;
 	bool sent_flush_ = false;
+	std::string broken_off_;       // why the file could not be read to its end, once what came before is decoded
 	bool primed_ = false;          // first frame decoded and format_ taken from it
 	bool converted_from_dsd_ = false;
 	CodedStream coded_;            // what the audio is coded as, if a receiver decodes that itself
@@ -124,7 +132,19 @@ private:
 	// has no time of its own; below 0 where that is not known.
 	double clock_ = 0;
 	bool reprime_ = false;         // the first frame kept after a seek has the format from there on
-	unsigned bad_frames_ = 0;      // frames or packets the decoder rejected
+	unsigned bad_frames_ = 0;      // frames or packets the decoder rejected, or that were not there
+	bool lately_bad_ = false;      // one of them since the last frame handed out
+	unsigned lately_refused_ = 0;  // how many the decoder rejected since then
+	bool length_named_ = false;    // the file says how long it is (FFmpeg makes no guess by its size)
+	// What was rejected once all the audio the file names had been given is none of its audio: a tag behind
+	// the last frame, zeros a download left there.
+	unsigned behind_the_end() const { return length_named_ && clock_ + 0.0005 >= duration_ ? lately_refused_ : 0; }
+	AVFrame* next_ = nullptr;      // looked at already, with what the decoder answered; `ahead_`: it is the next
+	int ahead_r_ = 0;
+	bool ahead_ = false;
+	bool packet_ready_ = false;
+	bool unplaced_ = false;        // the frames of this packet do not say where they lie
+	bool counted_ = false;         // a lossless file whose frames say which sample they begin with
 	bool network_ = false;
 };
 

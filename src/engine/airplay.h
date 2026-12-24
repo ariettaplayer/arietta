@@ -136,6 +136,9 @@ public:
 	bool failed() const override;
 	std::string last_error() const override;
 	bool can_retry() const override;
+	// A receiver that answers when it is opened and then no more shows it at the next order that
+	// keeps the session, a quarter of a minute and the wait for its answer later.
+	double steady_after() const override { return options_.keep_alive_ms * 2 / 1000.0; }
 	bool set_gain(double linear) override;
 	OutputPath path() const override;
 	// Passed on to the receiver's display where it shows such things (`md` in what it says of
@@ -175,6 +178,7 @@ private:
 	// Of the music written, how much the receiver has played (`behind`: as it was so many frames ago).
 	uint64_t heard_frames(double behind = 0) const;
 	void fail(const std::string& why);
+	void ended_there();                        // the receiver has closed the connection
 	bool keep_alive(std::unique_lock<std::mutex>& lock);
 	void show(std::unique_lock<std::mutex>& lock);
 
@@ -217,7 +221,7 @@ private:
 	std::deque<Run> runs_;
 	double starved_ = 0;
 	std::deque<std::pair<uint16_t, std::vector<uint8_t>>> sent_packets_;      // for packets asked for again
-	Clock::time_point synced_{}, kept_alive_{};
+	Clock::time_point synced_{}, kept_alive_{}, looked_{};
 	std::atomic<bool> stop_{false};
 	std::thread sender_;
 	std::thread clock_;

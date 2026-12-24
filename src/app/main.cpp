@@ -74,6 +74,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QSGRendererInterface>
 #include <QSocketNotifier>
@@ -573,13 +574,17 @@ static int run(int argc, char** argv, QStringList& again) {
 	// presses "Look now". A picture keeps no state, so it is off there, and its address leads nowhere.
 	ReleaseWatch releases(&playback);
 	if (shot) releases.setAddress(QStringLiteral("http://127.0.0.1:9"));
-#ifdef Q_OS_WIN
-	// Windows has no package manager to tell of a newer Arietta: the first start asks whether it may.
+#ifdef ARIETTA_ASK_RELEASES
+	// Nothing brings a newer one of this package (Windows, the .deb files of the releases): the first start asks
+	// whether Arietta may look for one.
 	releases.setMayAsk(!shot);
 #endif
 	// Which Arietta this is, for Settings' About part (about.h).
 	About about(QString::fromStdString(library->file()), state_file, shot ? QString() : cache);
 
+	// The session ends once the window is gone and before anybody goes who hears of plays (ListenBrainz,
+	// Last.fm, the servers, made above): the track being heard as Arietta quits is said to them too.
+	const auto ending = qScopeGuard([&playback] { playback.endSession(); });
 	QQmlApplicationEngine engine;
 	engine.addImageProvider(QStringLiteral("cover"), new CoverProvider(library->file(), copies));
 	engine.rootContext()->setContextProperty(QStringLiteral("library"), library.get());
@@ -702,6 +707,9 @@ static int run(int argc, char** argv, QStringList& again) {
 		});
 	}
 	const int ended = QGuiApplication::exec();
+	// Later starts find this one no more: they wait until it has gone. (It may go round in a loop of
+	// events once more, for a server to take the last play: servers.cpp. A file opened then would be lost.)
+	if (instance) instance->stopServing();
 	if (desktop.startsAgain()) {
 		again = start_again_as(args, QCoreApplication::applicationFilePath());
 		// The fresh start reads the text size anew: the scale this run set for itself does not go along.

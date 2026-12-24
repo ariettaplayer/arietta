@@ -287,7 +287,8 @@ std::string as_written(const std::string& file) {
 	};
 	std::string found;
 	for (fs::directory_iterator it(wanted.parent_path(), ec), none; !ec && it != none; it.increment(ec)) {
-		const std::string there = it->path().filename().generic_string();
+		std::string there;
+		if (!listed_name(it->path().filename(), there)) continue;
 		if (there == name) return file;
 		if (found.empty() && same(there, name)) found = (wanted.parent_path() / there).generic_string();
 	}
@@ -314,6 +315,8 @@ std::string there_or_alike(const std::string& file) {
 	const std::string name = low(wanted.filename().generic_string()), stem = low(wanted.stem().generic_string());
 	std::vector<std::string> by_name, by_stem;
 	for (fs::directory_iterator it(wanted.parent_path(), ec), none; !ec && it != none; it.increment(ec)) {
+		std::string text;
+		if (!listed_name(it->path(), text)) continue;
 		const fs::path there = it->path();
 		if (low(there.filename().generic_string()) == name) {
 			by_name.push_back(there.generic_string());
@@ -462,6 +465,8 @@ std::string cue_beside(const std::string& audio_path) {
 	std::string found;
 	int sheets = 0;
 	for (fs::directory_iterator it(audio.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+		std::string text;
+		if (!listed_name(it->path(), text)) continue;
 		std::string ending = it->path().extension().generic_string();
 		for (char& c : ending) c = (char)std::tolower((unsigned char)c);
 		if (ending != ".cue" || ++sheets > 16) continue;

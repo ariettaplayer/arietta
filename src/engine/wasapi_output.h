@@ -8,8 +8,8 @@
 //              stream is float (exact for 16- and 24-bit audio) at the stream's rate; where that is
 //              not the engine's, Windows would resample, the path says so, and the player reopens
 //              at the engine's rate behind its own resampler. Windows' volume and sound effects can
-//              change the samples: the path line names what it finds and says when effects cannot
-//              be ruled out, so "bit-perfect" appears only where nothing is in doubt.
+//              change the samples, and so can the engine's own limiter: the path line names what it
+//              finds and what it cannot check, so "bit-perfect" never appears here.
 //   Exclusive: the device alone (WASAPI's exclusive mode: no engine, no mixing, no volume of
 //              Windows' own in software). The device is set to the stream's rate and to a sample
 //              format that carries every bit, or the stream is refused. DSD goes as DSD over PCM

@@ -209,6 +209,57 @@ TEST(FfmpegSource, AfterASeekTheAudioIsWhatAStraightDecodeHasThere) {
 	}
 }
 
+// One wrong bit in a lossless file: its checksum tells, and what it spoils is silence of the same length, said and not
+// played as if it were the music. (FFmpeg looks at the checksums only where it is asked to.)
+TEST(FfmpegSource, ADamagedFrameOfALosslessFileIsSilenceAndSaid) {
+	const size_t frames = 5 * 4096 + 1000;
+	Bytes pcm(frames * 4);
+	std::mt19937 noise(5);
+	for (size_t i = 0; i < pcm.size(); i += 2) {
+		const int16_t v = (int16_t)((int)(noise() % 12000) - 6000);
+		pcm[i] = (uint8_t)v;
+		pcm[i + 1] = (uint8_t)(v >> 8);
+	}
+	const Bytes good = test_files::flac_verbatim(2, 44100, pcm);
+	const size_t head = 4 + 4 + 34, each = (good.size() - head - (2 * (1 + 2000) + 8 + 2)) / 5;    // (the last frame is shorter)
+	for (const size_t frame : {0u, 2u, 4u, 5u}) {
+		SCOPED_TRACE(frame);
+		Bytes bad = good;
+		bad[head + frame * each + 1500] ^= 0x40;          // the top of a sample: far from what it was
+		FfmpegSource src(test_files::write_file("damaged-" + std::to_string(frame) + ".flac", bad));
+		// Every sample from `at` on: the file's, or nothing where the damage is (FFmpeg's reader may lose the frame beside
+		// it as well); and all of them.
+		const auto look = [&](size_t at) {
+			const Bytes all = test_files::read_all(src);
+			const size_t wide = src.format().frame_bytes(), top = wide / 2 - 2;
+			EXPECT_EQ(all.size() / wide, frames - at);
+			size_t silent = 0, wrong = 0, silent_elsewhere = 0;
+			for (size_t i = 0; i < std::min(all.size() / wide, frames - at); ++i) {
+				const uint8_t* got = all.data() + i * wide;
+				const uint8_t* want = pcm.data() + (at + i) * 4;
+				if (std::memcmp(got + top, want, 2) == 0 && std::memcmp(got + wide / 2 + top, want + 2, 2) == 0) continue;
+				const bool nothing = std::all_of(got, got + wide, [](uint8_t x) { return x == 0; });
+				++(nothing ? silent : wrong);
+				const size_t block = (at + i) / 4096;
+				silent_elsewhere += nothing && block + 1 != frame && block != frame && block != frame + 1;
+			}
+			EXPECT_EQ(wrong, 0u) << "from " << at;
+			EXPECT_EQ(silent_elsewhere, 0u) << "from " << at;
+			return silent;
+		};
+		EXPECT_GE(look(0), 990u);
+		EXPECT_GE(src.damaged_frames(), 1u);
+		// A jump into it, and behind it, still lands on the sample.
+		for (const size_t at : {frame * 4096 + 100, (size_t)4 * 4096 + 500, (size_t)5 * 4096 + 700}) {
+			ASSERT_TRUE(src.seek((double)at / 44100));
+			look(at);
+		}
+	}
+	FfmpegSource whole(test_files::write_file("undamaged.flac", good));
+	test_files::read_all(whole);
+	EXPECT_EQ(whole.damaged_frames(), 0u);
+}
+
 TEST(FfmpegSource, OpensFileNamesThatLookLikeUrls) {
 	const Bytes pcm = noise(2 * 2 * 500, 3);
 #ifdef _WIN32

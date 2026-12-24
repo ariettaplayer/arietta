@@ -31,6 +31,8 @@ struct AirPlayWays {
 	int refuse_announce = 0;                       // the status ANNOUNCE is answered with (453: in use, 401: a password); 0 takes it
 	int lose_every = 0;                            // the n-th audio packet is lost the first time, and asked for again
 	int gone_after_ms = 0;                         // after so long playing it closes the connection and answers no more
+	bool taken_only = false;                       // ... or, another device having taken it, closes the connection and lets the next sender in
+	bool silent_after = false;                     // ... or keeps the connection, and answers nothing any more
 	// It wants to be introduced (POST /auth-setup) before a stream is described, and refuses
 	// ANNOUNCE with 403 otherwise, as an AV receiver of 2026 does (AirTunes 366.0, et=0,4).
 	bool wants_auth_setup = false;
@@ -243,16 +245,25 @@ private:
 			const Clock::time_point began = Clock::now();
 			bool recording = false, introduced = false;
 			Request r;
+			bool silent = false;
 			while (!stop_) {
 				if (ways_.gone_after_ms && recording && Clock::now() - began > std::chrono::milliseconds(ways_.gone_after_ms)) {
-					// Taken by another device: it closes the connection, and the stream ends.
-					end_streams();
-					gone_ = true;
-					break;
+					if (ways_.silent_after) silent = true;
+					else {
+						// Taken by another device: it closes the connection, and the stream ends.
+						end_streams();
+						{
+							std::lock_guard lock(mutex_);
+							orders_.push_back("(taken by another device)");
+						}
+						if (!ways_.taken_only) gone_ = true;
+						break;
+					}
 				}
 				Request q;
 				if (!c.readable(50)) continue;
 				if (!read_request(c, q)) break;
+				if (silent) continue;
 				r = q;
 				{
 					std::lock_guard lock(mutex_);

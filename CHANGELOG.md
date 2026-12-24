@@ -4,6 +4,95 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Changes
 
+## 0.6.4 (2026-12-24)
+
+Most of this release mends faults found by going through all of Arietta's code. Update before you write tags into WAV, Ogg,
+Opus or WavPack files, or move albums while Arietta is running.
+
+**There is no way back to 0.6.3 with the same library**: the first start of 0.6.4 brings it up to date, and older versions
+cannot open it afterwards. The library as it was stays beside it, as `library.db.before-v20`.
+
+**Your library**
+
+- **Ratings, plays, notes and corrections are kept** when you move music to another disk while Arietta looks through your
+  folders, when the cue sheet of an album in one file is away for a while, and when a disk mounted inside a music folder
+  stays away for longer than 30 days.
+- **A scan that was cut off** no longer leaves albums out of the Albums page, and what could not be read because a disk or
+  share went away is read once it is back. The first scan puts right what an earlier version left out.
+- **Files without tags that you rename** are called by their new names, and search finds them by those.
+- **Playlist files**: a faulty one in a music folder no longer keeps the library from being updated, and lists saved by VLC
+  find files with spaces and accents in their names.
+- **Sets of discs** in folders like "CD1" and "CD2" play disc by disc where the tags name no disc.
+- **"At random"** gives a new order every day and at every "Again".
+- Names corrected only in capitals or accents are shown corrected in the lists.
+- `arietta-library remove` says what would be lost with a folder, and then needs `--yes`.
+
+**Your files**
+
+- **Writing names, ratings or loudness into a file never costs it another text**, such as one in old Windows letters. Where
+  one would be lost, the file is left as it is and the reason is said. Half stars are kept wherever the file can hold them.
+- **Albums written as other files** play on without a tick between their tracks, also from DSD and from hi-res to 44.1 or
+  48 kHz ("Are made again" makes older ones anew). Two editions with the same names both go onto a card.
+- **A full disk or a file that cannot be read to its end** never leaves a broken copy called done, and the only recording left
+  in your library is never written over or removed.
+- **Damaged FLAC, WavPack and TTA files**: a damaged spot is silence of the same length, and Arietta says so. It could
+  play as noise without a word, or make the rest of the track come early.
+- **SACD images**: a bad spot costs the moment that lies there, not the rest of the track.
+
+**CD ripping**
+
+- The repair changes a track only where its answer is checked. On a disc of another pressing it could put clicks into tracks
+  that had been read rightly.
+- A drive's read offset is no longer settled by one disc of another pressing. One found that way before is looked for again.
+- Discs that begin with a data track are ripped without reading all of it first.
+- A CD changed for another during a pause is noticed, and what was read ahead is kept from one track to the next.
+
+**Sound and outputs**
+
+- **"Bit-perfect" is said more strictly.** Not on PipeWire where the sound system applies the volume itself ("Pro Audio"
+  profile) or a DAC follows another device's clock, nor on Windows through the shared engine. Windows' exclusive mode and
+  ASIO® can still be. ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+- **DSD over PCM on the system's default output** now holds for one device, so it never reaches another by accident. If you
+  had it on, switch it on again while your DAC plays (Settings, Output).
+- **Loud MP3, AAC, Opus and other lossy files** are played just low enough not to clip where their loudness is known.
+- **Pause, next, stop and the volume** answer at once near the end of a track with a crossfade on, and hold for a Dolby or
+  DTS track that is about to begin. "Stop after this track" holds before a track of another format too.
+- **"Play next"**, moving and shuffling work as expected while nothing plays and while an output is being opened.
+- **Another output can be chosen at once**, and Arietta quits at once, while the present output does not answer.
+- An equaliser profile with an impossible number plays without that line; it could send noise at full level.
+- Direct output on Linux: cards that take some formats only at certain rates play every file they can as it is.
+- **Linux where PipeWire is not running**: Arietta no longer now and then hangs when it is closed. PipeWire before 1.6.12,
+  such as Ubuntu 26.04's, could make it wait for ever.
+
+**To the rest of the house** (not fully tested yet)
+
+- **An endpoint of Arietta's own** comes back as loud as the slider says after its connection was lost, not at full volume.
+- **The pause and play keys of a network player's own remote** hold for Arietta too: paused there, it shows a pause, and the music
+  goes on from the same place, whether you press play there or here. Some receivers began the song again while the time
+  here ran on.
+- **A network player, Cast device or AirPlay receiver** that another app takes over is left to it, and "play" goes on from the
+  same place. One that does not answer no longer holds Arietta up.
+- **Servers of your own**: your name and password go to a server without encryption only if you type `http://` in front of its
+  address yourself, and never to one whose certificate is not trusted.
+- **ListenBrainz and Last.fm**: connecting again keeps what waited to be sent, and the track you quit on counts too.
+
+**The window**
+
+- **A double click on an album plays it**, on the Home page too.
+- **The button that opens a list closes it again** (the outputs beside the volume, "More…", every list of choices). The outputs
+  are called there what Settings calls them, with the way to them behind.
+- **Edit tags** asks before names you typed are dropped.
+- **Guests, composers and conductors** found by the search open a page with their tracks. It was empty.
+- **Large libraries**: choosing tracks no longer holds the window for seconds.
+- **What cannot be undone** needs a second press that is meant; a double click no longer counts as one.
+- The CD page and the report about an output scroll, so everything on them can be reached.
+- Ratings and notes given on the pages "Tracks by", "Genre" and "Year" are shown there at once.
+- On discs with a stereo and a multichannel version, "Next" and "Queue" take the one you chose.
+- **Windows**: a file name cut in the middle of an emoji no longer ends Arietta at every start, and tags can be written into
+  files on a NAS that lets you write.
+- **Debian and Ubuntu**: nothing updates an Arietta installed from a `.deb` file, so its first start now asks, as on Windows,
+  whether it may look for a newer one once a day. It only tells you, and downloads nothing.
+
 ## 0.6.3 (2026-12-24)
 
 - **Scratched CDs rip quickly again.** 0.6.2 could take several times as long over a scratched disc as it should: 40

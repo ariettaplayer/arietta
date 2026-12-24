@@ -4,6 +4,7 @@
 // samples do what their numbers say, and the reading of profiles.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include "engine/processor.h"
 #include "engine/resampler.h"
 #include "engine/tiny_numbers.h"
+#include "engine/volume.h"
 #include "test_files.h"
 
 #include <random>
@@ -437,4 +439,103 @@ TEST(Stages, AChainRoundsOnceAtItsEnd) {
 	size_t differ = 0;
 	for (size_t i = 0; i < made.size(); ++i) differ += heard[i] != (float)made[i];
 	EXPECT_EQ(differ, 0u) << "of " << made.size() << " samples";
+}
+
+namespace {
+
+const char* const kTwoFilters = "Preamp: -5 dB\nFilter 1: ON LSC Fc 105 Hz Gain 5 dB Q 0.7\nFilter 2: ON PK Fc 1500 Hz Gain -4 dB Q 1.5\n";
+
+struct Heard {
+	size_t not_finite = 0;
+	double rms = 0;
+};
+
+// A second of a tone at -20 dBFS through a profile.
+Heard tone_through(const EqProfile& profile) {
+	Equaliser eq(profile, 44100, 1);
+	std::vector<double> x(44100);
+	for (size_t i = 0; i < x.size(); ++i) x[i] = 0.1 * std::sin(2 * kPi * 440 * (double)i / 44100);
+	eq.process(x.data(), x.size());
+	Heard h;
+	for (const double v : x) {
+		if (std::isfinite(v)) h.rms += v * v;
+		else ++h.not_finite;
+	}
+	h.rms = std::sqrt(h.rms / (double)x.size());
+	return h;
+}
+
+}  // namespace
+
+// A line of a profile in which a number is none ("nan", "inf", as programs write what they could not
+// work out) or is no number at all is left out and counted, whichever number it is, and the rest is
+// heard. One such line made every sample no number, which a card gets as full scale.
+TEST(Eq, ANumberThatIsNoneIsNoFilter) {
+	const Heard good = tone_through(parse_eq(kTwoFilters));
+	ASSERT_EQ(good.not_finite, 0u);
+	for (const char* line : {"ON PK Fc 1000 Hz Gain nan dB Q 1.0", "ON PK Fc 1000 Hz Gain -nan dB Q 1.0", "ON PK Fc 1000 Hz Gain inf dB Q 1.0", "ON PK Fc 1000 Hz Gain -inf dB Q 1.0",
+	                         "ON PK Fc 1000 Hz Gain -3 dB Q nan", "ON PK Fc 1000 Hz Gain -3 dB Q inf", "ON PK Fc nan Hz Gain -3 dB Q 1.0", "ON PK Fc inf Hz Gain -3 dB Q 1.0",
+	                         "ON LSC Fc 100 Hz Gain nan dB Q 0.7", "ON HSC Fc 8000 Hz Gain -inf dB Q 0.7", "ON PK Fc 1000 Hz Gain -3 dB BW Oct nan", "ON PK Fc 1000 Hz Gain -3 dB BW Oct inf",
+	                         "ON PK Fc 1000 Hz Gain -3 dB Q ?", "ON LP Fc 1000 Hz Q nan", "ON PK Fc 1000 Hz Gain -3 dB Q 1e999"}) {
+		const EqProfile p = parse_eq(std::string(kTwoFilters) + "Filter 3: " + line + "\n");
+		const Heard h = tone_through(p);
+		EXPECT_EQ(h.not_finite, 0u) << line;
+		EXPECT_EQ(p.bands.size(), 2u) << line;
+		EXPECT_EQ(p.passed_over, 1) << line;
+		EXPECT_NEAR(h.rms, good.rms, 1e-9) << line;
+	}
+	// How much lower the profile says it is to be played: no filter, so nothing is counted, but it is
+	// not believed either.
+	for (const char* preamp : {"Preamp: nan dB\n", "Preamp: -inf dB\n", "Preamp: -5000 dB\n"}) {
+		const Heard h = tone_through(parse_eq(std::string(preamp) + "Filter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1\n"));
+		EXPECT_EQ(h.not_finite, 0u) << preamp;
+		EXPECT_GT(h.rms, 0.01) << preamp;
+	}
+}
+
+// Nor is a filter that raises or lowers by what none can: beyond a few thousand dB the numbers
+// overflow, and below that the room made for it turns the music into silence.
+TEST(Eq, AnAbsurdGainIsNoFilter) {
+	const Heard good = tone_through(parse_eq(kTwoFilters));
+	for (const char* line : {"ON PK Fc 1000 Hz Gain 99999 dB Q 1.0", "ON PK Fc 1000 Hz Gain 5000 dB Q 1.0", "ON LSC Fc 100 Hz Gain 9000 dB Q 0.7", "ON PK Fc 1000 Hz Gain -99999 dB Q 1.0",
+	                         "ON LP Fc 1000 Hz Q 1e300", "ON PK Fc 1000 Hz Gain -3 dB Q 1e-310", "ON LP Fc 1000 Hz BW Oct 1e-300"}) {
+		const EqProfile p = parse_eq(std::string(kTwoFilters) + "Filter 3: " + line + "\n");
+		const Heard h = tone_through(p);
+		EXPECT_EQ(h.not_finite, 0u) << line;
+		EXPECT_EQ(p.passed_over, 1) << line;
+		EXPECT_NEAR(h.rms, good.rms, 1e-9) << line;
+	}
+	// What people do use stays: a deep notch, a strong shelf, a filter as narrow as they come.
+	const EqProfile used = parse_eq("Filter 1: ON PK Fc 1000 Hz Gain -30 dB Q 1\nFilter 2: ON LSC Fc 60 Hz Gain 20 dB Q 0.7\nFilter 3: ON NO Fc 50 Hz Q 200\nFilter 4: ON PK Fc 40 Hz Gain -40 dB Q 0.05\n");
+	EXPECT_EQ(used.bands.size(), 4u);
+	EXPECT_EQ(used.passed_over, 0);
+}
+
+// The words a card of whole numbers is given behind such a profile, at full volume and below it.
+TEST(Eq, WhatACardGetsBehindABrokenProfileIsMusic) {
+	AudioFormat f;
+	f.kind = SampleKind::PCM;
+	f.pcm = PcmFormat::F32;
+	f.bits = 32;
+	f.rate = 44100;
+	f.channels = 2;
+	std::vector<float> in(f.rate * 2);
+	for (size_t i = 0; i < f.rate; ++i) in[2 * i] = in[2 * i + 1] = 0.1f * (float)std::sin(2 * kPi * 440 * (double)i / f.rate);
+	for (const double volume : {1.0, 0.5}) {
+		auto stage = make_equaliser(f, std::make_shared<EqProfile>(parse_eq(std::string(kTwoFilters) + "Filter 3: ON PK Fc 1000 Hz Gain nan dB Q 1.0\n")));
+		ASSERT_TRUE(stage);
+		std::vector<uint8_t> out;
+		stage->process(reinterpret_cast<const uint8_t*>(in.data()), in.size() * 4, out);
+		VolumeKernel k;
+		k.configure(2, f.rate, VolumeKernel::Container::S32, 32);
+		k.set_device_bits(32);
+		k.set_gain(volume);
+		k.settle();
+		std::vector<int32_t> card(out.size() / 4);
+		k.process(reinterpret_cast<uint8_t*>(card.data()), card.size() / 2, out.data(), PcmFormat::F32);
+		const auto [low, high] = std::minmax_element(card.begin(), card.end());
+		EXPECT_LT(*high / 2147483648.0, 0.25) << volume;
+		EXPECT_GT(*low / 2147483648.0, -0.25) << volume;
+		EXPECT_GT(*high / 2147483648.0, 0.02) << volume << ": no music at all";
+	}
 }

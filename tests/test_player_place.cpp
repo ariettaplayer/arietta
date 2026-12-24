@@ -213,3 +213,29 @@ TEST(PlayerPlace, APlayerThatSaysHowFarItHasRead) {
 		EXPECT_LT(f.back, 0.01) << whole;
 	}
 }
+
+// What the player itself shows for its playing: a time of its own that moves on. Our clock runs for one
+// that says "playing" and plays nothing, too.
+TEST(PlayerPlace, WhatAPlayerCountsItself) {
+	const auto counted = [](const Made& player, double seconds, double* place_then = nullptr) {
+		PlayerPlace place;
+		place.begin(100);
+		for (double t = 100.3; t <= 100 + seconds; t += 1) player.answer(place, t);
+		if (place_then) *place_then = place.at(100 + seconds, 1e9);
+		return place.counted();
+	};
+	double ours = 0;
+	EXPECT_NEAR(counted({}, 20), 19.3, 0.01);
+	EXPECT_NEAR(counted({.fills = 3, .whole = true}, 20), 16, 0.01);
+	EXPECT_NEAR(counted({.stale = 4}, 20), 19.3, 0.01);              // (what it said of another stream is no count)
+	EXPECT_EQ(counted({.zero = true}, 20, &ours), 0);
+	EXPECT_GT(ours, 18);
+	EXPECT_EQ(counted({.says = false}, 20, &ours), 0);
+	EXPECT_GT(ours, 18);
+	EXPECT_EQ(counted({.reads_ahead = 32}, 20), 0);                  // how far it has read
+	// A time that stands still is none, though it is above zero.
+	PlayerPlace place;
+	place.begin(100);
+	for (double t = 100.3; t < 120; t += 1) place.said(t, "PLAYING", 0.2);
+	EXPECT_EQ(place.counted(), 0);
+}

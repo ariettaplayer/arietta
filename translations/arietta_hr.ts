@@ -1672,6 +1672,14 @@
         <source>Connected as %1.</source>
         <translation>Povezano kao %1.</translation>
     </message>
+    <message numerus="yes">
+        <source>The %n scrobble(s) that waited for the account before will not be sent.</source>
+        <translation>
+            <numerusform>%n slušanje koje je čekalo za prijašnji račun neće se poslati.</numerusform>
+            <numerusform>%n slušanja koja su čekala za prijašnji račun neće se poslati.</numerusform>
+            <numerusform>%n slušanja koja su čekala za prijašnji račun neće se poslati.</numerusform>
+        </translation>
+    </message>
     <message>
         <source>Last.fm did not connect (%1).</source>
         <translation>Last.fm se nije povezao (%1).</translation>
@@ -1705,8 +1713,8 @@
         <translation>Last.fm je odbio jedno slušanje (%1); izostavljeno je.</translation>
     </message>
     <message>
-        <source>Last.fm no longer takes Arietta&apos;s connection, so nothing is sent: disconnect and connect again.</source>
-        <translation>Last.fm više ne prihvaća Ariettinu vezu pa se ništa ne šalje: prekinite vezu i povežite se ponovno.</translation>
+        <source>Last.fm no longer takes Arietta&apos;s connection, so nothing is sent: connect again.</source>
+        <translation>Last.fm više ne prihvaća Ariettinu vezu pa se ništa ne šalje: povežite se ponovno.</translation>
     </message>
     <message numerus="yes">
         <source>%n scrobble(s) wait.</source>
@@ -1930,6 +1938,10 @@
     <message>
         <source>this folder could not be read, so the music the library knows in it is left as it was</source>
         <translation>ova se mapa nije mogla pročitati, pa je glazba koju zbirka u njoj poznaje ostavljena kakva je bila</translation>
+    </message>
+    <message>
+        <source>%1: left out, because part of its name is not a letter. Give it another name to have it in the library.</source>
+        <translation>%1: izostavljeno jer dio naziva nije valjan znak. Dajte mu drugi naziv da bi ušlo u zbirku.</translation>
     </message>
     <message numerus="yes">
         <source>%n file(s) could not be read</source>
@@ -2276,6 +2288,14 @@
     <message>
         <source>Connected as %1.</source>
         <translation>Povezano kao %1.</translation>
+    </message>
+    <message numerus="yes">
+        <source>The %n listen(s) that waited for the account before will not be sent.</source>
+        <translation>
+            <numerusform>%n slušanje koje je čekalo za prijašnji račun neće se poslati.</numerusform>
+            <numerusform>%n slušanja koja su čekala za prijašnji račun neće se poslati.</numerusform>
+            <numerusform>%n slušanja koja su čekala za prijašnji račun neće se poslati.</numerusform>
+        </translation>
     </message>
     <message>
         <source>ListenBrainz does not know this token. Copy it again from listenbrainz.org, Settings, User token.</source>
@@ -3099,6 +3119,14 @@
         <source>Edit tags</source>
         <translation>Uredi oznake</translation>
     </message>
+    <message>
+        <source>The names were changed.</source>
+        <translation>Nazivi su promijenjeni.</translation>
+    </message>
+    <message>
+        <source>The album&apos;s picture was changed.</source>
+        <translation>Slika albuma je promijenjena.</translation>
+    </message>
     <message numerus="yes">
         <source>%n file(s) have the names now.</source>
         <translation>
@@ -3696,6 +3724,10 @@
 <context>
     <name>Playback</name>
     <message>
+        <source>DSD over PCM (DoP) on the system&apos;s default output is now kept for one device. Switch it on again under Settings, Output, while the music plays on your DAC.</source>
+        <translation>DSD preko PCM-a (DoP) na zadanom izlazu sustava sada vrijedi za jedan uređaj. Ponovno ga uključite u Postavkama, Izlaz, dok glazba svira preko vašeg DAC-a.</translation>
+    </message>
+    <message>
         <source>a player on the network: Arietta plays, and it fetches the sound from this computer</source>
         <translation>mrežni reproduktor: Arietta reproducira, a on preuzima zvuk s ovog računala</translation>
     </message>
@@ -3802,6 +3834,10 @@
     <message>
         <source>The output is being checked: play when the check is done.</source>
         <translation>Izlaz se provjerava: reproducirajte kad provjera završi.</translation>
+    </message>
+    <message>
+        <source>Which device is the system&apos;s default output cannot be told now, so DSD over PCM cannot be switched on for it.</source>
+        <translation>Trenutačno se ne može utvrditi koji je uređaj zadani izlaz sustava, pa se DSD preko PCM-a za njega ne može uključiti.</translation>
     </message>
     <message>
         <source>The system&apos;s default output</source>
@@ -4040,11 +4076,11 @@
         <translation>Profil se nije mogao kopirati.</translation>
     </message>
     <message numerus="yes">
-        <source>%n line(s) of the profile are filters of a kind not known here; they are left out.</source>
+        <source>%n line(s) of the profile could not be read as filters and are left out.</source>
         <translation>
-            <numerusform>%n redak profila filtar je vrste koja ovdje nije poznata; izostavljen je.</numerusform>
-            <numerusform>%n retka profila filtri su vrste koja ovdje nije poznata; izostavljeni su.</numerusform>
-            <numerusform>%n redaka profila filtri su vrste koja ovdje nije poznata; izostavljeni su.</numerusform>
+            <numerusform>%n redak profila nije se mogao pročitati kao filtar i izostavljen je.</numerusform>
+            <numerusform>%n retka profila nisu se mogla pročitati kao filtri i izostavljena su.</numerusform>
+            <numerusform>%n redaka profila nije se moglo pročitati kao filtri i izostavljeno je.</numerusform>
         </translation>
     </message>
     <message>
@@ -4094,6 +4130,10 @@
     <message>
         <source>The bars are lit when the device gets exactly what is in the file.</source>
         <translation>Trake su upaljene kad uređaj dobiva točno ono što je u datoteci.</translation>
+    </message>
+    <message>
+        <source>Not here: Arietta plays this track %1 dB lower, so that peaks above full scale, which loud music has in files like this one (MP3, AAC, Opus), are not cut off.</source>
+        <translation>Ovdje ne: Arietta ovu pjesmu reproducira %1 dB tiše, da se vrhovi iznad pune skale, kakve glasna glazba ima u ovakvim datotekama (MP3, AAC, Opus), ne odsijeku.</translation>
     </message>
     <message>
         <source>Not here: “everything equally loud” is switched on under Settings, and it plays this track %1 dB lower.</source>
@@ -5976,8 +6016,8 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
         <translation>To nije takav poslužitelj ili nije na toj adresi.</translation>
     </message>
     <message>
-        <source>The server no longer lets Arietta in: forget it here and add it again.</source>
-        <translation>Poslužitelj više ne pušta Ariettu: zaboravite ga ovdje i ponovno ga dodajte.</translation>
+        <source>The server no longer lets Arietta in: add it again, with the same address, your name and your password.</source>
+        <translation>Poslužitelj više ne pušta Ariettu: dodajte ga ponovno, s istom adresom, svojim imenom i lozinkom.</translation>
     </message>
     <message>
         <source>A server on this computer</source>
@@ -6006,6 +6046,18 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     <message>
         <source>Asking %1.</source>
         <translation>Upit: %1.</translation>
+    </message>
+    <message>
+        <source>The server&apos;s certificate is not trusted (%1), so your name and password were not sent to it.</source>
+        <translation>Certifikat poslužitelja nije pouzdan (%1), pa mu vaše ime i lozinka nisu poslani.</translation>
+    </message>
+    <message>
+        <source>To ask it without encryption, type http:// in front of its address.</source>
+        <translation>Za upit bez šifriranja upišite http:// ispred njegove adrese.</translation>
+    </message>
+    <message>
+        <source>The server does not offer encryption (HTTPS), so your name and password were not sent to it.</source>
+        <translation>Poslužitelj ne nudi šifriranje (HTTPS), pa mu vaše ime i lozinka nisu poslani.</translation>
     </message>
     <message>
         <source>%1 lets you in.</source>
@@ -6331,6 +6383,10 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     <message>
         <source>Look now</source>
         <translation>Provjeri sada</translation>
+    </message>
+    <message>
+        <source>This Arietta comes from the Microsoft Store, which brings newer ones by itself.</source>
+        <translation>Ova Arietta dolazi iz trgovine Microsoft Store, koja novije verzije donosi sama.</translation>
     </message>
     <message>
         <source>Arietta %1 is out (this is %2): its page says what is new and has the files.</source>
@@ -6765,11 +6821,11 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
         </translation>
     </message>
     <message numerus="yes">
-        <source>%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again.</source>
+        <source>%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again or its folder is still there and empty, as that of a disk that is not mounted.</source>
         <translation>
-            <numerusform>%n datoteka nije pronađena pri zadnjem pretraživanju. Zaboravlja se s ocjenama i reprodukcijama 30 dana nakon nestanka, osim ako se ponovno ne pronađe.</numerusform>
-            <numerusform>%n datoteke nisu pronađene pri zadnjem pretraživanju. Svaka se zaboravlja s ocjenama i reprodukcijama 30 dana nakon nestanka, osim ako se ponovno ne pronađe.</numerusform>
-            <numerusform>%n datoteka nije pronađeno pri zadnjem pretraživanju. Svaka se zaboravlja s ocjenama i reprodukcijama 30 dana nakon nestanka, osim ako se ponovno ne pronađe.</numerusform>
+            <numerusform>%n datoteka nije pronađena pri zadnjem pretraživanju. Zaboravlja se s ocjenama i reprodukcijama 30 dana nakon nestanka, osim ako se ponovno ne pronađe ili ako njezina mapa još postoji i prazna je, kao mapa diska koji nije montiran.</numerusform>
+            <numerusform>%n datoteke nisu pronađene pri zadnjem pretraživanju. Svaka se zaboravlja s ocjenama i reprodukcijama 30 dana nakon nestanka, osim ako se ponovno ne pronađe ili ako njezina mapa još postoji i prazna je, kao mapa diska koji nije montiran.</numerusform>
+            <numerusform>%n datoteka nije pronađeno pri zadnjem pretraživanju. Svaka se zaboravlja s ocjenama i reprodukcijama 30 dana nakon nestanka, osim ako se ponovno ne pronađe ili ako njezina mapa još postoji i prazna je, kao mapa diska koji nije montiran.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -7351,6 +7407,10 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     <message>
         <source>On: where the output does not take DSD as DSD, it is sent inside PCM (DoP), and the DAC takes it out again.</source>
         <translation>Uključeno: gdje izlaz ne prima DSD kao DSD, šalje se unutar PCM-a (DoP), a DAC ga ponovno izdvaja.</translation>
+    </message>
+    <message>
+        <source>On for %1 alone: where it does not take DSD as DSD, it is sent inside PCM (DoP), and the DAC takes it out again. Another device that the music goes to later gets PCM, unless you press “On” again while it plays there.</source>
+        <translation>Uključeno samo za %1: gdje ne prima DSD kao DSD, šalje se unutar PCM-a (DoP), a DAC ga ponovno izdvaja. Drugi uređaj na koji glazba poslije prijeđe dobiva PCM, osim ako ponovno pritisnete „Uključeno“ dok svira na njemu.</translation>
     </message>
     <message>
         <source>Off: where the output does not take DSD as DSD, it is converted to PCM.</source>

@@ -126,8 +126,8 @@ SacdSource::SacdSource(const TrackRef& ref, Kind kind) : kind_(kind) {
 		throw SourceError("unsupported SACD stream parameters in " + ref.path);
 	frame_bytes_ = (size_t)format_.rate / 8 / fps * format_.channels;
 	is_dst_ = reader_->is_dst();
-	// A damaged disc image gives one silent frame per unreadable sector, which is far more than the
-	// track holds. Stop a little after the listed length, so a damaged track cannot run on for minutes.
+	// The time codes of a damaged disc image may claim more than the track holds. Stop a little after the
+	// listed length, so that a damaged track cannot run on for minutes.
 	if (kind == Kind::Iso && duration_ > 0) frame_limit_ = (uint64_t)std::llround(duration_ * fps) + 2 * fps;
 }
 
@@ -159,6 +159,8 @@ bool SacdSource::next_frame() {
 			frame_type_e type = FRAME_INVALID;
 			if (!reader_->read_frame(frame_.data(), &size, &type)) {
 				input_done_ = true;
+				// A DSDIFF file is read in one go, and this place cannot be passed over: no end of the file.
+				broken_off_ = kind_ == Kind::Dsdiff && media_->failed();
 				break;
 			}
 			frame_.resize(size);
@@ -208,7 +210,10 @@ size_t SacdSource::read(uint8_t* dst, size_t max_bytes) {
 	size_t out = 0;
 	while (out < max_bytes) {
 		if (pending_pos_ >= pending_.size()) {
-			if (!next_frame()) break;
+			if (!next_frame()) {
+				if (out == 0 && broken_off_) throw SourceError("the file could not be read on");
+				break;
+			}
 			if (drop_) {
 				pending_pos_ = std::min(drop_, pending_.size());
 				drop_ = 0;
@@ -230,7 +235,7 @@ bool SacdSource::seek(double seconds) {
 	pending_.clear();
 	pending_pos_ = 0;
 	drop_ = 0;
-	input_done_ = false;
+	input_done_ = broken_off_ = false;
 	if (kind_ == Kind::Iso) {
 		// A disc image is read from the frame that holds the time (found by the sectors' time
 		// codes), so the place is exact to the byte: what of that frame lies before it is dropped.
@@ -248,6 +253,11 @@ bool SacdSource::seek(double seconds) {
 
 uint64_t SacdSource::damaged_frames() const {
 	return unreadable_ + missing_frames_ + (dst_ ? dst_->damaged_frames() : 0);
+}
+
+// (A disc image goes on behind such a place, in silence; a DSDIFF file ends there, and read() throws.)
+std::string SacdSource::not_read() const {
+	return media_->failures() > 0 ? "the disc image could not be read in places" : "";
 }
 
 unsigned SacdSource::iso_track_count(const std::string& path, TrackRef::Area area) {

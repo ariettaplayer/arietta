@@ -933,7 +933,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				f.have_device_volume = false;
 			}
 			f.others = others_on(sessions.p);
-			if (endpoint.effects_off != 1) f.unchecked.push_back("Windows' sound effects for " + endpoint.name);
+			f.unchecked = windows_engine_unchecked(endpoint.effects_off == 1, endpoint.name);
 		}
 		std::lock_guard lock(text_mutex_);
 		facts_ = std::move(f);

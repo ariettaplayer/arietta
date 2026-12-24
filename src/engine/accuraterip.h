@@ -77,12 +77,22 @@ struct AccurateRipMatch {
 };
 AccurateRipMatch accuraterip_match(const std::vector<AccurateRipPressing>& pressings, size_t track, const AccurateRipCrc& crc);
 
-// The drive's read offset from sector 450 of tracks: `around[t]` holds the frames of track t from
-// 450 * 588 - `reach` to 451 * 588 + `reach` as the drive gave them with no offset made good (an
-// empty one is passed over). Each offset within the reach for which the sector's checksum is in
-// the database counts once per track; the offset found in the most tracks (two at least, or the
-// only track there is) is the drive's. False where none is.
-bool accuraterip_offset(const std::vector<AccurateRipPressing>& pressings, const std::vector<std::vector<uint8_t>>& around, int reach, int& offset,
-                        int* tracks_agreeing = nullptr);
+// A read offset at which sector 450 of a disc's tracks is in the database.
+struct AccurateRipOffset {
+	int offset = 0;
+	int tracks = 0;                    // of the disc's tracks, how many
+	int confidence = 0;                // the rips behind them, all tracks' together
+};
+
+// What offset the drive may have, from sector 450 of tracks: `around[t]` holds the frames of track t
+// from 450 * 588 - `reach` to 451 * 588 + `reach` as the drive gave them with no offset made good (an
+// empty one is passed over). Every offset within the reach at which the sector's checksum is in the
+// database for two tracks at least (or for the only track there is), the best first: the most tracks,
+// then the most rips.
+//
+// **None of them is the drive's by this alone.** Pressings of one disc often lie some samples apart, and
+// each that the database knows is found in every track; and where it knows only others, the drive's own
+// offset is not among them. What tells is the drive list, or another disc (settle_offset in rip_job.cpp).
+std::vector<AccurateRipOffset> accuraterip_offsets(const std::vector<AccurateRipPressing>& pressings, const std::vector<std::vector<uint8_t>>& around, int reach);
 
 }  // namespace arietta

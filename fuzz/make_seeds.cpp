@@ -383,6 +383,55 @@ int main(int argc, char** argv) {
 		tagged.insert(tagged.end(), f.begin(), f.end());
 		seed("flac", tagged);
 	}
+	{
+		// The texts of tags of every kind, each file as small as it can be (nothing decodes these).
+		using namespace test_files;
+		const auto id3 = [](unsigned version) {
+			return id3_tag({id3_frame("TIT2", {1, 0xFF, 0xFE, 'O', 0, 0, 0, 0xFE, 0xFF, 0, 'P'}, version), id3_frame("TPE1", {3, 'B', 0xC3, 0xB6}, version),
+			                id3_frame("COMM", {0, 'e', 'n', 'g', 'a', 0, 'b'}, version), id3_frame("TXXX", {2, 0, 'a', 0, 0, 0, 'b'}, version)}, version);
+		};
+		seed("tag_texts", wav_with_info({{"INAM", "Old"}, {"IART", "Bj\xF6rk"}, {"ICMT", "odd"}}));
+		for (const unsigned version : {3u, 4u}) seed("tag_texts", mp3_tagged(id3(version), 1));
+		seed("tag_texts", Bytes{'I', 'D', '3', 2, 0, 0, 0, 0, 0, 10, 'T', 'T', '2', 0, 0, 4, 0, 'O', 'l', 'd'});
+		seed("tag_texts", dsdiff_tagged("One", "Two", id3(4)));
+		Bytes behind = {0, 0, 0x55, 'x'};                        // a tag behind something else
+		const Bytes mp3 = mp3_tagged(id3(3), 1);
+		behind.insert(behind.end(), mp3.begin(), mp3.end());
+		seed("tag_texts", behind);
+		seed("tag_texts", flac_tagged({{"TITLE", "A title"}, {"ARTIST", "One"}}));
+		Bytes ape = {'A', 'P', 'E', 'T', 'A', 'G', 'E', 'X'}, items;
+		put_le(items, 3, 4), put_le(items, 0, 4), put_text(items, "Title"), items.push_back(0), put_text(items, "a"), items.push_back(0), put_text(items, "b");
+		put_le(ape, 2000, 4), put_le(ape, items.size() + 32, 4), put_le(ape, 1, 4), put_le(ape, 0x80000000u, 4), put_le(ape, 0, 8);
+		items.insert(items.end(), ape.begin(), ape.end());
+		seed("tag_texts", items);
+		const auto page = [](Bytes& out, const Bytes& packet) {
+			put_text(out, "OggS"), put_le(out, 0, 8), put_le(out, 0, 2), put_le(out, 7, 4), put_le(out, 0, 8), out.push_back(1), out.push_back((uint8_t)packet.size());
+			out.insert(out.end(), packet.begin(), packet.end());
+		};
+		for (const char* codec : {"OpusHead", "\x01vorbis", "Speex   ", "\x7F" "FLAC"}) {
+			Bytes ogg, first, second;
+			put_text(first, codec);
+			put_text(second, codec[0] == 'O' ? "OpusTags" : codec[0] == 1 ? "\x03vorbis" : "");
+			if (codec[0] == 0x7F) second = {4, 0, 0, 0};
+			const Bytes comments = vorbis_comments({{"TITLE", "x"}, {"ARTIST", "y"}});
+			second.insert(second.end(), comments.begin(), comments.end());
+			page(ogg, first), page(ogg, second);
+			seed("tag_texts", ogg);
+		}
+		const auto atom = [](const char* name, const Bytes& content) {
+			Bytes out;
+			put_be(out, content.size() + 8, 4), put_text(out, name), out.insert(out.end(), content.begin(), content.end());
+			return out;
+		};
+		const auto all = [](std::initializer_list<Bytes> parts) {
+			Bytes out;
+			for (const Bytes& part : parts) out.insert(out.end(), part.begin(), part.end());
+			return out;
+		};
+		const Bytes data = atom("data", {0, 0, 0, 1, 0, 0, 0, 0, 'O', 'l', 'd'});
+		const Bytes own = atom("----", all({atom("mean", {0, 0, 0, 0, 'c', 'o', 'm'}), atom("name", {0, 0, 0, 0, 'O', 'w', 'n'}), data}));
+		seed("tag_texts", all({atom("ftyp", {'M', '4', 'A', ' '}), atom("moov", atom("udta", atom("meta", all({{0, 0, 0, 0}, atom("ilst", all({atom("\xA9nam", data), own, atom("trkn", atom("data", {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 12, 0, 0})), atom("gnre", atom("data", {0, 0, 0, 0, 0, 0, 0, 0, 0, 18})), atom("cpil", atom("data", {0, 0, 0, 21, 0, 0, 0, 0, 1}))}))}))))}));
+	}
 	// Correction filters as WAV: float and 24-bit.
 	std::vector<float> impulse(512, 0.f);
 	impulse[10] = 1.f;

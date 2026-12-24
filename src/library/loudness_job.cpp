@@ -72,7 +72,7 @@ MeasureResult measure_library(Library& library, const MeasureOptions& options) {
 			// unknown, so the album is to be measured still (its loudness from the others is kept).
 			for (size_t t = 0; t < jobs[at.job].tracks.size(); ++t) {
 				const LoudnessResult& one = measured[at.job][t];
-				rows.push_back({jobs[at.job].tracks[t].id, one.lufs, one.true_peak, one.ok});
+				rows.push_back({jobs[at.job].tracks[t].id, one.lufs, one.true_peak, one.ok, jobs[at.job].tracks[t].seconds});
 				if (!one.ok) continue;
 				pieces.push_back(&one.blocks);
 				peak = std::max(peak, one.true_peak);

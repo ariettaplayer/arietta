@@ -564,7 +564,9 @@ public:
 	bool failed() const override { return false; }
 	std::string last_error() const override { return {}; }
 	bool needs_layout_update() const override { return true; }
+	bool takes_dsd_again() const override { return true; }
 	std::string moved() const override { return "elsewhere"; }
+	double steady_after() const override { return 77; }
 	OutputPath path() const override { return {}; }
 	AudioFormat fmt_;
 };
@@ -596,5 +598,7 @@ TEST(TapOutput, IsTheOutputItWrapsInWhatThePlayerAsks) {
 	EXPECT_EQ(noting->bits, 16);
 	EXPECT_TRUE(out.accepts_double_pcm());
 	EXPECT_TRUE(out.needs_layout_update());
+	EXPECT_TRUE(out.takes_dsd_again());
 	EXPECT_EQ(out.moved(), "elsewhere");
+	EXPECT_EQ(out.steady_after(), 77);
 }

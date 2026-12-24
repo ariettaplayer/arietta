@@ -3,6 +3,7 @@
 #include "app/library_store.h"
 #include "library/text.h"
 #include <algorithm>
+#include <map>
 #include <set>
 
 #include <filesystem>
@@ -188,12 +189,15 @@ void LibraryStore::waitForMeasuring() {
 void LibraryStore::measureLoudness() { measure(true); }
 
 void LibraryStore::measure(bool asked) {
-	if (measuring_) return;
+	if (measuring_) {
+		measure_after_ = true;                 // (what a scan found new meanwhile is not in the running one's list)
+		return;
+	}
 	if (asked) not_measured_.clear();
 	std::set<int64_t> passed_over = not_measured_;
 	if (measure_thread_.joinable()) measure_thread_.join();
 	measuring_ = true;
-	stop_measure_ = false;
+	stop_measure_ = measure_anew_ = measure_after_ = false;
 	loudness_text_ = tr("Looking for music that has not been measured");
 	emit measureChanged();
 	// Like the scan: a connection of its own, and helper processes that do the decoding.
@@ -204,7 +208,7 @@ void LibraryStore::measure(bool asked) {
 			Library library(file_);
 			MeasureOptions options;
 			options.passed_over = passed_over;
-			options.cancelled = [this] { return stop_measure_.load(); };
+			options.cancelled = [this] { return stop_measure_ || measure_anew_; };
 			auto last = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 			options.progress = [this, &last](const MeasureProgress& p) {
 				const auto now = std::chrono::steady_clock::now();
@@ -225,7 +229,8 @@ void LibraryStore::measure(bool asked) {
 		QMetaObject::invokeMethod(this, [this, outcome, failed] {
 			measuring_ = false;
 			not_measured_.insert(failed.begin(), failed.end());
-			sayLoudness();
+			if ((measure_anew_ || measure_after_) && !stop_measure_) measure(false);
+			else sayLoudness();
 			if (!outcome.isEmpty()) say(outcome);
 		}, Qt::QueuedConnection);
 	});
@@ -913,7 +918,7 @@ void LibraryStore::setTrackNote(qint64 track, const QString& note) {
 	guarded([&] {
 		library_.set_track_note(track, note.toStdString());
 		const QString kept = text(library_.track_note(track));
-		for (RowModel* list : {&tracks_, &album_tracks_, &found_tracks_, &folder_tracks_, &rule_tracks_})
+		for (RowModel* list : trackLists())
 			for (int row = 0; row < list->count(); ++row)
 				if (list->value(row, QStringLiteral("trackId")).toLongLong() == track) list->set(row, QStringLiteral("note"), kept);
 		emit notesChanged();
@@ -1043,18 +1048,50 @@ std::vector<QueueItem> LibraryStore::playlistItems(qint64 playlist, int* first_r
 // filters or selection of the Tracks page underneath it.
 RowModel* LibraryStore::relatedTracks(const QString& kind, const QString& value) {
 	auto* model = new RowModel(kTrackRoles);
+	related_.removeIf([](const QPointer<RowModel>& gone) { return gone.isNull(); });
+	related_.push_back(model);
+	readRelated(model, kind, value);
+	return model;
+}
+
+QList<RowModel*> LibraryStore::trackLists() {
+	QList<RowModel*> lists{&tracks_, &album_tracks_, &found_tracks_, &folder_tracks_, &rule_tracks_};
+	for (const QPointer<RowModel>& list : related_)
+		if (list) lists.push_back(list);
+	return lists;
+}
+
+void LibraryStore::readRelated(RowModel* list, const QString& kind, const QString& value) {
+	if (!list) return;
 	guarded([&] {
 		std::string rule;
 		if (kind == "year" && value.toInt() > 0) rule = "year = " + std::to_string(value.toInt());
 		else if ((kind == "genre" || kind == "artist") && !value.isEmpty()) rule = kind.toStdString() + " is " + rule_text(value.toStdString());
+		else if (kind == "credited" && !value.isEmpty()) {
+			const std::string who = rule_text(value.toStdString());
+			rule = "conductor is " + who + " or lyricist is " + who + " or performer is " + who;
+		}
 		else return;
 		TrackQuery query;
 		if (!parse_query(rule, QDateTime::currentSecsSinceEpoch(), query)) return;
 		QVector<QVariantList> rows;
 		for (const TrackRow& t : library_.tracks_where(query)) rows.push_back(trackRow(t, false));
-		model->reset(std::move(rows));
+		list->update(std::move(rows));
 	});
-	return model;
+}
+
+QVariantMap LibraryStore::personPage(qint64 person) {
+	QVariantMap out;
+	guarded([&] {
+		const QString name = text(library_.person_name(person));
+		if (name.isEmpty()) return;
+		const char* page = library_.credited(person, Role::AlbumArtist) ? "albums"
+		                   : library_.credited(person, Role::Artist)    ? "artist"
+		                   : library_.credited(person, Role::Composer)  ? "composer"
+		                                                                : "credited";
+		out = {{"page", QLatin1String(page)}, {"name", name}};
+	});
+	return out;
 }
 
 QVariantMap LibraryStore::trackLinks(qint64 track) {
@@ -1248,6 +1285,7 @@ void LibraryStore::removeFolder(const QString& folder) {
 		if (scanning_) return;
 		for (const Library::Root& r : library_.roots())
 			if (text(r.path) == folder) library_.remove_root(r.id);
+		if (measuring_) measure_anew_ = true;
 		watchRoots();
 		reload();
 	});
@@ -1323,6 +1361,8 @@ void LibraryStore::rescan() {
 				outcome += QLatin1Char('\n') + tr("%1: this folder could not be read, so the music the library knows in it is left as it was").arg(text(folder));
 				unreachable.push_back({text(folder), tr("this folder could not be read, so the music the library knows in it is left as it was")});
 			}
+			for (const std::string& name : r.nameless)
+				outcome += QLatin1Char('\n') + tr("%1: left out, because part of its name is not a letter. Give it another name to have it in the library.").arg(text(name));
 			looked = !r.cancelled;
 			if (looked && !stop_scan_) prepared = std::make_unique<ScanView>(library, all, every, browsing);
 			if (prepared && wanted && !stop_scan_) {
@@ -1491,11 +1531,15 @@ QJsonObject LibraryStore::remoteArtists() {
 QJsonObject LibraryStore::remoteArtist(qint64 person) {
 	QJsonObject out;
 	guarded([&] {
-		for (const PersonRow& p : library_.people(Role::AlbumArtist))
-			if (p.id == person) out["name"] = text(p.name);
+		out["name"] = text(library_.person_name(person));
 		AlbumQuery by;
 		by.person = person;
 		by.order = AlbumQuery::Order::Year;
+		// Somebody the search finds who has no album of their own: the albums with a track of theirs.
+		for (const Role role : {Role::AlbumArtist, Role::Artist, Role::Composer, Role::Conductor, Role::Lyricist, Role::Performer}) {
+			by.role = role;
+			if (library_.credited(person, role)) break;
+		}
 		QJsonArray albums;
 		for (const AlbumRow& a : library_.albums(by)) albums.push_back(album_for_remote(a));
 		out["albums"] = albums;
@@ -2104,10 +2148,54 @@ void LibraryStore::waitForPlayerImport() {
 	}
 }
 
+bool LibraryStore::holds(qint64 track) {
+	bool there = false;
+	guarded([&] {
+		TrackRow t;
+		there = library_.track(track, t);
+	});
+	return there;
+}
+
+qint64 LibraryStore::trackAt(const arietta::TrackRef& ref) {
+	qint64 track = 0;
+	guarded([&] { track = library_.find_track(ref); });
+	return track;
+}
+
 qint64 LibraryStore::albumOfTrack(qint64 track) {
 	TrackRow t;
 	guarded([&] { library_.track(track, t); });
 	return t.album_id;
+}
+
+QVariantList LibraryStore::otherForms(const QVariantList& tracks) {
+	QVariantList out = tracks;
+	guarded([&] {
+		std::vector<int64_t> ids;
+		for (const QVariant& t : tracks) ids.push_back(t.toLongLong());
+		std::map<int64_t, TrackRow> listed;
+		for (TrackRow& t : library_.tracks(ids)) listed.emplace(t.id, std::move(t));
+		std::map<int64_t, std::vector<TrackRow>> albums;
+		for (qsizetype i = 0; i < out.size(); ++i) {
+			const auto t = listed.find(ids[(size_t)i]);
+			if (t == listed.end() || t->second.subtrack < 0) continue;
+			const auto [album, unread] = albums.try_emplace(t->second.album_id);
+			if (unread) album->second = library_.album_tracks(t->second.album_id, true);
+			for (const TrackRow& other : album->second)
+				if (other.alternate && other.path == t->second.path && other.subtrack == t->second.subtrack) out[i] = (qint64)other.id;
+		}
+	});
+	return out;
+}
+
+QVariantList LibraryStore::otherFormOfAlbum(qint64 album) {
+	QVariantList out;
+	guarded([&] {
+		for (const TrackRow& t : library_.album_tracks(album, true))
+			if (t.alternate) out.push_back((qint64)t.id);
+	});
+	return out;
 }
 
 QString LibraryStore::coverOfTrack(qint64 track) {
@@ -2154,7 +2242,7 @@ void LibraryStore::rate(qint64 track, int rating) {
 	guarded([&] {
 		library_.set_rating(track, rating);
 		++tracks_revision_;
-		for (RowModel* list : {&tracks_, &album_tracks_, &found_tracks_, &folder_tracks_, &rule_tracks_})
+		for (RowModel* list : trackLists())
 			for (int row = 0; row < list->count(); ++row)
 				if (list->value(row, QStringLiteral("trackId")).toLongLong() == track) list->set(row, QStringLiteral("rating"), rating);
 		if (searching_) search(last_search_);
@@ -2174,7 +2262,7 @@ int LibraryStore::rateTracks(const QVariantList& tracks, int rating) {
 		for (const qint64 id : ids) library_.set_rating(id, rating);
 		change.done();
 		++tracks_revision_;
-		for (RowModel* list : {&tracks_, &album_tracks_, &found_tracks_, &folder_tracks_, &rule_tracks_}) {
+		for (RowModel* list : trackLists()) {
 			const QVariantList shown = list->values(QStringLiteral("trackId"));
 			for (int row = 0; row < shown.size(); ++row)
 				if (ids.contains(shown[row].toLongLong())) list->set(row, QStringLiteral("rating"), rating);

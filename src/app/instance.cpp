@@ -69,11 +69,13 @@ QString clock_text(double seconds) {
 
 Instance::Instance(const QString& key) : base_(base_for(key)) {}
 
-Instance::~Instance() {
-	if (server_) {
-		server_->close();
-		QLocalServer::removeServer(socket_of(base_));
-	}
+Instance::~Instance() { stopServing(); }
+
+void Instance::stopServing() {
+	if (!server_) return;
+	server_->close();
+	server_.reset();
+	QLocalServer::removeServer(socket_of(base_));
 }
 
 bool Instance::claim() {

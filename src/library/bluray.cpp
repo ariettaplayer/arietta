@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "engine/path_text.h"
+
 namespace arietta {
 namespace fs = std::filesystem;
 namespace {
@@ -51,7 +53,8 @@ std::map<std::string, BluRayTrack> bluray_tracks(const fs::path& path_to_folder)
 	std::vector<fs::path> lists;
 	for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
 		const auto& path = it->path();
-		if (path.extension() != ".mpls" || !clip_id(path.stem().generic_string()) || !fs::is_regular_file(it->symlink_status(ec))) continue;
+		std::string stem;
+		if (path.extension() != ".mpls" || !listed_name(path.stem(), stem) || !clip_id(stem) || !fs::is_regular_file(it->symlink_status(ec))) continue;
 		lists.push_back(path);
 		if (lists.size() > 256) return {};
 	}

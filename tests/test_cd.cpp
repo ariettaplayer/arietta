@@ -333,6 +333,55 @@ TEST(Cd, ADiscThatCanNoLongerBeReadEndsTheTrack) {
 	EXPECT_TRUE(std::all_of(heard.begin() + 20 * 2352, heard.end(), [](uint8_t b) { return b == 0; }));
 }
 
+// A disc changed for another while a track of it is held (a pause, the drive opened by its own
+// button): what was read ahead is still the old disc's and is played; then the track ends with the
+// reason, and nothing of the other disc comes under its name. The same disc put back (or never
+// taken out) goes on, every sample. A track of the disc that is in the drive now opens while the
+// old one is still held.
+TEST(Cd, ADiscChangedDuringAPauseIsNotPlayedUnderTheOldName) {
+	const cd_test::Disc old_disc = cd_test::write_disc("cd-changed", {{"", "", 3600}, {"", "", 100}});
+	const cd_test::Disc stays = cd_test::write_disc("cd-stays", {{"", "", 3600}, {"", "", 100}});
+	CdDisc disc, same;
+	ASSERT_TRUE(read_cd(old_disc.cue, disc));
+	ASSERT_TRUE(read_cd(stays.cue, same));
+	const std::unique_ptr<Source> held = open_source({cd_path(old_disc.cue, disc.id), 0});
+	const std::unique_ptr<Source> kept = open_source({cd_path(stays.cue, same.id), 0});
+	Bytes heard(176400), heard_same(176400);
+	ASSERT_EQ(held->read(heard.data(), heard.size()), heard.size());
+	ASSERT_EQ(kept->read(heard_same.data(), heard_same.size()), heard_same.size());
+	std::this_thread::sleep_for(std::chrono::milliseconds(700));        // read as far ahead as it goes
+	const cd_test::Disc other = cd_test::write_disc("cd-changed", {{"", "", 3700, false, Bytes(3700 * 2352, 0x11)}, {"", "", 200, false, Bytes(200 * 2352, 0x11)}});
+	std::this_thread::sleep_for(std::chrono::milliseconds(2100));       // the pause
+	const auto listen = [&] {
+		uint8_t piece[23520];
+		for (size_t n; (n = held->read(piece, sizeof piece)) > 0;) heard.insert(heard.end(), piece, piece + n);
+	};
+	std::string why;
+	try {
+		listen();
+	} catch (const SourceError& e) {
+		why = e.what();
+	}
+	EXPECT_NE(why.find("another disc is in the drive now"), std::string::npos) << why;
+	ASSERT_LE(heard.size(), 3600 * 2352u);
+	EXPECT_GT(heard.size(), 30 * 176400u);                               // what was read ahead
+	EXPECT_TRUE(std::equal(heard.begin(), heard.end(), old_disc.all.begin())) << "the other disc's audio came under the old track's name";
+	// Nor at any other place of the track, or in another track of the old disc.
+	uint8_t piece[2352];
+	ASSERT_TRUE(held->seek(47));
+	EXPECT_THROW(held->read(piece, sizeof piece), SourceError);
+	EXPECT_THROW(open_source({cd_path(old_disc.cue, disc.id), 1}), SourceError);
+	// The disc in the drive now plays, the old track still held.
+	CdDisc now;
+	ASSERT_TRUE(read_cd(old_disc.cue, now));
+	ASSERT_NE(now.id, disc.id);
+	const std::unique_ptr<Source> fresh = open_source({cd_path(old_disc.cue, now.id), 1});
+	EXPECT_EQ(everything(*fresh), Bytes(200 * 2352, 0x11));
+	const Bytes rest = everything(*kept);
+	heard_same.insert(heard_same.end(), rest.begin(), rest.end());
+	EXPECT_TRUE(heard_same == Bytes(stays.all.begin(), stays.all.begin() + 3600 * 2352));
+}
+
 // On a real drive with a disc of music in it (ARIETTA_TEST_CD_DRIVE=/dev/sr0; silent: nothing
 // is played, the disc is only read): a minute read as fast as the drive gives it, then the last
 // twenty seconds of the first track and ten of the second taken at the pace of the music, as the

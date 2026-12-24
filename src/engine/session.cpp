@@ -42,8 +42,10 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 			heard_until_ = another ? 0 : -1;
 			current_id_ = np.id;
 			playing_ = true;
-			resume_id_ = 0;
-			resume_seconds_ = 0;
+			// What was asked for is heard now, or what came in its place (also the one heard before it:
+			// "next" may lead back to that). What is said before the player has carried it out is not
+			// that yet.
+			if (np.id == resume_id_ || !player_.jump_to_come()) go_on_at(entries_.size(), 0);
 			now_ = np;
 			duration_ = np.duration;
 			// Kept, because the entry may be gone from the queue by the time it is left.
@@ -143,8 +145,10 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 		// Stopped at the end of a track, as asked: "play" goes on with what would have come. Or at
 		// an entry the output failed in: "play" goes on where it was heard.
 		std::lock_guard lock(mutex_);
+		if (asked_ && player_.jump_to_come()) return;      // (something else was asked for meanwhile)
 		resume_id_ = next;
 		resume_seconds_ = std::max(0.0, seconds);
+		asked_ = false;
 	};
 	on.on_idle = [this] {
 		{
@@ -152,6 +156,9 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 			playing_ = paused_ = false;
 			stop_after_ = false;
 			current_id_ = 0;
+			// It could not be played, or was stopped before it was heard. (Not where it was asked for
+			// only now, with this idleness on its way here.)
+			if (asked_ && !player_.jump_to_come()) go_on_at(entries_.size(), 0);
 			position_ = duration_ = 0;
 			now_ = NowPlaying{};
 			leaving_for_silence_ = false;
@@ -173,6 +180,35 @@ size_t Session::place_of(uint64_t id) const {
 	for (size_t i = 0; i < entries_.size(); ++i)
 		if (entries_[i].item.id == id) return i;
 	return entries_.size();
+}
+
+size_t Session::place_to_go_by() const {
+	// What the player has gone to, also by "next", "previous" or the end of the one before, unless
+	// something else was asked for since; then what was asked for and is not heard yet.
+	const Player::Ahead ahead = player_.ahead();
+	size_t further = ahead.nexts;      // as many as "next" was pressed that the player has not come to yet
+	size_t at = player_.jump_to_come() ? entries_.size() : place_of(ahead.opening);
+	if (at < entries_.size() && ahead.by_itself && further > 0) --further;
+	if (at >= entries_.size() && (asked_ || !playing_)) at = place_of(resume_id_);
+	if (at >= entries_.size()) at = place_of(current_id_);
+	if (at >= entries_.size() && playing_) {
+		at = place_of(instead_id_);
+		further = ahead.nexts_since_named;
+	}
+	// (With nothing playing, "next" leads nowhere.)
+	return at < entries_.size() && (playing_ || asked_) ? std::min(at + further, entries_.size() - 1) : at;
+}
+
+void Session::go_on_at(size_t place, double seconds) {
+	resume_id_ = place < entries_.size() ? entries_[place].item.id : 0;
+	resume_seconds_ = resume_id_ != 0 ? std::max(0.0, seconds) : 0;
+	asked_ = false;
+}
+
+void Session::go_on_with_the_next(size_t place) {
+	const bool asked = asked_;
+	go_on_at(place, 0);
+	asked_ = asked && resume_id_ != 0;
 }
 
 void Session::queue_changed() {
@@ -294,6 +330,8 @@ void Session::play(std::vector<QueueItem> items, size_t index, double seconds) {
 		std::vector<QueueEntry> queue;
 		queue.reserve(entries_.size());
 		for (const Entry& e : entries_) queue.push_back({e.item.ref, e.item.id, e.item.loudness});
+		go_on_at(index, seconds);
+		asked_ = true;
 		player_.set_paused(false);
 		player_.play_queue(std::move(queue), index, std::max(0.0, seconds));
 	}
@@ -303,12 +341,12 @@ void Session::play(std::vector<QueueItem> items, size_t index, double seconds) {
 void Session::append(std::vector<QueueItem> items) {
 	{
 		std::lock_guard lock(mutex_);
-		const size_t at = place_of(current_id_);
+		const size_t at = place_to_go_by(), were = entries_.size();
 		for (QueueItem& item : items) {
 			item.id = next_id_++;
 			entries_.push_back({std::move(item), next_natural_++});
 		}
-		if (shuffle_ != Shuffle::Off) shuffle_behind(at < entries_.size() ? at : 0);
+		if (shuffle_ != Shuffle::Off) shuffle_behind(at < were ? at : 0);
 		push_queue(SIZE_MAX);
 	}
 	if (events_.on_queue) events_.on_queue();
@@ -317,7 +355,7 @@ void Session::append(std::vector<QueueItem> items) {
 void Session::play_next(std::vector<QueueItem> items) {
 	{
 		std::lock_guard lock(mutex_);
-		size_t at = place_of(current_id_);
+		size_t at = place_to_go_by();
 		at = at < entries_.size() ? at + 1 : 0;
 		for (QueueItem& item : items) {
 			item.id = next_id_++;
@@ -331,9 +369,12 @@ void Session::play_next(std::vector<QueueItem> items) {
 void Session::remove(uint64_t id) {
 	{
 		std::lock_guard lock(mutex_);
-		const size_t at = place_of(id);
+		const size_t at = place_of(id), heard = place_to_go_by();
 		if (at >= entries_.size()) return;
 		entries_.erase(entries_.begin() + (long)at);
+		const size_t instead = heard > at ? heard - 1 : heard;
+		instead_id_ = instead < entries_.size() ? entries_[instead].item.id : 0;
+		if (id == resume_id_) go_on_with_the_next(at);
 		// If it was the one being heard, the one that followed it is next (now at its place).
 		push_queue(at < entries_.size() ? at : SIZE_MAX);
 	}
@@ -345,7 +386,7 @@ size_t Session::remove(const std::vector<uint64_t>& ids) {
 	{
 		std::lock_guard lock(mutex_);
 		const std::unordered_set<uint64_t> gone(ids.begin(), ids.end());
-		const size_t heard = place_of(current_id_);
+		const size_t heard = place_to_go_by();             // (or asked for, or to go on with)
 		bool heard_goes = false;
 		size_t before_heard = 0;
 		std::vector<Entry> kept;
@@ -366,7 +407,10 @@ size_t Session::remove(const std::vector<uint64_t>& ids) {
 			if (if_gone >= kept.size()) if_gone = SIZE_MAX;
 		}
 		entries_ = std::move(kept);
-		push_queue(if_gone);
+		const size_t instead = heard - before_heard;
+		instead_id_ = instead < entries_.size() ? entries_[instead].item.id : 0;
+		if (gone.count(resume_id_)) go_on_with_the_next(if_gone);
+		push_queue(instead < entries_.size() ? instead : SIZE_MAX);
 	}
 	if (events_.on_queue) events_.on_queue();
 	return went;
@@ -434,15 +478,17 @@ size_t Session::move_next(const std::vector<uint64_t>& ids) {
 		std::lock_guard lock(mutex_);
 		const std::unordered_set<uint64_t> moving(ids.begin(), ids.end());
 		std::vector<Entry> moved, rest;
+		const size_t here = place_to_go_by();
+		const uint64_t stays = here < entries_.size() ? entries_[here].item.id : 0;
 		for (Entry& e : entries_) {
 			// The one being heard (or to go on from) stays where it is: "next" is behind it.
-			if (moving.count(e.item.id) && e.item.id != current_id_) moved.push_back(std::move(e));
+			if (moving.count(e.item.id) && e.item.id != stays) moved.push_back(std::move(e));
 			else rest.push_back(std::move(e));
 		}
 		moved_count = moved.size();
 		size_t at = 0;
 		for (size_t i = 0; i < rest.size(); ++i)
-			if (rest[i].item.id == current_id_) at = i + 1;
+			if (rest[i].item.id == stays) at = i + 1;
 		rest.insert(rest.begin() + (long)at, std::make_move_iterator(moved.begin()), std::make_move_iterator(moved.end()));
 		entries_ = std::move(rest);
 		if (moved_count == 0) return 0;
@@ -471,6 +517,8 @@ void Session::play_entry(uint64_t id, double seconds) {
 	std::lock_guard lock(mutex_);
 	const size_t at = place_of(id);
 	if (at >= entries_.size()) return;
+	go_on_at(at, seconds);
+	asked_ = true;
 	player_.set_paused(false);
 	player_.play_at(at, std::max(0.0, seconds));
 }
@@ -484,8 +532,7 @@ void Session::restore(std::vector<QueueItem> items, size_t index, double seconds
 			item.id = next_id_++;
 			entries_.push_back({std::move(item), next_natural_++});
 		}
-		resume_id_ = index < entries_.size() ? entries_[index].item.id : 0;
-		resume_seconds_ = index < entries_.size() ? std::max(0.0, seconds) : 0;
+		go_on_at(index, seconds);
 		push_queue(SIZE_MAX);
 	}
 	if (events_.on_queue) events_.on_queue();
@@ -500,6 +547,8 @@ void Session::resume() {
 		from = 0;
 		seconds = 0;
 	}
+	go_on_at(from, seconds);
+	asked_ = true;
 	player_.set_paused(false);
 	player_.play_at(from, seconds);
 }
@@ -520,7 +569,7 @@ void Session::set_shuffle_mode(Shuffle mode) {
 		shuffle_ = mode;
 		// What was played and what is being heard stay where they are; what comes is put in the
 		// new order (or, with shuffling off, everything back in the order the queue was made in).
-		const size_t at = place_of(current_id_);
+		const size_t at = place_to_go_by();
 		if (mode != Shuffle::Off) shuffle_behind(at < entries_.size() ? at : 0);
 		else std::stable_sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) { return a.natural < b.natural; });
 		push_queue(SIZE_MAX);

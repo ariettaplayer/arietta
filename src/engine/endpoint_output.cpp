@@ -230,6 +230,10 @@ bool EndpointOutput::connect(std::string* error) {
 		if (!send(control_, Kind::Control, w, options_.answer_ms)) return fail("it stopped answering");
 	} else {
 		if (options_.figures.empty()) return fail("it has not been paired with this Arietta yet: type the six figures it shows");
+		// Seen through, whoever gives up waiting for the output (net::GiveUp): the endpoint keeps the
+		// key it makes and shows other figures from then on, so its answer must not be missed.
+		static const std::atomic<bool> never{false};
+		const net::GiveUp seen_through(never);
 		wire::Writer w;
 		w.u16(kVersion);
 		w.bytes(own_.data(), own_.size());
@@ -249,6 +253,14 @@ bool EndpointOutput::connect(std::string* error) {
 	Id session{};
 	DeviceCaps caps;
 	if (!read_welcome(in, key, mine, session, caps, options_.answer_ms, &why)) return fail(why);
+	// The volume, before anything can be opened in this session: the endpoint made a new output
+	// for it, which is at full volume.
+	{
+		std::lock_guard lock(sending_);
+		wire::Writer w;
+		w.f64(gain_);
+		if (!send(control_, Kind::Gain, w, options_.answer_ms)) return fail("it stopped answering");
+	}
 	// The audio connection, for the same session.
 	audio_ = net::connect_to(options_.host, options_.port, options_.answer_ms, &why);
 	if (!audio_.valid()) return fail("it cannot be reached (" + why + ")");
@@ -611,6 +623,10 @@ std::string EndpointOutput::moved() const {
 }
 
 bool EndpointOutput::set_gain(double linear) {
+	{
+		std::lock_guard lock(sending_);
+		gain_ = linear;
+	}
 	wire::Writer w;
 	w.f64(linear);
 	tell(Kind::Gain, w);

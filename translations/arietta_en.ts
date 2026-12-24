@@ -177,6 +177,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>The %n scrobble(s) that waited for the account before will not be sent.</source>
+        <translation>
+            <numerusform>The scrobble that waited for the account before will not be sent.</numerusform>
+            <numerusform>The %n scrobbles that waited for the account before will not be sent.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Not connected. The %n scrobble(s) that were waiting will not be sent.</source>
         <translation>
             <numerusform>Not connected. The scrobble that was waiting will not be sent.</numerusform>
@@ -491,6 +498,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>The %n listen(s) that waited for the account before will not be sent.</source>
+        <translation>
+            <numerusform>The listen that waited for the account before will not be sent.</numerusform>
+            <numerusform>The %n listens that waited for the account before will not be sent.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Not connected. The %n listen(s) that were waiting will not be sent.</source>
         <translation>
             <numerusform>Not connected. The listen that was waiting will not be sent.</numerusform>
@@ -740,10 +754,10 @@
         </translation>
     </message>
     <message numerus="yes">
-        <source>%n line(s) of the profile are filters of a kind not known here; they are left out.</source>
+        <source>%n line(s) of the profile could not be read as filters and are left out.</source>
         <translation>
-            <numerusform>One line of the profile is a filter of a kind not known here; it is left out.</numerusform>
-            <numerusform>%n lines of the profile are filters of a kind not known here; they are left out.</numerusform>
+            <numerusform>One line of the profile could not be read as a filter and is left out.</numerusform>
+            <numerusform>%n lines of the profile could not be read as filters and are left out.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -1078,10 +1092,10 @@
         </translation>
     </message>
     <message numerus="yes">
-        <source>%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again.</source>
+        <source>%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again or its folder is still there and empty, as that of a disk that is not mounted.</source>
         <translation>
-            <numerusform>A file was not found at the last scan. It is forgotten with its ratings and plays 30 days after it went, unless it is found again.</numerusform>
-            <numerusform>%n files were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again.</numerusform>
+            <numerusform>A file was not found at the last scan. It is forgotten with its ratings and plays 30 days after it went, unless it is found again or its folder is still there and empty, as that of a disk that is not mounted.</numerusform>
+            <numerusform>%n files were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again or its folder is still there and empty, as that of a disk that is not mounted.</numerusform>
         </translation>
     </message>
     <message numerus="yes">

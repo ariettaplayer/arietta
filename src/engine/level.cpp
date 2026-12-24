@@ -14,7 +14,11 @@ std::string LevelChoice::text() const {
 	if (!applies) return {};
 	char said[160];
 	if (for_peaks) {
-		if (by_album)
+		if (at_its_rate)
+			std::snprintf(said, sizeof said, "%.1f dB lower by Arietta (room for %s)", std::fabs(db),
+			              by_album ? "the album's peaks, which go above full scale in or between the samples of its lossy files"
+			                       : "its peaks, which go above full scale in or between the samples of this lossy file");
+		else if (by_album)
 			std::snprintf(said, sizeof said, "%.1f dB lower by Arietta (room for the album's peaks between samples at the new rate)", std::fabs(db));
 		else
 			std::snprintf(said, sizeof said, "%.1f dB lower by Arietta (room for the peaks between its samples, which its new rate brings out)", std::fabs(db));
@@ -48,7 +52,7 @@ LevelChoice choose_level(LevelMode mode, const LoudnessValues& v, bool among_its
 	return choice;
 }
 
-LevelChoice with_room_for_peaks(LevelChoice level, const LoudnessValues& v, bool among_its_album) {
+LevelChoice with_room_for_peaks(LevelChoice level, const LoudnessValues& v, bool among_its_album, bool at_its_rate) {
 	if (level.applies) return level;
 	// A stale album tag must never override a higher peak measured for the track.
 	const bool album = among_its_album && v.album_peak > 0 && v.album_peak >= v.track_peak;
@@ -58,6 +62,7 @@ LevelChoice with_room_for_peaks(LevelChoice level, const LoudnessValues& v, bool
 	// a resampler of another ratio may find it a little higher (a tone at a quarter of the rate,
 	// begun out of silence, 0.008 dB at six times the rate).
 	level.by_album = album;
+	level.at_its_rate = at_its_rate;
 	level.db = -20.0 * std::log10(peak) - 0.1;
 	level.applies = level.for_peaks = level.db <= -0.005;
 	return level;

@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <ctime>
 #include <functional>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
 
 #include "library/library.h"
 #include "library/query.h"
+#include "portable.h"
 
 using namespace arietta;
 
@@ -716,4 +718,105 @@ TEST(Rules, OtherPlaylists) {
 	TrackQuery query;
 	ASSERT_TRUE(parse_query("in \"by hand\"", shelf.now, query));
 	EXPECT_EQ(shelf.lib.tracks_where(query).size(), 2u);
+}
+
+// --- At random -----------------------------------------------------------------------------------
+
+namespace {
+
+// A library of so many albums of so many tracks each, by number.
+struct Many {
+	int64_t clock = noon(2026, 6, 15);
+	Library lib{":memory:"};
+	Many(int albums, int tracks_each) {
+		lib.set_clock([this] { return clock; });
+		const int64_t root = lib.add_root(test_system::from_top("/no-such-music"));
+		lib.begin();
+		for (int a = 1; a <= albums; ++a)
+			for (int i = 1; i <= tracks_each; ++i) {
+				FileRecord f;
+				f.size = f.mtime = i;
+				f.tracks.push_back(record({"T" + std::to_string(i), "Album " + std::to_string(a), {"Artist " + std::to_string(a % 97)}, {}, {}, "", "FLAC", 44100, 16, 2, 0, true, 240, i}));
+				lib.store(root, std::to_string(a) + "/" + std::to_string(i) + ".flac", f);
+			}
+		lib.finish_changes(-1);
+		lib.commit();
+	}
+	std::vector<int64_t> find(const std::string& rule) {
+		std::vector<TrackRow> rows;
+		QueryError error;
+		EXPECT_TRUE(lib.find_by_rule(rule, rows, &error)) << error.what;
+		std::vector<int64_t> ids;
+		for (const TrackRow& t : rows) ids.push_back(t.id);
+		return ids;
+	}
+};
+
+// How many are followed by the same one in both orders, each taken as a circle: one of a shuffle's
+// on average, however many there are; all of them where one is the other begun elsewhere.
+int same_neighbours(const std::vector<int64_t>& a, const std::vector<int64_t>& b) {
+	std::map<int64_t, int64_t> next;
+	for (size_t i = 0; i < a.size(); ++i) next[a[i]] = a[(i + 1) % a.size()];
+	int same = 0;
+	for (size_t i = 0; i < b.size(); ++i) same += next[b[i]] == b[(i + 1) % b.size()];
+	return same;
+}
+
+}  // namespace
+
+TEST(Rules, AtRandomIsAnotherOrderEachTimeAndNotAnotherBeginning) {
+	Many many(1000, 1);
+	std::vector<int64_t> before = many.find("order by random");
+	ASSERT_EQ(before.size(), 1000u);
+	for (int day = 1; day <= 7; ++day) {
+		many.clock = noon(2026, 6, 15 + day);
+		const std::vector<int64_t> now = many.find("order by random");
+		EXPECT_LT(same_neighbours(before, now), 20) << "day " << day;
+		before = now;
+	}
+	// The albums, by the number each "Again" draws.
+	before.clear();
+	for (const uint32_t seed : {17u, 18u, 400123u, 999999u, 1000000u}) {
+		std::vector<int64_t> now;
+		for (const AlbumRow& a : many.lib.albums({.order = AlbumQuery::Order::Random, .seed = seed})) now.push_back(a.id);
+		ASSERT_EQ(now.size(), 1000u);
+		if (!before.empty()) EXPECT_LT(same_neighbours(before, now), 20) << "seed " << seed;
+		before = now;
+	}
+}
+
+// The first example of docs/rules.md, as a playlist that keeps itself: the songs of each day were
+// those beside the day before's on the same albums, for as many days as an album has tracks.
+TEST(Rules, TwoHoursAtRandomAreOtherAlbumsEveryDay) {
+	Many many(400, 12);
+	const int64_t list = many.lib.add_smart_playlist("Two hours", "unplayed and lossless order by random limit 2 hours");
+	ASSERT_GT(list, 0);
+	Names before;
+	for (int day = 0; day <= 7; ++day) {
+		many.clock = noon(2026, 6, 15 + day);
+		Names albums;
+		for (const PlaylistEntry& e : many.lib.playlist_entries(list)) albums.push_back(e.track.album);
+		ASSERT_EQ(albums.size(), 30u);
+		int place = 0;
+		for (size_t i = 0; i < before.size(); ++i) place += albums[i] == before[i];
+		EXPECT_LT(place, 4) << "of 30 songs, from the album that stood there the day before; day " << day;
+		before = albums;
+	}
+}
+
+// "The same all day": the listener's day, as every other day of a rule.
+TEST(Rules, TheDayOfAnOrderAtRandomIsTheListeners) {
+	for (const char* zone : {"AHD-12", "BHD8", "UTC0"}) {
+		SCOPED_TRACE(zone);
+		test_system::set_time_zone(zone);
+		Many many(100, 1);
+		const auto at = [&](double hours) {
+			many.clock = noon(2026, 6, 15) + (int64_t)((hours - 12) * 3600);
+			return many.find("order by random");
+		};
+		const std::vector<int64_t> morning = at(0.1);
+		for (const double hours : {4.1, 7.9, 8.1, 11.9, 12.1, 15.9, 16.1, 23.9}) EXPECT_EQ(at(hours), morning) << hours;
+		EXPECT_NE(at(24.1), morning);
+		EXPECT_NE(at(-0.1), morning);
+	}
 }

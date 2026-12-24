@@ -56,6 +56,18 @@ bool allowed(const std::string& path, DWORD wanted) {
 	return yes;
 }
 
+// Whether the system opens the file or folder for `wanted`; nothing in it changes by that. Where the
+// access list says no this decides: the list of a file on a server names the server's own accounts,
+// which this computer's sign-in does not hold, and the server goes by the account signed in there.
+// (Another program that has it open without sharing is asked about only once the rights were enough.)
+bool opens_for(const std::string& path, DWORD wanted) {
+	const HANDLE file = CreateFileW(windows::wide(path).c_str(), wanted, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+	                                FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+	CloseHandle(file);
+	return true;
+}
+
 }  // namespace
 
 bool copy_with_everything(const std::string& from, const std::string& to, std::string* problem) {
@@ -137,9 +149,12 @@ bool mark_of(const std::string& path, FileMark& mark) {
 bool may_be_written(const std::string& path) {
 	const DWORD attributes = GetFileAttributesW(windows::wide(path).c_str());
 	if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_READONLY)) return false;
-	return allowed(path, FILE_WRITE_DATA);
+	return allowed(path, FILE_WRITE_DATA) || opens_for(path, GENERIC_WRITE);
 }
 
-bool folder_takes_files(const std::string& folder) { return allowed(folder.empty() ? "." : folder, FILE_ADD_FILE); }
+bool folder_takes_files(const std::string& folder) {
+	const std::string here = folder.empty() ? "." : folder;
+	return allowed(here, FILE_ADD_FILE) || opens_for(here, FILE_ADD_FILE);
+}
 
 }  // namespace arietta

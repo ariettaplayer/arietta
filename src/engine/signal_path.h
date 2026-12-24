@@ -23,6 +23,7 @@ struct PathFacts {
 
 	bool have_target = false;           // we know which node the stream is linked to
 	std::string target;                 // its description
+	std::string target_id;              // what the sound system calls it: tells one output from another
 	bool hardware = false;              // it is a sound device (not a filter, a virtual or a network sink)
 	bool bluetooth = false;
 
@@ -35,6 +36,11 @@ struct PathFacts {
 	bool no_mixer = false;
 	ChannelLayout device_layout{};      // which loudspeaker each of its channels is; Unknown where it gives no name
 	unsigned device_bits = 0;           // bits of a sample the device format carries
+	// The device follows another's clock: the sound system then resamples what it plays all the
+	// time, to keep the two together, though every rate reads the same. The other's description;
+	// empty where the device keeps its own time.
+	std::string clock_of;
+	bool clock_open = false;            // it follows another, and whether that has a clock of its own is not known (yet)
 
 	bool have_stream_volume = false;    // volume the sound system applies to our stream (1.0 = none)
 	double stream_volume_min = 1.0, stream_volume_max = 1.0;
@@ -60,6 +66,11 @@ struct PathFacts {
 	bool own_reduces = false;           // it is at work at full volume too: the audio has more bits than the device takes
 	bool own_shaped = false;            // its dither is noise-shaped (dither.h)
 
+	// A DSD over PCM stream to "the default output": the one it is allowed for (its target_id).
+	// The default may become another device, and nobody has said that this one understands it.
+	// Empty: any, the stream is tied to the output that was chosen.
+	std::string dop_for;
+
 	std::vector<std::string> others;    // other programs whose audio is mixed into the same device
 	// What the sound system may do to the samples that cannot be checked from here (Windows' sound
 	// effects for a device, where they are not known to be off), in words for the listener.
@@ -77,6 +88,11 @@ PathFindings examine_path(const PathFacts& facts);
 // `way`: how the output reaches the device, in words that go in brackets behind the rest
 // ("direct and exclusive, no sound system in between"); empty: nothing.
 OutputPath describe_path(const PathFacts& facts, const std::string& way = {});
+// `unchecked` for a stream through Windows' shared audio engine. Never empty: the engine is known
+// to hold down peaks near full scale at its end, whatever is switched off (not measured by this
+// project), and whether it did so to the music cannot be seen from here. `effects_off`: the device
+// says that its sound effects are off.
+std::vector<std::string> windows_engine_unchecked(bool effects_off, const std::string& device);
 // What the device's own volume control does, for the path line ("the device's own volume at
 // -12.0 dB"), or "" if it is at full or not known.
 std::string hardware_volume_words(const PathFacts& facts);
@@ -87,5 +103,8 @@ std::string hardware_volume_words(const PathFacts& facts);
 // final_answer: set to true when every check has been made, so that waiting will not change the
 // answer by itself; false while something is still unknown.
 std::string dop_blocker(const PathFacts& facts, bool trust_virtual = false, bool* final_answer = nullptr);
+// The stream leads to another output than the one DSD over PCM is allowed for: it must stop at
+// once, whatever else is known or still open.
+bool dop_for_another(const PathFacts& facts);
 
 }  // namespace arietta

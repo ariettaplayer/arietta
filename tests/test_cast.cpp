@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
@@ -405,6 +406,70 @@ TEST(CastOutput, WhatADeviceDoesNotTakeIsSentPlainerAsFarAsItCanBe) {
 		const Names orders = device.orders();
 		EXPECT_EQ(std::count(orders.begin(), orders.end(), "LOAD audio/wav"), 2);
 	}
+}
+
+// Another phone casts something else in the middle of the music: the device is left to it, and it is
+// said. (Until 2026-12-24 Arietta started its own media player over the other's five seconds later,
+// and sent it 48 kHz and 16 bits from then on.)
+TEST(CastOutput, ADeviceTakenByAnotherAppIsLeftToIt) {
+	fake::Cast device({.closes_after_load = true, .closes_after_ms = 6500});
+	QueueItem item;
+	item.ref = {test_files::write_file("cast-taken.wav", test_files::wav(2, 96000, 24, Bytes(96000 * 6 * 30, 0)))};
+	item.title = "Taken";
+	std::mutex mutex;
+	std::vector<std::string> said;
+	SessionEvents on;
+	on.on_error = on.on_notice = [&](const std::string& s) {
+		std::lock_guard lock(mutex);
+		said.push_back(s);
+	};
+	Session session(std::make_unique<UpnpOutput>(to(device)), on);
+	session.play({item});
+	ASSERT_TRUE(wait_for([&] { return session.state().position > 5; }, 20000));
+	ASSERT_TRUE(wait_for([&] {
+		std::lock_guard lock(mutex);
+		return !said.empty();
+	}, 12000));
+	EXPECT_TRUE(wait_for([&] { return session.state().paused; }, 2000));
+	const Names orders = device.orders();
+	EXPECT_EQ(std::count(orders.begin(), orders.end(), "LAUNCH"), 1);
+	EXPECT_EQ(std::count(orders.begin(), orders.end(), "LOAD audio/wav"), 1);
+	std::lock_guard lock(mutex);
+	EXPECT_EQ(said, Names{"Test Cast was stopped at its own controls, or something else plays on it now: paused here, and \"play\" goes on from this place"});
+}
+
+// The connection to a device lost for a moment while it plays (the network), and made again: it is
+// followed, paused and stopped as before. (Arietta did not go back to the media player that ran: its
+// time stood still until the next new stream, "pause" was not sent, a stop there not seen.) Where
+// another sender has started the same media player for itself meanwhile, that is not Arietta's.
+TEST(CastOutput, AConnectionLostAndMadeAgainIsAsBefore) {
+	fake::Cast device;
+	UpnpOutput out(to(device));
+	std::string why;
+	ASSERT_TRUE(out.open(pcm(44100, PcmFormat::S16, 16), &why)) << why;
+	ASSERT_TRUE(write_all(out, Bytes(44100 * 4 * 12, 0)));
+	const auto here = [&] { return (double)out.played_bytes() / (44100 * 4); };
+	ASSERT_TRUE(wait_for([&] { return here() > 1; }));
+	device.drop();
+	ASSERT_TRUE(wait_for([&] { return device.connections() == 2; }));
+	std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+	EXPECT_NEAR(here(), device.player().played_seconds(), 0.6);
+	out.set_paused(true);
+	EXPECT_TRUE(wait_for([&] { return device.player().state() == "PAUSED_PLAYBACK"; }, 1000));
+	EXPECT_TRUE(has(device.orders(), "PAUSE"));
+	out.set_paused(false);
+	EXPECT_TRUE(wait_for([&] { return device.player().state() == "PLAYING"; }, 1000));
+	EXPECT_FALSE(out.failed()) << out.last_error();
+
+	device.drop(true);
+	ASSERT_TRUE(wait_for([&] { return device.connections() == 3; }));
+	EXPECT_TRUE(wait_for([&] { return out.paused_there(nullptr) == true; }, 9000));
+	const Names orders = device.orders();
+	EXPECT_EQ(std::count(orders.begin(), orders.end(), "LAUNCH"), 1);
+	out.set_paused(true);                                       // (nothing of the other sender's is paused, or stopped)
+	out.close();
+	EXPECT_EQ(device.player().state(), "PLAYING");
+	EXPECT_EQ(device.faults(), Names{});
 }
 
 // A device whose media player is taken over by another phone, or whose connection is lost, or

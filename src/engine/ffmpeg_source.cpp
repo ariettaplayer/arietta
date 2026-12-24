@@ -3,6 +3,7 @@
 #include "engine/ffmpeg_source.h"
 
 #include "engine/dvd_image.h"
+#include "engine/ffmpeg_errors.h"
 #include "engine/float_samples.h"
 #include "engine/level.h"
 #include "engine/numbers.h"
@@ -34,12 +35,6 @@ extern "C" {
 namespace arietta {
 
 namespace {
-
-std::string av_err(int e) {
-	char buf[AV_ERROR_MAX_STRING_SIZE] = {};
-	av_strerror(e, buf, sizeof buf);
-	return buf;
-}
 
 std::string tag(AVDictionary* d1, AVDictionary* d2, const char* key) {
 	for (AVDictionary* d : {d1, d2}) {
@@ -225,6 +220,10 @@ std::vector<FileChapter> file_chapters(const std::string& path, double* seconds)
 }
 
 namespace {
+
+constexpr int kLargestFlacBlock = 65535; // samples
+constexpr int kMostLost = 10;            // seconds: so much of a damaged file is given as silence in one piece
+
 int interrupted(void* stop) { return static_cast<const std::atomic<bool>*>(stop)->load() ? 1 : 0; }
 }  // namespace
 
@@ -324,6 +323,15 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	// Decoders of DSD formats hand over the DSD bits when asked to; all other decoders ignore this.
 	dec_->request_sample_fmt = AV_SAMPLE_FMT_DSD;
 #endif
+	// Lossless kinds carry a checksum of every frame. FFmpeg passes a frame that disagrees with its own on as it is, unless
+	// asked to look: one wrong bit is then a burst of noise nobody is told of. (Not asked of others: MPEG audio
+	// is met whose checksums are wrong and whose music is not.)
+	if (const AVCodecID id = st->codecpar->codec_id; id == AV_CODEC_ID_FLAC || id == AV_CODEC_ID_WAVPACK || id == AV_CODEC_ID_TTA) {
+		dec_->err_recognition |= AV_EF_CRCCHECK | AV_EF_EXPLODE;
+		// In their own files each frame says which sample it begins with, so what is lost between two is known.
+		const std::string_view kind = fmt_->iformat && fmt_->iformat->name ? fmt_->iformat->name : "";
+		counted_ = !network && (kind == "flac" || kind == "wv" || kind == "tta") && st->time_base.num == 1 && st->time_base.den == st->codecpar->sample_rate;
+	}
 	if ((r = avcodec_open2(dec_, codec, nullptr)) < 0) fail("cannot open decoder (" + av_err(r) + ")");
 	pkt_ = av_packet_alloc();
 	frame_ = av_frame_alloc();
@@ -362,6 +370,7 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	// A station goes on for as long as one listens, and what FFmpeg makes of its first bytes is
 	// no length of the music. A file on a web server says how long it is (the answer has a size).
 	if (network && !(fmt_->pb && avio_size(fmt_->pb) > 0)) duration_ = 0;
+	length_named_ = !network && duration_ > 0 && fmt_->duration_estimation_method != AVFMT_DURATION_FROM_BITRATE;
 	info_.title = tag(st->metadata, fmt_->metadata, "title");
 	info_.artist = tag(st->metadata, fmt_->metadata, "artist");
 	if (info_.artist.empty()) info_.artist = tag(st->metadata, fmt_->metadata, "album_artist");
@@ -397,8 +406,9 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	}
 
 	// Decode the first frame now, so format() reports what the stream really is.
+	if (!network_) forget_read_errors(fmt_);
 	try {
-		if (!decode_more()) fail("no audio could be decoded");
+		if (!decode_more()) fail(broken_off_.empty() ? "no audio could be decoded" : broken_off_);
 	} catch (const SourceError& e) {
 		fail(e.what());
 	}
@@ -478,6 +488,7 @@ std::string FfmpegSource::icy_packet() const {
 void FfmpegSource::release() {
 	if (changed_) av_frame_free(&changed_);
 	if (frame_) av_frame_free(&frame_);
+	if (next_) av_frame_free(&next_);
 	if (pkt_) av_packet_free(&pkt_);
 	if (dec_) avcodec_free_context(&dec_);
 	if (fmt_) avformat_close_input(&fmt_);
@@ -571,8 +582,46 @@ bool FfmpegSource::go_on(double& from) {
 		throw;
 	}
 	if (f->sample_rate > 0) clock_ = changed_at_ + (double)f->nb_samples / f->sample_rate;
+	lately_refused_ = 0;
 	av_frame_free(&f);
 	return true;
+}
+
+void FfmpegSource::lose(int64_t frames, size_t before) {
+	if (frames <= 0 || format_.kind != SampleKind::PCM) return;
+	if (!lately_bad_) ++bad_frames_;         // (a frame FFmpeg's reader passed over by itself)
+	if (frames > (int64_t)kMostLost * format_.rate) return;
+	pending_.insert(pending_.begin() + (ptrdiff_t)before, (size_t)frames * format_.frame_bytes(), 0);
+}
+
+bool FfmpegSource::read_packet() {
+	while (!packet_ready_ && !input_eof_) {
+		if (av_read_frame(fmt_, pkt_) < 0) input_eof_ = true;
+		else if (pkt_->stream_index == stream_) packet_ready_ = true;
+		else av_packet_unref(pkt_);
+	}
+	return packet_ready_;
+}
+
+int FfmpegSource::receive() {
+	if (ahead_) {
+		const int r = ahead_r_;
+		ahead_ = false;
+		if (r == 0) av_frame_move_ref(frame_, next_);
+		return r;
+	}
+	const int r = avcodec_receive_frame(dec_, frame_);
+	if (r != 0 || !counted_ || dec_->codec_id != AV_CODEC_ID_FLAC || frame_->best_effort_timestamp == AV_NOPTS_VALUE) return r;
+	// Beside a damaged frame FFmpeg's reader hands over several frames as one, under the time of the last: then their
+	// order places them, and the next that comes by itself says what was lost.
+	if (!next_ && !(next_ = av_frame_alloc())) return r;
+	ahead_r_ = avcodec_receive_frame(dec_, next_);
+	ahead_ = true;
+	if (ahead_r_ == 0 && next_->best_effort_timestamp == AV_NOPTS_VALUE) {
+		unplaced_ = true;
+		frame_->best_effort_timestamp = AV_NOPTS_VALUE;
+	}
+	return r;
 }
 
 bool FfmpegSource::decode_more() {
@@ -581,7 +630,7 @@ bool FfmpegSource::decode_more() {
 	// Errors in a row without a new packet going in: a decoder that keeps failing on the same input.
 	unsigned stuck = 0;
 	for (;;) {
-		int r = avcodec_receive_frame(dec_, frame_);
+		int r = receive();
 		if (r == 0) {
 			// FFmpeg's decoders of MPEG audio label the first frame after a change of rate with the
 			// rate before it (the frame's buffer is taken before they set the new rate); by the time
@@ -608,6 +657,8 @@ bool FfmpegSource::decode_more() {
 				const AVStream* st = fmt_->streams[stream_];
 				origin_ = frame_->best_effort_timestamp != AV_NOPTS_VALUE ? frame_->best_effort_timestamp
 				        : st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
+				// A file of a known length that begins a little into it has lost its first frames.
+				if (counted_ && origin_ > 0 && st->duration > origin_ && origin_ <= kMostLost * st->time_base.den) origin_ = 0;
 			}
 			// After a seek: where does this frame start, and how much of it lies before the place asked for?
 			int64_t drop = 0;
@@ -617,12 +668,17 @@ bool FfmpegSource::decode_more() {
 				const double unit = av_q2d(fmt_->streams[stream_]->time_base);
 				int64_t pts = frame_->best_effort_timestamp;
 				if (pts == AV_NOPTS_VALUE && next_time_ != INT64_MIN) pts = next_time_;
+				if (pts == AV_NOPTS_VALUE && unplaced_) {
+					av_frame_unref(frame_);      // (where it lies is not known: the next one's place is)
+					lately_bad_ = true;
+					continue;
+				}
 				if (pts == AV_NOPTS_VALUE || frame_->sample_rate <= 0 || unit <= 0) {
 					skipping_ = false;       // the file does not say where we are: play from here
 				} else {
 					next_time_ = pts + (int64_t)std::llround((double)frame_->nb_samples / frame_->sample_rate / unit);
 					const double early = (double)(skip_to_ - pts) * unit;
-					drop = (int64_t)std::llround(early * frame_->sample_rate);
+					drop = std::max<int64_t>(0, std::llround(early * frame_->sample_rate));
 					if (drop < frame_->nb_samples) skipping_ = false;
 				}
 			}
@@ -633,7 +689,18 @@ bool FfmpegSource::decode_more() {
 			// Where it begins, from its own time or else from the end of the one before.
 			const double unit = av_q2d(fmt_->streams[stream_]->time_base);
 			const int64_t pts = frame_->best_effort_timestamp;
-			const double at = pts != AV_NOPTS_VALUE && unit > 0 ? (double)(pts - origin_) * unit + (double)drop / std::max(1, frame_->sample_rate) : clock_;
+			double at = pts != AV_NOPTS_VALUE && unit > 0 ? (double)(pts - origin_) * unit + (double)drop / std::max(1, frame_->sample_rate) : clock_;
+			if (counted_ && pts == AV_NOPTS_VALUE && !unplaced_ && clock_ >= 0) {
+				// The last frame of a FLAC file has no time of its own, but ends where the file does. Another without one,
+				// after damage, lies nobody knows where: it is lost too, rather than played at a wrong place.
+				if (const int64_t total = fmt_->streams[stream_]->duration; !read_packet()) {
+					const double last = (double)(total - frame_->nb_samples) * unit;
+					if (total > 0 && last > clock_ && (last - clock_) * frame_->sample_rate <= kLargestFlacBlock) at = last;
+				} else if (lately_bad_ && primed_) {
+					av_frame_unref(frame_);
+					continue;
+				}
+			}
 			if (reprime_) {
 				// The first frame kept after a seek: the audio from there on is of its kind (a jump
 				// into the part of a recording after a change of rate).
@@ -652,6 +719,10 @@ bool FfmpegSource::decode_more() {
 			}
 			const size_t before = pending_.size();
 			append(frame_);
+			// Frames that were lost before this one: silence as long as they were, so that what follows keeps its place.
+			if (counted_ && at >= 0 && clock_ >= 0) lose((int64_t)std::llround((at - clock_) * frame_->sample_rate), before);
+			lately_bad_ = false;
+			lately_refused_ = 0;
 			if (at >= 0 && frame_->sample_rate > 0) clock_ = at + (double)(frame_->nb_samples - drop) / frame_->sample_rate;
 			if (drop > 0) {
 				const size_t bytes = std::min((size_t)drop * format_.frame_bytes(), pending_.size() - before);
@@ -660,10 +731,26 @@ bool FfmpegSource::decode_more() {
 			av_frame_unref(frame_);
 			return true;
 		}
-		if (r == AVERROR_EOF) return false;
+		if (r == AVERROR_EOF) {
+			// Not the file's end but a place where it could not be read: read() says so once what came before is
+			// given. (A connection that breaks is the station's source's to mend: radio.cpp.)
+			if (!network_) broken_off_ = why_not_read_on(fmt_);
+			if (!broken_off_.empty()) return false;
+			// The last frames were damaged: silence to the end the file names.
+			if (!counted_ || !lately_bad_ || !primed_ || format_.rate == 0) return false;
+			lately_bad_ = skipping_ = false;
+			const size_t before = pending_.size();
+			lose((int64_t)std::llround((duration_ - clock_) * format_.rate), before);
+			if (pending_.size() == before) return false;
+			lately_refused_ = 0;
+			clock_ = duration_;
+			return true;
+		}
 		if (r != AVERROR(EAGAIN)) {
 			// A damaged frame: skip it and carry on, as other players do. Give up only if nothing decodes.
 			++bad_frames_;
+			++lately_refused_;
+			lately_bad_ = true;
 			if (bad_frames_ > 2000 && !primed_) throw SourceError("decoding failed: " + av_err(r));
 			if (++stuck > 64) {
 				if (!primed_) throw SourceError("decoding failed: " + av_err(r));
@@ -677,16 +764,15 @@ bool FfmpegSource::decode_more() {
 			sent_flush_ = true;
 			continue;
 		}
-		r = av_read_frame(fmt_, pkt_);
-		if (r < 0) {
-			input_eof_ = true;
-			continue;
+		if (!read_packet()) continue;
+		packet_ready_ = unplaced_ = false;
+		// A corrupt packet is skipped (like other players do), not fatal.
+		if (avcodec_send_packet(dec_, pkt_) < 0) {
+			++bad_frames_;
+			++lately_refused_;
+			lately_bad_ = true;
 		}
-		if (pkt_->stream_index == stream_) {
-			// A corrupt packet is skipped (like other players do), not fatal.
-			if (avcodec_send_packet(dec_, pkt_) < 0) ++bad_frames_;
-			stuck = 0;
-		}
+		stuck = 0;
 		av_packet_unref(pkt_);
 	}
 }
@@ -699,7 +785,10 @@ size_t FfmpegSource::read(uint8_t* dst, size_t max_bytes) {
 		if (pending_pos_ >= pending_.size()) {
 			pending_.clear();
 			pending_pos_ = 0;
-			if (!decode_more()) break;
+			if (!decode_more()) {
+				if (out == 0 && !broken_off_.empty()) throw SourceError(broken_off_);
+				break;
+			}
 			continue;
 		}
 		size_t n = std::min(pending_.size() - pending_pos_, max_bytes - out);
@@ -729,6 +818,15 @@ size_t FfmpegSource::read_some(uint8_t* dst, size_t max_bytes) {
 // (MP3, AAC, Vorbis, Opus, WMA) build each block on the one before, so their first output after a
 // jump is not right yet. So decoding starts a little before the place, and what comes out before it
 // is thrown away (see decode_more()).
+bool FfmpegSource::lossy() const {
+	if (format_.kind != SampleKind::PCM || format_.pcm != PcmFormat::F32 || converted_from_dsd_) return false;
+	const AVCodecDescriptor* kind = avcodec_descriptor_get(dec_->codec_id);
+	if (!kind || !(kind->props & AV_CODEC_PROP_LOSSY)) return false;
+	// (Of those that can be either, WavPack hands out the fractions it was given; DTS decodes its
+	// lossy core into fractions and its whole into whole numbers.)
+	return !(kind->props & AV_CODEC_PROP_LOSSLESS) || dec_->codec_id == AV_CODEC_ID_DTS;
+}
+
 bool FfmpegSource::can_seek() const {
 	if (!network_) return true;
 	// A station is heard as it comes; a file on a web server can be jumped in where the server
@@ -753,6 +851,11 @@ bool FfmpegSource::seek(double seconds) {
 	    av_seek_frame(fmt_, stream_, std::min(first, target), AVSEEK_FLAG_BACKWARD) < 0)
 		return false;
 	avcodec_flush_buffers(dec_);
+	if (next_) av_frame_unref(next_);
+	if (packet_ready_) av_packet_unref(pkt_);
+	bad_frames_ -= behind_the_end();
+	lately_refused_ = 0;
+	ahead_ = unplaced_ = lately_bad_ = packet_ready_ = false;
 	skipping_ = true;
 	skip_to_ = target;
 	next_time_ = INT64_MIN;
@@ -760,6 +863,8 @@ bool FfmpegSource::seek(double seconds) {
 	pending_pos_ = 0;
 	input_eof_ = false;
 	sent_flush_ = false;
+	broken_off_.clear();
+	if (!network_) forget_read_errors(fmt_);
 	if (changed_) av_frame_free(&changed_);
 	clock_ = seconds;
 	// The first frame from the place on, now, so that format() says what the audio is there (the

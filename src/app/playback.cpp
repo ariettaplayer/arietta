@@ -42,6 +42,7 @@
 #include "engine/endpoint_output.h"
 #include "engine/cast.h"
 #include "engine/mdns.h"
+#include "engine/net.h"
 #include "engine/upnp.h"
 #include "engine/upnp_output.h"
 #include <QEvent>
@@ -56,13 +57,16 @@ const QStringList kQueueRoles = {"entryId", "title", "artist", "album", "seconds
 
 QString text(const std::string& s) { return QString::fromUtf8(s.data(), (qsizetype)s.size()); }
 
+// The same track of the same file.
+bool same_place(const TrackRef& a, const TrackRef& b) { return a.path == b.path && a.subtrack == b.subtrack && a.area == b.area; }
+
 }  // namespace
 
 namespace {
 
 const QStringList kOutputRoles = {"kind", "outputId", "name", "detail", "chosen", "added"};      // added: a network player the listener named by its address
 
-std::unique_ptr<Output> make_output(const OutputChoice& choice, const QString& endpoint_keys) {
+std::unique_ptr<Output> make_output(const OutputChoice& choice, const QString& endpoint_keys, const std::shared_ptr<DefaultDevice>& default_device) {
 	if (choice.kind == "none") return std::make_unique<NullOutput>();
 	if (choice.kind == "endpoint") {
 		// An endpoint of Arietta's own, known by where it is ("192.168.1.30"); paired before
@@ -113,12 +117,18 @@ std::unique_ptr<Output> make_output(const OutputChoice& choice, const QString& e
 	const bool named = route_of(choice.kind.toStdString(), route);
 	OutputOptions how;
 	how.allow_dop = choice.dop;
+	how.default_device = default_device;
 	how.card_volume_for_dsd = choice.card_volume;
 	std::string why;
 	std::unique_ptr<Output> device = open_output(route, named ? choice.id.toStdString() : std::string(), how, &why);
 	if (device) return device;
 	std::fprintf(stderr, "arietta: %s\n", why.c_str());
 	return std::make_unique<NullOutput>();
+}
+
+// What is said where DSD over PCM was allowed for "the default output" without a device.
+QString dop_words() {
+	return Playback::tr("DSD over PCM (DoP) on the system's default output is now kept for one device. Switch it on again under Settings, Output, while the music plays on your DAC.");
 }
 
 // What a player on the network is, in the list of outputs.
@@ -191,6 +201,7 @@ Playback::Playback(LibraryStore* library, const QString& state_file, const Outpu
 	connect(&retranslate_, &QTimer::timeout, this, [this] { emit progressChanged(); });
 	if (QCoreApplication::instance()) QCoreApplication::instance()->installEventFilter(this);
 	// The output of last time, unless the command line named one.
+	bool dop_to_say = false;
 	if (!output_.given && !state_file_.isEmpty()) {
 		QFile file(state_file_);
 		if (file.open(QIODevice::ReadOnly)) {
@@ -199,7 +210,7 @@ Playback::Playback(LibraryStore* library, const QString& state_file, const Outpu
 				output_.kind = kept.value("kind").toString(QStringLiteral("default"));
 				output_.id = kept.value("id").toString();
 				output_.name = kept.value("name").toString();
-				output_.dop = kept.value("dop").toBool();
+				dop_to_say = !takeDop(output_, kept);
 				output_.card_volume = kept.value("cardVolume").toBool();
 				output_.delay = kept.value("delay").toDouble(0.5);
 				// An output that was kept under a number the system deals out anew at every start
@@ -255,6 +266,10 @@ Playback::Playback(LibraryStore* library, const QString& state_file, const Outpu
 		last = running;
 	});
 	restoreState();
+	if (dop_to_say) {
+		state_dirty_ = true;
+		note(dop_words());
+	}
 	// What a preset would change is said again where the settings or what is kept changed.
 	for (auto changed : {&Playback::progressChanged, &Playback::eqChanged, &Playback::correctionChanged}) connect(this, changed, this, &Playback::refreshPresets);
 	// Written now and then while things change, so that a crash or a power cut loses little.
@@ -298,9 +313,24 @@ void Playback::makeSession(bool silent) {
 			library_->noteListened(what);
 		}, Qt::QueuedConnection);
 	};
+	// Once Arietta ends (endSession) nothing sounds any more, whatever is still asked for, and nobody is told.
+	if (closing_) on = {};
 	OutputChoice none = output_;
 	none.kind = QStringLiteral("none");
-	session_ = std::make_unique<Session>(std::make_unique<arietta::TapOutput>(make_output(silent ? none : output_, endpoint_keys_), tap_), std::move(on));
+	default_device_ = std::make_shared<DefaultDevice>(DefaultDevice::Device{output_.dop_for.toStdString(), output_.dop_name.toStdString()});
+	session_ = std::make_unique<Session>(std::make_unique<arietta::TapOutput>(make_output(silent || closing_ ? none : output_, endpoint_keys_, default_device_), tap_), std::move(on));
+}
+
+// "--dop" with no output named is a word about the first device the music is led to. The output
+// says which that was, and it is kept from then on.
+void Playback::noteDopDevice() {
+	if (!output_.dop || output_.kind != QLatin1String("default") || !output_.dop_for.isEmpty() || !default_device_) return;
+	const DefaultDevice::Device first = default_device_->dop_for();
+	if (first.id.empty()) return;
+	output_.dop_for = text(first.id);
+	output_.dop_name = text(first.name);
+	state_dirty_ = true;
+	if (!closing_) emit outputChanged();
 }
 
 // The session is tied to its output, so another output means another session: the queue, the
@@ -308,7 +338,7 @@ void Playback::makeSession(bool silent) {
 QJsonObject Playback::settingsOfOutput() const {
 	return {{"equaliser", eq_name_}, {"correction", correction_name_}, {"crossfeed", crossfeed()}, {"toDsd", to_dsd_}, {"modulator", modulator_}, {"dsdStays", dsd_stays_}, {"upsampling", upsampling_},
 	        {"upsampleTo", upsample_to_}, {"filter", filter()},
-	        {"streams", streams_}, {"dop", output_.dop}, {"cardVolume", output_.card_volume}, {"delay", output_.delay},
+	        {"streams", streams_}, {"dop", output_.dop}, {"dopFor", output_.dop_for}, {"dopName", output_.dop_name}, {"cardVolume", output_.card_volume}, {"delay", output_.delay},
 	        {"mono", mono()}, {"mix", QJsonObject{{"centre", mix_levels_.centre_db}, {"surrounds", mix_levels_.surround_db}, {"lfe", mix_levels_.lfe}}},
 	        {"dsdFilter", QString::fromLatin1(dsd_filter_name(dsd_to_pcm_.filter))}, {"dsdUp", dsdUp()}, {"preset", preset_taken_}};
 }
@@ -391,6 +421,7 @@ void Playback::carryOver(const SessionState& before) {
 
 void Playback::changeOutput(const OutputChoice& to) {
 	const SessionState before = session_->state();
+	noteDopDevice();
 	// What was set stays with the output that is left; the one that comes has its own (a new one: nothing).
 	per_output_[outputKey(output_)] = settingsOfOutput();
 	session_.reset();
@@ -424,26 +455,39 @@ void Playback::chooseOutput(const QString& kind, const QString& id) {
 	to.id = id;
 	to.name.clear();
 	// Whether its DAC understands DSD over PCM is said of each output by itself.
-	to.dop = per_output_.value(outputKey(to)).toObject().value("dop").toBool();
+	const bool dop_known = takeDop(to, per_output_.value(outputKey(to)).toObject());
 	to.card_volume = per_output_.value(outputKey(to)).toObject().value("cardVolume").toBool();
 	to.delay = per_output_.value(outputKey(to)).toObject().value("delay").toDouble(0.5);
 	for (int i = 0; i < outputs_.count(); ++i)
 		if (outputs_.value(i, "kind").toString() == kind && outputs_.value(i, "outputId").toString() == id) to.name = outputs_.value(i, "name").toString();
 	changeOutput(to);
+	if (!dop_known) note(dop_words());
 	if (kind == QLatin1String("endpoint")) lookAtEndpoint(id, to.name);
+}
+
+// Whether the output's DAC understands DSD over PCM, as it was kept. "The default output" may be
+// another device by now, so there the word holds for the one it was said of. Settings from before
+// 0.6.4 name none: DSD over PCM is off then until it is allowed for one, and false says so.
+bool Playback::takeDop(OutputChoice& to, const QJsonObject& kept) const {
+	const bool by_default = to.kind == QLatin1String("default");
+	to.dop = kept.value("dop").toBool();
+	to.dop_for = by_default ? kept.value("dopFor").toString() : QString();
+	to.dop_name = by_default ? kept.value("dopName").toString() : QString();
+	if (!by_default || !to.dop || !to.dop_for.isEmpty()) return true;
+	to.dop = false;
+	return false;
 }
 
 // Whether an endpoint chosen has this Arietta's key: one connection, its challenge read and
 // nothing sent (the endpoint lets such a look go without a word). Not paired, its figures are
 // asked for where the endpoint was added (`toPair`), not left to the first song's failure.
 void Playback::lookAtEndpoint(const QString& id, const QString& name) {
-	if (endpoint_look_.joinable()) endpoint_look_.join();
-	endpoint_look_ = std::thread([this, id, name, keys = endpoint_keys_.toStdString()] {
+	newest_endpoint_look_ = beginLook({}, [this, id, name, keys = endpoint_keys_.toStdString()] {
 		EndpointPlace place;
 		std::string why;
 		const bool there = endpoint_at(id.toStdString(), keys, place, &why);
-		QMetaObject::invokeMethod(this, [this, id, name, there, place] {
-			if (closing_ || !there) return;
+		return [this, id, name, there, place](quint64 number) {
+			if (!there || number != newest_endpoint_look_) return;
 			if (!place.paired) {
 				to_pair_ = QVariantMap{{"id", id}, {"name", place.name.empty() ? name : text(place.name)}};
 				emit pairingChanged();
@@ -451,15 +495,50 @@ void Playback::lookAtEndpoint(const QString& id, const QString& name) {
 				to_pair_.clear();
 				emit pairingChanged();
 			}
-		}, Qt::QueuedConnection);
+		};
 	});
 }
 
-void Playback::addPlayer(const QString& where) {
-	if (where.trimmed().isEmpty()) return;
-	if (adder_.joinable()) adder_.join();
-	note(tr("Looking for a player at %1").arg(where.trimmed()));
-	adder_ = std::thread([this, where = where.trimmed().toStdString(), keys = endpoint_keys_.toStdString()] {
+quint64 Playback::beginLook(const QString& where, std::function<std::function<void(quint64)>()> look) {
+	// Those that have answered are over but for the end of their threads.
+	for (auto it = looks_.begin(); it != looks_.end();) {
+		if (!(*it)->answered) {
+			++it;
+			continue;
+		}
+		(*it)->thread.join();
+		it = looks_.erase(it);
+	}
+	Look* mine = looks_.emplace_back(std::make_unique<Look>()).get();
+	mine->number = ++looks_begun_;
+	mine->where = where;
+	mine->give_up = closing_;
+	mine->thread = std::thread([this, mine, look = std::move(look)] {
+		const net::GiveUp until_asked(mine->give_up);
+		QMetaObject::invokeMethod(this, [this, mine, then = look()] {
+			mine->answered = true;
+			if (!closing_) then(mine->number);
+		}, Qt::QueuedConnection);
+	});
+	return mine->number;
+}
+
+void Playback::giveUpLooks() {
+	for (const std::unique_ptr<Look>& l : looks_) l->give_up = true;
+	give_up_listing_ = true;
+}
+
+void Playback::addPlayer(const QString& typed) {
+	const QString address = typed.trimmed();
+	if (address.isEmpty()) return;
+	note(tr("Looking for a player at %1").arg(address));
+	// Looked for already: that one's answer is the one waited for.
+	for (const std::unique_ptr<Look>& l : looks_)
+		if (!l->answered && l->where == address) {
+			newest_add_ = l->number;
+			return;
+		}
+	newest_add_ = beginLook(address, [this, where = address.toStdString(), keys = endpoint_keys_.toStdString()] {
 		// An endpoint of Arietta's own first (one connection at its port), then a UPnP player (it
 		// says the most of itself), then a Google Cast device, then an AirPlay receiver.
 		UpnpPlayer player;
@@ -494,10 +573,10 @@ void Playback::addPlayer(const QString& where) {
 				player.description = device.where();
 			}
 		}
-		QMetaObject::invokeMethod(this, [this, found, player, why, where, kind, endpoint] {
-			// Carried out by the destructor's last look at what was posted: the app is going.
-			if (closing_) return;
+		return [this, found, player, why, where, kind, endpoint](quint64 number) {
 			if (!found) {
+				// Another address was typed since (this one was mistyped, most likely): that one's answer counts.
+				if (number != newest_add_) return;
 				say(tr("No player was found at %1: %2").arg(text(where), text(why)));
 				return;
 			}
@@ -525,7 +604,7 @@ void Playback::addPlayer(const QString& where) {
 			else if (answered) note(tr("%1 was in the list of outputs already, since it answered when players were looked for. Now it stays there also when it does not answer.").arg(text(player.name)));
 			else note(tr("Found: %1. It is in the list of outputs now.").arg(text(player.name)));
 			listOutputs();
-		}, Qt::QueuedConnection);
+		};
 	});
 }
 
@@ -598,9 +677,28 @@ bool Playback::busyChecking(bool changing) {
 }
 
 void Playback::setDop(bool dop) {
-	if (dop == output_.dop || busyChecking(true)) return;
+	const bool by_default = output_.kind == QLatin1String("default");
+	if ((dop == output_.dop && !(dop && by_default)) || busyChecking(true)) return;
 	OutputChoice to = output_;
 	to.dop = dop;
+	to.dop_for.clear();
+	to.dop_name.clear();
+	if (dop && by_default) {
+		// The device the music goes to. The system's default is another where the listener has moved
+		// Arietta to this one in the desktop's mixer: it counts only while no stream says better.
+		DefaultDevice::Device now = default_device_->now();
+		if (now.id.empty()) {
+			const DeviceCaps system = default_output_now();
+			now = {system.id, system.name};
+		}
+		if (now.id.empty()) {
+			say(tr("Which device is the system's default output cannot be told now, so DSD over PCM cannot be switched on for it."));
+			return;
+		}
+		to.dop_for = text(now.id);
+		to.dop_name = text(now.name);
+		if (output_.dop && to.dop_for == output_.dop_for) return;
+	}
 	changeOutput(to);
 }
 
@@ -677,10 +775,14 @@ void Playback::listOutputs() {
 		};
 		show(rows, !look_for_players_);
 		if (!look_for_players_) return;
+		const net::GiveUp until_asked(give_up_listing_);
 		// UPnP's question and multicast DNS's at once (the answers to the second come to its own
 		// port, which firewalls commonly let in): one question for Google Cast and AirPlay.
 		std::vector<MdnsService> named;
-		std::thread mdns_look([&named] { named = mdns_find({"_googlecast._tcp", "_raop._tcp"}, 2500); });
+		std::thread mdns_look([this, &named] {
+			const net::GiveUp until_asked(give_up_listing_);
+			named = mdns_find({"_googlecast._tcp", "_raop._tcp"}, 2500);
+		});
 		std::vector<UpnpPlayer> players = upnp_find(2500, UpnpOutput::kPort);
 		mdns_look.join();
 		// An AirPlay receiver is often a network player too (AV receivers, HEOS), and is asked directly.
@@ -714,7 +816,8 @@ void Playback::makeReport() {
 	// thread, since asking the sound system and the driver takes a moment.
 	QString app = QStringLiteral("In the app (Qt %1):\n").arg(QString::fromLatin1(qVersion()));
 	app += QStringLiteral("  Output chosen: %1%2%3\n").arg(output_.kind, output_.id.isEmpty() ? QString() : QStringLiteral(" ") + output_.id,
-	                                                         output_.dop ? QStringLiteral(" (said to understand DSD over PCM)") : QString());
+	                                                         !output_.dop ? QString() : dopFor().isEmpty() ? QStringLiteral(" (said to understand DSD over PCM)")
+	                                                                       : QStringLiteral(" (DSD over PCM allowed for %1 alone)").arg(dopFor()));
 	if (state_.playing || !state_.now.output_path.empty()) {
 		app += QStringLiteral("  %1: %2 · %3\n").arg(state_.paused ? QStringLiteral("Paused") : QStringLiteral("Playing"), text(state_.now.codec), text(state_.now.source_format.describe()));
 		app += QStringLiteral("  The way to the device: %1\n").arg(text(state_.now.output_path));
@@ -750,6 +853,7 @@ void Playback::copyReport(bool events) const {
 
 void Playback::remakeSession(bool silent) {
 	if (!session_) return;
+	noteDopDevice();
 	const SessionState before = session_->state();
 	const QJsonObject settings = settingsOfOutput();
 	session_.reset();
@@ -791,6 +895,7 @@ void Playback::checkOutput(bool dsd) {
 	options.dop = dsd && output_.dop;
 	// The session lets go of the device for the check; the queue and the settings stay.
 	remakeSession(true);
+	options.output.default_device = default_device_;
 	checking_ = true;
 	check_stop_ = false;
 	check_ = QStringLiteral("A silent check: digital silence in every format the output says it takes. Arietta plays nothing meanwhile.\n");
@@ -891,26 +996,47 @@ void Playback::copyCheck() const {
 	if (qGuiApp && QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(check_);
 }
 
-Playback::~Playback() {
-	// Ending the session leaves the track that was being heard; whether that counts as a play is
-	// said from the player's thread and waits in this object's queue, which nobody empties any more
-	// once the app is closing. So it is emptied here.
+// Ending the session leaves the track that was being heard; whether that counts as a play is said
+// from the player's thread and waits in this object's queue, which nobody empties any more once the
+// app is closing. So it is emptied here, while those who hear of plays (alsoWhenListened) are there.
+void Playback::endSession() {
+	if (ended_) return;
 	closing_ = true;
 	check_stop_ = true;
+	open_stop_ = true;
+	giveUpLooks();
+	state_ = session_->state();
+	saveState();
+	session_.reset();
+	QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+	ended_ = true;
+	// What is still asked for until this object goes (a media key, a phone) finds an empty session on
+	// no output (makeSession). It is not looked at (sync): the queue and the place kept are those above,
+	// also where the state is still written after this; and what was set for the output stays, of which
+	// a new session begins without some.
+	const arietta::MixLevels mix = mix_levels_;
+	const arietta::DsdConversion dsd = dsd_to_pcm_;
+	makeSession();
+	mix_levels_ = mix;
+	dsd_to_pcm_ = dsd;
+}
+
+Playback::~Playback() {
+	closing_ = true;
+	check_stop_ = true;
+	giveUpLooks();
 	if (checker_.joinable()) checker_.join();
 	if (capture_lister_.joinable()) capture_lister_.join();
 	if (lister_.joinable()) lister_.join();
 	if (reporter_.joinable()) reporter_.join();
-	if (adder_.joinable()) adder_.join();
+	for (const std::unique_ptr<Look>& l : looks_) l->thread.join();
 	if (pairer_.joinable()) pairer_.join();
-	if (endpoint_look_.joinable()) endpoint_look_.join();
 	cover_pool_.waitForDone();
 	lyrics_stop_ = true;
 	lyrics_pool_.waitForDone();
 	open_stop_ = true;
 	if (opener_.joinable()) opener_.join();
-	state_ = session_->state();
-	saveState();
+	endSession();
 	queue_pool_.waitForDone();
 	session_.reset();
 	QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
@@ -930,7 +1056,8 @@ void Playback::wake() {
 void Playback::sync() {
 	// A look that was asked for by a session that is gone meanwhile (the app is closing, or the
 	// output is being changed) has nothing to look at.
-	if (!session_) return;
+	if (!session_ || ended_) return;
+	noteDopDevice();
 	SessionState was = std::move(state_);
 	state_ = session_->state(was.queue_version);
 	// The queue is handed over only when it is another one (it may be a whole library).
@@ -1299,7 +1426,7 @@ void Playback::setPictureOf(const QString& path, const QString& file) {
 	}
 }
 
-void Playback::queueAlbum(qint64 album, bool next) { toQueue(library_->albumItems(album, false), next); }
+void Playback::queueAlbum(qint64 album, bool next, bool otherForm) { toQueue(library_->albumItems(album, otherForm), next); }
 
 void Playback::playTracks(const QVariantList& tracks, int index) {
 	QList<qint64> ids;
@@ -1446,7 +1573,7 @@ bool Playback::problemsSaid(const OpenedPaths& got) {
 }
 
 void Playback::takeOpened(const OpenedPaths& got, int how) {
-	if (!session_) return;
+	if (!session_ || closing_) return;
 	if (!problemsSaid(got) && got.items.empty()) say(tr("Nothing in what was handed over is music Arietta plays."));
 	if (!got.items.empty()) {
 		// What could not be read has been said and stays; what was added is said otherwise.
@@ -1980,7 +2107,7 @@ QString Playback::keepEqText(const QString& given, const QByteArray& bytes, int 
 	const QString as = keptEqAs(given, bytes);
 	if (as.isEmpty()) return {};
 	if (passed_over > 0)
-		note(tr("%n line(s) of the profile are filters of a kind not known here; they are left out.", "", passed_over));
+		note(tr("%n line(s) of the profile could not be read as filters and are left out.", "", passed_over));
 	chooseEq(as);
 	return as;
 }
@@ -2100,6 +2227,11 @@ QString Playback::exactReason() const {
 	}
 	const QString rule = tr("The bars are lit when the device gets exactly what is in the file.") + QLatin1Char(' ');
 	if (!now.stages.empty()) {
+		// Lowered for its peaks alone: nothing is switched on for that.
+		if (now.stages.size() == 1 && now.level_for_peaks) {
+			return rule + tr("Not here: Arietta plays this track %1 dB lower, so that peaks above full scale, which loud music has in files like this one (MP3, AAC, Opus), are not cut off.")
+			                  .arg(QLocale().toString(std::abs(now.level_db), 'f', 1));
+		}
 		// The one thing most often switched on, in the words the settings have for it.
 		if (now.stages.size() == 1 && !now.level.empty() && now.level_db != 0) {
 			return rule + (now.level_db < 0 ? tr("Not here: \u201ceverything equally loud\u201d is switched on under Settings, and it plays this track %1 dB lower.")
@@ -2302,6 +2434,7 @@ void Playback::setRepeat(int repeat) { session_->set_repeat(repeat == 2 ? Player
 // The queue and the place in it, the volume and the repeat setting, as a small JSON file.
 bool Playback::saveState() {
 	if (state_file_.isEmpty() || keep_nothing_) return false;
+	noteDopDevice();
 	state_dirty_ = false;
 	QDir().mkpath(QFileInfo(state_file_).absolutePath());
 	// The queue has a file of its own beside this one, written when it is another queue: it
@@ -2339,7 +2472,7 @@ bool Playback::saveState() {
 	                      {"presets", presets_},
 	                      {"settings", settings_},
 	                      {"players", players_},
-	                      {"output", QJsonObject{{"kind", output_.kind}, {"id", output_.id}, {"name", output_.name}, {"dop", output_.dop}, {"cardVolume", output_.card_volume}, {"delay", output_.delay}}}};
+	                      {"output", QJsonObject{{"kind", output_.kind}, {"id", output_.id}, {"name", output_.name}, {"dop", output_.dop}, {"dopFor", output_.dop_for}, {"dopName", output_.dop_name}, {"cardVolume", output_.card_volume}, {"delay", output_.delay}}}};
 	QSaveFile file(state_file_);
 	if (!file.open(QIODevice::WriteOnly)) return false;
 	// For the listener's eyes only: it may hold a token of theirs (listenbrainz.h).
@@ -2436,14 +2569,21 @@ void Playback::restoreState() {
 		q.ref.area = o.value("multichannel").toBool() ? TrackRef::Area::Multichannel : TrackRef::Area::Stereo;
 		q.ref.from = o.value("from").toDouble();
 		q.ref.to = o.value("to").toDouble();
-		q.library_track = o.value("track").toInteger();
 		q.title = o.value("title").toString().toStdString();
 		q.artist = o.value("artist").toString().toStdString();
 		q.album = o.value("album").toString().toStdString();
 		q.seconds = o.value("seconds").toDouble();
-		if (const auto known = known_tracks.find(q.library_track); q.library_track != 0 && known != known_tracks.end()) {
-			q.loudness = known->second.loudness;
-			q.group = known->second.group;
+		if (const qint64 id = o.value("track").toInteger(); id != 0) {
+			// The number alone does not say which recording it is: a library begun anew counts from one
+			// again. It is the entry's where the library has it at the entry's own place, and else what
+			// the library has there.
+			const auto known = known_tracks.find(id);
+			QueueItem there;
+			if (known != known_tracks.end() && same_place(known->second.ref, q.ref)) there = known->second;
+			else if (const auto found = library_->trackItems({library_->trackAt(q.ref)}); !found.empty()) there = found.front();
+			q.library_track = there.library_track;
+			q.loudness = there.loudness;
+			q.group = there.group;
 		}
 		if (!q.ref.path.empty()) items.push_back(std::move(q));
 	}
@@ -2523,7 +2663,7 @@ void Playback::toggleMute() {
 }
 
 void Playback::rateWhatPlays(int marks) {
-	if (track_id_ <= 0 || !library_) {
+	if (track_id_ <= 0 || !library_ || !library_->holds(track_id_)) {      // (its folder may have been taken out since)
 		note(tr("Only a track of the library can be rated."));
 		return;
 	}

@@ -81,6 +81,29 @@ std::string upsample_to_text(const UpsampleTo& to) {
 	return to.any_rate ? limit + ",any" : limit;
 }
 
+unsigned least_bits(const AudioFormat& pcm, bool float_to_16) {
+	if (pcm.pcm == PcmFormat::S16) return 16;
+	if (floating_pcm(pcm.pcm)) return float_to_16 ? 16 : 24;
+	return pcm.bits > 24 ? 32 : 24;
+}
+
+bool DeviceCaps::refuses(unsigned bits, uint32_t channels_, uint32_t rate) const {
+	return std::any_of(refusals.begin(), refusals.end(), [&](const Refusal& r) { return r.channels == channels_ && r.rate == rate && r.bits <= bits; });
+}
+
+DeviceCaps DeviceCaps::for_audio(unsigned bits, uint32_t channels_) const {
+	DeviceCaps left = *this;
+	for (unsigned b = bits; b >= 16; b -= 8) {
+		left.rates.clear();
+		for (const uint32_t r : rates)
+			if (!refuses(b, channels_, r)) left.rates.push_back(r);
+		if (left.rates.empty()) continue;
+		if (b < bits) left.max_bits = b;
+		break;
+	}
+	return left;
+}
+
 PlaybackPlan plan_playback(const AudioFormat& source, const DeviceCaps& caps) {
 	PlaybackPlan plan;
 	uint32_t pcm_rate = source.rate;

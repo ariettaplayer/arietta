@@ -8,7 +8,7 @@
 A music player for Linux and Windows that plays your music untouched, from MP3 to hi-res and
 DSD, and shows you what happens to the sound on its way to your speakers.
 
-**Status:** 0.6.3 (December 2026): early, for those who want to try it.
+**Status:** 0.6.4 (December 2026): early, for those who want to try it.
 
 ![Now playing: an album of a made-up collection, bit-perfect to a USB DAC](docs/screenshots/now.png)
 
@@ -28,6 +28,10 @@ Arietta is free and made by one person. If it is worth something to you,
   resampler, another program on the same device. A self-test plays a quiet pattern through the
   output and records it back (from PipeWire's monitor, or an input cabled to the device) to show
   that every sample arrives as sent, or what became of it.
+- **Gapless.** Albums that run on play without a break, a pop or a missing sample, also where a
+  cue sheet divides one file.
+- **SACD images without extras.** Open an .iso like any other album: stereo or multichannel area,
+  DST-compressed ones too, with the disc's own titles where it has them.
 - **Plays what you have:** FLAC, ALAC, WAV, AIFF, WavPack, APE, MP3, AAC, Ogg, Opus and more;
   DSD (DSF, DSDIFF, DST, SACD images) as native DSD, as DSD over PCM, or converted by its own
   filter where the device takes no DSD (and, if you like, made into DSD again where the volume or
@@ -39,8 +43,9 @@ Arietta is free and made by one person. If it is worth something to you,
   the drive's cache emptied wherever they cannot vouch for a track, the drive's offset found on
   the disc itself, damage the database's parity can mend put right (the whole disc, or track by
   track where a scratch is too much for the whole), with a cue sheet and a log.
-- **Surround for your receiver:** Dolby Digital, Dolby Atmos, TrueHD, DTS and DTS-HD go over HDMI
-  as the file has them, for the receiver to decode.
+- **Surround for your receiver:** on Linux, Dolby Digital, Dolby Atmos, TrueHD, DTS and DTS-HD go
+  over HDMI as the file has them, for the receiver to decode. Everywhere, surround music plays in
+  the channels your device has, or mixed to stereo.
 - **A library that looks after itself:** it watches your folders and finds moved and renamed
   files, with smart playlists, ratings, your own notes on albums and tracks, lyrics, listening
   statistics (to ListenBrainz or Last.fm if you like), and classical music by
@@ -72,7 +77,8 @@ your headphones (the AutoEq project's list on GitHub, searched on your computer)
 your own once you add it, and asking GitHub about updates when you enable checks or press
 "Look now". If you connect ListenBrainz or Last.fm in Settings, General, Arietta sends track
 details to each service you connect, including what is playing now. Listens queued while
-offline are sent later. Last.fm requires a build with an API key.
+offline are sent later. Last.fm requires a build with an API key. Service by service, and what stays
+on your computer: [the privacy policy](https://ariettaplayer.github.io/privacy.html).
 
 ## Install
 
@@ -103,7 +109,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 ```
 
 Elsewhere, build it (a few minutes). It needs CMake, Ninja, GCC with C++23, PipeWire, ALSA,
-FFmpeg 5.1+, TagLib 2+, SQLite 3.35+ and, for the window, Qt 6.8+; uchardet (old text encodings),
+FFmpeg 7.1+, TagLib 2+, SQLite 3.35+ and, for the window, Qt 6.8+; uchardet (old text encodings),
 libcdio (audio CDs), Game Music Emu (game music), Rubber Band (speed and pitch) and OpenSSL 3
 (Google Cast) are optional. Debian 13, Ubuntu 26.04, Fedora 44 and Arch have all of it;
 older releases lack TagLib 2 or a recent enough Qt.
@@ -146,7 +152,7 @@ arietta-play --asio DRIVER FILE...       # Windows: through an ASIO driver (--ou
 ```
 For scripts and other programs, [docs/control.md](docs/control.md) has every command and its
 answers. **Settings → Library** can [back up and restore](docs/backup.md)
-your profile with Python 3 and SQLite. Use Ctrl+F in Settings to find a
+your profile. Use Ctrl+F in Settings to find a
 control. Select a year or genre on an album, or open a track’s menu to
 browse its credits. Alt+Left takes you back.
 
@@ -267,7 +273,12 @@ Local changes in `third_party/sacd/` (each marked in the source with a comment s
   so the result is always valid UTF-8. `get_handle()` is public. `seek()` finds the frame that
   holds the time by the time codes in the sectors and passes over the frames before it (upstream
   went by the position in the track, which is up to a second off with DST); an area read as one
-  stream keeps its length across a seek.
+  stream keeps its length across a seek. Reading goes on behind sectors that cannot be read or are
+  none of the area's (upstream stayed at the first and gave a silent frame for each sector to the
+  track's end; garbage that passes for a sector it played): the frames are numbered by their time
+  codes, a sector whose numbers neither follow nor are gone on from is passed over, and as many
+  silent frames are given as numbers are missing, so what follows comes at its own time. A disc
+  whose time codes say nothing is read as it comes.
 - `scarletbook.h`: structures holding `std::string` or pointers moved out of the packed region,
   with defaults and a name; `area_data_size` is new.
 - `sacd_dsdiff.cpp`: every member initialised; a file without usable properties before its audio

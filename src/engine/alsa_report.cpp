@@ -287,8 +287,7 @@ std::string alsa_report(const std::string& id) {
 	snd_pcm_t* pcm = nullptr;
 	// Opened as the output opens it: with ALSA's conversions off, so that a device that is no card
 	// says what lies behind it takes (alsa_output.cpp, kOpenMode).
-	const int err = snd_pcm_open(&pcm, device.c_str(), SND_PCM_STREAM_PLAYBACK,
-	                             SND_PCM_NONBLOCK | SND_PCM_NO_AUTO_RESAMPLE | SND_PCM_NO_AUTO_CHANNELS | SND_PCM_NO_AUTO_FORMAT);
+	const int err = alsa_open(&pcm, device, SND_PCM_NONBLOCK | SND_PCM_NO_AUTO_RESAMPLE | SND_PCM_NO_AUTO_CHANNELS | SND_PCM_NO_AUTO_FORMAT);
 	if (err == 0) {
 		if (!of_card) {
 			// Where ALSA's plugins lead, as each says of itself, and the card at the end of it.

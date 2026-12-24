@@ -6,12 +6,33 @@
 // on the local network ("who is there?"). Every wait has a limit; nothing here blocks for ever.
 //
 // Implemented for POSIX systems (net_posix.cpp) and Windows (net_windows.cpp).
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace arietta::net {
+
+// A look at the network that is wanted no longer (the listener typed another address, the program
+// ends) is given up: while a GiveUp stands, the thread that made it waits for nothing here (a
+// connection, something to read or to write, a packet) longer than a twentieth of a second after
+// `asked` has become true, and gets what it would get when the time is up. The threads that one
+// starts have none of it, and the system's own look for a computer's name is waited for all the same.
+class GiveUp {
+public:
+	explicit GiveUp(const std::atomic<bool>& asked);
+	~GiveUp();
+	GiveUp(const GiveUp&) = delete;
+	GiveUp& operator=(const GiveUp&) = delete;
+
+private:
+	const std::atomic<bool>* before_;
+};
+// Whether this thread has been asked to give up: what waits again and again until a time of its own must look.
+bool given_up();
+// Of the `left_ms` still to be waited (below 0: for ever), how much this thread waits before it looks again.
+int one_wait(int left_ms);
 
 // A socket as the system knows it (a file descriptor, or a Windows SOCKET); -1: none.
 using Socket = std::intptr_t;
@@ -40,11 +61,17 @@ public:
 	long read(void* to, size_t n, int timeout_ms);
 	// Whether something has come to be read (or the other side has closed) within the time.
 	bool readable(int timeout_ms) const;
+	// Whether the other side has closed the connection, or it broke, with nothing left to be read.
+	// Does not wait, and takes nothing of what is there.
+	bool ended() const;
 	// All of it, or false (the other side stopped taking it for longer than the time, or left).
 	bool write_all(const void* from, size_t n, int timeout_ms);
 	// As much of it as the other side takes now: how many bytes; 0 if it took none within the
 	// time (it may yet: a player that is paused reads nothing); -1 if the connection is gone.
 	long write_some(const void* from, size_t n, int timeout_ms);
+	// How many bytes of what was written the other side's computer has not confirmed yet: on their way,
+	// or held on this side for a network that is slower than they come. 0 where the system does not say.
+	size_t unconfirmed() const;
 	// This computer's address as the other side sees it ("192.168.1.20"), and the other side's.
 	std::string own_address() const;
 	std::string peer_address() const;

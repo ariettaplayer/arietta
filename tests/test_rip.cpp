@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <random>
 #include <set>
 #include <sstream>
@@ -27,6 +28,7 @@
 #include "engine/source.h"
 #include "engine/version.h"
 #include "library/tags.h"
+#include "portable.h"
 #include "test_files.h"
 
 using namespace arietta;
@@ -1143,10 +1145,23 @@ TEST(AccurateRip, TheDrivesOffsetIsFoundFromTheDisc) {
 			ASSERT_TRUE(r.copy());
 			around.push_back(r.audio());
 		}
-		int found = 0, agreeing = 0;
-		ASSERT_TRUE(accuraterip_offset({pressing}, around, reach, found, &agreeing)) << offset;
-		EXPECT_EQ(found, offset);
-		EXPECT_EQ(agreeing, 4);
+		const std::vector<AccurateRipOffset> found = accuraterip_offsets({pressing}, around, reach);
+		ASSERT_EQ(found.size(), 1u) << offset;
+		EXPECT_EQ(found[0].offset, offset);
+		EXPECT_EQ(found[0].tracks, 4);
+		EXPECT_EQ(found[0].confidence, 12);
+		// Pressings 30 samples on and 664 before it: found as often, the one most rips came to first.
+		AccurateRipPressing later, earlier;
+		for (const CdAudioTrack& t : tracks) {
+			const int64_t at = ((int64_t)t.start + 450) * 588;
+			later.push_back({9, 0, accuraterip_crc450(d.truth(at + 30, at + 30 + 588).data())});
+			earlier.push_back({1, 0, accuraterip_crc450(d.truth(at - 664, at - 664 + 588).data())});
+		}
+		const std::vector<AccurateRipOffset> all = accuraterip_offsets({earlier, pressing, later}, around, reach);
+		ASSERT_EQ(all.size(), 3u) << offset;
+		EXPECT_EQ(all[0].offset, offset + 30);
+		EXPECT_EQ(all[1].offset, offset);
+		EXPECT_EQ(all[2].offset, offset - 664);
 	}
 }
 
@@ -1375,24 +1390,398 @@ TEST(RipJob, ADiscOthersHaveRippedIsReadOnceAndProved) {
 	EXPECT_NE(r.log.find("Speed: set to the drive's highest for the rip: 24.0x (4234 kB/s), of at most 24.0x (4234 kB/s); it was at 8.0x (1411 kB/s)\n"), std::string::npos) << r.log;
 }
 
-TEST(RipJob, TheDrivesOffsetIsFoundOnTheDiscItself) {
-	fake::RipDrive d(fake::make_disc({800, 600, 700}, {}, 0, 22));
-	d.offset = 667;
-	d.reads_past_end = true;
-	Databases db = databases_for(d);
-	DriveTraits t = traits_of(d);
-	t.offset = 6;                     // what a list said, wrongly
-	t.offset_known = false;
-	t.offset_from = "the drive list";
+namespace {
+
+// AccurateRip's answer for a disc: a chunk for each pressing, {samples it lies on from the disc in the
+// drive, how many rips}.
+std::string accuraterip_with(const fake::RipDrive& d, const std::vector<std::pair<int, int>>& pressings) {
+	std::string out;
+	const AccurateRipId id = accuraterip_id(d.toc());
+	const std::vector<CdAudioTrack> tracks = cd_audio_tracks(d.toc());
+	for (const auto& [shift, rips] : pressings) {
+		out += (char)tracks.size();
+		put32(out, id.id1);
+		put32(out, id.id2);
+		put32(out, id.cddb);
+		for (size_t i = 0; i < tracks.size(); ++i) {
+			const std::vector<uint8_t> s = d.truth((int64_t)tracks[i].start * 588 + shift, (int64_t)tracks[i].end * 588 + shift);
+			out += (char)rips;
+			put32(out, accuraterip_crc(s.data(), (int64_t)s.size() / 4, i == 0, i + 1 == tracks.size()).v2);
+			put32(out, accuraterip_crc450(s.data() + 450 * 2352));
+		}
+	}
+	return out;
+}
+
+// AccurateRip's list of drives with one record.
+std::string drive_list(int offset, const std::string& name, int rips) {
+	std::string r(69, '\0');
+	r[0] = (char)(offset & 0xff);
+	r[1] = (char)(offset >> 8 & 0xff);
+	std::copy(name.begin(), name.end(), r.begin() + 2);
+	r[35] = (char)rips;
+	return r;
+}
+
+// The drive of the tests below: its offset is +6, or what `offset` says.
+fake::RipDrive drive_with(const std::vector<int>& sectors, unsigned seed, int offset = 6) {
+	fake::RipDrive d(fake::make_disc(sectors, {}, 0, seed));
+	d.offset = offset;
+	d.reads_before_zero = d.reads_past_end = true;
+	return d;
+}
+
+// Rips a disc as the app and the command line do: the drive as it was kept or as it is found out now,
+// the rip, the drive kept again. `list`: the drive list ("" where it cannot be had).
+RipReport rip_as_the_app_does(fake::RipDrive& d, const std::string& memory, const std::string& list, const std::vector<std::pair<int, int>>& pressings, int* lists = nullptr) {
+	const std::string ar = pressings.empty() ? "" : accuraterip_with(d, pressings);
+	const RipFetch fetch = [&](const std::string& url, std::string& body, std::string& why) {
+		if (lists && url == kDriveOffsetsUrl) ++*lists;
+		body = url == kDriveOffsetsUrl ? list : url.find("accuraterip.com") != std::string::npos ? ar : "";
+		why = "404";
+		return !body.empty();
+	};
+	const DriveTraits t = prepare_drive(d, memory, fetch);
 	RipOptions o;
-	o.folder = rip_folder("rip-offset");
-	o.fetch = fetch_from(db);
-	const RipReport r = rip_disc(d, t, names_for(3), o);
-	ASSERT_TRUE(r.ok) << r.problem;
+	o.folder = rip_folder("rip-pressings");
+	o.as = EncodeAs::Wav;
+	o.fetch = fetch;
+	RipReport r = rip_disc(d, t, names_for(d.toc().tracks.size()), o);
+	EXPECT_TRUE(r.ok) << r.problem;
+	remember_drive(memory, d.identity(), r.traits);
+	return r;
+}
+
+std::string no_drives_yet() {
+	const std::string memory = (test_files::temp_dir() / "pressings-drives.txt").generic_string();
+	fs::remove(memory);
+	return memory;
+}
+
+bool all_accurate(const RipReport& r) {
+	return std::all_of(r.tracks.begin(), r.tracks.end(), [](const RipTrack& t) { return t.verdict == RipVerdict::Accurate; });
+}
+
+const std::string kListed = "TEST - FAKE DRIVE", kUnlisted = "OTHER - DRIVE";
+
+}  // namespace
+
+namespace {
+
+// Four songs, behind a data track of `data` sectors where that is not 0 (a game of the 1990s), or
+// before one (an enhanced CD: the data in a session of its own).
+fake::RipDisc songs_and_data(int before, int behind = 0) {
+	std::vector<int> sectors{900, 800, 700, 1000};
+	if (before > 0) sectors.insert(sectors.begin(), before);
+	if (behind > 0) {
+		sectors.back() += kCdSessionGap;
+		sectors.push_back(behind);
+	}
+	fake::RipDisc disc = fake::make_disc(sectors, {}, 0, 31);
+	if (before > 0) disc.toc.tracks.front().audio = false;
+	if (behind > 0) disc.toc.tracks.back().audio = false;
+	return disc;
+}
+
+}  // namespace
+
+// A CD whose first track is data (many games: the music from track 2 on) has no music hidden before
+// its first song. Until 2026-12-24 the data track was taken for that: a drive refuses it as audio, so
+// every one of its sectors was asked for again and again, for 20 minutes and more, and then the listener was
+// told that hidden music may be missing; and a drive that hands it out gave a file of noise.
+TEST(RipJob, ADataTrackBeforeTheMusicIsNoHiddenMusic) {
+	double alone = 0;
+	for (const int data : {0, 5000})
+		for (const bool refuses : {true, false}) {
+			SCOPED_TRACE(std::to_string(data) + " sectors of data, " + (refuses ? "refused as audio" : "handed out as audio"));
+			fake::RipDrive d(songs_and_data(data));
+			d.reads_past_end = true;
+			d.cache = 400;
+			d.gives_c2 = true;
+			int below = 0;
+			d.refuses = [&](const ReadWay&, int, bool, bool) {
+				if (d.asked_at >= data) return false;
+				++below;
+				return refuses;
+			};
+			d.faults[data + 1000] = {fake::Fault::Flaky, 0.9};   // (one sector to be settled)
+			RipOptions o;
+			o.folder = rip_folder("rip-data-first");
+			o.as = EncodeAs::Wav;
+			const DriveTraits t = prepare_drive(d, "", {});
+			EXPECT_TRUE(t.caches);
+			EXPECT_GE(t.cache_sectors, 200) << "measured in the music";
+			const RipReport r = rip_disc(d, t, names_for(4), o);
+			ASSERT_TRUE(r.ok) << r.problem;
+			if (data == 0) alone = d.clock();
+			EXPECT_LE(below, 1) << "commands for sectors before the first song (one looks whether the drive reads before sector 0)";
+			EXPECT_LT(d.clock(), alone * 1.3 + 1);
+			ASSERT_EQ(r.tracks.size(), 4u);
+			EXPECT_EQ(r.tracks.front().number, data > 0 ? 2 : 1);
+			EXPECT_EQ(r.pregap_unread, 0);
+			EXPECT_EQ(r.log.find("before track 1"), std::string::npos) << r.log;
+			EXPECT_EQ(r.log.find("Pause before it"), std::string::npos) << r.log;
+			EXPECT_EQ(r.cue.find("INDEX 00"), std::string::npos) << r.cue;
+			for (const RipTrack& tr : r.tracks) EXPECT_TRUE(decoded(tr.file) == d.truth((int64_t)tr.start * 588, (int64_t)tr.end * 588)) << "track " << tr.number;
+		}
+}
+
+// What a drive refuses beside a data track says nothing of the discs after it. (Offset -600: the first
+// 600 samples of a disc come from before its sector 0, and at +600 the last from behind its end.) Asked
+// again in the way the drive is read by: one that knows READ CD-DA alone refuses every other.
+TEST(RipDrives, WhatIsRefusedBesideDataIsAskedAgainOnAnotherDisc) {
+	for (const bool cdda_alone : {false, true})
+		for (const bool behind : {false, true}) {
+			SCOPED_TRACE(std::string(behind ? "data behind the music" : "data before the music") + (cdda_alone ? ", READ CD refused" : ""));
+			const std::string memory = no_drives_yet();
+			const auto with = [&](fake::RipDrive& d) {
+				d.offset = behind ? 600 : -600;
+				d.reads_before_zero = d.reads_past_end = true;
+			};
+			const auto unknown = [&](const ReadWay& way) { return cdda_alone && way.by == ReadWay::By::ReadCd; };
+			fake::RipDrive mixed(behind ? songs_and_data(0, 3000) : songs_and_data(3000));
+			with(mixed);
+			const int32_t end = cd_audio_tracks(mixed.toc()).back().end;
+			mixed.refuses = [&](const ReadWay& way, int, bool, bool) { return unknown(way) || (behind ? mixed.asked_at >= end : mixed.asked_at < 3000); };
+			const DriveTraits found = prepare_drive(mixed, memory, {});
+			EXPECT_EQ(found.way.by == ReadWay::By::ReadCd, !cdda_alone);
+			EXPECT_EQ(found.before_zero, behind);
+			EXPECT_EQ(found.past_end, !behind);
+			remember_drive(memory, mixed.identity(), found);
+			for (int disc = 0; disc < 2; ++disc) {
+				SCOPED_TRACE("disc " + std::to_string(disc + 1) + " after it");
+				fake::RipDrive d(fake::make_disc({1200, 900}, {}, 0, 12));
+				with(d);
+				d.refuses = [&](const ReadWay& way, int, bool, bool) { return unknown(way); };
+				DriveTraits t = prepare_drive(d, memory, {});
+				EXPECT_TRUE(t.before_zero);
+				EXPECT_TRUE(t.past_end);
+				t.offset = d.offset;
+				t.offset_known = true;
+				RipOptions o;
+				o.folder = rip_folder("rip-after-data");
+				o.as = EncodeAs::Wav;
+				const RipReport r = rip_disc(d, t, names_for(2), o);
+				ASSERT_TRUE(r.ok) << r.problem;
+				EXPECT_TRUE(decoded(r.tracks[0].file) == d.truth(0, 1200 * 588));
+				EXPECT_TRUE(decoded(r.tracks[1].file) == d.truth(1200 * 588, 2100 * 588));
+				DriveTraits kept = r.traits;
+				kept.offset_known = false;
+				remember_drive(memory, d.identity(), kept);
+			}
+			// What a disc of music alone says is kept: asked no more.
+			fake::RipDrive no(fake::make_disc({1200, 900}, {}, 0, 12));
+			const std::string other = no_drives_yet();
+			remember_drive(other, no.identity(), prepare_drive(no, other, {}));
+			const int64_t asked = no.commands;
+			const DriveTraits again = prepare_drive(no, other, {});
+			EXPECT_FALSE(again.before_zero);
+			EXPECT_FALSE(again.past_end);
+			EXPECT_EQ(no.commands, asked);
+		}
+}
+
+// A disc that AccurateRip has as several pressings says as many offsets, each of them in every one of
+// its tracks, and none of them is the drive's by that alone. Until 2026-12-24 the lowest was taken and
+// kept as the drive's for good, against the drive list too: every disc ripped after it lay hundreds of
+// samples off and matched nothing.
+TEST(RipJob, AnotherPressingDoesNotGiveTheDriveItsOffset) {
+	const std::vector<std::vector<std::pair<int, int>>> firsts = {
+		{{0, 200}, {-664, 2}},              // the disc's own pressing, and one that lies earlier
+		{{-12, 3}, {0, 200}, {30, 90}},
+		{{0, 200}, {30, 90}},
+		{{0, 200}},
+		{{-664, 50}},                       // another pressing alone
+		{{-664, 50}, {-12, 7}},
+	};
+	for (size_t k = 0; k < firsts.size(); ++k)
+		for (const bool listed : {true, false}) {
+			SCOPED_TRACE((listed ? "listed, first disc " : "not listed, first disc ") + std::to_string(k));
+			const std::string memory = no_drives_yet(), list = drive_list(listed ? 6 : 30, listed ? kListed : kUnlisted, 90);
+			fake::RipDrive first = drive_with({700, 600, 800}, 50 + (unsigned)k);
+			const RipReport a = rip_as_the_app_does(first, memory, list, firsts[k]);
+			const bool own = std::any_of(firsts[k].begin(), firsts[k].end(), [](const auto& p) { return p.first == 0; });
+			if (listed || own) EXPECT_EQ(a.traits.offset, 6) << a.traits.offset_from;
+			if (own) EXPECT_TRUE(all_accurate(a));
+			EXPECT_TRUE(!a.traits.offset_known || a.traits.offset == 6) << a.traits.offset_from;
+			// The next disc is in the database as it is.
+			fake::RipDrive second = drive_with({650, 800, 700, 500}, 70 + (unsigned)k);
+			const RipReport b = rip_as_the_app_does(second, memory, list, {{0, 150}});
+			EXPECT_EQ(b.traits.offset, 6) << b.traits.offset_from;
+			EXPECT_TRUE(all_accurate(b)) << b.log;
+			const std::vector<CdAudioTrack> tracks = cd_audio_tracks(second.toc());
+			for (size_t i = 0; i < b.tracks.size(); ++i)
+				EXPECT_TRUE(decoded(b.tracks[i].file) == second.truth((int64_t)tracks[i].start * 588, (int64_t)tracks[i].end * 588)) << "track " << i + 1;
+		}
+}
+
+// A drive list that is wrong is overruled by the second disc that says the same, and a drive that is in
+// no list has the offset of its first disc for that disc and until another says otherwise.
+TEST(RipJob, TheDrivesOffsetIsSettledByTheListOrByTwoDiscs) {
+	const std::string memory = no_drives_yet(), wrong = drive_list(6, kListed, 3);
+	fake::RipDrive one = drive_with({800, 600, 700}, 22, 667);
+	RipReport r = rip_as_the_app_does(one, memory, wrong, {{0, 9}});
+	EXPECT_EQ(r.traits.offset, 6);
+	EXPECT_FALSE(r.traits.offset_known);
+	EXPECT_NE(r.log.find("AccurateRip has this disc only as read at +667"), std::string::npos) << r.log;
+	// The same disc again says nothing new.
+	r = rip_as_the_app_does(one, memory, wrong, {{0, 9}});
+	EXPECT_EQ(r.traits.offset, 6);
+	EXPECT_FALSE(r.traits.offset_known);
+	fake::RipDrive two = drive_with({700, 900}, 23, 667);
+	r = rip_as_the_app_does(two, memory, wrong, {{0, 40}, {-664, 90}});
 	EXPECT_EQ(r.traits.offset, 667);
 	EXPECT_TRUE(r.traits.offset_known);
-	EXPECT_NE(r.traits.offset_from.find("the drive list says 6"), std::string::npos) << r.traits.offset_from;
-	for (const RipTrack& tr : r.tracks) EXPECT_EQ(tr.verdict, RipVerdict::Accurate);
+	EXPECT_EQ(r.traits.offset_from, "found on two discs by AccurateRip (2 tracks); the drive list says 6");
+	EXPECT_TRUE(r.offset_said.empty());
+	EXPECT_TRUE(all_accurate(r)) << r.log;
+	fake::RipDrive three = drive_with({600, 900}, 24, 667);
+	r = rip_as_the_app_does(three, memory, wrong, {{0, 9}, {-664, 90}});
+	EXPECT_EQ(r.traits.offset, 667);
+	EXPECT_TRUE(all_accurate(r)) << r.log;
+
+	// Not listed: two pressings on the first disc and another two on the second leave one offset.
+	const std::string again = no_drives_yet();
+	r = rip_as_the_app_does(one, again, "", {{0, 9}, {30, 200}});
+	EXPECT_EQ(r.traits.offset, 697);
+	EXPECT_FALSE(r.traits.offset_known);
+	EXPECT_TRUE(all_accurate(r)) << "as the pressing most rips are of";
+	EXPECT_FALSE(r.offset_said.empty());
+	fake::RipDrive nowhere = drive_with({600, 500}, 25, 667);
+	r = rip_as_the_app_does(nowhere, again, "", {});
+	EXPECT_EQ(r.traits.offset, 697) << "meanwhile";
+	EXPECT_EQ(r.traits.offset_from, "found on an earlier disc by AccurateRip (3 tracks)");
+	r = rip_as_the_app_does(two, again, "", {{0, 40}, {-664, 90}});
+	EXPECT_EQ(r.traits.offset, 667);
+	EXPECT_TRUE(r.traits.offset_known);
+	EXPECT_EQ(r.traits.offset_from, "found on two discs by AccurateRip (2 tracks)");
+}
+
+// A drive that is in no list, and discs known only as other pressings between those that are known as they
+// are: the two discs that say the same settle it, whatever came between them. Before, the last disc alone was
+// remembered, and the offset that came up again and again was never settled.
+TEST(RipJob, OtherPressingsBetweenThemDoNotHideTheOffsetTwoDiscsShare) {
+	using Pressings = std::vector<std::pair<int, int>>;
+	struct Run {
+		std::vector<Pressings> discs;
+		std::vector<int> read_at;         // the drive's offset is +6
+		size_t settled;                   // from which disc on
+	};
+	const Pressings own{{0, 50}};
+	const std::vector<Run> runs = {
+		{{own, {{-664, 50}}, own, {{30, 9}}, own, {{-12, 9}}, own}, {6, -658, 6, 6, 6, 6, 6}, 2},
+		{{{{-664, 50}}, own, {{30, 9}}, {{-12, 9}}, own, own}, {-658, 6, 36, -6, 6, 6}, 4},
+		// Two offsets both discs share: neither, until a third disc tells them apart. A disc in between that has none of the
+		// two is read at the one the drive was read at.
+		{{{{0, 9}, {-664, 50}}, {{-664, 60}, {0, 9}}, {{30, 9}}, own, {{30, 9}}}, {-658, -658, -658, 6, 6}, 3},
+	};
+	for (size_t k = 0; k < runs.size(); ++k) {
+		const std::string memory = no_drives_yet();
+		for (size_t i = 0; i < runs[k].discs.size(); ++i) {
+			SCOPED_TRACE("run " + std::to_string(k) + ", disc " + std::to_string(i + 1));
+			fake::RipDrive d = drive_with({700, 600 + (int)i * 10, 800}, 200 + (unsigned)(k * 10 + i));
+			const RipReport r = rip_as_the_app_does(d, memory, drive_list(30, kUnlisted, 90), runs[k].discs[i]);
+			EXPECT_EQ(r.traits.offset, runs[k].read_at[i]) << r.log;
+			EXPECT_EQ(r.traits.offset_known, i >= runs[k].settled) << r.traits.offset_from;
+			EXPECT_EQ(r.offset_said.empty(), i >= runs[k].settled) << r.offset_said;
+			// (The wrong one is said to be no more than this disc's.)
+			if (i == 2 && k == 2) EXPECT_NE(r.log.find("AccurateRip has this disc only as read at +36: most likely another pressing of it, so the offset earlier discs were found at is kept"), std::string::npos) << r.log;
+		}
+	}
+}
+
+// The drive list is asked for as long as a drive's offset is neither settled nor the list's: also for a drive that
+// was first met without the databases, or that an Arietta before 2026-12-24 had kept what one disc said of. (Before,
+// such a drive was "not in the list" for good, and read at whatever pressing a disc was known as.)
+TEST(RipDrives, TheDriveListIsAskedForUntilTheOffsetIsSettled) {
+	for (const bool offline : {true, false}) {
+		SCOPED_TRACE(offline ? "first rip without the databases" : "kept by an older Arietta");
+		const std::string memory = no_drives_yet(), list = drive_list(6, kListed, 90);
+		int lists = 0;
+		if (offline) {
+			fake::RipDrive first = drive_with({700, 600, 800}, 50);
+			RipOptions o;
+			o.folder = rip_folder("rip-offline");
+			o.as = EncodeAs::Wav;
+			const RipReport r = rip_disc(first, prepare_drive(first, memory, {}), names_for(3), o);
+			ASSERT_TRUE(r.ok) << r.problem;
+			remember_drive(memory, first.identity(), r.traits);
+		} else {
+			std::ofstream(memory, std::ios::binary) << "test|fake drive|1.0\t-658\t1\tfound on an earlier disc by AccurateRip (4 tracks)\t0\t0\t0\t1\t1\t0\t0\t16\t0\t1\t667\tREAD CD: 66.7x\t0\n";
+		}
+		// No answer from the list: the best of what is known, and asked again the next time.
+		fake::RipDrive one = drive_with({650, 800, 700, 500}, 70);
+		RipReport r = rip_as_the_app_does(one, memory, "", {{-664, 50}}, &lists);
+		EXPECT_EQ(lists, 1);
+		EXPECT_FALSE(r.traits.offset_known);
+		EXPECT_EQ(r.traits.offset, -658);
+		// A disc AccurateRip has as other pressings alone is read at the list's.
+		fake::RipDrive two = drive_with({660, 800, 700, 500}, 71);
+		r = rip_as_the_app_does(two, memory, list, {{30, 200}, {-12, 9}}, &lists);
+		EXPECT_EQ(lists, 2);
+		EXPECT_EQ(r.traits.offset, 6) << r.traits.offset_from;
+		EXPECT_FALSE(r.traits.offset_known);
+		EXPECT_EQ(r.traits.offset_from, "AccurateRip's drive list (90 rips)");
+		ASSERT_EQ(r.traits.met.size(), 2u) << "what the disc before showed is kept";
+		EXPECT_EQ(r.traits.met[0].offsets, std::vector<int>{-658});
+		// Known from the list: not asked for again. And settled by a disc that is known as it is.
+		fake::RipDrive three = drive_with({670, 800, 700, 500}, 72);
+		r = rip_as_the_app_does(three, memory, list, {{30, 200}, {0, 40}}, &lists);
+		EXPECT_EQ(lists, 2);
+		EXPECT_EQ(r.traits.offset, 6);
+		EXPECT_TRUE(r.traits.offset_known);
+		EXPECT_TRUE(all_accurate(r)) << r.log;
+	}
+}
+
+// What an Arietta before 2026-12-24 kept of a drive: an offset one disc had given it against the drive
+// list goes back to the list's, one that no list bears out is looked for again, and what the list or
+// the listener said stays.
+TEST(RipDrives, AnOffsetOneDiscHadGivenIsLookedForAgain) {
+	const std::string memory = no_drives_yet();
+	const DriveIdentity who{"TEST", "FAKE DRIVE", "1.0"};
+	const auto kept = [&](const std::string& offset, const std::string& known, const std::string& from) {
+		std::ofstream(memory, std::ios::binary | std::ios::trunc) << "test|fake drive|1.0\t" + offset + "\t" + known + "\t" + from + "\t1\t64\t1\t0\t1\t0\t294\t16\t0\t1\t171\t-\t0\n";
+		DriveTraits t;
+		EXPECT_TRUE(recall_drive(memory, who, t));
+		return t;
+	};
+	DriveTraits t = kept("-658", "1", "found on an earlier disc by AccurateRip (4 tracks); the drive list says 6");
+	EXPECT_EQ(t.offset, 6);
+	EXPECT_FALSE(t.offset_known);
+	EXPECT_TRUE(t.offset_listed);
+	EXPECT_EQ(t.offset_from, "AccurateRip's drive list");
+	t = kept("-658", "1", "found on this disc by AccurateRip (4 tracks)");
+	EXPECT_EQ(t.offset, -658);
+	EXPECT_FALSE(t.offset_known);
+	EXPECT_FALSE(t.offset_listed);
+	t = kept("6", "0", "AccurateRip's drive list (90 rips)");
+	EXPECT_TRUE(t.offset_listed);
+	EXPECT_FALSE(t.offset_known);
+	for (const char* sure : {"found on an earlier disc by AccurateRip (4 tracks); the drive list says the same", "given", "found on two discs by AccurateRip (3 tracks); the drive list says 6"}) {
+		t = kept("102", "1", sure);
+		EXPECT_EQ(t.offset, 102) << sure;
+		EXPECT_TRUE(t.offset_known) << sure;
+		EXPECT_FALSE(t.offset_listed) << sure;
+	}
+	// What a disc may have shown is kept until it is settled, with the way and without.
+	for (const bool tried : {true, false}) {
+		DriveTraits u;
+		u.examined = true;
+		u.tried = tried;
+		u.tried_words = "READ CD: 17.1x";
+		u.offset = 6;
+		u.offset_from = "AccurateRip's drive list (90 rips)";
+		u.met = {{"003-00001770-00004e21-12002803", {-658, 36}}, {"012-00001771-00004e22-9a0c280c", {6}}};
+		remember_drive(memory, who, u);
+		ASSERT_TRUE(recall_drive(memory, who, t));
+		EXPECT_EQ(t.tried, tried);
+		EXPECT_EQ(t.met, u.met);
+		u.offset_known = true;
+		remember_drive(memory, who, u);
+		ASSERT_TRUE(recall_drive(memory, who, t));
+		EXPECT_TRUE(t.met.empty());
+	}
 }
 
 TEST(RipJob, ADiscNobodyHasRippedIsReadTwiceAndMended) {
@@ -2151,6 +2540,109 @@ TEST(RipJob, WhatTheParityCannotCheckIsProvenByTheTracksSums) {
 	EXPECT_EQ(decoded(k.tracks[1].file), w.truth((int64_t)tracks[1].start * 588, (int64_t)tracks[1].end * 588));
 }
 
+// The same music pressed again, `shift` samples further on (silence comes in at the end), as pressings
+// of one disc differ: the same table, other samples everywhere.
+fake::RipDisc another_pressing(const fake::RipDisc& disc, int64_t shift) {
+	fake::RipDisc d = disc;
+	const int64_t n = (int64_t)d.program.size();
+	for (int64_t b = 0; b < n; ++b) d.program[(size_t)b] = b + shift * 4 >= 0 && b + shift * 4 < n ? disc.program[(size_t)(b + shift * 4)] : 0;
+	return d;
+}
+
+// Nothing the drive read rightly is changed by an answer of the parity that nothing checked. An entry
+// of another pressing is wrong in every word of every column, and there the parity "finds" as many
+// errors as it can in a few columns by chance alone (two words of parity: one error in some fifty of
+// the 11760 columns of this short disc; eight words: four in some thirty of a long one). Until
+// 2026-12-24 those were written into tracks that had been read without a fault, and said to be put
+// right: a click of up to full scale for each. A disc damaged beyond what the parity reaches went the
+// same way.
+TEST(RipJob, WhatTheParityCannotCheckIsNotWrittenUnproven) {
+	const fake::RipDisc disc = fake::make_disc({1000, 1000, 1000}, {}, 0, 41);
+	fake::RipDrive d(disc);
+	fake::RipDrive elsewhere(another_pressing(disc, 30));
+	Databases db = databases_for(elsewhere, false, true, 2);
+	RipOptions o;
+	o.folder = rip_folder("rip-another-pressing");
+	o.fetch = fetch_from(db);
+	const RipReport r = rip_disc(d, traits_of(d), names_for(3), o);
+	ASSERT_TRUE(r.ok) << r.problem;
+	EXPECT_TRUE(r.repair.tried);
+	const std::vector<CdAudioTrack> tracks = cd_audio_tracks(d.toc());
+	for (size_t i = 0; i < 3; ++i) {
+		EXPECT_EQ(r.tracks[i].verdict, RipVerdict::Agreed) << i;
+		EXPECT_EQ(r.tracks[i].repaired, 0) << i;
+		EXPECT_TRUE(decoded(r.tracks[i].file) == d.truth((int64_t)tracks[i].start * 588, (int64_t)tracks[i].end * 588)) << "track " << i + 1 << " is not what was read";
+	}
+	EXPECT_FALSE(r.repair.done);
+	EXPECT_EQ(r.repair.unproven, 0);
+	EXPECT_NE(r.repair.said.find("another pressing"), std::string::npos) << r.repair.said;
+
+	// This very pressing, ten samples of every sector coming wrongly the same way each time without a
+	// flag: more than the parity reaches in most columns. What was read rightly stays as it was read.
+	fake::RipDrive worn(disc);
+	for (int k = 0; k < 3000; ++k) worn.faults[k] = {fake::Fault::Wrong, 1, false};
+	Databases own = databases_for(worn, false, true, 2);
+	o.folder = rip_folder("rip-worn-beyond-the-parity");
+	o.fetch = fetch_from(own);
+	const RipReport w = rip_disc(worn, traits_of(worn), names_for(3), o);
+	ASSERT_TRUE(w.ok) << w.problem;
+	EXPECT_TRUE(w.repair.tried);
+	for (size_t i = 0; i < 3; ++i) {
+		const std::vector<uint8_t> truth = worn.truth((int64_t)tracks[i].start * 588, (int64_t)tracks[i].end * 588), got = decoded(w.tracks[i].file);
+		ASSERT_EQ(got.size(), truth.size());
+		int spoilt = 0;
+		for (int k = tracks[i].start; k < tracks[i].end; ++k) {
+			std::vector<uint8_t> gave(2352);
+			ASSERT_TRUE(worn.read_audio(k, 1, gave.data(), nullptr, nullptr, nullptr));
+			for (size_t b = 0; b < 2352; b += 2) {
+				const size_t at = (size_t)(k - tracks[i].start) * 2352 + b;
+				if (std::memcmp(&gave[b], &truth[at], 2) == 0 && std::memcmp(&got[at], &truth[at], 2) != 0) ++spoilt;
+			}
+		}
+		EXPECT_EQ(spoilt, 0) << "samples of track " << i + 1 << " that were read rightly";
+	}
+}
+
+// Which answers of the parity had two of its words left over to check them, and which none.
+TEST(CtdbRepair, AnAnswerNothingIsLeftToCheckIsSaidToBe) {
+	fake::RipDrive d(fake::make_disc({400, 300, 350}, {}, 0, 31));
+	const CdToc& toc = d.toc();
+	const int64_t n = 1050 * 588;
+	const std::vector<uint8_t> truth = d.truth(0, n);
+	CtdbSyndromes right(toc, 8);
+	right.add(0, truth.data(), (size_t)n);
+	const std::string parity = right.parity();
+	const CtdbSpan span = ctdb_span(toc);
+	auto plan = [&](int wrong, const std::vector<CtdbDoubt>& doubts = {}) {
+		std::vector<uint8_t> rip = truth;
+		for (int j = 5; j < 5 + wrong; ++j) spoil(rip, span.from + 3 + 5880 * (int64_t)j, 1, (uint16_t)(0x0101 * j));
+		CtdbSyndromes ours(toc, 8);
+		ours.add(0, rip.data(), (size_t)n);
+		return ctdb_plan_repair(ours, parity, doubts);
+	};
+	// Three errors leave two of the eight words to check them.
+	CtdbRepair r = plan(3);
+	EXPECT_TRUE(r.ok);
+	EXPECT_EQ(r.unchecked, 0);
+	ASSERT_EQ(r.fixes.size(), 3u);
+	for (const CtdbFix& f : r.fixes) EXPECT_TRUE(f.checked);
+	// Four leave none.
+	r = plan(4);
+	EXPECT_TRUE(r.ok);
+	EXPECT_EQ(r.unchecked, 1);
+	ASSERT_EQ(r.fixes.size(), 4u);
+	for (const CtdbFix& f : r.fixes) EXPECT_FALSE(f.checked);
+	// Unless the reading doubted two of the places: known, each costs half, and two are left again.
+	std::vector<CtdbDoubt> two;
+	for (int j = 5; j < 7; ++j) two.push_back({(span.from + 3 + 5880 * (int64_t)j) * 2 + 1, 0});
+	r = plan(4, two);
+	EXPECT_TRUE(r.ok);
+	EXPECT_EQ(r.unchecked, 0);
+	EXPECT_EQ(r.erased, 2);
+	ASSERT_EQ(r.fixes.size(), 4u);
+	for (const CtdbFix& f : r.fixes) EXPECT_TRUE(f.checked);
+}
+
 // A guess that is wrong is never kept. One column of the code with eight wrong words, seven of them
 // flagged and the eighth given wrongly without a word, and a flag on a word there that is right:
 // the parity's answer for the eight places flagged satisfies it and is wrong, as is every other
@@ -2300,6 +2792,81 @@ TEST(RipJob, ASectorNoDriveCanReadIsPutRightWithTheDatabasesParity) {
 	EXPECT_EQ(n.tracks[1].verdict, RipVerdict::Doubtful);
 	EXPECT_NE(n.log.find("Mending with the CUETools database's parity: not done, more is wrong than the database's parity can put right, in 1176 of its 11760 columns"), std::string::npos) << n.log;
 }
+
+#ifndef _WIN32
+// A disk that is full at whatever place of a track's file: the rip ends with the reason, and every
+// file in its folder is whole (while the names and the picture went in nobody noticed, and tracks of
+// which a third could be played were called right). The same for the cue sheet and the log.
+TEST(RipJob, AFileThatDoesNotFitOnTheDiskIsNotCalledRight) {
+	fake::RipDrive d(fake::make_disc({200, 150}, {}, 0, 21));
+	RipNames names = names_for(2);
+	names.picture = test_files::write_file("rip-full.jpg", test_files::jpeg_of(300000));
+	RipOptions o;
+	o.folder = rip_folder("rip-full");
+	const RipReport good = rip_disc(d, traits_of(d), names, o);
+	ASSERT_TRUE(good.ok) << good.problem;
+	const uint64_t largest = std::max(fs::file_size(good.tracks[0].file), fs::file_size(good.tracks[1].file));
+	const std::vector<CdAudioTrack> tracks = cd_audio_tracks(d.toc());
+	for (const uint64_t full : {(uint64_t)100, (uint64_t)1000, (uint64_t)100000, largest - 290000, largest - 150000, largest - 1, largest}) {
+		SCOPED_TRACE(full);
+		o.folder = rip_folder("rip-full");
+		RipReport r;
+		{
+			const test_system::FullDisk disk(full);
+			r = rip_disc(d, traits_of(d), names, o);
+		}
+		EXPECT_EQ(r.ok, full >= largest) << r.problem;
+		EXPECT_EQ(r.ok, r.problem.empty());
+		if (!fs::exists(o.folder)) continue;
+		for (const auto& f : fs::recursive_directory_iterator(o.folder)) {
+			if (!f.is_regular_file()) continue;
+			const std::string name = f.path().filename().generic_string();
+			EXPECT_FALSE(name.starts_with(".")) << name << " was left behind";
+			if (f.path().extension() == ".log" && r.ok) { EXPECT_EQ(read_text(f.path().generic_string()), r.log); }
+			if (f.path().extension() != ".flac") continue;
+			const size_t i = name.starts_with("01") ? 0 : 1;
+			EXPECT_TRUE(decoded(f.path().generic_string()) == d.truth((int64_t)tracks[i].start * 588, (int64_t)tracks[i].end * 588)) << name << " is there and not whole";
+			Tags tags;
+			std::vector<Picture> pictures;
+			ASSERT_TRUE(read_tags(f.path().generic_string(), tags, nullptr, &pictures));
+			EXPECT_EQ(tags.title, "Song " + std::to_string(i + 1));
+			EXPECT_EQ(pictures.size(), 1u);
+		}
+	}
+}
+
+// The disk full only when a track the databases' parity put right is written again: the file stays as
+// it was read, and nothing says that it was mended.
+TEST(RipJob, ARepairThatDoesNotFitOnTheDiskIsNotCalledDone) {
+	fake::RipDrive d(fake::make_disc({300, 400, 350}, {}, 0, 27));
+	d.faults[521] = {fake::Fault::Wrong, 1, false};
+	Databases db = databases_for(d, true, true, 8);
+	RipOptions o;
+	o.folder = rip_folder("rip-repair-full");
+	o.reading.most_rereads = 3;
+	const RipFetch answers = fetch_from(db);
+	std::unique_ptr<test_system::FullDisk> disk;
+	o.fetch = [&](const std::string& url, std::string& body, std::string& why) {
+		// (The parity is asked for once every track is written.)
+		if (url.find("parity") != std::string::npos) disk = std::make_unique<test_system::FullDisk>(500000);
+		return answers(url, body, why);
+	};
+	const RipReport r = rip_disc(d, traits_of(d), names_for(3), o);
+	ASSERT_TRUE(disk) << "the parity was not asked for";
+	disk.reset();
+	EXPECT_FALSE(r.ok);
+	EXPECT_FALSE(r.problem.empty());
+	EXPECT_FALSE(r.repair.done) << r.repair.said;
+	EXPECT_NE(r.tracks[1].verdict, RipVerdict::Repaired);
+	EXPECT_EQ(r.tracks[1].repaired, 0);
+	EXPECT_EQ(r.tracks[0].verdict, RipVerdict::Accurate);
+	// The file is what the log says it is.
+	const std::vector<uint8_t> file = decoded(r.tracks[1].file);
+	EXPECT_EQ(crc32_of(file.data(), file.size()), r.tracks[1].test_crc);
+	EXPECT_EQ(r.log.find("repaired"), std::string::npos) << r.log;
+	for (const auto& e : fs::directory_iterator(r.folder)) EXPECT_EQ(e.path().filename().string().find(".arietta"), std::string::npos) << e.path();
+}
+#endif
 
 TEST(CtdbRepair, PlacesTheReadingDoubtedCountHalf) {
 	fake::RipDrive d(fake::make_disc({400, 300, 350}, {}, 0, 31));
@@ -2835,17 +3402,73 @@ LiarCase liar_case(unsigned seed) {
 	return c;
 }
 
+// A disc as another pressing of it has it, for databases_for().
+struct Pressing {
+	const fake::LiarDrive& d;
+	int64_t shift;
+	const CdToc& toc() const { return d.toc(); }
+	std::vector<uint8_t> truth(int64_t from, int64_t to) const { return d.truth(from + shift, to + shift); }
+};
+
+// What the databases and the drive list say of the disc and the drive: the disc's own pressing, others
+// beside it or in its place, some samples apart as pressings are, and a list that knows the drive,
+// has it wrongly or not at all. (Drawn by numbers of its own, so that a seed's drive and disc stay what they were.)
+struct LiarWorld {
+	Databases db;
+	std::string list;
+	std::optional<int> listed;        // the offset the list names
+	std::set<int> shifts;             // AccurateRip has the disc as read that many samples on: 0 as it is
+	std::string words;
+};
+
+LiarWorld liar_world(unsigned seed, const LiarCase& c) {
+	std::mt19937 r(seed * 1000003u + 5);
+	const auto n = [&](int lo, int hi) { return lo + (int)(r() % (unsigned)(hi - lo + 1)); };
+	const auto maybe = [&](int percent) { return n(1, 100) <= percent; };
+	const int shifts[] = {-664, -30, -12, 6, 30, 588, 1200};
+	LiarWorld w;
+	const bool other_parity = c.ctdb && maybe(30);
+	const int npar = other_parity ? maybe(50) ? 2 : 8 : c.npar;
+	const int64_t parity_shift = other_parity ? shifts[n(0, 6)] : 0;
+	w.db = databases_for(Pressing{c.drive, parity_shift}, false, c.ctdb, npar);
+	if (other_parity) w.words += ", the CUETools database has it " + std::to_string(parity_shift) + " on with " + std::to_string(npar) + " words of parity";
+	if (c.ar) w.db.ar = databases_for(c.drive, true, false).ar, w.shifts.insert(0);
+	for (int k = maybe(40) ? n(1, 3) : 0; k > 0; --k) {
+		const int shift = shifts[n(0, 6)];
+		const std::string more = databases_for(Pressing{c.drive, shift}, true, false).ar;
+		w.db.ar = maybe(50) ? more + w.db.ar : w.db.ar + more;
+		w.words += ", AccurateRip has it " + std::to_string(shift) + " on";
+		w.shifts.insert(shift);
+	}
+	if (maybe(50)) {
+		// (A list that is wrong is as far off as pressings are, so that a disc may bear it out.)
+		w.listed = c.drive.offset + (maybe(30) ? shifts[n(0, 6)] : 0);
+		w.list.assign(69, '\0');
+		w.list[0] = (char)(*w.listed & 0xff);
+		w.list[1] = (char)(*w.listed >> 8 & 0xff);
+		const std::string name = c.drive.identity().vendor + " - " + c.drive.identity().model;
+		std::copy(name.begin(), name.end(), w.list.begin() + 2);
+		w.list[35] = 40;
+		w.words += *w.listed == c.drive.offset ? ", listed" : ", listed wrongly " + std::to_string(*w.listed - c.drive.offset) + " on";
+	}
+	return w;
+}
+
 // What the rip through such a drive has against it; empty where nothing. `took` the drive's seconds, `held` the longest
 // time between two looks at whether it should stop.
 std::string liar_rip(unsigned seed, double& took, double& held, std::string& verdicts) {
 	LiarCase c = liar_case(seed);
 	fake::LiarDrive& d = c.drive;
 	if (const char* sector = std::getenv("ARIETTA_TEST_RIP_SECTOR")) d.watch_sector = std::strcmp(sector, "all") == 0 ? INT32_MAX : std::atoi(sector);
-	Databases db = databases_for(d, c.ar, c.ctdb, c.npar);
+	LiarWorld world = liar_world(seed, c);
 	RipOptions o;
 	o.folder = rip_folder("rip-liar-" + std::to_string(seed));
 	o.as = EncodeAs::Wav;
-	o.fetch = fetch_from(db);
+	o.fetch = [&, rest = fetch_from(world.db)](const std::string& url, std::string& body, std::string& why) {
+		if (url != kDriveOffsetsUrl) return rest(url, body, why);
+		body = world.list;
+		return !body.empty();
+	};
 	o.read_once = [&] { return c.once; };
 	const double began = d.clock();
 	double looked = began;
@@ -2874,7 +3497,9 @@ std::string liar_rip(unsigned seed, double& took, double& held, std::string& ver
 	if (!r.ok) say("it failed: " + r.problem);
 	if (c.hidden && (r.tracks.empty() || r.tracks.front().number != 0) && r.pregap_unread == 0) say("the hidden music is gone without a word");
 	if (r.pregap_unread > r.pregap_sectors) say("more of the pregap unread than there is of it");
-	if (r.traits.offset_known && r.traits.offset != d.offset) say("more is claimed of the drive's offset than is true");
+	// One disc settles the offset only where it fits at the list's, and does not overrule the list.
+	if (r.traits.offset_known && !(world.listed && r.traits.offset == *world.listed && world.shifts.count(*world.listed - d.offset))) say("more is claimed of the drive's offset than is true");
+	if (world.listed && r.traits.offset != *world.listed) say("the drive list's offset was left for that of another pressing");
 	// The tracks there should be, from the disc and not from the report.
 	std::vector<std::array<int32_t, 3>> meant;
 	const std::vector<CdTocTrack>& on_disc = d.toc().tracks;
@@ -2915,7 +3540,7 @@ std::string liar_rip(unsigned seed, double& took, double& held, std::string& ver
 		if (!wrong.empty()) say("track " + std::to_string(tr.number) + " is doubtful, but " + std::to_string(wrong.size()) + " wrong sectors from " + std::to_string(*wrong.begin()) + " are not named");
 	}
 	fs::remove_all(o.folder);
-	if (!against.empty()) against = "drive " + std::to_string(seed) + ": " + c.words() + "\n  read by " + r.traits.way.words() + (r.traits.changes.empty() ? "" : " (" + r.traits.changes.back() + ")") + "\n" + against;
+	if (!against.empty()) against = "drive " + std::to_string(seed) + ": " + c.words() + world.words + "\n  read by " + r.traits.way.words() + (r.traits.changes.empty() ? "" : " (" + r.traits.changes.back() + ")") + "\n" + against;
 	return against;
 }
 

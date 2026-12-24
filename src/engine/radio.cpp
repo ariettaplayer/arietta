@@ -83,6 +83,7 @@ public:
 
 	const AudioFormat& format() const override { return format_; }
 	std::string codec() const override { return codec_; }
+	bool lossy() const override { return lossy_; }
 	const TrackInfo& info() const override { return info_; }
 	double duration() const override { return duration_; }
 	// A station cannot be jumped in; a file on a web server that takes ranges can (`seekable_`):
@@ -237,6 +238,7 @@ private:
 					std::lock_guard lock(mutex_);
 					format_ = f;
 					codec_ = src->codec();
+					lossy_ = src->lossy();
 					duration_ = src->duration();
 					seekable_ = src->can_seek();
 					const std::string headers = src->icy_headers();
@@ -391,6 +393,7 @@ private:
 	// Set once by the thread before `started_`, then only read.
 	AudioFormat format_;
 	std::string codec_;
+	bool lossy_ = false;
 	double duration_ = 0;
 	bool seekable_ = false;
 	TrackInfo info_, base_;

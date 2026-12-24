@@ -42,7 +42,7 @@ struct PwGraphWatch::Bound {
 
 	// From the node's info (guarded by the watch's mutex).
 	bool have_info = false, hardware = false, bluetooth = false;
-	std::string description;
+	std::string name, description;
 	std::string part_of;                // a sink that is one part of a device: the name of the device's own node
 	// From its Format param.
 	bool have_format = false, format_is_dsd = false;
@@ -50,7 +50,8 @@ struct PwGraphWatch::Bound {
 	uint32_t rate = 0, channels = 0;
 	ChannelLayout layout{};
 	unsigned bits = 0;
-	bool managed = false;               // a sound device sets its volume (it has a device): see gain()
+	bool routed = false;                // a sound device sets its volume (by a route): see gain()
+	std::string clock;                  // what its clock is called (clock_name below); empty: it does not say
 	// From its Props param, as it says them: the volume of each channel, lowest and highest, and
 	// the "soft" volumes if it names any. Which of the two is applied to the samples: gain().
 	bool have_volume = false, muted = false, have_soft = false;
@@ -59,21 +60,26 @@ struct PwGraphWatch::Bound {
 	// channel), and whether that control is muted (muted, but not in software).
 	double hard_min = 1.0, hard_max = 1.0;
 	bool hard_muted = false;
-	bool hardware_volume() const { return !as_stream && managed && have_soft; }
+	bool hardware_volume() const { return !as_stream && routed && have_soft; }
 
 	// What the node applies to the samples in software, lowest and highest of its channels.
-	// - A stream (ours, a relay's) and a sink that is nobody's device (a virtual output, a
-	//   filter, the sink of a relay) apply their channel volumes: that is all the volume there is.
+	// - A stream (ours, a relay's) and a sink whose volume no device sets (a virtual output, a
+	//   filter, a card in the Pro Audio profile, which has no routes) apply their channel volumes:
+	//   that is all the volume there is.
 	// - A sink whose volume a sound device sets says two things: the channel volumes are what the
 	//   listener set, the "soft" volumes what of that is left to software (1.0 when the device's
-	//   own control does it all). Only the soft ones touch the samples.
-	// The first version went by the soft volumes for every sink, and so saw nothing of a volume
-	// set on a sink that is not a device's (they stay at 1.0 there, whatever is set).
+	//   own control does it all). Only the soft ones touch the samples. Whether a device does set
+	//   it is told by the sink's count of routes ("device.routes"), which the session manager
+	//   goes by too; the volumes themselves read the same in both cases.
+	// The first version went by the soft volumes for every sink, the second for every sink with a
+	// device, and so called a card in the Pro Audio profile bit-perfect whatever volume was set.
 	void gain(double& lowest, double& highest) const {
-		const bool soft = !as_stream && managed && have_soft;
+		const bool soft = !as_stream && routed && have_soft;
 		lowest = soft ? soft_min : channel_min;
 		highest = soft ? soft_max : channel_max;
 	}
+	// Muted in software: not where the device's own control does that, as with the volume.
+	bool silenced() const { return muted && !(hardware_volume() && hard_muted); }
 };
 
 namespace {
@@ -89,6 +95,21 @@ unsigned format_bits(const char* name) {
 	if (n.starts_with("F32")) return 24;                            // a float holds 24 bits exactly
 	if (n.starts_with("F64")) return 32;
 	return 0;
+}
+
+const char* property(const spa_dict* props, const char* key) {
+	const char* v = spa_dict_lookup(props, key);
+	return v ? v : "";
+}
+
+// What PipeWire calls the clock of a node, by which its cards tell whether the device that leads
+// the graph keeps their own time: the name it was given (in the Pro Audio profile the inputs and
+// outputs of a card share one), else for a card one of its own for what it plays and one for what
+// it records ("api.alsa.p-2"). Empty where the node does not say.
+std::string clock_name(const spa_dict* props) {
+	const std::string given = property(props, "clock.name"), card = property(props, "api.alsa.pcm.card"), factory = property(props, PW_KEY_FACTORY_NAME);
+	if (!given.empty() || card.empty()) return given;
+	return factory == "api.alsa.pcm.sink" ? "api.alsa.p-" + card : factory == "api.alsa.pcm.source" ? "api.alsa.c-" + card : std::string();
 }
 
 }  // namespace
@@ -192,7 +213,7 @@ bool read_volume_props(const spa_pod* param, VolumeProps& out) {
 }
 
 PwGraphWatch::PwGraphWatch(pw_core* core, std::function<void()> on_change)
-	: on_change_(std::move(on_change)), own_id_(SPA_ID_INVALID), target_id_(SPA_ID_INVALID), relay_id_(SPA_ID_INVALID), device_id_(SPA_ID_INVALID) {
+	: on_change_(std::move(on_change)), own_id_(SPA_ID_INVALID), target_id_(SPA_ID_INVALID), relay_id_(SPA_ID_INVALID), device_id_(SPA_ID_INVALID), leader_id_(SPA_ID_INVALID), leader_for_(SPA_ID_INVALID) {
 	if (!core) return;
 	registry_ = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
 	if (!registry_) return;
@@ -215,6 +236,18 @@ PwGraphWatch::~PwGraphWatch() {
 void PwGraphWatch::set_own_node(uint32_t id) {
 	if (!registry_ || id == SPA_ID_INVALID || id == own_id_) return;
 	own_id_ = id;
+	recompute();
+}
+
+void PwGraphWatch::set_leader(uint32_t id, std::string clock) {
+	{
+		std::lock_guard lock(mutex_);
+		running_ = id != SPA_ID_INVALID && id != own_id_;
+		if (running_) {
+			leader_id_ = id;
+			leader_clock_ = std::move(clock);
+		}
+	}
 	recompute();
 }
 
@@ -268,6 +301,11 @@ void PwGraphWatch::global(uint32_t id, const char* type, const spa_dict* props) 
 void PwGraphWatch::global_remove(uint32_t id) {
 	const bool was_link = links_.erase(id) > 0;
 	const bool was_node = nodes_.erase(id) > 0;
+	// The leader has gone, and its number may be dealt out again: whom the stream follows now it is told.
+	if (was_node && id == leader_id_) {
+		std::lock_guard lock(mutex_);
+		leader_id_ = SPA_ID_INVALID;
+	}
 	if (was_link || was_node) recompute();
 }
 
@@ -278,6 +316,9 @@ uint64_t PwGraphWatch::sink_serial() const {
 		if (link.out_node == own_id_ && link.in_node != target_id_) return 0;
 	return node->second.serial;
 }
+
+std::string PwGraphWatch::sink_name() const { return sink_serial() ? nodes_.at(target_id_).name : std::string(); }
+std::string PwGraphWatch::sink_description() const { return sink_serial() ? nodes_.at(target_id_).description : std::string(); }
 
 std::vector<std::string> PwGraphWatch::users_of(const std::string& node_name) const {
 	std::vector<std::string> users;
@@ -368,6 +409,9 @@ void PwGraphWatch::recompute() {
 	{
 		std::lock_guard lock(mutex_);
 		others_ = std::move(others);
+		// (The card: the device's own node, where the target is one part of it.)
+		if (running_) leader_for_ = device_id_ != SPA_ID_INVALID ? device_id_ : target_id_;
+		leader_name_ = nodes_.count(leader_id_) ? name_of(leader_id_) : std::string();
 	}
 	if (on_change_) on_change_();
 }
@@ -386,13 +430,15 @@ void PwGraphWatch::node_info(Bound& b, const pw_node_info* update) {
 			const char* api = spa_dict_lookup(props, PW_KEY_DEVICE_API);
 			const char* factory = spa_dict_lookup(props, PW_KEY_FACTORY_NAME);
 			const char* alsa_path = spa_dict_lookup(props, "api.alsa.path");
-			b.managed = spa_dict_lookup(props, PW_KEY_DEVICE_ID) != nullptr;
+			b.routed = std::atoi(property(props, "device.routes")) > 0;
 			b.bluetooth = (api && std::strcmp(api, "bluez5") == 0) || (factory && std::strncmp(factory, "api.bluez5", 10) == 0);
 			b.hardware = !b.bluetooth && ((api && std::strcmp(api, "alsa") == 0) || (factory && std::strncmp(factory, "api.alsa", 8) == 0) || alsa_path);
 			const char* d = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION);
 			if (!d) d = spa_dict_lookup(props, PW_KEY_NODE_NICK);
 			if (!d) d = spa_dict_lookup(props, PW_KEY_NODE_NAME);
 			b.description = d ? d : "";
+			b.name = property(props, PW_KEY_NODE_NAME);
+			b.clock = clock_name(props);
 			// One part of a device (PipeWire's own way with a card whose outputs are given as
 			// several sinks): it names the device's node, which says of itself that it is the whole.
 			const char* whole = spa_dict_lookup(props, "api.alsa.split.name");
@@ -503,6 +549,7 @@ void PwGraphWatch::fill(PathFacts& f) const {
 	if (target_ && target_->have_info) {
 		f.have_target = true;
 		f.target = target_->description;
+		f.target_id = target_->name;
 		f.hardware = target_->hardware;
 		f.bluetooth = target_->bluetooth;
 		if (target_->part_of.empty()) {
@@ -518,7 +565,7 @@ void PwGraphWatch::fill(PathFacts& f) const {
 			if (target_->have_volume) {
 				f.have_device_volume = true;
 				target_->gain(f.device_volume_min, f.device_volume_max);
-				f.device_muted = target_->muted;
+				f.device_muted = target_->silenced();
 				if (target_->hardware && target_->hardware_volume()) {
 					f.have_hardware_volume = true;
 					f.hardware_volume_min = target_->hard_min;
@@ -549,7 +596,7 @@ void PwGraphWatch::fill(PathFacts& f) const {
 					f.device_volume_min *= lowest;
 					f.device_volume_max *= highest;
 				}
-				f.device_muted = target_->muted || relay_->muted || device_->muted;
+				f.device_muted = target_->silenced() || relay_->silenced() || device_->silenced();
 				if (device_->hardware && device_->hardware_volume()) {
 					f.have_hardware_volume = true;
 					f.hardware_volume_min = device_->hard_min;
@@ -558,6 +605,14 @@ void PwGraphWatch::fill(PathFacts& f) const {
 				}
 			}
 		}
+	}
+	// A card that does not lead the graph follows the clock of the one that does, and PipeWire
+	// resamples what it plays all the time to keep them together, unless both go by one clock: it
+	// goes by the name of the leader's. (A virtual output keeps no time of its own.)
+	if (const Bound* card = target_ && !target_->part_of.empty() ? device_.get() : target_.get(); card && card->hardware) {
+		if (leader_id_ == SPA_ID_INVALID || leader_for_ != card->id) f.clock_open = true;
+		else if (leader_id_ != card->id && (card->clock.empty() || leader_name_.empty())) f.clock_open = true;
+		else if (leader_id_ != card->id && card->clock != leader_clock_) f.clock_of = leader_name_;
 	}
 	f.others = others_;
 }

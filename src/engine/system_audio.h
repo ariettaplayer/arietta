@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "engine/default_device.h"
 #include "engine/device_caps.h"
 #include "engine/output.h"
 
@@ -44,6 +45,13 @@ std::string route_option(Route route);
 // there are none or the layer cannot be asked.
 std::vector<DeviceCaps> list_outputs(Route route, std::string* why = nullptr);
 
+// The system's default output as it is now; without an id where there is none, or it cannot be told.
+inline DeviceCaps default_output_now() {
+	for (DeviceCaps& o : list_outputs(Route::Shared))
+		if (o.is_default) return std::move(o);
+	return {};
+}
+
 // The id under which an output is known now that was kept under `id` with the name it had
 // then. Most are known as ever. Not so the outputs of a graphics card on Linux: they were
 // kept by a device number that the system deals out anew as monitors and receivers come and
@@ -52,6 +60,10 @@ std::string output_id_now(Route route, const std::string& id, const std::string&
 
 struct OutputOptions {
 	bool allow_dop = false;      // DSD may go inside PCM to a device the listener says understands that
+	// For the system's default output: where the outputs opened one after the other say which device
+	// it is, and the one that DSD over PCM is allowed for (another is never sent it, whatever is the
+	// default later). None given: each output by itself takes the first device its stream leads to.
+	std::shared_ptr<DefaultDevice> default_device;
 	bool dop_only = false;       // never native DSD, only DoP (tests, and DACs that misreport)
 	bool trust_virtual = false;  // tests only: DoP may go to what is not a sound device
 	// Seconds of silence before a stream's first audio on the direct way, so that a receiver or

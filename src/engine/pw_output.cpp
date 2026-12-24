@@ -12,8 +12,10 @@
 #include "engine/pw_channels.h"
 #include "engine/pw_devices.h"
 #include "engine/pw_graph.h"
+#include "engine/pw_loop.h"
 
 #include <pipewire/pipewire.h>
+#include <spa/node/io.h>
 #include <spa/param/audio/dsd-utils.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/audio/raw-utils.h>
@@ -66,12 +68,14 @@ struct PwCallbacks {
 	static void state_changed(void* d, pw_stream_state, pw_stream_state s, const char* e) {
 		static_cast<PwOutput*>(d)->state_changed((int)s, e);
 	}
+	static void io_changed(void* d, uint32_t id, void* area, uint32_t size) { static_cast<PwOutput*>(d)->io_changed(id, area, size); }
 	static const pw_stream_events& events() {
 		static const pw_stream_events ev = [] {
 			pw_stream_events e{};
 			e.version = PW_VERSION_STREAM_EVENTS;
 			e.state_changed = &PwCallbacks::state_changed;
 			e.param_changed = &PwCallbacks::param_changed;
+			e.io_changed = &PwCallbacks::io_changed;
 			e.process = &PwCallbacks::process;
 			return e;
 		}();
@@ -81,12 +85,12 @@ struct PwCallbacks {
 
 PwOutput::PwOutput(std::string target_node) : target_(std::move(target_node)) {
 	ensure_pw_init();
-	loop_ = pw_thread_loop_new("arietta-pw", nullptr);
+	loop_ = new_thread_loop("arietta-pw");
 	pause_timer_ = pw_loop_add_timer(pw_thread_loop_get_loop(loop_),
 		[](void* self, uint64_t) { static_cast<PwOutput*>(self)->pause_timer_fired(); }, this);
 	dop_timer_ = pw_loop_add_timer(pw_thread_loop_get_loop(loop_),
 		[](void* self, uint64_t) { static_cast<PwOutput*>(self)->check_dop(); }, this);
-	pw_thread_loop_start(loop_);
+	start_thread_loop(loop_);
 	ring_.resize(kRingBytes);
 }
 
@@ -129,10 +133,20 @@ bool PwOutput::open(const AudioFormat& fmt, std::string* error) {
 		return false;
 	}
 	if (fmt.kind != SampleKind::DSD) return open_stream(Transport::Pcm, error);
+	{
+		std::lock_guard lock(text_mutex_);
+		dsd_refused_ = true;              // until a stream of it is open
+		dsd_refused_by_.clear();
+	}
+	const auto opened = [this] {
+		std::lock_guard lock(text_mutex_);
+		dsd_refused_ = false;
+		return true;
+	};
 	const bool dop_possible = (allow_dop_ || dop_only_) && fmt.rate % 16 == 0;
 	std::string native_error;
 	if (!dop_only_) {
-		if (open_stream(Transport::NativeDsd, &native_error)) return true;
+		if (open_stream(Transport::NativeDsd, &native_error)) return opened();
 		if (!dop_possible) {
 			if (error) *error = native_error;
 			return false;
@@ -142,7 +156,7 @@ bool PwOutput::open(const AudioFormat& fmt, std::string* error) {
 		return false;
 	}
 	std::string dop_error;
-	if (open_stream(Transport::Dop, &dop_error)) return true;
+	if (open_stream(Transport::Dop, &dop_error)) return opened();
 	if (error) *error = dop_only_ ? "DSD over PCM is not possible: " + dop_error : native_error + "; DSD over PCM is not possible either: " + dop_error;
 	return false;
 }
@@ -198,6 +212,8 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 	}
 
 	pw_thread_loop_lock(loop_);
+	leader_ = SPA_ID_INVALID;
+	leader_clock_.clear();
 	pw_properties* props = pw_properties_new(
 		PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE, "Music",
 		PW_KEY_APP_NAME, "Arietta", PW_KEY_APP_ICON_NAME, "audio-x-generic",
@@ -252,6 +268,7 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 		// Watch the graph around the stream: where it is linked, volumes, who else plays there.
 		watch_ = std::make_unique<PwGraphWatch>(pw_stream_get_core(stream_), [this] { graph_changed(); });
 		watch_->set_own_node(pw_stream_get_node_id(stream_));
+		watch_->set_leader(leader_, leader_clock_);
 	}
 	while (!negotiated_ && !failed_) {
 		if (pw_thread_loop_timed_wait(loop_, 5) != 0) {
@@ -288,8 +305,13 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 		int certain_for = 0;
 		for (int i = 0; i < 60 && !failed_; ++i) {
 			bool certain = false;
-			blocker = dop_blocker(facts(), dop_trust_virtual_, &certain);
-			if (blocker.empty()) break;
+			const PathFacts now = facts();
+			blocker = dop_blocker(now, dop_trust_virtual_, &certain);
+			{
+				std::lock_guard lock(text_mutex_);
+				dsd_refused_by_ = now.target_id;
+			}
+			if (blocker.empty() || dop_for_another(now)) break;
 			certain_for = certain ? certain_for + 1 : 0;
 			if (certain_for >= 10) break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -373,6 +395,7 @@ void PwOutput::close() {
 	pw_stream_destroy(stream_);
 	stream_ = nullptr;
 	pw_thread_loop_unlock(loop_);
+	where_->left();
 }
 
 // The converter PipeWire puts into a stream notes "my properties changed" when it starts (it has
@@ -410,6 +433,21 @@ void PwOutput::state_changed(int state, const char* error) {
 	pw_thread_loop_signal(loop_, false);
 }
 
+// The stream is given the clock it runs by as soon as another node takes the lead, also when that
+// happens in mid-music at one and the same rate, of which the nodes' properties say nothing. The
+// memory is the stream's until it is given another (on this thread), and a node keeps its number
+// and the name of its clock for as long as it leads.
+void PwOutput::io_changed(uint32_t id, const void* area, uint32_t size) {
+	if (id != SPA_IO_Position || !stream_) return;
+	const auto* position = static_cast<const spa_io_position*>(area);
+	const bool given = position && size >= sizeof(spa_io_position);
+	leader_ = given ? position->clock.id : SPA_ID_INVALID;
+	leader_clock_ = given ? std::string(position->clock.name, strnlen(position->clock.name, sizeof position->clock.name)) : std::string();
+	if (!watch_) return;
+	watch_->set_own_node(pw_stream_get_node_id(stream_));
+	watch_->set_leader(leader_, leader_clock_);
+}
+
 void PwOutput::graph_changed() {
 	// A default stream can move without failing. Node ids can be reused and
 	// descriptions can match. Keep the last known serial across a missing link.
@@ -421,6 +459,13 @@ void PwOutput::graph_changed() {
 			}
 			last_sink_ = sink;
 		}
+	}
+	// Which device "the default output" is; and DSD over PCM is allowed for this one, if none was named.
+	if (watch_ && target_.empty() && watch_->sink_serial()) {
+		const std::string sink = watch_->sink_name();
+		where_->leads_to({sink, watch_->sink_description()}, allow_dop_ || dop_only_);
+		std::lock_guard lock(text_mutex_);
+		if (transport_ == Transport::Pcm && dsd_refused_ && dsd_refused_by_.empty()) dsd_refused_by_ = sink;
 	}
 	// The volume stage brings the samples to the bits the device takes; the sound system itself
 	// carries 24 exactly, so more than that is of no use here.
@@ -438,7 +483,8 @@ void PwOutput::graph_changed() {
 void PwOutput::check_dop() {
 	if (transport_ != Transport::Dop || !dop_armed_.load() || dop_lost_.load()) return;
 	bool final_answer = false;
-	const std::string blocker = dop_blocker(facts(), dop_trust_virtual_, &final_answer);
+	const PathFacts path = facts();
+	const std::string blocker = dop_blocker(path, dop_trust_virtual_, &final_answer);
 	if (blocker.empty()) {
 		dop_blocked_since_ms_ = 0;
 		if (!dop_ok_.load()) {
@@ -456,9 +502,10 @@ void PwOutput::check_dop() {
 	}
 	const int64_t now = now_ms();
 	if (dop_blocked_since_ms_ == 0) dop_blocked_since_ms_ = now;
-	if (now - dop_blocked_since_ms_ < (final_answer ? 500 : 3000)) return;
+	if (!dop_for_another(path) && now - dop_blocked_since_ms_ < (final_answer ? 500 : 3000)) return;
 	// Give the stream up; the player reopens the output and the audio goes out another way.
 	set_error("DSD over PCM had to stop: " + blocker);
+	if (dop_for_another(path)) moved_ = true;   // what the output before could do says nothing of this one
 	dop_lost_ = true;
 	failed_ = true;
 }
@@ -472,6 +519,7 @@ PathFacts PwOutput::facts() const {
 		std::lock_guard lock(text_mutex_);
 		f.dsd_layout = device_layout_;
 	}
+	if (transport_ == Transport::Dop && target_.empty()) f.dop_for = where_->dop_for().id;
 	f.graph_rate = graph_rate_.load();
 	if (watch_) watch_->fill(f);
 	if (transport_ == Transport::Pcm) {
@@ -840,6 +888,12 @@ bool PwOutput::needs_layout_update() const {
 	for (uint32_t i = 0; i < f.device_channels; ++i)
 		if (speakers[i] == Channel::Unknown || f.device_layout[i] == Channel::Unknown) return false;
 	return !same_speakers(speakers, f.device_layout, f.device_channels);
+}
+
+bool PwOutput::takes_dsd_again() const {
+	const std::string now = where_->now().id;
+	std::lock_guard lock(text_mutex_);
+	return dsd_refused_ && !dsd_refused_by_.empty() && !now.empty() && now != dsd_refused_by_;
 }
 
 DeviceCaps PwOutput::capabilities() const {

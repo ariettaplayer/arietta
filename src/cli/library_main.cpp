@@ -52,7 +52,9 @@ const char* const kUsage =
 	"                       filters up into a new folder (close Arietta first)\n"
 	"  backup inspect FOLDER   check a backup against its manifest and say what it holds\n"
 	"  backup restore FOLDER NEW   restore a backup into a new folder (see docs/backup.md)\n"
-	"  remove FOLDER        take a folder out of the library (the files stay where they are)\n"
+	"  remove FOLDER [--yes]   take a folder out of the library. The files stay where they are, but the\n"
+	"                       ratings, play counts, notes, corrections and places of their tracks go\n"
+	"                       with it: where there are any, it says so and does it with --yes only\n"
 	"  scan                 bring the library up to date with its folders\n"
 	"  status               what the library holds\n"
 	"  search WORDS...      artists, albums and tracks; words may be cut short, in any order\n"
@@ -217,6 +219,7 @@ int scan_and_report(Library& library, int64_t only_root) {
 	            r.moved, r.back, r.missing, r.unchanged, r.seconds);
 	for (const auto& [folder, why] : r.skipped_roots) std::printf("left alone: %s (%s)\n", folder.c_str(), why.c_str());
 	for (const std::string& folder : r.unlisted) std::printf("could not be read: %s (the files the library knows there are left as they were)\n", folder.c_str());
+	for (const std::string& name : r.nameless) std::printf("left out: %s (part of its name is not a letter; give it another name)\n", name.c_str());
 	if (!r.unreadable.empty()) std::printf("%zu of the files read could not be made sense of ('arietta-library unreadable' lists them)\n", r.unreadable.size());
 	if (!r.isolated) std::printf("note: the helper program arietta-probe was not found; the files were read without it\n");
 	if (r.cancelled) std::printf("the scan was stopped before it was done\n");
@@ -535,17 +538,32 @@ int main(int argc, char** argv) {
 			}
 			return scan_and_report(library, 0);
 		}
-		if (command == "remove" && count == 1) {
+		if (command == "remove" && (count == 1 || (count == 2 && (std::string(rest[0]) == "--yes" || std::string(rest[1]) == "--yes")))) {
+			const bool really = count == 2;
+			const char* const named = really && std::string(rest[0]) == "--yes" ? rest[1] : rest[0];
 			std::error_code ec;
-			std::filesystem::path folder = std::filesystem::canonical(rest[0], ec);
-			if (ec) folder = rest[0];                              // a folder that is gone can still be taken out
+			std::filesystem::path folder = std::filesystem::canonical(named, ec);
+			if (ec) folder = named;                                // a folder that is gone can still be taken out
 			for (const Library::Root& r : library.roots())
 				if (r.path == folder.generic_string()) {
+					if (const int64_t own = really ? 0 : library.tracks_of_ones_own(r.id); own > 0) {
+						std::fprintf(stderr,
+						             "arietta-library: nothing has been taken out. %lld %s in this folder %s something of yours: ratings, play\n"
+						             "counts, notes, corrections, where a long track was left or editions you grouped. It goes with the\n"
+						             "folder, and does not come back when the folder is added again.\n"
+						             "To do it: the same command with --yes\n"
+						             "If the music has only moved, leave the folder in the library: Arietta offers \"Find it elsewhere\"\n"
+						             "beside a folder that is gone from its place (Settings, Library), and keeps all of that.\n"
+						             "If you have added the new place already, take that one out first: a folder moves only to\n"
+						             "a place that is no folder of the library.\n",
+						             (long long)own, own == 1 ? "track" : "tracks", own == 1 ? "has" : "have");
+						return 1;
+					}
 					library.remove_root(r.id);
 					std::printf("taken out of the library: %s\n", r.path.c_str());
 					return 0;
 				}
-			std::fprintf(stderr, "arietta-library: not a folder of the library: %s\n", rest[0]);
+			std::fprintf(stderr, "arietta-library: not a folder of the library: %s\n", named);
 			return 1;
 		}
 		if (command == "scan") return scan_and_report(library, 0);
@@ -558,7 +576,7 @@ int main(int argc, char** argv) {
 			for (const auto& [format, tracks] : s.formats) kinds += (kinds.empty() ? "" : ", ") + format + " " + std::to_string(tracks);
 			if (!kinds.empty()) std::printf("tracks by kind of file: %s\n", kinds.c_str());
 			if (s.unreadable_files) std::printf("%lld files could not be read\n", (long long)s.unreadable_files);
-			if (s.missing_files) std::printf("%lld files are missing (kept for 30 days in case they come back)\n", (long long)s.missing_files);
+			if (s.missing_files) std::printf("%lld files are missing (kept for 30 days in case they come back, and for as long as their folder is there and empty)\n", (long long)s.missing_files);
 			const Library::LoudnessCount l = library.loudness_count();
 			if (l.tracks > 0)
 				std::printf("loudness: measured for %lld of %lld tracks%s\n", (long long)l.measured, (long long)l.tracks,

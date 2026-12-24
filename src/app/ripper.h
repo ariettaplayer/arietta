@@ -8,7 +8,7 @@
 // from the disc is stopped, the disc does not play, and the drives are not looked at.
 //
 // What is sent: AccurateRip and the CUETools database are asked by the disc's table of contents
-// (and AccurateRip's list of drives fetched for a drive not met before), only when the listener
+// (and AccurateRip's list of drives fetched as long as the drive's offset is not known), only when the listener
 // rips and has not switched the check off; nothing that tells one listener from another.
 #include <QObject>
 #include <QString>

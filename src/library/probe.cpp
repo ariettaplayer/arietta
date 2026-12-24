@@ -654,7 +654,7 @@ bool unpack(std::string_view bytes, Lyrics& lyrics) {
 namespace {
 
 constexpr char kNamesQuestion[2] = {'\x03', 'W'};
-constexpr char kNamesMagic[4] = {'A', 'R', 'w', '1'};
+constexpr char kNamesMagic[4] = {'A', 'R', 'w', '2'};
 
 }  // namespace
 
@@ -685,6 +685,7 @@ std::string pack(const NamesWrite& p) {
 		w.number((int64_t)m->names);
 	}
 	w.list(p.written);
+	w.number(p.rating);
 	return std::move(w.out);
 }
 
@@ -704,6 +705,7 @@ bool unpack(std::string_view bytes, NamesWrite& p) {
 		m->names = (uint64_t)in.number();
 	}
 	p.written = in.list();
+	p.rating = (int)std::clamp<int64_t>(in.number(), -1, 10);
 	if (!in.ok || in.at != in.in.size()) {
 		p = NamesWrite{};
 		return false;
@@ -714,14 +716,28 @@ bool unpack(std::string_view bytes, NamesWrite& p) {
 constexpr char kConvertQuestion[2] = {'\x04', 'C'};
 constexpr char kConvertMagic[4] = {'A', 'R', 'c', '1'};
 
+static void put_ref(Writer& w, const TrackRef& ref) {
+	w.text(ref.path);
+	w.number(ref.subtrack);
+	w.number(ref.area == TrackRef::Area::Multichannel ? 1 : 0);
+	w.real(ref.from);
+	w.real(ref.to);
+}
+
+static TrackRef take_ref(Reader& in) {
+	TrackRef ref;
+	ref.path = in.text();
+	ref.subtrack = (int)in.number();
+	ref.area = in.number() == 1 ? TrackRef::Area::Multichannel : TrackRef::Area::Stereo;
+	ref.from = in.real();
+	ref.to = in.real();
+	return ref;
+}
+
 std::string convert_question(const ConvertTrack& job, const ConvertOptions& options) {
 	Writer w;
 	w.out.append(kConvertQuestion, 2);
-	w.text(job.ref.path);
-	w.number(job.ref.subtrack);
-	w.number(job.ref.area == TrackRef::Area::Multichannel ? 1 : 0);
-	w.real(job.ref.from);
-	w.real(job.ref.to);
+	put_ref(w, job.ref);
 	w.text(job.out);
 	w.number((int64_t)job.names.size());
 	for (const NameChange& n : job.names) {
@@ -735,6 +751,12 @@ std::string convert_question(const ConvertTrack& job, const ConvertOptions& opti
 	w.number(options.highest_rate);
 	w.number(options.bits);
 	w.number(options.stereo);
+	// (Only where there are any: the records of folders keep a sum of this question without them.)
+	if (!job.before.empty() || !job.after.path.empty()) {
+		w.number((int64_t)job.before.size());
+		for (const TrackRef& ref : job.before) put_ref(w, ref);
+		put_ref(w, job.after);
+	}
 	return std::move(w.out);
 }
 
@@ -766,11 +788,7 @@ std::string answer_question(const std::string& question) {
 		Reader in{std::string_view(question).substr(2)};
 		ConvertTrack job;
 		ConvertOptions options;
-		job.ref.path = in.text();
-		job.ref.subtrack = (int)in.number();
-		job.ref.area = in.number() == 1 ? TrackRef::Area::Multichannel : TrackRef::Area::Stereo;
-		job.ref.from = in.real();
-		job.ref.to = in.real();
+		job.ref = take_ref(in);
 		job.out = in.text();
 		for (size_t n = in.count(); n > 0 && in.ok; --n) {
 			NameChange c;
@@ -785,6 +803,10 @@ std::string answer_question(const std::string& question) {
 		options.highest_rate = (uint32_t)std::clamp<int64_t>(in.number(), 0, 1 << 24);
 		options.bits = (unsigned)std::clamp<int64_t>(in.number(), 0, 32);
 		options.stereo = in.number() != 0;
+		if (in.ok && in.at != in.in.size()) {
+			for (size_t n = in.count(); n > 0 && in.ok; --n) job.before.push_back(take_ref(in));
+			job.after = take_ref(in);
+		}
 		ConvertResult none;
 		if (!in.ok || in.at != in.in.size() || as < 0 || as > (int64_t)EncodeAs::Mp3) {
 			none.problem = "the question makes no sense";

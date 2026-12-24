@@ -79,7 +79,13 @@ public:
 		uint32_t highest_dsd = 5644800;    // no DSD above this rate is sent as DSD (DSD128)
 		std::string own_address;           // this computer's address for the player to come to; empty: found out
 		bool only_here = false;            // wait for players on this computer alone (tests)
+		// No WAV stream is longer than this, in bytes: its head can say 4 GiB at most, and a player
+		// may take that at its word. A new one begins where a track ends in the last quarter of it,
+		// or in the middle of a track.
+		uint64_t longest_wav = 4000000000;
 		int patience_ms = 12000;           // how long a player has to come for a stream before it is given up
+		int filling_ms = 30000;            // how long a player that has come may fill up before its first sound
+		int timeless_ms = 30000;           // how long one that gives no time of its own must have said it plays, and gone on taking music, to be believed
 		int gone_ms = 10000;               // a player that has answered nothing for so long while it should be playing is gone
 		// A player spoken to otherwise than by UPnP (Google Cast: cast.h), which carries out the
 		// orders and answers in UPnP's words; none: the player's own UPnP.
@@ -95,10 +101,14 @@ public:
 	bool is_open() const override;
 	const AudioFormat& format() const override { return fmt_; }
 	bool write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) override;
+	void asked(bool waiting) override;
 	void finish() override;
 	bool finished() const override;
+	bool needs_layout_update() const override;
+	bool full() const override;
 	void discard() override;
 	void set_paused(bool paused) override;
+	std::optional<bool> paused_there(std::string* words) override;
 	double bytes_per_second() const override;
 	uint64_t written_bytes() const override;
 	uint64_t played_bytes() const override;
@@ -106,6 +116,7 @@ public:
 	bool failed() const override;
 	std::string last_error() const override;
 	bool can_retry() const override;
+	std::string moved() const override;
 	bool set_gain(double linear) override;
 	void begin_softly() override;
 	OutputPath path() const override;
@@ -122,7 +133,15 @@ private:
 	void new_stream(std::chrono::steady_clock::time_point tell_at);
 	bool announce(std::string* error);             // `announcing_` was set by the caller; cleared here
 	void end_stream(bool tell_player);
+	void stand(bool paused);                       // the place and the pace stand still, or go on; the mutex is held
+	double left_at() const;                        // the mutex is held
+	void done_there(bool paused);                  // somebody did that at the player itself; the mutex is held
+	// The player fetches the stream from its beginning though it was in the middle of it: it was paused
+	// or stopped there and set going again, and counts from zero. It gets the music from byte `at` on;
+	// the mutex is held.
+	void begins_again(uint64_t at, uint64_t fetch, std::chrono::steady_clock::time_point since);
 	double fetched_seconds() const;                // of this stream, what a player has come for; the mutex is held
+	double in_seconds(uint64_t place) const;       // a place in the stream as seconds of its audio; the mutex is held
 	uint64_t paced_limit() const;                  // how far into the stream a player may have got by now; the mutex is held
 	// One order to the player's part that plays. **One at a time**: the threads of this output
 	// wait for each other here (players are small machines, and one that was asked several
@@ -133,6 +152,8 @@ private:
 	void fail(const std::string& why);
 	std::vector<uint8_t> for_the_wire(const uint8_t* data, size_t bytes);
 	double heard_seconds() const;                  // of this stream, as far as is known; the mutex is held
+	bool played_out() const;                       // everything written before finish() has been heard; the mutex is held
+	void over_now();                               // from here on what the player has left of a stream it has all of is counted; the mutex is held
 	std::string kind() const;                      // "audio/wav", "audio/L16;rate=44100;channels=2", "audio/x-dsf"
 	std::string ending() const;                    // of the stream's name: ".wav", ".pcm", ".dsf", ".dff"
 	std::vector<uint8_t> beginning() const;        // what stands before the audio in the stream
@@ -147,7 +168,9 @@ private:
 	bool bare() const;                             // the samples go out without a header
 	uint32_t top_rate() const;
 	unsigned top_bits() const;
+	bool holds(uint64_t bytes) const;              // the stream is a WAV of so many bytes or more; the mutex is held
 	std::string what_goes_out() const;             // "WAV, 44.1 kHz, 16 bits"
+	bool plays_well() const;                       // the player has played what goes out now for a while; the mutex is held
 
 	const Options options_;
 	UpnpPlayer player_;                            // options_.player, described once its address alone was given
@@ -155,6 +178,7 @@ private:
 	std::shared_ptr<void> at_the_door_;            // for as long as this output answers there
 	std::thread watcher_;
 	std::atomic<bool> stop_{false};
+	std::atomic<bool> asked_{false};               // something the listener asked waits for the thread in write()
 
 	std::mutex talk_;                              // held while the player is asked or told something
 	mutable std::mutex mutex_;
@@ -192,16 +216,52 @@ private:
 	uint64_t written_ = 0, before_ = 0;            // since open(): all in all, and before this stream
 	// What the player says of itself.
 	std::string state_;                            // "PLAYING", "STOPPED" ...
-	PlayerPlace place_;                            // where it is in the stream (player_place.h)
+	PlayerPlace place_;                            // where it is in the stream (player_place.h) ...
+	double from_ = 0;                              // ... from here on, in seconds of the stream (above 0 where it began again)
+	uint64_t shift_ = 0;                           // the same in bytes: what it calls byte N is byte N + this
+	// Its connections for this stream: numbered, how many it has, those before `oldest_` are to end; how far
+	// the music had been heard when the last one was let go of (below 0: it was not); and when an
+	// older one than the newest last took something.
+	uint64_t fetches_ = 0, oldest_ = 0;
+	int fetching_ = 0;
+	double let_go_at_ = -1;
+	std::chrono::steady_clock::time_point older_took_;
+	// What was done at the player itself: not taken on by the player loop yet; whether it has been seen
+	// at rest since the pause began; and when it was last told something here (what it says in the
+	// moment after that may be about before).
+	std::optional<bool> there_;
+	std::string there_words_;
+	bool rested_ = false;
+	bool went_on_ = false;                         // it has counted on by some seconds in this stream: it plays it
+	std::chrono::steady_clock::time_point ordered_at_;
 	double reached_ = 0;                           // how far into the stream it was last seen playing, in seconds
+	// For the case that it stops with music left (was it stopped there, or did it run out?): the last
+	// look at which it had not stopped, what it then had fetched and not played, and what it mostly
+	// had until then while it played this stream, in seconds; how long after that look it was first
+	// seen stopped; and when a fetch last found nothing here to be sent.
+	bool went_ = false;                            // it has been seen at this stream at all
+	std::chrono::steady_clock::time_point went_at_;
+	double in_hand_ = 0, usual_ = 0;
+	double hands_ = 0;                             // all it had at the looks at which it played, added up ...
+	int looks_ = 0;                                // ... and how many they were
+	double stopped_within_ = -1;                   // below 0: it has not stopped
+	std::chrono::steady_clock::time_point short_at_;
+	uint64_t sent_seen_ = 0;                       // `sent_` at the last look
+	uint64_t got_ = 0;                             // how far into the stream the player's computer has it for certain (`sent_` counts what is on its way, or waits on this side)
+	bool ours_ = false;                            // it has named this stream as what it plays
+	bool left_ = false;                            // it was stopped there, or plays something else: not ours to stop any more
+	std::chrono::steady_clock::time_point other_since_;      // since when it names something else
 	std::chrono::steady_clock::time_point answered_;     // when it last answered a question about its state
 	std::chrono::steady_clock::time_point idle_since_;
+	std::chrono::steady_clock::time_point filling_since_;      // when it had come and enough to begin with, and had not begun
 	bool failed_ = false;
 	std::string error_;
 	// Players differ in what they take, and say so only by refusing or by falling silent. What is
 	// sent is made plainer step by step until one plays it: as the options say; then nothing
 	// above 48 kHz and 16 bits; then that as bare samples.
 	int plainer_ = 0;
+	std::vector<std::string> well_;                // what it has played for a while, by its own word (`what_goes_out`): if that stops, it is not for what it is
+	std::string moved_;                            // the failure was none: words for the listener (Output::moved)
 	bool retry_ = false;                           // the failure was of that kind: opened again, a plainer way is tried
 	bool refused_ = false;                         // the player answered the last "play this" with a no
 	// DSD as DSD.

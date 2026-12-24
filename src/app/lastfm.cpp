@@ -185,7 +185,9 @@ void LastFm::stopWaiting() {
 		asking_ = nullptr;
 		reply->abort();
 	}
-	say(tr("Not connected: nothing is sent."), false);
+	// (Asked to connect again since the session is no longer taken, that is still so.)
+	if (connectAgain()) say(refusedWords(), true);
+	else say(tr("Not connected: nothing is sent."), false);
 }
 
 void LastFm::askSession() {
@@ -207,14 +209,21 @@ void LastFm::askSession() {
 		if (!key.isEmpty() && key.size() <= 200) {
 			ask_session_.stop();
 			token_.clear();
+			// In place of a session that is no longer taken: what waits is this account's only where it
+			// is the same one's (names there are one whatever their capitals).
+			const QString user = s.value(QStringLiteral("name")).toString().left(100);
+			const bool same_account = !on() || session_ == key || (!user.isEmpty() && user.compare(user_, Qt::CaseInsensitive) == 0);
+			const int dropped = same_account ? 0 : letGoOfWhatWaits();
 			session_ = key;
-			user_ = s.value(QStringLiteral("name")).toString().left(100);
-			refused_ = false;
+			user_ = user;
+			refused_ = session_refused_ = false;
 			failures_ = 0;
 			said_key_.clear();
 			playback_->setSetting(QStringLiteral("lastfmSession"), session_);
 			playback_->setSetting(QStringLiteral("lastfmUser"), user_);
-			say(user_.isEmpty() ? tr("Connected.") : tr("Connected as %1.").arg(user_), false);
+			QString words = user_.isEmpty() ? tr("Connected.") : tr("Connected as %1.").arg(user_);
+			if (dropped > 0) words += QLatin1Char(' ') + tr("The %n scrobble(s) that waited for the account before will not be sent.", "", dropped);
+			say(words, false);
 			pump();
 			return;
 		}
@@ -229,6 +238,11 @@ void LastFm::askSession() {
 
 void LastFm::forget() {
 	stopWaiting();
+	if (asking_) {                       // for the token: Last.fm's page is not opened any more
+		QNetworkReply* reply = asking_;
+		asking_ = nullptr;
+		reply->abort();
+	}
 	if (sending_) {
 		QNetworkReply* reply = sending_;
 		sending_ = nullptr;
@@ -238,20 +252,14 @@ void LastFm::forget() {
 	playing_now_.stop();
 	session_.clear();
 	user_.clear();
-	refused_ = false;
+	refused_ = session_refused_ = false;
 	failures_ = 0;
 	singles_ = 0;
 	said_key_.clear();
 	pending_key_.clear();
 	playback_->setSetting(QStringLiteral("lastfmSession"), QString());
 	playback_->setSetting(QStringLiteral("lastfmUser"), QString());
-	const int dropped = waiting_;
-	// What waited was the account's that is gone. Where the library cannot let go of it now
-	// (held by a scan, a full disk), it is let go of before anything is sent again, so that an
-	// account connected later is never sent another's listens.
-	playback_->setSetting(QStringLiteral("lastfmForgetUntil"), (qint64)QDateTime::currentSecsSinceEpoch());
-	forgetWhatWaited();
-	countWaiting();
+	const int dropped = letGoOfWhatWaits();
 	say(dropped > 0 ? tr("Not connected. The %n scrobble(s) that were waiting will not be sent.", "", dropped) : tr("Not connected: nothing is sent."), false);
 }
 
@@ -299,6 +307,17 @@ bool LastFm::noteSent(const std::vector<int64_t>& ids) {
 		later(retry_ms_);
 		return false;
 	}
+}
+
+// What waited was the account's that is gone. Where the library cannot let go of it now (held by a
+// scan, a full disk), it is let go of before anything is sent again, so that an account connected
+// later is never sent another's listens.
+int LastFm::letGoOfWhatWaits() {
+	const int dropped = waiting_;
+	playback_->setSetting(QStringLiteral("lastfmForgetUntil"), (qint64)QDateTime::currentSecsSinceEpoch());
+	forgetWhatWaited();
+	countWaiting();
+	return dropped;
 }
 
 bool LastFm::forgetWhatWaited() {
@@ -383,8 +402,8 @@ void LastFm::tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids) {
 		return;
 	}
 	if (error == kInvalidSession) {
-		refused_ = true;
-		say(tr("Last.fm no longer takes Arietta's connection, so nothing is sent: disconnect and connect again.") + QLatin1Char(' ') + tr("%n scrobble(s) wait.", "", waiting_), true);
+		refused_ = session_refused_ = true;
+		say(refusedWords(), true);
 		return;
 	}
 	if (error == kInvalidKey || error == kKeySuspended || error == kInvalidSignature) {
@@ -397,6 +416,10 @@ void LastFm::tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids) {
 	const int wait = (int)std::min<qint64>((qint64)retry_ms_ << std::min(failures_ - 1, 20), kLongestWait);
 	say(tr("%n scrobble(s) wait: Last.fm cannot be reached (%1). Trying again in %2.", "", waiting_).arg(reason_of(reply, answer)).arg(minutes(wait)), true);
 	later(error == kRateLimit ? std::max(wait, 5 * 60 * 1000) : wait);
+}
+
+QString LastFm::refusedWords() const {
+	return tr("Last.fm no longer takes Arietta's connection, so nothing is sent: connect again.") + QLatin1Char(' ') + tr("%n scrobble(s) wait.", "", waiting_);
 }
 
 QString LastFm::nowKey() const {

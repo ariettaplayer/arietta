@@ -24,6 +24,7 @@
 #include <memory>
 #include <array>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -294,6 +295,9 @@ public:
 	// Includes missing tracks and alternate areas, whose saved lyrics follow a move too.
 	std::vector<TrackRef> refs_in_root(int64_t root);
 	int64_t tracks_in_root(int64_t id);                   // what remove_root() would take with it
+	// How many of those hold something of the listener's that reading the files again does not bring
+	// back: a rating the file does not hold, plays, a note, a correction, a place, an edition grouped.
+	int64_t tracks_of_ones_own(int64_t root);
 
 	// --- For the scanner -------------------------------------------------------------------------
 	struct KnownFile {
@@ -301,6 +305,9 @@ public:
 		bool missing = false;
 		std::string fingerprint;                          // see fingerprint()
 		std::string signature;                            // file_signature() when it was read; empty if read before there were any
+		int64_t came = 0, added = 0;                      // by which scan, and when (came_later)
+		bool again = false;                               // to be read again whatever its size and time say
+		bool shut = false;                                // changed and could not be opened since: what is known of it is of before
 	};
 	// Every file known under a root, by its path inside the root.
 	std::unordered_map<std::string, KnownFile> known_files(int64_t root);
@@ -309,8 +316,35 @@ public:
 	void store(int64_t root, const std::string& path_in_root, const FileRecord& record);
 	// A known file was found again under another name or in another place.
 	void move_file(int64_t file, int64_t root, const std::string& path_in_root);
+	// Whether a file's names would be others there: where its tags do not say everything, its folder
+	// and its own name do (guess.h), so moving it is not enough and it is to be read again.
+	bool called_otherwise_at(int64_t file, const std::string& path_in_root);
 	void mark_missing(int64_t file);
 	void mark_present(int64_t file);
+	// A known file changed and could not be opened: what is known of it stays, and it is named among
+	// the unreadable ones until it is read or found as it was.
+	void mark_shut(int64_t root, const std::string& path_in_root, const std::string& problem);
+	void mark_as_it_was(int64_t file);
+	// The files that are there, of any of these sizes or fingerprints (all of them where neither is given).
+	struct FileThere {
+		int64_t id = 0, size = 0, mtime = 0;
+		int64_t root = 0;
+		std::string inside, name;                         // inside the root; the file's name
+		std::string fingerprint, signature;
+		int64_t came = 0, added = 0;
+		bool unread = false;                              // it could not be read, or opened: what it holds is not known
+	};
+	std::vector<FileThere> files_like(const std::unordered_set<int64_t>& sizes, const std::unordered_set<std::string>& fingerprints);
+	// A file that went was copied before (a move to another disk, with a scan between the copy and
+	// the delete), and the copy became a file of its own, `there`. What the listener made of the
+	// gone file's tracks goes over to the copy's: ratings, notes, corrections, places in playlists,
+	// listens, and the plays of both together; the gone file is forgotten. Not where the listener
+	// said different things of the two (said_otherwise): then nothing changes and 0 comes back, else the
+	// file that is there now (a copy that was never read is the gone one, moved). It may
+	// have to be read again (`read_again`), which brings corrections to bear.
+	int64_t take_over(int64_t gone, int64_t there, bool& read_again);
+	bool said_otherwise(int64_t gone, int64_t there);
+	bool said_something(int64_t file);                    // the listener, of any of its tracks (or did: played it, put it into a playlist)
 	// The image files the scanner saw in a root's folders (all of them: this replaces what was known).
 	struct FolderImage {
 		std::string folder, name;                         // the folder inside the root, and the file's name
@@ -343,12 +377,24 @@ public:
 	// Chooses every album's picture anew from the images known and the pictures inside the files;
 	// with `only`, the pictures of those albums.
 	void refresh_covers(const std::vector<int64_t>* only = nullptr);
+	// Notes the sets of discs whose tracks do not say which disc they are on, though their folders do, for
+	// finish_changes to put right: a library read by an Arietta that did not ask the folders holds
+	// such, and their files do not change. Hardly any are left to note once that has been done.
+	void look_at_disc_folders();
+	// The same for names the listener put right in nothing but capitals or accents, which an Arietta before
+	// took and did not show in the lists of albums, people and genres.
+	void look_at_corrections();
 	// To be called when a round of changes is done: brings albums up to date and removes what
 	// nothing refers to any more. `forget_missing_after` seconds, files that stayed away are
 	// dropped; a negative number drops none (in the middle of a scan, a file that seems gone may
-	// yet be found elsewhere). Returns the albums that were put together anew.
-	std::vector<int64_t> finish_changes(int64_t forget_missing_after = 30 * 86400);
+	// yet be found elsewhere), and so does `away` for a file it says yes to (its library folder and
+	// the folder in it). Returns the albums that were put together anew.
+	std::vector<int64_t> finish_changes(int64_t forget_missing_after = 30 * 86400, const std::function<bool(const std::string&, const std::string&)>& away = {});
 	void scanned(int64_t root);
+	// A scan of the folders begins, and has got to its end: files stored in between came with it.
+	void begin_scan();
+	void end_scan();
+	void came_now(int64_t file);
 	// What identifies the music of a file that has gone missing, to recognise it elsewhere.
 	struct MissingFile {
 		int64_t id = 0, size = 0, mtime = 0;
@@ -357,6 +403,8 @@ public:
 		std::string folder;                               // inside the root; "" for the root itself
 		std::string fingerprint;                          // from tags and length; empty if there is too little to tell
 		std::string signature;                            // file_signature() when it was read; empty if read before there were any
+		int64_t came = 0, added = 0;                      // as KnownFile
+		bool again = false;
 	};
 	std::vector<MissingFile> missing_files();
 	static std::string fingerprint(const FileRecord& record);
@@ -426,6 +474,9 @@ public:
 	// Whether the file is one of the library's own (under one of its folders, read or not, there
 	// now or away): what nothing of Arietta may write over.
 	bool holds_file(const std::string& path);
+	// Every track that is there, as the player is handed it, with its file's signature (empty: none), one after
+	// the other and in no order.
+	void each_track(const std::function<void(const TrackRef&, const std::string& signature)>& said);
 	std::vector<PersonRow> people(Role role = Role::AlbumArtist);
 	// The composers of classical music: those with a track that names its work (WORK) or is of a
 	// classical genre (classical_genre_key), counted with all their tracks. A library's composers
@@ -438,6 +489,10 @@ public:
 	std::vector<int> decades();
 	// Tracks a person is credited on in a role, by album and playing order.
 	std::vector<TrackRow> person_tracks(int64_t person, Role role);
+	// What somebody is called ("": nobody the library knows), and whether a track that is there
+	// credits them in this role.
+	std::string person_name(int64_t person);
+	bool credited(int64_t person, Role role);
 	// A composer's works (the tags' WORK), each with its recordings. Works are told apart by their
 	// folded names and are in the order of those, figures read as numbers ("No. 9" before
 	// "No. 10"); recordings by year, then album; a recording's tracks in the order of their
@@ -583,8 +638,9 @@ public:
 	static bool can_correct(std::string_view field);
 	// False if the field is none of the above or the track is not there.
 	bool correct(int64_t track, const std::string& field, const std::string& value);
-	// Back to what the file says: one field, or all of them.
-	void uncorrect(int64_t track, const std::string& field = {});
+	// Back to what the file says: one field, or all of them. `written`: the file says it itself now
+	// (names_job.h), so the lists go on showing names as the listener wrote them.
+	void uncorrect(int64_t track, const std::string& field = {}, bool written = false);
 	std::vector<std::pair<std::string, std::string>> corrections(int64_t track);
 	// The same for every track of an album, both forms of a disc that has two.
 	bool correct_album(int64_t album, const std::string& field, const std::string& value);
@@ -645,8 +701,10 @@ public:
 		double lufs = 0, peak = 0;                        // lufs of -200: silence, nothing to measure
 		bool measured = true;                             // false: it could not be measured (its own
 		                                                  // loudness stays unknown, its album's is kept)
+		double seconds = -1;                              // the length of what was measured (-1: as the library has it)
 	};
-	// The tracks of one job, with the loudness and the highest sample of them taken together.
+	// The tracks of one job, with the loudness and the highest sample of them taken together. A track
+	// whose file became other music meanwhile (another length) is left to be measured still.
 	// `album_tracks`: how many tracks the album has (-1: as many as are given); fewer given than it
 	// has leaves the album to be measured still.
 	void store_loudness(const std::vector<TrackLoudness>& tracks, double album_lufs, double album_peak, int album_tracks = -1);
@@ -755,15 +813,21 @@ private:
 	int64_t now() const;
 	void make_schema();
 	void keep_a_copy(int64_t version);   // `<file>.before-v<version>`, before an upgrade
-	int64_t person_id(const std::string& name, const std::string& sort_name);
-	int64_t genre_id(const std::string& name);
+	void put_names_right();              // a part of the step to version 21 (kUpgrades)
+	// `track`: the one that names them so, `corrected`: by the listener's word (see respelt_).
+	int64_t person_id(const std::string& name, const std::string& sort_name, int64_t track = 0, bool corrected = false);
+	int64_t genre_id(const std::string& name, int64_t track, bool corrected);
 	void write_track(int64_t file, int64_t root, const std::string& folder, const std::string& file_name, int64_t track_id, const TrackRecord& record);
+	int64_t next_number(const char* kind);                 // for a new row of tracks ("track"), albums ("album") or playlists ("playlist"): never one that was given out before
 	void assign_album(int64_t track);
-	void apply_corrections(int64_t track, Tags& tags, int& guessed);
+	std::set<std::string> apply_corrections(int64_t track, Tags& tags, int& guessed);   // the fields that have one
 	void read_again(int64_t track);
+	void set_aside(int64_t track);
+	void find_by_name(const std::vector<int64_t>& tracks, const std::string& file_name);   // the words that hold their file's name
 	// Files with tracks that `which` (SQL over t) finds, for names_work and ratings_work.
 	std::vector<NamesWork> files_work(const char* which, int64_t album, int64_t track, const std::function<void(int64_t, NamesWork&)>& add);
 	void refresh_album(int64_t album);
+	std::string album_title(int64_t album);
 	// `enough_seconds`: stop reading once the tracks read are longer than that together (0: read all).
 	std::vector<TrackRow> track_rows(Statement& statement, double enough_seconds = 0);
 	void count_smart(PlaylistRow& p, bool totals);
@@ -779,11 +843,38 @@ private:
 	int depth_ = 0;                                       // begin() inside begin()
 	bool spoilt_ = false;                                 // a part of the change in progress failed
 	void undo(int to);                                    // back to depth `to` (see library.cpp)
-	std::unordered_set<int64_t> touched_albums_;
+	std::unordered_set<int64_t> touched_albums_;          // by the change in progress; then in albums_due, until finish_changes()
+	void keep_touched();
+	// People [0] and genres [1] are told apart with capitals and accents aside, and shown in one spelling.
+	// Those that files write otherwise than they are shown, with the tracks whose files do, and those
+	// a correction names: finish_changes settles which spelling it is to be (settle_spellings).
+	struct Spellings {
+		std::map<std::string, std::unordered_set<int64_t>> tracks;
+		bool due = false;
+	};
+	std::unordered_map<int64_t, Spellings> respelt_[2];
+	void spelt(int kind, int64_t id, const std::string& shown, const std::string& name, int64_t track, bool corrected);
+	void settle_spellings();
+	// By the folded name: every spelling the listener's corrections have for it, and on which tracks.
+	using Said = std::unordered_map<std::string, std::map<std::string, std::vector<int64_t>>>;
+	std::array<Said, 2> said_by_listener();
+	// The names of corrections that were taken back or replaced in the change in progress, folded: how files
+	// write them where that is kept, and how the corrections did. Settled when the change is done (commit).
+	struct TakenBack {
+		std::string before;
+		std::set<std::string> said;
+	};
+	std::map<std::string, TakenBack> taken_back_[2];
+	void settle_spelling(int kind, int64_t id, const std::string& shown, const std::string& key, const Said& said, const TakenBack& gone, const Spellings* met);
+	std::string spelt_by_texts(int64_t person, const std::string& key, const std::string& current);
+	void take_back(int64_t track, const std::string& field, const std::string& value, bool written);
+	void settle_taken_back();
 	// The words to find tracks by, by track: written together at the end of a change (commit). Put
 	// in with each track, they made SQLite write its search index out and merge it for every one: it
 	// does so at the next statement that can fail part way, which giving the track its album is.
 	std::map<int64_t, std::array<std::string, 6>> words_due_;
+	int64_t scan_ = 0;                                    // the scan that stores now, 0 for none
+	std::map<int64_t, std::string> more_due_;             // the last of the six alone: a file that has another name now
 	void write_words();
 	bool relink_due_ = true;                              // a track came or came back since playlists were relinked
 	std::function<int64_t()> clock_;

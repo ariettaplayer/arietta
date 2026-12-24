@@ -25,7 +25,15 @@
 #include <sys/xattr.h>
 #endif
 
+#ifdef _WIN32
+#include <windows.h>
+
+#include <aclapi.h>
+#include <sddl.h>
+#endif
+
 #include "engine/source.h"
+#include "library/file_swap.h"
 #include "library/flac_tags.h"
 #include "library/probe.h"
 #include "library/tag_writer.h"
@@ -68,6 +76,24 @@ Bytes bytes_of(const std::string& path) {
 	std::ifstream in(path, std::ios::binary);
 	return Bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
+
+#ifndef _WIN32
+// An Ogg file's pages with their checksums worked out anew, after bytes in them were changed.
+void ogg_checksums(Bytes& f) {
+	for (size_t at = 0; at + 27 <= f.size() && std::equal(f.begin() + (std::ptrdiff_t)at, f.begin() + (std::ptrdiff_t)at + 4, "OggS");) {
+		size_t n = 27 + (size_t)f[at + 26];
+		for (size_t s = 0; s < f[at + 26]; ++s) n += f[at + 27 + s];
+		std::fill_n(f.begin() + (std::ptrdiff_t)at + 22, 4, (uint8_t)0);
+		uint32_t crc = 0;
+		for (size_t i = at; i < at + n && i < f.size(); ++i) {
+			crc ^= (uint32_t)f[i] << 24;
+			for (int b = 0; b < 8; ++b) crc = crc & 0x80000000u ? (crc << 1) ^ 0x04C11DB7u : crc << 1;
+		}
+		for (size_t i = 0; i < 4; ++i) f[at + 22 + i] = (uint8_t)(crc >> (8 * i));
+		at += n;
+	}
+}
+#endif
 
 Tags tags_of(const std::string& path, std::vector<Picture>* pictures = nullptr) {
 	Tags t;
@@ -536,6 +562,75 @@ TEST(TagWriter, WhatItRefusesItLeavesExactlyAsItWas) {
 	}
 }
 
+#ifdef _WIN32
+namespace {
+// What a Samba server says, asked by the very user who may write there, of a file of mode 0644 and
+// its folder of 0755: writing only for the server's own account, whose number this computer's
+// sign-in does not hold.
+const wchar_t* const kServersFile = L"O:S-1-5-21-1-2-3-1000G:S-1-22-2-0D:P(A;;0x12019f;;;S-1-5-21-1-2-3-1000)(A;;FR;;;S-1-22-2-0)(A;;FR;;;WD)";
+const wchar_t* const kServersFolder = L"O:S-1-5-21-1-2-3-1000G:S-1-22-2-0D:P(A;;FA;;;S-1-5-21-1-2-3-1000)(A;;0x1200a9;;;S-1-22-2-0)(A;;0x1200a9;;;WD)";
+bool on_the_server(const wchar_t* path) { return std::wstring(path).find(L"tw-server") != std::wstring::npos; }
+}  // namespace
+
+using GetInfo = decltype(&GetNamedSecurityInfoW);
+using SetInfo = decltype(&SetNamedSecurityInfoW);
+extern "C" {
+extern GetInfo __real___imp_GetNamedSecurityInfoW;
+extern SetInfo __real___imp_SetNamedSecurityInfoW;
+}
+static DWORD WINAPI servers_list(LPCWSTR path, SE_OBJECT_TYPE type, SECURITY_INFORMATION what, PSID* owner, PSID* group, PACL* dacl, PACL* sacl, PSECURITY_DESCRIPTOR* out) {
+	if (!on_the_server(path)) return __real___imp_GetNamedSecurityInfoW(path, type, what, owner, group, dacl, sacl, out);
+	const DWORD attributes = GetFileAttributesW(path);
+	if (attributes == INVALID_FILE_ATTRIBUTES) return ERROR_FILE_NOT_FOUND;
+	if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(attributes & FILE_ATTRIBUTE_DIRECTORY ? kServersFolder : kServersFile, SDDL_REVISION_1, out, nullptr)) return GetLastError();
+	BOOL there = FALSE, by_default = FALSE;
+	if (owner) GetSecurityDescriptorOwner(*out, owner, &by_default);
+	if (group) GetSecurityDescriptorGroup(*out, group, &by_default);
+	if (dacl) GetSecurityDescriptorDacl(*out, &there, dacl, &by_default);
+	return ERROR_SUCCESS;
+}
+static DWORD WINAPI servers_own(LPWSTR path, SE_OBJECT_TYPE type, SECURITY_INFORMATION what, PSID owner, PSID group, PACL dacl, PACL sacl) {
+	return on_the_server(path) ? ERROR_SUCCESS : __real___imp_SetNamedSecurityInfoW(path, type, what, owner, group, dacl, sacl);
+}
+extern "C" {
+GetInfo __wrap___imp_GetNamedSecurityInfoW = &servers_list;
+SetInfo __wrap___imp_SetNamedSecurityInfoW = &servers_own;
+}
+
+// A library on a server (Samba, a NAS): a file's access list names the server's own accounts, so by
+// the list this computer may not write, and the server lets it. The system is asked then, by opening
+// the file and its folder for it. Names, ratings and loudness were refused for every file there.
+TEST(TagWriter, AFileOnAServerIsWrittenWhereTheServerLetsIt) {
+	const Folder folder("tw-server");
+	const std::string path = folder.put("old.flac", test_files::flac_tagged({{"TITLE", "Old Title"}}));
+	EXPECT_TRUE(may_be_written(path));
+	EXPECT_TRUE(folder_takes_files(folder.dir.generic_string()));
+	NamesWrite done = write_names(path, {{"title", "New Title"}});
+	EXPECT_TRUE(done.ok) << done.problem;
+	EXPECT_EQ(tags_of(path).title, "New Title");
+	EXPECT_EQ(folder.names(), (Names{"old.flac"}));            // nothing tried out was left there
+	{
+		// Open in another program that lets nobody write: it may be written all the same, as on this
+		// computer's own disks, and what stands in the way is said when it comes to it.
+		const HANDLE other = CreateFileW(fs::path(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+		ASSERT_NE(other, INVALID_HANDLE_VALUE);
+		EXPECT_TRUE(may_be_written(path));
+		CloseHandle(other);
+	}
+	// Marked read-only: its owner's word, there as anywhere.
+	SetFileAttributesW(fs::path(path).c_str(), FILE_ATTRIBUTE_READONLY);
+	EXPECT_FALSE(may_be_written(path));
+	done = write_names(path, {{"title", "Another"}});
+	EXPECT_FALSE(done.ok);
+	EXPECT_NE(done.problem.find("protected"), std::string::npos) << done.problem;
+	SetFileAttributesW(fs::path(path).c_str(), FILE_ATTRIBUTE_NORMAL);
+	EXPECT_EQ(tags_of(path).title, "New Title");
+	// What is not there takes nothing.
+	EXPECT_FALSE(may_be_written((folder.dir / "none.flac").generic_string()));
+	EXPECT_FALSE(folder_takes_files((folder.dir / "none").generic_string()));
+}
+#endif
+
 // The two steps apart, as the library does them: a copy is made and checked; it takes the
 // file's place only if the file is still the one that was copied.
 TEST(TagWriter, TheCopyTakesTheFilesPlaceOnlyIfTheFileIsAsItWas) {
@@ -583,7 +678,7 @@ TEST(TagWriter, TheCopyTakesTheFilesPlaceOnlyIfTheFileIsAsItWas) {
 	EXPECT_TRUE(answer.ok && answer.same);
 	ASSERT_TRUE(unpack(answer_question(std::string("\x03W", 2) + "nonsense"), answer));
 	EXPECT_FALSE(answer.ok);
-	EXPECT_FALSE(unpack("ARw1", answer));
+	EXPECT_FALSE(unpack("ARw2", answer));
 	// Two programs at once: the second throws the first one's copy away and makes its own under the
 	// same name, and is still at work on it when the first comes to put "its" copy in place.
 	const Bytes settled = bytes_of(path);
@@ -799,6 +894,244 @@ Bytes popm(const std::string& who, int rating, unsigned counter) {
 }
 
 }  // namespace
+
+namespace {
+
+// An atom of MP4's list of names with one value, which says it is of this kind (1: UTF-8).
+Bytes atom(const std::string& name, uint32_t kind, const std::string& value) {
+	Bytes out;
+	const auto put = [&](uint32_t v) {
+		for (int shift = 24; shift >= 0; shift -= 8) out.push_back((uint8_t)(v >> shift));
+	};
+	put((uint32_t)value.size() + 24);
+	out.insert(out.end(), name.begin(), name.end());
+	put((uint32_t)value.size() + 16);
+	for (const char c : std::string("data")) out.push_back((uint8_t)c);
+	put(kind);
+	put(0);
+	out.insert(out.end(), value.begin(), value.end());
+	return out;
+}
+
+// The file with these atoms behind those in its list of names (which lies behind the music).
+Bytes with_atoms(Bytes file, const std::vector<Bytes>& atoms) {
+	Bytes more;
+	for (const Bytes& a : atoms) more.insert(more.end(), a.begin(), a.end());
+	size_t from = 0, to = file.size();
+	const auto number = [&](size_t at) { return (size_t)file[at] << 24 | (size_t)file[at + 1] << 16 | (size_t)file[at + 2] << 8 | (size_t)file[at + 3]; };
+	for (const std::string step : {"moov", "udta", "meta", "ilst"}) {
+		size_t at = from;
+		while (at + 8 <= to && std::string(file.begin() + (ptrdiff_t)at + 4, file.begin() + (ptrdiff_t)at + 8) != step) at += std::max<size_t>(8, number(at));
+		if (at + 8 > to) return {};
+		const size_t size = number(at), grown = size + more.size();
+		for (int i = 0; i < 4; ++i) file[at + (size_t)i] = (uint8_t)(grown >> (24 - 8 * i));
+		from = at + (step == "meta" ? 12 : 8);
+		to = at + size;
+	}
+	file.insert(file.begin() + (ptrdiff_t)to, more.begin(), more.end());
+	return file;
+}
+
+#ifndef _WIN32
+// Made with the ffmpeg program, which may be the host's under Wine. Empty: there is none.
+Bytes small_m4a(const Folder& folder) {
+	const std::string path = (folder.dir / "small.m4a").generic_string();
+	const std::string make = "ffmpeg -nostdin -v error -y -f lavfi -i anoisesrc=d=0.3:c=pink:a=0.1:r=44100 -ac 2 -c:a alac -metadata title=Old '" + path + "' > /dev/null 2>&1";
+	if (std::system(make.c_str()) != 0) return {};
+	Bytes b = bytes_of(path);
+	fs::remove(path);
+	return b;
+}
+#endif
+
+}  // namespace
+
+// What the library that writes tags (TagLib) cannot read it gives as nothing, and writes the tag
+// back without it: an artist in Windows' letters in a WAV file's list, a comment that calls itself
+// UTF-8 and is not, a second tag of a kind. The copy looked right to it, and the text, which stands
+// nowhere else, was gone. Such a file is left as it is, with the reason; a text that is itself
+// being put right is no reason.
+TEST(TagWriter, NothingItCannotReadIsLost) {
+	using namespace test_files;
+	const Folder folder("tw-unreadable");
+	const std::string latin = "Bj\xF6rk";
+	const auto text = [](const char* id, uint8_t letters, const std::string& s, unsigned version) {
+		Bytes c = {letters};
+		c.insert(c.end(), s.begin(), s.end());
+		return id3_frame(id, c, version);
+	};
+	const auto comment = [](const std::string& s, unsigned version) {     // without the zero byte between its name and its words
+		Bytes c = {0, 'e', 'n', 'g'};
+		c.insert(c.end(), s.begin(), s.end());
+		return id3_frame("COMM", c, version);
+	};
+	const auto ape = [](const Fields& items) {
+		Bytes body, foot;
+		for (const auto& [key, value] : items) {
+			put_le(body, value.size(), 4);
+			put_le(body, 0, 4);
+			body.insert(body.end(), key.begin(), key.end());
+			body.push_back(0);
+			body.insert(body.end(), value.begin(), value.end());
+		}
+		put_text(foot, "APETAGEX");
+		put_le(foot, 2000, 4);
+		put_le(foot, body.size() + 32, 4);
+		put_le(foot, items.size(), 4);
+		Bytes all = foot;
+		put_le(all, 0xA0000000u, 4);                      // the same in front, where it says that it is the front one
+		put_le(foot, 0x80000000u, 4);
+		put_le(all, 0, 8);
+		put_le(foot, 0, 8);
+		all.insert(all.end(), body.begin(), body.end());
+		all.insert(all.end(), foot.begin(), foot.end());
+		return all;
+	};
+	const auto joined = [](Bytes a, const Bytes& b) {
+		a.insert(a.end(), b.begin(), b.end());
+		return a;
+	};
+	// The name of the file, the text that must not go, what the reason names.
+	std::vector<std::tuple<std::string, std::string, std::string>> files;
+	const auto put = [&](const std::string& name, const Bytes& data, const std::string& must_stay, const std::string& named) {
+		folder.put(name, data);
+		files.emplace_back(name, must_stay, named);
+	};
+	put("info.wav", wav_with_info({{"INAM", "Old"}, {"IART", latin}, {"IPRD", "Debut"}}), latin, "IART");
+	put("info-comment.wav", wav_with_info({{"INAM", "Old"}, {"IART", "Ann"}, {"ICMT", "Gr\xF6\xDF" "e"}}), "Gr\xF6\xDF" "e", "ICMT");
+	{
+		// A second list behind the first.
+		Bytes two = wav_with_info({{"INAM", "Old"}});
+		const Bytes other = wav_with_info({{"IART", "In the Second"}});
+		const std::string mark = "LIST";
+		two.insert(two.end(), std::search(other.begin(), other.end(), mark.begin(), mark.end()), other.end());
+		const uint32_t riff = (uint32_t)two.size() - 8;
+		for (size_t i = 0; i < 4; ++i) two[4 + i] = (uint8_t)(riff >> (8 * i));
+		put("two-lists.wav", two, "In the Second", "IART");
+	}
+	for (const unsigned version : {3u, 4u}) {
+		const std::string v = "v" + std::to_string(version);
+		put(v + "-utf8.mp3", mp3_tagged(id3_tag({text("TIT2", 0, "Old", version), text("TPE1", 3, latin, version)}, version)), latin, "TPE1");
+		put(v + "-no-mark.mp3", mp3_tagged(id3_tag({text("TIT2", 0, "Old", version), text("TALB", 1, std::string("D\0e\0b\0", 6), version)}, version)), std::string("D\0e\0b\0", 6), "TALB");
+		put(v + "-comment.mp3", mp3_tagged(id3_tag({text("TIT2", 0, "Old", version), comment("No name before it", version)}, version)), "No name before it", "COMM");
+		put(v + "-own.mp3", mp3_tagged(id3_tag({text("TIT2", 0, "Old", version), text("TXXX", 3, "Mine" + std::string(1, 0) + latin, version)}, version)), latin, "TXXX:MINE");
+	}
+	// Genres with a bracket, which the library that writes tags takes for numbers and leaves out; and parts of a
+	// date that go nowhere without a year.
+	for (const auto& [name, genre] : std::vector<std::pair<std::string, std::string>>{{"indie", "(Indie)"}, {"eighties", "(80s) Pop"}, {"twice", "((Foo)"}, {"live", "(17)(Live)"}, {"beyond", "(300)"}})
+		for (const unsigned version : {3u, 4u})
+			put("genre-" + name + "-v" + std::to_string(version) + ".mp3", mp3_tagged(id3_tag({text("TIT2", 0, "Old", version), text("TCON", 0, genre, version)}, version)), genre, "TCON");
+	put("genre-two.mp3", mp3_tagged(id3_tag({text("TIT2", 0, "Old", 4), text("TCON", 0, std::string("Rock\0(Indie)", 12), 4)})), "(Indie)", "TCON");
+	put("days.mp3", mp3_tagged(id3_tag({text("TIT2", 0, "Old", 3), text("TRDA", 0, "June 4-7, 1984", 3)}, 3)), "June 4-7, 1984", "UNKNOWN/TRDA");
+	put("day-alone.mp3", mp3_tagged(id3_tag({text("TIT2", 0, "Old", 3), text("TDAT", 0, "0406", 3)}, 3)), "0406", "UNKNOWN/TDAT");
+	put("tag.dsf", dsf_tagged(id3_tag({text("TIT2", 0, "Old", 4), text("TPE1", 3, latin, 4)})), latin, "TPE1");
+	put("tag.dff", dsdiff_tagged("", "", id3_tag({text("TIT2", 0, "Old", 4), text("TPE1", 3, latin, 4)})), latin, "TPE1");
+	put("two-tags.mp3", joined(id3_tag({text("TIT2", 0, "Old", 4)}), mp3_tagged(id3_tag({text("TPE1", 0, "In the Second", 4)}))), "In the Second", "TPE1");
+	put("ape.mp3", joined(mp3_tagged(id3_tag({text("TIT2", 0, "Old", 4)})), ape({{"Title", "Old"}, {"Artist", latin}})), latin, "ARTIST");
+#ifndef _WIN32
+	// The kinds made with the ffmpeg program: a stand-in for the artist, then the byte that is no UTF-8.
+	for (const auto& [name, how, named] : std::vector<std::tuple<std::string, std::string, std::string>>{{"a.ogg", "-c:a libvorbis", "ARTIST"},
+	                                                                                                     {"a.opus", "-c:a libopus", "ARTIST"},
+	                                                                                                     {"a.wv", "-c:a wavpack", "ARTIST"},
+	                                                                                                     {"a.m4a", "-c:a alac", "\xC2\xA9" "ART"}}) {
+		const std::string path = (folder.dir / name).generic_string();
+		const std::string make = "ffmpeg -nostdin -v error -y -f lavfi -i anoisesrc=d=0.5:c=pink:a=0.1:r=44100 -ac 2 " + how + " -metadata title=Old -metadata artist=BjQrk -metadata album=Debut '" + path + "' > /dev/null 2>&1";
+		if (std::system(make.c_str()) != 0) continue;
+		Bytes b = bytes_of(path);
+		const std::string stand_in = "BjQrk";
+		size_t at_all = 0;
+		for (auto at = b.begin(); (at = std::search(at, b.end(), stand_in.begin(), stand_in.end())) != b.end(); ++at, ++at_all) at[2] = 0xF6;
+		ASSERT_GT(at_all, 0u) << name;
+		if (name == "a.ogg" || name == "a.opus") ogg_checksums(b);
+		put(name, b, latin, named);
+	}
+	// MP4's atoms whose texts say they are of no kind, in UTF-16 or something else, and one nobody knows.
+	if (const Bytes m4a = small_m4a(folder); !m4a.empty()) {
+		for (const auto& [name, kind, value] : std::vector<std::tuple<std::string, uint32_t, std::string>>{
+		         {"aART", 0, "The Album's Artist"}, {"cprt", 0, "Whose It Is"}, {"desc", 2, std::string("\0A\0b\0o\0u\0t", 10)}, {"ldes", 4, "A Longer Text"}, {"soar", 0, "Artist, The"}, {"catg", 0, "Talk"},
+		         {"tvsh", 0, "The Show"}, {"xyzw", 0, "Nobody Knows"}, {"\xA9wrt", 0, "Who Wrote It"}})
+			put("atom-" + (name[0] == '\xA9' ? "c" + name.substr(1) : name) + ".m4a", with_atoms(m4a, {atom(name, kind, value)}), value, name[0] == '\xA9' ? "\xC2" + name : name);
+		put("two-genres.m4a", with_atoms(m4a, {atom("\xA9gen", 1, "Shoegaze"), atom("gnre", 0, std::string("\0\x12", 2))}), std::string("gnre"), "\xC2\xA9gen");
+		put("tempo.m4a", with_atoms(m4a, {atom("tmpo", 21, std::string("\0\0\0\x78", 4))}), std::string("\0\0\0\x78", 4), "tmpo");
+	}
+#endif
+	for (const std::vector<NameChange>& change : {std::vector<NameChange>{{"title", "New Title"}}, std::vector<NameChange>{{"track_gain", "-6.5"}, {"track_peak", "0.98"}}})
+		for (const auto& [name, must_stay, named] : files) {
+			SCOPED_TRACE(name + ", " + change.front().field);
+			if (change.size() > 1 && (name == "tag.dsf" || name == "tag.dff")) continue;       // no loudness into DSD
+			const std::string path = (folder.dir / name).generic_string();
+			const Names around = folder.names();
+			const Bytes before = bytes_of(path);
+			ASSERT_NE(std::search(before.begin(), before.end(), (const uint8_t*)must_stay.data(), (const uint8_t*)must_stay.data() + must_stay.size()), before.end());
+			const NamesWrite w = write_names(path, change);
+			EXPECT_FALSE(w.ok);
+			EXPECT_TRUE(bytes_of(path) == before) << "the text is gone, or the file is another";
+			EXPECT_NE(w.problem.find("(" + named + ")"), std::string::npos) << w.problem;
+			EXPECT_EQ(folder.names(), around) << "a copy was left behind";
+		}
+
+	// The unreadable text is the one that is put right: then nothing is lost with it.
+	const std::string right = "Bj\xC3\xB6rk";
+	for (const char* name : {"info.wav", "v3-utf8.mp3", "v4-utf8.mp3", "tag.dsf", "ape.mp3"}) {
+		SCOPED_TRACE(name);
+		const std::string path = (folder.dir / name).generic_string();
+		const NamesWrite w = write_names(path, {{"artist", right}});
+		EXPECT_TRUE(w.ok) << w.problem;
+		EXPECT_EQ(tags_of(path).artists, (Names{right}));
+		EXPECT_EQ(tags_of(path).title, "Old");
+	}
+}
+
+// What says the same in another way, or lies where only a few programs put it, is no reason to refuse.
+TEST(TagWriter, WhatSaysTheSameInAnotherWayIsNotLost) {
+	using namespace test_files;
+	const Folder folder("tw-same");
+	const auto text = [](const char* id, const std::string& s, unsigned version) {
+		Bytes c = {0};
+		c.insert(c.end(), s.begin(), s.end());
+		return id3_frame(id, c, version);
+	};
+	std::vector<std::pair<std::string, Bytes>> files;
+	int n = 0;
+	for (const unsigned version : {3u, 4u})
+		for (const std::string& genre : {std::string("(17)"), std::string("17"), std::string("(17)Rock"), std::string("(4)(17)"), std::string("(255)"), std::string("(RX)"), std::string("Rock (Indie)"), std::string("Pop/Rock"), std::string("(4)Eurodisco")})
+			files.emplace_back("genre" + std::to_string(++n) + ".mp3", mp3_tagged(id3_tag({text("TIT2", "Old", version), text("TCON", genre, version)}, version)));
+	files.emplace_back("genres.mp3", mp3_tagged(id3_tag({text("TIT2", "Old", 4), text("TCON", std::string("17\0Pop\0Own Kind", 15), 4)})));
+	files.emplace_back("date.mp3", mp3_tagged(id3_tag({text("TIT2", "Old", 3), text("TYER", "1984", 3), text("TDAT", "0406", 3), text("TIME", "2015", 3), text("TORY", "1969", 3)}, 3)));
+	files.emplace_back("people.mp3", mp3_tagged(id3_tag({text("TIT2", "Old", 3), text("IPLS", std::string("Producer\0Ann\0Guitar\0Ben", 23), 3)}, 3)));
+	{
+		// A few bytes of something else in front of the tag.
+		Bytes junk = {0, 0, 0x55, 0x12, 'x', 0, 7};
+		const Bytes mp3 = mp3_tagged(id3_tag({text("TIT2", "Old", 3), text("TPE1", "Ann", 3), text("COMM", "eng" + std::string(1, 0) + "kept", 3)}, 3));
+		junk.insert(junk.end(), mp3.begin(), mp3.end());
+		files.emplace_back("behind.mp3", std::move(junk));
+	}
+#ifndef _WIN32
+	if (const Bytes m4a = small_m4a(folder); !m4a.empty()) {
+		// Numbers in as many bytes as each program likes, a genre by its number, a podcast's addresses as text of a kind.
+		files.emplace_back("atoms.m4a", with_atoms(m4a, {atom("trkn", 0, std::string("\0\0\0\3\0\x0C\0\0", 8)), atom("disk", 0, std::string("\0\0\0\1\0\2\0\0", 8)), atom("tmpo", 21, std::string("\0\x78", 2)),
+		                                                    atom("cpil", 21, std::string("\1", 1)), atom("gnre", 0, std::string("\0\x12", 2)), atom("stik", 21, std::string("\1", 1)), atom("aART", 1, "Ann"),
+		                                                    atom("purl", 1, "http://example.org/feed"), atom("egid", 1, "http://example.org/1")}));
+	}
+#endif
+	for (const auto& [name, data] : files) {
+		SCOPED_TRACE(name);
+		const std::string path = folder.put(name, data);
+		const Tags before = tags_of(path);
+		NamesWrite w = write_names(path, {{"title", "New Title"}});
+		EXPECT_TRUE(w.ok) << w.problem;
+		const Tags after = tags_of(path);
+		EXPECT_EQ(after.title, "New Title");
+		EXPECT_EQ(after.genres, before.genres);
+		EXPECT_EQ(after.date, before.date);
+		EXPECT_EQ(after.artists, before.artists);
+		EXPECT_EQ(after.album_artists, before.album_artists);
+		EXPECT_EQ(after.comment, before.comment);
+		EXPECT_EQ(after.track, before.track);
+		w = write_names(path, {{"track_gain", "-6.5"}});
+		EXPECT_TRUE(w.ok) << w.problem;
+	}
+}
 
 // The listener's rating written into a file, where other programs look for one: ID3's POPM
 // (each frame there in its owner's scale, owner and play counter kept; a new one without an
@@ -1119,7 +1452,7 @@ TEST(TagWriter, Mp4AtomByAtomAndRatingsInMp4AndWma) {
 	};
 	if (const std::string path = make("rated.wma", "-c:a wmav2"); !path.empty()) {
 		++tried;
-		// Windows' own where it has none (whole stars: a half reads back as the next one up).
+		// Windows' own where it has none, which keeps whole stars only: a half goes beside it, in Strawberry's.
 		NamesWrite done = write_names(path, {{"rating", "8"}});
 		ASSERT_TRUE(done.ok) << done.problem;
 		EXPECT_EQ(attribute(path, "WM/SharedUserRating"), "dword 75");
@@ -1128,18 +1461,37 @@ TEST(TagWriter, Mp4AtomByAtomAndRatingsInMp4AndWma) {
 		done = write_names(path, {{"rating", "9"}});
 		ASSERT_TRUE(done.ok) << done.problem;
 		EXPECT_EQ(attribute(path, "WM/SharedUserRating"), "dword 99");
-		EXPECT_EQ(tags_of(path).rating, 10);
-		// Strawberry's beside it gets the half.
-		{
-			TagLib::ASF::File f(path.c_str());
-			f.tag()->setAttribute("FMPS/Rating", TagLib::ASF::Attribute(TagLib::String("0.2")));
-			ASSERT_TRUE(f.save());
-		}
+		EXPECT_EQ(attribute(path, "FMPS/Rating"), "0.90");
+		EXPECT_EQ(tags_of(path).rating, 9);
+		done = write_names(path, {{"rating", "9"}});
+		EXPECT_TRUE(done.ok && done.same);
 		done = write_names(path, {{"rating", "7"}});
 		ASSERT_TRUE(done.ok) << done.problem;
-		EXPECT_EQ(attribute(path, "FMPS/Rating"), "0.7");
+		EXPECT_EQ(attribute(path, "FMPS/Rating"), "0.70");
 		EXPECT_EQ(attribute(path, "WM/SharedUserRating"), "dword 75");
 		EXPECT_EQ(tags_of(path).rating, 7);
+		// Rated anew in Windows, which leaves the fraction beside it as it is; and by Strawberry, which leaves Windows'.
+		const auto elsewhere = [&](unsigned windows, const char* fraction) {
+			TagLib::ASF::File f(path.c_str());
+			if (windows > 0) f.tag()->setAttribute("WM/SharedUserRating", TagLib::ASF::Attribute(windows));
+			if (fraction) f.tag()->setAttribute("FMPS/Rating", TagLib::ASF::Attribute(TagLib::String(fraction)));
+			EXPECT_TRUE(f.save());
+		};
+		elsewhere(25, nullptr);
+		EXPECT_EQ(tags_of(path).rating, 4);
+		elsewhere(1, nullptr);
+		EXPECT_EQ(tags_of(path).rating, 2);
+		elsewhere(0, "0.6");
+		EXPECT_EQ(tags_of(path).rating, 6);
+		done = write_names(path, {{"rating", "8"}});
+		ASSERT_TRUE(done.ok) << done.problem;
+		EXPECT_EQ(tags_of(path).rating, 8);
+		elsewhere(99, nullptr);
+		EXPECT_EQ(tags_of(path).rating, 10);
+		done = write_names(path, {{"rating", "10"}});
+		EXPECT_TRUE(done.ok && done.same);
+		done = write_names(path, {{"rating", "7"}});
+		ASSERT_TRUE(done.ok) << done.problem;
 		done = write_names(path, {{"rating", "0"}});
 		ASSERT_TRUE(done.ok) << done.problem;
 		EXPECT_EQ(attribute(path, "FMPS/Rating"), "-");

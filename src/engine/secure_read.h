@@ -79,8 +79,15 @@ struct DriveTraits {
 	// The read offset correction in samples, with AccurateRip's sign: a drive at +6 gives every
 	// sample six places early, so sample N of the disc is the drive's N + 6.
 	int offset = 0;
-	bool offset_known = false;
+	bool offset_known = false;        // settled: it is not looked for again
+	bool offset_listed = false;       // where not: it is the one AccurateRip's drive list names
 	std::string offset_from;          // in words: "AccurateRip, from this disc", "the drive list" ...
+	struct Met {                      // a disc AccurateRip knew (its ids), and every offset it may have shown
+		std::string disc;
+		std::vector<int> offsets;
+		bool operator==(const Met&) const = default;
+	};
+	std::vector<Met> met;             // where not: the last few of those, the newest at the end
 	bool caches = true;               // answers a sector asked for again from its memory
 	bool untimed = false;             // its answers come too quickly to tell its memory's from the disc's
 	bool memory_sure = false;         // in this rip: emptied by that much, it did not give a place just read at once
@@ -107,6 +114,7 @@ struct DriveTraits {
 	std::vector<std::string> changes; // what was changed while reading, and why, in words
 	bool before_zero = false;         // reads the sectors just before LSN 0 (a negative offset needs them)
 	bool past_end = false;            // reads into the lead-out (a positive offset needs it)
+	bool before_zero_sure = false, past_end_sure = false;   // found out (not where it was refused beside a data track: another disc tells)
 };
 
 // What is read to empty a cache whose size was not measured: more than drives keep of audio.
@@ -117,13 +125,17 @@ constexpr int kDefaultFlush = 2400;
 // a turn of the disc or a seek from the disc). The offset is not found here (accuraterip.h).
 // Reads a few hundred sectors; takes seconds. `stop`: given up, and `examined` stays false.
 void examine_drive(RipDrive& drive, DriveTraits& traits, const std::function<bool()>& stop = {});
+// Whether it reads the sectors just before LSN 0 and those behind the music, where that is not known yet.
+// What is refused beside a data track says nothing of the drive, and stays to be asked on another disc.
+void examine_edges(RipDrive& drive, DriveTraits& traits, const std::function<bool()>& stop = {});
 // The cache alone: false where it cannot be told (traits are then left as they were).
 bool measure_cache(RipDrive& drive, bool& caches, int& sectors, const std::function<bool()>& stop = {});
 
 // Where the pause before each audio track begins (its INDEX 00), as the disc's sub-channel says:
 // one place for each of cd_audio_tracks(), its start where it has no pause. The first track's is
 // -150 (the two seconds before every disc's music, never ripped), or 0 where the first track
-// begins later (music hidden before it: its pause from LSN 0 is that music). A drive that gives no
+// begins later (music hidden before it: its pause from LSN 0 is that music), or its start where
+// data lies before it. A drive that gives no
 // sub-channel leaves `found` false and every track without a pause. The Q of a sector says its
 // own place on the disc, so a drive that gives the Q of a neighbour is not believed about where.
 // Where a scratch spoils the Q around a track's start, that track's pause is not known (it is

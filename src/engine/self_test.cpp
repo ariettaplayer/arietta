@@ -682,6 +682,7 @@ public:
 	bool is_open() const override { return real_->is_open(); }
 	const AudioFormat& format() const override { return real_->format(); }
 	bool write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) override { return real_->write(data, bytes, abort); }
+	void asked(bool waiting) override { real_->asked(waiting); }
 	void finish() override { real_->finish(); }
 	bool finished() const override { return real_->finished(); }
 	void discard() override { real_->discard(); }
@@ -695,6 +696,7 @@ public:
 	std::string last_error() const override { return real_->last_error(); }
 	bool can_retry() const override { return real_->can_retry(); }
 	std::string moved() const override { return real_->moved(); }
+	double steady_after() const override { return real_->steady_after(); }
 	bool set_gain(double linear) override { return real_->set_gain(linear); }
 	void begin_softly() override { real_->begin_softly(); }
 	OutputPath path() const override { return real_->path(); }

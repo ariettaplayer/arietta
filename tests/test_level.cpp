@@ -365,6 +365,12 @@ TEST(Level, RoomForThePeaksBetweenTheSamples) {
 	EXPECT_TRUE(own.for_peaks);
 	EXPECT_NEAR(own.db, -20 * std::log10(1.2) - 0.1, 1e-9);
 	EXPECT_EQ(own.text(), "1.7 dB lower by Arietta (room for the peaks between its samples, which its new rate brings out)");
+	// At its own rate, a lossy file's: the same, for what comes out of its decoder. (The meter's peak
+	// may lie between two samples: the words must hold for that too.)
+	EXPECT_EQ(with_room_for_peaks({}, v, false, true).text(), "1.7 dB lower by Arietta (room for its peaks, which go above full scale in or between the samples of this lossy file)");
+	v.album_peak = 1.4;
+	EXPECT_EQ(with_room_for_peaks({}, v, true, true).text(), "3.0 dB lower by Arietta (room for the album's peaks, which go above full scale in or between the samples of its lossy files)");
+	v.album_peak = 0;
 	// Levelled, it is within its peak already: its loudness's own words.
 	const LevelChoice levelled = with_room_for_peaks(choose_level(LevelMode::Track, v, false), v);
 	EXPECT_FALSE(levelled.for_peaks);

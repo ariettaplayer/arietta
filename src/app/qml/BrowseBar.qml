@@ -131,7 +131,7 @@ Column {
             name: qsTr("Shuffle")
             text: qsTr("Shuffle") + " ▾"
             onClicked: randomMenu.offer(bar.plays.slice(1).map(p => ({ text: p.text, act: () => bar.played(p.how) })), shuffleButton)
-            RowMenu { id: randomMenu }
+            RowMenu { id: randomMenu; ofButton: true }
         }
         Item { width: 8; height: 34; visible: bar.plays.length > 0 }
         Label2 {

@@ -258,7 +258,7 @@ Inbox::Got Inbox::next(Message& m, int timeout_ms) {
 		}
 		const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
 		if (!s_.readable((int)std::max<long long>(0, left))) {
-			if (std::chrono::steady_clock::now() >= until) return Got::Nothing;
+			if (std::chrono::steady_clock::now() >= until || net::given_up()) return Got::Nothing;
 			continue;
 		}
 		uint8_t buffer[64 << 10];

@@ -23,6 +23,9 @@ struct WalkedFolder {
 	std::filesystem::path dir;                             // the folder as it is reached
 	std::string inside;                                    // its path inside the root, "" for the root itself
 	std::vector<std::filesystem::directory_entry> entries; // what lies in it, by name; names with a dot in front are not among them
+	// What lies in it under a name that has no text (listed_name in path_text.h), as near as it gets,
+	// and whether it is a folder. Left out of `entries`, and such a folder is not gone into.
+	std::vector<std::pair<std::string, bool>> nameless;
 };
 
 // Calls `visit` for the folder and for every folder below it. A visit that returns false ends the walk.

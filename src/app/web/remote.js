@@ -274,6 +274,9 @@ function drawNow() {
     p.cover.replaceChildren(cover(s.albumId, s.album || s.title || "Arietta", s.albumId > 0));
     p.title.textContent = s.title || "Nothing is playing";
     p.by.textContent = [s.artist, s.album].filter(x => x).join(" · ");
+    // The words of the song before do not stand under this one's name until its own come.
+    p.lyrics = null;
+    p.words.replaceChildren();
   }
   const key = s.playing && !s.paused ? "pause" : "play";
   if (!p.play.firstChild || p.play.firstChild.dataset.shape !== key) {
@@ -319,13 +322,17 @@ function drawNow() {
 function loudness(db) { return !(db < 0) ? "full" : db <= -40 ? "silent" : db.toFixed(1) + " dB"; }
 
 // The song's words, asked for when they are another song's.
-let wordsAsked = 0;
+let wordsAsked = 0;            // the ones on their way; 0: none
 async function fetchWords(version) {
   if (wordsAsked === version) return;
   wordsAsked = version;
   const w = await ask("/api/lyrics").catch(() => null);
+  // Come or lost: asked for again where they are wanted again (this page drawn anew, no answer).
+  if (wordsAsked === version) wordsAsked = 0;
   const p = nowParts;
-  if (!w || !p || view !== "now") return;
+  // Those of another song than the one that stands there (one answer overtook another, or the song
+  // changed meanwhile) are not shown: the next look asks for the right ones.
+  if (!w || !p || view !== "now" || !state || w.version !== state.lyrics) return;
   p.lyrics = { version: w.version, timed: !!w.timed, lines: w.lines || [] };
   p.line = -2;
   p.words.classList.toggle("timed", p.lyrics.timed);

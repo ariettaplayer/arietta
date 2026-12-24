@@ -62,12 +62,29 @@ struct DeviceCaps {
 	// cannot carry DTS-HD's eight channels. `playing`: the coded stream the output has open
 	// (a track of the same coding and rates joins it, whatever the output says now), or null.
 	Coding hand_over_as(const CodedStream& coded, const AudioFormat* playing) const;
+	// What the lists above do not say: a device may take 16 bits at 44.1 and 48 kHz and 24 bits at
+	// 96 kHz only, or six channels at 48 kHz only (a USB device with several settings). Each time a
+	// stream was refused for that: the audio that did not go, by the fewest bits a sample must have
+	// to carry it (least_bits). What does not go in few bits does not go in more either.
+	struct Refusal {
+		unsigned bits;
+		uint32_t channels, rate;
+	};
+	std::vector<Refusal> refusals;
+	bool refuses(unsigned bits, uint32_t channels, uint32_t rate) const;
+	// These abilities as far as they go with audio of so many bits and channels: the rates left for
+	// it; where none is, those left for fewer bits, and no more than those bits.
+	DeviceCaps for_audio(unsigned bits, uint32_t channels) const;
 	// Which of a sound card's outputs it is, where that needs saying, in words for the listener.
 	// A card with four outputs that the sound system offers as two outputs of two channels each:
 	// "outputs 1 and 2 of 4". The same card taken whole and directly: "4 line outputs: two
 	// channels play on outputs 1 and 2". Empty for an ordinary device.
 	std::string part;
 };
+
+// The fewest bits (16, 24 or 32) a device's samples must have to carry this PCM; `float_to_16`:
+// floating samples may go out in 16 (Output::set_float_bits).
+unsigned least_bits(const AudioFormat& pcm, bool float_to_16);
 
 // The best rate on a device for audio at `source_rate`; 0 if `rates` is empty.
 uint32_t best_rate(uint32_t source_rate, const std::vector<uint32_t>& rates);

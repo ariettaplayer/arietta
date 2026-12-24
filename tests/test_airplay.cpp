@@ -436,8 +436,8 @@ TEST(AirPlayOutput, WhatGoesWrongIsSaid) {
 		EXPECT_EQ(why.rfind("Nobody cannot be reached: ", 0), 0u) << why;
 	}
 	{
-		// One that goes away while it plays (switched off, taken by another device).
-		fake::AirPlay receiver({.gone_after_ms = 300});
+		// One that falls silent while it plays (its network part has stopped, or the network has).
+		fake::AirPlay receiver({.gone_after_ms = 300, .silent_after = true});
 		AirPlayOutput::Options o = to(receiver);
 		o.keep_alive_ms = 200;
 		o.timeout_ms = 500;
@@ -449,6 +449,51 @@ TEST(AirPlayOutput, WhatGoesWrongIsSaid) {
 		writer.join();
 		EXPECT_EQ(out.last_error(), "Test AirPlay no longer answers (switched off, or taken by another device?)");
 		EXPECT_TRUE(out.can_retry());
+		// It shows only at such an order: opened again, it must have gone on for two of them.
+		EXPECT_DOUBLE_EQ(out.steady_after(), 0.4);
+		EXPECT_DOUBLE_EQ(AirPlayOutput(to(receiver)).steady_after(), 30.0);
+	}
+}
+
+// Another device takes the receiver over (it closes the connection of the one before, and lets the
+// newest in): noticed at once, said, and left at that; "play" here takes it back. (Until 2026-12-24
+// it was noticed at the next order that keeps the session, up to 15 seconds of music later, and
+// then Arietta took the receiver back by itself, as often as it was taken.)
+TEST(AirPlayOutput, AReceiverTakenByAnotherDeviceIsLeftToIt) {
+	fake::AirPlay receiver({.gone_after_ms = 1500, .taken_only = true});
+	std::mutex mutex;
+	std::vector<std::string> said;
+	SessionEvents on;
+	on.on_error = on.on_notice = [&](const std::string& s) {
+		std::lock_guard lock(mutex);
+		said.push_back(s);
+	};
+	const auto count = [&](const std::string& order) {
+		const std::vector<std::string> orders = receiver.orders();
+		return std::count(orders.begin(), orders.end(), order);
+	};
+	Session session(std::make_unique<AirPlayOutput>(to(receiver)), on);       // (an order to keep the session every 15 s, as in the app)
+	QueueItem item;
+	item.ref = {test_files::write_file("airplay-taken.wav", test_files::wav(2, 44100, 16, Bytes(44100 * 4 * 30, 0)))};
+	item.title = "Taken";
+	session.play({item});
+	for (const bool paused : {false, true}) {
+		SCOPED_TRACE(paused ? "while it is paused here" : "while it plays");
+		const long times = paused ? 2 : 1;
+		ASSERT_TRUE(wait_for([&] { return session.state().playing && count("RECORD") == times; }));
+		if (paused) session.set_paused(true);
+		ASSERT_TRUE(wait_for([&] { return count("(taken by another device)") == times; }));
+		const double at = session.state().position;
+		EXPECT_TRUE(wait_for([&] { return !session.state().playing; }, 1500));
+		EXPECT_NEAR(session.state().resume_seconds, at, 0.6);
+		{
+			std::lock_guard lock(mutex);
+			EXPECT_EQ(said, (std::vector<std::string>{"output failed: Test AirPlay ended the connection (switched off, or playing from another device now?)"}));
+			said.clear();
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(700));
+		EXPECT_EQ(count("ANNOUNCE"), times);
+		if (!paused) session.resume();
 	}
 }
 

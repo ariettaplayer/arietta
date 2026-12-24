@@ -333,6 +333,10 @@ void Encoder::finish() {
 	int e = av_write_trailer(m.oc);
 	if (e < 0) throw std::runtime_error("the end of the file could not be written (" + ffmpeg_error(e) + ")");
 	if (m.oc->pb && !(m.oc->oformat->flags & AVFMT_NOFILE)) {
+		// (What the last writes met is asked for here: not every FFmpeg says it when it closes.)
+		avio_flush(m.oc->pb);
+		e = m.oc->pb->error;
+		if (e < 0) throw std::runtime_error("the end of the file could not be written (" + ffmpeg_error(e) + ")");
 		e = avio_closep(&m.oc->pb);
 		if (e < 0) throw std::runtime_error("the file could not be closed (" + ffmpeg_error(e) + ")");
 	}

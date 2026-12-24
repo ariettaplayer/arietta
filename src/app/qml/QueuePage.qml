@@ -25,21 +25,11 @@ Item {
         spacing: 8
         visible: playback.queue.count > 0
         TextButton { text: qsTr("Keep as a playlist"); onClicked: ApplicationWindow.window.choosePlaylist([], 0, true) }
-        TextButton {
+        SureButton {
             // A long queue (a whole library, an evening put together) is asked about first.
-            id: clear
-            property bool sure: false
             text: sure ? qsTr("Really clear it?") : qsTr("Clear")
-            lit: sure
-            onClicked: {
-                if (!sure && playback.queue.count > 20) {
-                    sure = true
-                    return
-                }
-                sure = false
-                playback.clearQueue()
-            }
-            Timer { running: clear.sure; interval: 6000; onTriggered: clear.sure = false }
+            asks: playback.queue.count > 20
+            onConfirmed: playback.clearQueue()
         }
     }
     KeyedList {

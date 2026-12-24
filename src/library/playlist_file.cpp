@@ -100,8 +100,8 @@ bool an_albums_list(const std::string& folder, const std::vector<PlaylistAdditio
 		folders.pop_back();
 		std::error_code ec;
 		for (fs::directory_iterator it(here, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-			const std::string name = it->path().filename().generic_string();
-			if (name.empty() || name[0] == '.') continue;
+			std::string name;
+			if (!listed_name(it->path().filename(), name) || name.empty() || name[0] == '.') continue;
 			std::error_code e;
 			if (it->is_directory(e)) {
 				if (!it->is_symlink(e)) folders.push_back(it->path());
@@ -160,37 +160,75 @@ bool export_playlist(Library& library, int64_t playlist, const std::string& file
 	return write_playlist(file, list, error);   // M3U, PLS or XSPF by the file's ending
 }
 
-void keep_found_playlists(Library& library, int64_t root, const std::string& root_path, const std::vector<FoundPlaylistFile>& files,
-                          const std::vector<std::string>& unlisted) {
+namespace {
+
+// Part of the mark of a list that was read, beside its size and time: another number, and every list
+// is read again once. Raise it whenever a list comes to other entries than before for the same
+// file. 2: names written percent-encoded.
+constexpr uint64_t kListReading = 2;
+
+// A list that cannot be kept is that list's trouble; so many of them are the library's (a full disk,
+// another program that holds it), and each further one would wait for it again.
+constexpr int kMostRefused = 3;
+
+}  // namespace
+
+std::string keep_found_playlists(Library& library, int64_t root, const std::string& root_path, const std::vector<FoundPlaylistFile>& files,
+                                 const std::vector<std::string>& unlisted) {
 	std::unordered_map<std::string, Library::FoundPlaylist> known = library.found_playlists(root);
 	const std::string base = root_path == "/" ? std::string() : root_path;
-	Library::Together change(library);
+	std::string fault;
+	int refused = 0;
+	const auto keep = [&](const auto& what) {
+		try {
+			what();
+		} catch (const DbError& e) {
+			if (fault.empty()) fault = e.what();
+			++refused;
+		}
+	};
 	for (const FoundPlaylistFile& f : files) {
-		const int64_t mark = (int64_t)((uint64_t)f.size * 1000003u + (uint64_t)f.mtime + 1);
+		const int64_t mark = (int64_t)((uint64_t)f.size * 1000003u + (uint64_t)f.mtime + kListReading);
 		if (const auto it = known.find(f.path); it != known.end()) {
 			const bool same = it->second.mark == mark;
 			known.erase(it);
 			if (same) continue;
 		}
 		const std::string full = base + "/" + f.path;
-		PlaylistFile list;
-		int passed_over = 0;
-		std::vector<PlaylistAddition> entries;
-		if (read_playlist(full, list)) entries = additions_of(library, list, full, true, passed_over);
-		// Only what names music: a list of anything else is no playlist (an import keeps a line
-		// for a file that is not there; here it must at least be a kind Arietta plays).
-		std::erase_if(entries, [](const PlaylistAddition& a) {
-			const bool part = a.ref.subtrack >= 0 || a.ref.from != 0 || a.ref.to != 0;
-			return !part && !is_audio_file(fs::path(a.ref.path).filename().generic_string());
+		keep([&] {
+			std::string name;
+			std::vector<PlaylistAddition> entries;
+			try {
+				PlaylistFile list;
+				int passed_over = 0;
+				// One that cannot be read just now (another program writes it, a share that stumbled) stays
+				// what it was, and is looked at again by the next scan.
+				if (!read_playlist(full, list)) return;
+				entries = additions_of(library, list, full, true, passed_over);
+				// Only what names music: a list of anything else is no playlist (an import keeps a line
+				// for a file that is not there; here it must at least be a kind Arietta plays).
+				std::erase_if(entries, [](const PlaylistAddition& a) {
+					const bool part = a.ref.subtrack >= 0 || a.ref.from != 0 || a.ref.to != 0;
+					return !part && !is_audio_file(fs::path(a.ref.path).filename().generic_string());
+				});
+				if (!entries.empty() && an_albums_list(full.substr(0, full.rfind('/')), entries)) entries.clear();
+				name = !list.name.empty() ? list.name : fs::path(f.path).stem().generic_string();
+			} catch (const DbError&) {
+				throw;
+			} catch (const std::exception&) {
+				entries.clear();       // nothing can be made of it: no playlist, until the file changes
+			}
+			if (entries.empty()) library.pass_over_list(root, f.path, mark);
+			else library.keep_found_playlist(root, f.path, mark, name, entries);
 		});
-		const std::string folder = full.substr(0, full.rfind('/'));
-		if (entries.empty() || an_albums_list(folder, entries)) library.pass_over_list(root, f.path, mark);
-		else library.keep_found_playlist(root, f.path, mark, !list.name.empty() ? list.name : fs::path(f.path).stem().generic_string(), entries);
+		if (refused >= kMostRefused) return fault;
 	}
 	for (const auto& [path, gone] : known)
-		if (std::none_of(unlisted.begin(), unlisted.end(), [&](const std::string& folder) { return lies_within(path, folder); }))
-			library.forget_found_list(root, path);
-	change.done();
+		if (std::none_of(unlisted.begin(), unlisted.end(), [&](const std::string& folder) { return lies_within(path, folder); })) {
+			keep([&] { library.forget_found_list(root, path); });
+			if (refused >= kMostRefused) return fault;
+		}
+	return fault;
 }
 
 }  // namespace arietta

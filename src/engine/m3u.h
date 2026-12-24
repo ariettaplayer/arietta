@@ -58,6 +58,12 @@ struct PlaylistFile {
 
 // By the ending of the name: ".m3u", ".m3u8", ".pls" or ".xspf".
 bool is_playlist_file(std::string_view name);
+
+// What a path from a list may mean where no file is called as it is written: names near the list are
+// written percent-encoded by some players ("01%20One.flac", VLC). The path with its last name decoded, then
+// its last two and so on; the folders the list itself lies in stand in front as they are called. Only those that
+// differ, in UTF-8.
+std::vector<std::string> percent_readings(const std::string& path);
 enum class PlaylistKind { M3u, Pls, Xspf };
 PlaylistKind playlist_kind(std::string_view name);      // M3U for any other ending
 

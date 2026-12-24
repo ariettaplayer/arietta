@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <random>
 
 #include "engine/http_lite.h"
@@ -213,16 +214,24 @@ void UpnpOutput::learn_what_it_takes() {
 		asked_what_it_takes_ = true;
 	}
 	UpnpPlayer asked;
+	bool answered = false;
 	{
 		std::lock_guard one(talk_);
-		if (!upnp_describe(player_.description, asked, nullptr, true)) return;
+		answered = upnp_describe(player_.description, asked, nullptr, true);
 	}
 	std::lock_guard lock(mutex_);
-	player_.takes = asked.takes;
+	// Given up in the middle (net::GiveUp), it has not said anything: it is asked again the next time.
+	if (net::given_up() && asked.takes.empty()) asked_what_it_takes_ = false;
+	else if (answered) player_.takes = asked.takes;
 }
 
 UpnpAnswer UpnpOutput::tell(const std::string& action, std::vector<std::pair<std::string, std::string>> with, int timeout_ms) {
 	std::lock_guard one(talk_);
+	// Whoever waits for an output to open may give that up (net::GiveUp): a question then, never an
+	// order, whose answer is waited for (a receiver left alone in the middle of one hung).
+	static const std::atomic<bool> never{false};
+	std::optional<net::GiveUp> seen_through;
+	if (action.rfind("Get", 0) != 0) seen_through.emplace(never);
 	const Clock::time_point from = Clock::now();
 	UpnpAnswer answer = options_.talk ? options_.talk->tell(action, with, timeout_ms) : upnp_tell(player_.transport, player_.transport_kind, action, with, timeout_ms);
 	Talk& log = Talk::log();
@@ -256,6 +265,10 @@ std::string UpnpOutput::state_now(int timeout_ms, std::string* own_address) {
 // The player is told to stop and has stopped when this returns (or two and a half seconds
 // have passed, or it answers nothing): what comes next finds it at rest.
 void UpnpOutput::stop_player() {
+	// Seen through as a whole, whoever gives up waiting for the output (net::GiveUp): the wait is
+	// part of the order. Told what to play next while it is still stopping, a receiver hung once.
+	static const std::atomic<bool> never{false};
+	const net::GiveUp seen_through(never);
 	tell("Stop");
 	const Clock::time_point until = Clock::now() + std::chrono::milliseconds(2500);
 	while (Clock::now() < until && !stop_) {
@@ -343,6 +356,7 @@ bool UpnpOutput::open(const AudioFormat& fmt, std::string* error) {
 		watcher_ = std::thread([this] { watch(); });
 	}
 	// As it is; and if the player refuses that, plainer, as long as this audio can go out that way.
+	bool asked_again = false;
 	for (;;) {
 	{
 		std::lock_guard lock(mutex_);
@@ -372,6 +386,7 @@ bool UpnpOutput::open(const AudioFormat& fmt, std::string* error) {
 		written_ = before_ = in_stream_ = 0;
 		failed_ = false;
 		error_.clear();
+		moved_.clear();
 		paused_ = false;
 		open_ = true;
 	}
@@ -386,7 +401,12 @@ bool UpnpOutput::open(const AudioFormat& fmt, std::string* error) {
 	bool again = false;
 	{
 		std::lock_guard lock(mutex_);
-		if (dsd && refused_) {
+		if (refused_ && plays_well()) {
+			// It has played such a stream before: the no is not about the audio (it is busy with
+			// something). Once more the same.
+			again = !asked_again;
+			asked_again = true;
+		} else if (dsd && refused_) {
 			// It says it takes DSD and said no to this: the other form, if there is one.
 			not_played_.emplace_back(form_, fmt.rate);
 			again = !dsd_forms(fmt.rate).empty();
@@ -405,6 +425,13 @@ bool UpnpOutput::can_retry() const {
 	return retry_;
 }
 
+std::string UpnpOutput::moved() const {
+	std::lock_guard lock(mutex_);
+	return moved_;
+}
+
+bool UpnpOutput::plays_well() const { return std::find(well_.begin(), well_.end(), what_goes_out()) != well_.end(); }
+
 // A new stream under a name of its own: what is written from now on goes into it. The mutex
 // is held. The player is told about it at `tell_at` (`announce`).
 void UpnpOutput::new_stream(Clock::time_point tell_at) {
@@ -422,10 +449,23 @@ void UpnpOutput::new_stream(Clock::time_point tell_at) {
 	in_stream_ = 0;
 	before_ = written_;
 	const Clock::time_point now = Clock::now();
-	began_ = idle_since_ = answered_ = now;
+	began_ = idle_since_ = answered_ = filling_since_ = now;
 	state_.clear();
 	place_.begin(seconds_now());
-	reached_ = 0;
+	from_ = 0;
+	shift_ = 0;
+	oldest_ = fetches_ + 1;
+	fetching_ = 0;
+	let_go_at_ = -1;
+	rested_ = went_on_ = false;
+	reached_ = in_hand_ = usual_ = hands_ = 0;
+	looks_ = 0;
+	stopped_within_ = -1;
+	went_ = false;
+	went_at_ = short_at_ = Clock::time_point();
+	sent_seen_ = got_ = 0;
+	ours_ = left_ = false;
+	other_since_ = now;
 	pace_started_ = false;
 	pace_seconds_ = 0;
 	live_ = true;
@@ -455,7 +495,7 @@ bool UpnpOutput::announce(std::string* error) {
 		if (ok) {
 			told_ = true;
 			const Clock::time_point now = Clock::now();
-			began_ = idle_since_ = answered_ = now;
+			began_ = idle_since_ = answered_ = filling_since_ = ordered_at_ = now;
 			place_.begin(seconds_now());
 			next_ask_ = now + std::chrono::milliseconds(kAskSoon);
 		} else {
@@ -481,6 +521,8 @@ bool UpnpOutput::announce(std::string* error) {
 	if (state.empty() || own.empty())
 		return done(false, player.name + " cannot be reached (" + (asked.what.empty() ? "it answers nothing that makes sense" : asked.what) + "). If it stays that way, switch it off and on: its network part may have stopped", false);
 	if (state != "STOPPED" && state != "NO_MEDIA_PRESENT") stop_player();
+	// Wanted no longer (net::GiveUp): then it is not told to play what would be stopped at once.
+	if (net::given_up()) return done(false, player.name + " was asked no longer", false);
 	std::string address, described;
 	{
 		std::lock_guard lock(mutex_);
@@ -511,9 +553,9 @@ void UpnpOutput::end_stream(bool tell_player) {
 		std::unique_lock lock(mutex_);
 		// One of our threads may be telling the player about this stream just now: that first.
 		changed_.wait(lock, [&] { return !announcing_; });
-		was_told = live_ && told_;
+		was_told = live_ && told_ && !left_;
 		if (live_)
-			Talk::log().line("the stream ends here (%s): written %.2f s, fetched %.2f s, heard %.2f s", !told_ ? "the player was never told of it" : tell_player ? "the player is told to stop first" : "it has run out",
+			Talk::log().line("the stream ends here (%s): written %.2f s, fetched %.2f s, heard %.2f s", !told_ ? "the player was never told of it" : left_ ? "the player is left to what it does now" : tell_player ? "the player is told to stop first" : "it has run out",
 			                 (double)in_stream_ / std::max(1.0, bytes_per_second()), fetched_seconds(), heard_seconds());
 	}
 	// (A player that was never told of the stream has nothing to stop.)
@@ -602,6 +644,12 @@ bool UpnpOutput::write(const uint8_t* data, size_t bytes, const std::atomic<bool
 	{
 		std::unique_lock lock(mutex_);
 		if (!open_ || failed_) return false;
+		// It has all gone out just now, and its end, while more was on its way here: the last of
+		// it is heard first.
+		while (live_ && over_ && !asked_ && !played_out()) {
+			changed_.wait_for(lock, std::chrono::milliseconds(20));
+			if (!open_ || failed_ || abort.load()) return false;
+		}
 		if (!live_ || over_) {
 			// After a jump, or when music comes again after the end of what there was: a new
 			// stream. After a jump the player hears of it a moment later (see kSettle).
@@ -630,8 +678,10 @@ bool UpnpOutput::write(const uint8_t* data, size_t bytes, const std::atomic<bool
 			}
 			continue;
 		}
-		// Room for it: not more than a couple of seconds beyond what a player has fetched.
-		if (log_from_ + log_.size() - sent_ < room) break;
+		// Room for it: not more than a couple of seconds beyond what a player has fetched. (A
+		// player may take nothing for as long as somebody likes, paused at its own remote: what
+		// is asked here meanwhile is not kept waiting for it.)
+		if (log_from_ + log_.size() - sent_ < room || asked_ || there_) break;
 		changed_.wait_for(lock, std::chrono::milliseconds(50));
 	}
 	log_.insert(log_.end(), wire.begin(), wire.end());
@@ -648,6 +698,11 @@ bool UpnpOutput::write(const uint8_t* data, size_t bytes, const std::atomic<bool
 	in_stream_ += bytes;
 	changed_.notify_all();
 	return true;
+}
+
+void UpnpOutput::asked(bool waiting) {
+	asked_ = waiting;
+	if (waiting) changed_.notify_all();
 }
 
 void UpnpOutput::finish() {
@@ -679,12 +734,14 @@ uint64_t UpnpOutput::paced_limit() const {
 }
 
 // What the player has come for, in seconds of the stream: it cannot have heard more.
-double UpnpOutput::fetched_seconds() const {
+double UpnpOutput::fetched_seconds() const { return in_seconds(sent_); }
+
+double UpnpOutput::in_seconds(uint64_t place) const {
 	const double per_second = frames_per_second() * (double)wire_frame_;
-	return per_second > 0 && sent_ > header_bytes_ ? (double)(sent_ - header_bytes_) / per_second : 0.0;
+	return per_second > 0 && place > header_bytes_ ? (double)(place - header_bytes_) / per_second : 0.0;
 }
 
-double UpnpOutput::heard_seconds() const { return told_ ? place_.at(seconds_now(), fetched_seconds()) : 0.0; }
+double UpnpOutput::heard_seconds() const { return told_ ? from_ + place_.at(seconds_now(), std::max(0.0, fetched_seconds() - from_)) : 0.0; }
 
 double UpnpOutput::bytes_per_second() const { return frames_per_second() * fmt_.frame_bytes(); }
 
@@ -702,8 +759,29 @@ uint64_t UpnpOutput::played_bytes() const {
 	return before_ + std::min(in_stream_, heard);
 }
 
+void UpnpOutput::over_now() {
+	over_at_ = Clock::now();
+	over_left_ = std::max(0.0, (double)in_stream_ / std::max(1.0, bytes_per_second()) - heard_seconds());
+}
+
+bool UpnpOutput::holds(uint64_t bytes) const { return open_ && live_ && fmt_.kind == SampleKind::PCM && !bare() && log_from_ + log_.size() >= bytes; }
+
+bool UpnpOutput::needs_layout_update() const {
+	std::lock_guard lock(mutex_);
+	return (open_ && live_ && over_) || holds(options_.longest_wav / 4 * 3);
+}
+
+bool UpnpOutput::full() const {
+	std::lock_guard lock(mutex_);
+	return holds(options_.longest_wav);
+}
+
 bool UpnpOutput::finished() const {
 	std::lock_guard lock(mutex_);
+	return played_out();
+}
+
+bool UpnpOutput::played_out() const {
 	if (!open_ || !live_) return true;
 	if (!ending_ || !told_) return false;
 	if (played_all_) return true;
@@ -714,8 +792,8 @@ bool UpnpOutput::finished() const {
 	// time it had left has passed and a few seconds more.
 	bool done = heard + (uint64_t)(0.002 * frames_per_second()) * frame >= in_stream_;
 	const double length = (double)in_stream_ / std::max(1.0, bytes_per_second());
-	done = done || (over_ && (state_ == "STOPPED" || state_ == "NO_MEDIA_PRESENT") && reached_ + kNearTheEnd >= length);
-	done = done || (over_ && !paused_ && seconds_between(over_at_, Clock::now()) > std::min(over_left_, 30.0) + 3.0);
+	done = done || (over_ && !paused_ && (state_ == "STOPPED" || state_ == "NO_MEDIA_PRESENT") && reached_ + kNearTheEnd >= length);
+	done = done || (over_ && !paused_ && state_ != "PAUSED_PLAYBACK" && seconds_between(over_at_, Clock::now()) > std::min(over_left_, 30.0) + 3.0);
 	played_all_ = done;
 	return done;
 }
@@ -736,23 +814,93 @@ void UpnpOutput::set_paused(bool paused) {
 		std::lock_guard lock(mutex_);
 		if (paused_ == paused) return;
 		// The place stands at once, whatever the player says a moment later; and so does the pace.
-		place_.pause(seconds_now(), paused);
-		const Clock::time_point now = Clock::now();
-		if (pace_started_ && !paused_) pace_seconds_ += seconds_between(pace_at_, now);
-		pace_at_ = now;
-		idle_since_ = now;
-		paused_ = paused;
+		stand(paused);
+		there_.reset();
 		live = live_ && told_;                     // (a player that has not been told of the stream yet has nothing to pause)
 		if (!paused) volume_.settle();
 		Talk::log().line(paused ? "pause" : "the pause ends");
 	}
 	// A player that cannot pause what it fetches plays on until it has nothing left, which our not
 	// sending more brings about; told to play again, it goes on.
-	if (live) {
-		if (paused) tell("Pause");
-		else tell("Play", {{"InstanceID", "0"}, {"Speed", "1"}});
+	if (live && paused) {
+		tell("Pause");
+	} else if (live) {
+		// One that has let go of the stream meanwhile (after a while of its own, or stopped there) is
+		// given a new one from the place: told to play, it would begin the old one again, or do nothing.
+		const std::string state = state_now(2000);
+		if (state == "STOPPED" || state == "NO_MEDIA_PRESENT") {
+			std::lock_guard lock(mutex_);
+			retry_ = true;
+			moved_ = player_.name + " let go of the stream during the pause; it is sent the music anew from the same place";
+			fail(moved_);
+		} else {
+			tell("Play", {{"InstanceID", "0"}, {"Speed", "1"}});
+		}
+	}
+	{
+		std::lock_guard lock(mutex_);
+		ordered_at_ = Clock::now();
 	}
 	changed_.notify_all();
+}
+
+void UpnpOutput::stand(bool paused) {
+	place_.pause(seconds_now(), paused);
+	const Clock::time_point now = Clock::now();
+	if (pace_started_ && !paused_) pace_seconds_ += seconds_between(pace_at_, now);
+	pace_at_ = now;
+	idle_since_ = ordered_at_ = now;
+	paused_ = paused;
+	rested_ = false;
+	if (!paused && over_) over_now();              // (what it has left it plays from now on)
+}
+
+// Where the music was when the player let go of the stream, if it did a moment ago; else where it is by
+// what is known. (It is asked once a second, and our clock ran on until then.)
+double UpnpOutput::left_at() const {
+	const double heard = heard_seconds();
+	return let_go_at_ >= 0 && heard - let_go_at_ < 3.0 ? std::min(let_go_at_, heard) : heard;
+}
+
+void UpnpOutput::done_there(bool paused) {
+	if (paused_ == paused) return;
+	if (paused) place_.stopped_at(seconds_now(), left_at() - from_);
+	Talk::log().line(paused ? "it was paused or stopped at the player itself" : "it was set going at the player itself");
+	stand(paused);
+	if (!paused) volume_.settle();
+	rested_ = paused;
+	there_ = paused;
+	there_words_.clear();
+	changed_.notify_all();
+}
+
+std::optional<bool> UpnpOutput::paused_there(std::string* words) {
+	std::lock_guard lock(mutex_);
+	if (words && there_) *words = there_words_;
+	return std::exchange(there_, std::nullopt);
+}
+
+void UpnpOutput::begins_again(uint64_t at, uint64_t fetch, Clock::time_point since) {
+	const Clock::time_point now = Clock::now();
+	from_ = in_seconds(at);
+	Talk::log().line("  it begins again: its zero is %.2f s of the stream from now on", from_);
+	oldest_ = fetch;
+	fetching_ = 0;                                 // (this one is counted by who calls)
+	let_go_at_ = -1;
+	place_.begin(seconds_now() - seconds_between(since, now));
+	sent_ = got_ = sent_seen_ = at;
+	over_ = false;
+	pace_started_ = true;
+	pace_seconds_ = from_;
+	pace_at_ = since;
+	in_hand_ = usual_ = hands_ = 0;
+	looks_ = 0;
+	stopped_within_ = -1;
+	went_ = false;
+	went_at_ = short_at_ = Clock::time_point();
+	began_ = idle_since_ = answered_ = filling_since_ = now;
+	next_ask_ = std::min(next_ask_, now + std::chrono::milliseconds(kAskSoon));
+	if (paused_) done_there(false);
 }
 
 bool UpnpOutput::failed() const {
@@ -809,7 +957,9 @@ void UpnpOutput::answer(net::Stream& connection, const HttpRequest& request) {
 		connection.write_all(head.data(), head.size(), 2000);
 	};
 	if (request.method != "GET" && request.method != "HEAD") return refuse(405);
-	uint64_t stream = 0, at = 0;
+	uint64_t stream = 0, at = 0, mine = 0;
+	bool again = false;                            // whether this is the player beginning anew is not known yet ...
+	Clock::time_point since;                       // ... it came then
 	std::vector<uint8_t> first;                    // what stands at the beginning of a stream, for one who joins it later
 	std::string type;
 	bool partial = false;
@@ -822,10 +972,26 @@ void UpnpOutput::answer(net::Stream& connection, const HttpRequest& request) {
 		// "bytes=N-": on from there, if it is still kept. Without it: from the beginning, or,
 		// once the beginning is no longer kept, from where the music is now, with a beginning of its own.
 		const auto range = request.headers.find("range");
-		if (range != request.headers.end() && range->second.compare(0, 6, "bytes=") == 0) {
-			at = std::strtoull(range->second.c_str() + 6, nullptr, 10);
+		if (range != request.headers.end() && range->second.compare(0, 6, "bytes=") == 0) at = std::strtoull(range->second.c_str() + 6, nullptr, 10);
+		const double heard = heard_seconds();
+		since = Clock::now();
+		if (at > 0) {
+			at += shift_;
 			if (at < log_from_ || at > log_from_ + log_.size()) return refuse(416);
-			partial = at > 0;
+			partial = true;
+		} else if (came_ && told_ && request.method == "GET" && heard >= 1.0) {
+			// It was in the middle of the stream and asks for its beginning: paused or stopped at its
+			// own remote and set going again (many can pause only what names its end, and stop and begin
+			// again what does not). It goes on where the music was, and not at the beginning, with a
+			// beginning of its own; and it will count from zero.
+			const double place = left_at();
+			first = beginning();
+			const uint64_t unit = wire_unit(), end = log_from_ + log_.size();
+			const auto whole = [&](uint64_t byte) { return header_bytes_ + (byte - header_bytes_) / unit * unit; };
+			at = whole(header_bytes_ + (uint64_t)(place * frames_per_second()) * wire_frame_);
+			if (at < log_from_) at = whole(log_from_ + unit - 1);
+			at = std::min(at, whole(std::max<uint64_t>(end, header_bytes_)));
+			again = true;
 		} else if (log_from_ > 0) {
 			first = beginning();
 			at = sent_ - (sent_ - first.size()) % wire_unit();
@@ -836,6 +1002,17 @@ void UpnpOutput::answer(net::Stream& connection, const HttpRequest& request) {
 		}
 		came_ = true;
 		ever_came_ = true;
+		if (request.method == "GET") {
+			mine = ++fetches_;
+			// The connection it had is gone, or it was seen at rest: it begins again. Otherwise it may only be
+			// looking at the stream beside playing it: that shows in a moment, by which of the two it takes from.
+			if (again && (fetching_ == 0 || state_ != "PLAYING")) {
+				again = false;
+				shift_ = at - first.size();
+				begins_again(at, mine, since);
+			}
+			++fetching_;
+		}
 		if (Talk::log().on()) {
 			const auto asked = request.headers.find("range");
 			const auto with = request.headers.find("user-agent");
@@ -844,6 +1021,23 @@ void UpnpOutput::answer(net::Stream& connection, const HttpRequest& request) {
 			                 with != request.headers.end() ? with->second.c_str() : "");
 		}
 	}
+	// Whichever way this ends: where the music was then.
+	struct Leaving {
+		UpnpOutput& out;
+		const uint64_t stream, fetch;
+		bool gone = false;                         // noted already
+		void note() {                              // the mutex is held
+			if (gone || fetch == 0 || out.stream_ != stream) return;
+			gone = true;
+			if (fetch < out.oldest_) return;
+			--out.fetching_;
+			if (!out.over_) out.let_go_at_ = out.heard_seconds();
+		}
+		~Leaving() {
+			std::lock_guard lock(out.mutex_);
+			note();
+		}
+	} leaving{*this, stream, mine};
 	HttpHeaders headers = {{"Content-Type", type},
 	                       {"Connection", "close"},
 	                       {"Cache-Control", "no-cache"},
@@ -853,6 +1047,7 @@ void UpnpOutput::answer(net::Stream& connection, const HttpRequest& request) {
 	const std::string head = http_head(partial ? 206 : 200, headers);
 	if (!connection.write_all(head.data(), head.size(), 5000) || request.method == "HEAD") return;
 	if (!first.empty() && !connection.write_all(first.data(), first.size(), 5000)) return;
+	const uint64_t began_at = at;
 	std::vector<uint8_t> piece;
 	// What is sent at the pace of the music goes in pieces of a twentieth of a second (or of 64 KiB,
 	// whichever is less). Sent as soon as anything at all is due, it went a few bytes at a time, as
@@ -863,7 +1058,19 @@ void UpnpOutput::answer(net::Stream& connection, const HttpRequest& request) {
 		{
 			std::unique_lock lock(mutex_);
 			for (;;) {
-				if (stop_ || stream_ != stream) return;        // the stream is no more: the connection ends, and with it what the player was fetching
+				if (stop_ || stream_ != stream || mine < oldest_) return;        // the stream is no more (or the player has begun it again): the connection ends, and with it what the player was fetching
+				if (connection.ended()) leaving.note();        // let go of, most likely (or only its asking is over: then it goes on taking)
+				if (again && seconds_between(since, Clock::now()) > 1.0) {
+					again = false;
+					if (older_took_ <= since + std::chrono::milliseconds(300)) {
+						shift_ = began_at - first.size();
+						const uint64_t reached = at;
+						begins_again(began_at, mine, since);
+						fetching_ = 1;
+						sent_ = std::max(sent_, reached);
+					}
+				}
+				got_ = std::max(got_, at - std::min<uint64_t>(at, connection.unconfirmed()));
 				if (at < log_from_) return;                    // fell behind what is kept: cannot be
 				// At the pace of the music, with some seconds in hand.
 				const uint64_t kept = log_from_ + log_.size(), limit = paced_limit();
@@ -872,10 +1079,10 @@ void UpnpOutput::answer(net::Stream& connection, const HttpRequest& request) {
 				if (at < kept && (!ahead || (ending_ && limit >= kept))) break;
 				if (at >= kept && ending_) {
 					over_ = true;                              // all of it has gone out: the end of the stream
-					over_at_ = Clock::now();
-					over_left_ = std::max(0.0, (double)in_stream_ / std::max(1.0, bytes_per_second()) - heard_seconds());
+					over_now();
 					return;
 				}
+				if (at >= kept) short_at_ = Clock::now();
 				changed_.wait_for(lock, std::chrono::milliseconds(ahead ? 20 : 100));
 			}
 			const size_t from = (size_t)(at - log_from_);
@@ -889,11 +1096,13 @@ void UpnpOutput::answer(net::Stream& connection, const HttpRequest& request) {
 			if (n < 0) return;
 			{
 				std::lock_guard lock(mutex_);
-				if (stop_ || stream_ != stream) return;
+				if (stop_ || stream_ != stream || mine < oldest_) return;
 				if (n > 0) {
+					if (mine != fetches_) older_took_ = Clock::now();
 					at += (uint64_t)n;
 					sent_ = std::max(sent_, at);
 				}
+				got_ = std::max(got_, at - std::min<uint64_t>(at, connection.unconfirmed()));
 			}
 			if (n > 0) {
 				done += (size_t)n;
@@ -953,11 +1162,45 @@ void UpnpOutput::watch() {
 			answered_ = now;
 			// What it says about where it is, if it speaks of this stream (player_place.h).
 			const std::string of = place.ok ? place.value("TrackURI") : std::string();
-			place_.said(seconds_now(), state_, place.ok ? upnp_seconds(place.value("RelTime")) : -1.0, of.empty() || of.find(name_) != std::string::npos);
+			const bool of_this = of.find(name_) != std::string::npos;
+			place_.said(seconds_now(), state_, place.ok ? upnp_seconds(place.value("RelTime")) : -1.0, of.empty() || of_this);
+			// It named this stream as what it plays, and names something else now.
+			ours_ = ours_ || of_this;
+			if (!ours_ || of.empty() || of_this) other_since_ = now;
+		}
+		if (over_ && state_ == "PAUSED_PLAYBACK") over_now();      // paused at the player itself: what is left waits with it
+		const bool idle = state_ == "STOPPED" || state_ == "NO_MEDIA_PRESENT";
+		// What is done at the player's own remote holds here too: paused there, and set going again (also
+		// after a pause from here, once it has been seen at rest: one that cannot pause plays on). What
+		// it says in the moment after an order from here may be about before.
+		if (info.ok) {
+			const bool settled = seconds_between(ordered_at_, now) > 2.0;
+			if (paused_ && (idle || state_ == "PAUSED_PLAYBACK")) rested_ = true;
+			if (settled && !paused_ && state_ == "PAUSED_PLAYBACK" && place_.counting()) done_there(true);
+			else if (settled && paused_ && rested_ && state_ == "PLAYING" && other_since_ == now) done_there(false);
 		}
 		if (place_.playing()) reached_ = std::max(reached_, heard_seconds());
+		if (info.ok && !idle && !state_.empty()) {
+			went_ = true;
+			went_at_ = now;
+			stopped_within_ = -1;
+			in_hand_ = std::max(0.0, in_seconds(got_) - heard_seconds());
+			usual_ = looks_ > 0 ? hands_ / looks_ : 0.0;           // (this look not among them)
+			if (place_.playing() && place_.counting()) {
+				hands_ += in_hand_;
+				++looks_;
+			}
+		} else if (idle && stopped_within_ < 0) {
+			stopped_within_ = went_ ? seconds_between(went_at_, now) : 0.0;
+		}
+		// It plays such a stream: its own count of the time says so. Our clock is no witness, since it
+		// runs as well for one that says "playing" and plays nothing; of a player that gives no time,
+		// that it goes on so for much longer, and goes on taking music, is.
+		const bool plays = place_.counted() > 5.0 || reached_ * 1000 > options_.timeless_ms;
+		if (plays && !plays_well()) well_.push_back(what_goes_out());
+		went_on_ = went_on_ || place_.counted() > 0;
 		if (Talk::log().on())
-			Talk::log().line("  the place: %.2f s heard; fetched %.2f s, written %.2f s", heard_seconds(), fetched_seconds(), (double)in_stream_ / std::max(1.0, bytes_per_second()));
+			Talk::log().line("  the place: %.2f s heard; fetched %.2f s, written %.2f s; in hand %.2f s, mostly %.2f s", heard_seconds(), fetched_seconds(), (double)in_stream_ / std::max(1.0, bytes_per_second()), in_hand_, usual_);
 		// It answers nothing any more: gone (switched off, off the network, or its network part has stopped).
 		if (!info.ok && seconds_between(answered_, now) * 1000 > options_.gone_ms) {
 			fail(player.name + " does not answer any more. If it does not come back by itself, switch it off and on: its network part may have stopped");
@@ -965,7 +1208,7 @@ void UpnpOutput::watch() {
 		}
 		const bool dsd = fmt_.kind == SampleKind::DSD;
 		// A form of DSD stream it has played for a while is the one for it from now on.
-		if (dsd && reached_ > 5.0) proven_ = form_;
+		if (dsd && plays) proven_ = form_;
 		// DSD it says it takes, and does not: the other form at the next try, and PCM when there
 		// is none left. (Opened again, `dsd_forms` says what is left; the player loop does the rest.)
 		const auto not_this_dsd = [&](const std::string& what) {
@@ -985,16 +1228,59 @@ void UpnpOutput::watch() {
 			     std::to_string(door_->port()) + " (with ufw: sudo ufw allow from " + network_of(own_address_) + " to any port " + std::to_string(door_->port()) + ")");
 			continue;
 		}
+		// Came, has as much as it is given ahead or more waiting for it, and goes on filling up
+		// without a first sound: it says so; or it says that it plays, gives no time above zero, and
+		// takes nothing more of what waits for it. (One that plays takes music all the time: at the
+		// pace it is given here it never has half a minute of it in hand.)
+		const double here = (double)in_stream_ / std::max(1.0, bytes_per_second());
+		const bool enough = fetched_seconds() >= kLead || here - fetched_seconds() > 0.5 || ending_;
+		const bool loads = state_ == "TRANSITIONING" && enough && !place_.counting();
+		const bool stuck = state_ == "PLAYING" && place_.counted() <= 0 && sent_ == sent_seen_ && log_from_ + log_.size() > sent_;
+		sent_seen_ = sent_;
+		if (!came_ || paused_ || !(loads || stuck)) {
+			filling_since_ = now;
+		} else if (seconds_between(filling_since_, now) * 1000 > options_.filling_ms) {
+			char seconds[32];
+			std::snprintf(seconds, sizeof seconds, "%g seconds", options_.filling_ms / 1000.0);
+			fail(player.name + " has been filling up for " + seconds + " and does not begin to play what it was sent (" + what_goes_out() + ")");
+			continue;
+		}
+		// Another program told it to play something else, and it does: it is left to that.
+		const bool at_its_end = over_ && reached_ + kNearTheEnd >= here;
+		if (!at_its_end && seconds_between(other_since_, now) > 3.0) {
+			left_ = true;
+			fail(player.name + " plays something else now (another program plays to it)");
+			continue;
+		}
 		// Came, and stopped though there is more: it does not take what it is sent.
-		const bool idle = state_ == "STOPPED" || state_ == "NO_MEDIA_PRESENT";
 		// (At the end of what there is to play a player stops too, and rightly: then it has been
 		// given all of it, which `over_` says. Before that, a stop is a giving up, also in the last
 		// seconds of the last track.)
-		const bool at_its_end = over_ && reached_ + kNearTheEnd >= (double)in_stream_ / std::max(1.0, bytes_per_second());
 		if (!came_ || !idle || at_its_end || paused_) idle_since_ = now;
-		else if (seconds_between(idle_since_, now) > 4.0) {
+		else if (const double idle_for = seconds_between(idle_since_, now); idle_for > 1.5) {
 			const std::string what = player.name + " stopped playing what it was sent (" + what_goes_out() + ")";
-			if (dsd) {
+			// Whether it can have played all it had before it stopped; and why it had no more: none came
+			// from here, or it had less and less in hand though there was more here (the network is too
+			// slow for this). How much a player has in hand is its own affair (half a second, or ten),
+			// so that is measured by what it mostly had.
+			const bool played_up = in_hand_ <= stopped_within_ + 0.5;
+			const bool none_came = played_up && short_at_ > went_at_;
+			const bool ran_dry = played_up && reached_ > 0 && in_hand_ < std::min(usual_ / 2, usual_ - 0.3);
+			if ((plays_well() || went_on_) && went_ && !none_came && !ran_dry) {
+				// It has played such a stream for a while (or this one for some seconds, by its own count)
+				// and there was music for it: it was stopped
+				// there, by a person (many a pause key stops a stream that names no end) or by another
+				// program that plays to it. That is somebody's wish, and a pause here: "play" goes on
+				// from the place, there or here.
+				done_there(true);
+				there_words_ = player.name + " was stopped at its own controls, or something else plays on it now: paused here, and \"play\" goes on from this place";
+			} else if (idle_for <= 4.0) {
+				// (not for long yet)
+			} else if (plays_well() && (!went_ || none_came)) {
+				// It did not begin what it is known to play, or ran out of it: the same again.
+				retry_ = true;
+				fail(what);
+			} else if (dsd) {
 				not_this_dsd(what);
 			} else if (plainer_ < most_plain() && options_.send_as != "l16") {
 				++plainer_;

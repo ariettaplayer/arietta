@@ -167,6 +167,54 @@ void split(const std::string& path, std::string& folder, std::string& name) {
 
 }  // namespace
 
+namespace {
+
+// The disc a folder for one disc of a set is for, by its name; 0 for any other folder. `of_album`:
+// what album_folder makes of it.
+int disc_of_folder(const std::string& folder, const std::string& of_album) {
+	if (of_album == folder) return 0;
+	std::string parent, last;
+	split(folder, parent, last);
+	std::string lower;
+	for (const char c : last) lower.push_back(c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c);
+	size_t at = lower.find_first_of("0123456789");
+	// the number behind the last of the words for a disc
+	for (const char* word : {"sacd", "disc", "disk", "dvd", "cd"}) {
+		const size_t found = lower.rfind(word);
+		if (found == std::string::npos) continue;
+		size_t digits = found + std::char_traits<char>::length(word);
+		while (digits < lower.size() && !is_digit(lower[digits]) && lower[digits] != '/') ++digits;
+		if (digits < lower.size() && is_digit(lower[digits])) {
+			at = digits;
+			break;
+		}
+	}
+	return at == std::string::npos ? 0 : std::atoi(lower.substr(at, 2).c_str());
+}
+
+// "2-03 Title", "11-03 Title": disc and track. Returns how long the two are together, 0 for any other name.
+size_t disc_and_track(const std::string& stem, int& disc, int& track) {
+	size_t dash = 0;
+	while (dash < 2 && dash < stem.size() && is_digit(stem[dash])) ++dash;
+	const size_t end = dash + 3;
+	if (dash == 0 || stem.size() <= end || stem[dash] != '-' || !is_digit(stem[dash + 1]) || !is_digit(stem[dash + 2]) || is_digit(stem[end])) return 0;
+	disc = std::atoi(stem.substr(0, dash).c_str());
+	track = std::atoi(stem.substr(dash + 1, 2).c_str());
+	return disc > 0 ? end : 0;
+}
+
+}  // namespace
+
+int disc_from_folder(const std::string& folder) { return disc_of_folder(folder, album_folder(folder)); }
+
+int disc_from_name(const std::string& name, bool file_is_album, int track) {
+	const size_t dot = name.rfind('.');
+	const std::string stem = trim(plain_dashes(dot == std::string::npos || dot == 0 ? name : name.substr(0, dot)));
+	if (file_is_album) return disc_from_folder(stem);
+	int disc = 0, number = 0;
+	return disc_and_track(stem, disc, number) != 0 && (track == 0 || track == number) ? disc : 0;
+}
+
 PathGuess guess_from_path(const std::string& path_in_root, bool file_is_album) {
 	PathGuess out;
 	std::string folder, name;
@@ -174,27 +222,8 @@ PathGuess guess_from_path(const std::string& path_in_root, bool file_is_album) {
 	const size_t dot = name.rfind('.');
 	std::string stem = dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
 
-	// The disc, where the file lies in a folder for one disc of a set.
 	const std::string of_album = album_folder(folder);
-	if (of_album != folder) {
-		std::string parent, last;
-		split(folder, parent, last);
-		std::string lower;
-		for (const char c : last) lower.push_back(c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c);
-		size_t at = lower.find_first_of("0123456789");
-		// the number behind the last of the words for a disc
-		for (const char* word : {"sacd", "disc", "disk", "dvd", "cd"}) {
-			const size_t found = lower.rfind(word);
-			if (found == std::string::npos) continue;
-			size_t digits = found + std::char_traits<char>::length(word);
-			while (digits < lower.size() && !is_digit(lower[digits]) && lower[digits] != '/') ++digits;
-			if (digits < lower.size() && is_digit(lower[digits])) {
-				at = digits;
-				break;
-			}
-		}
-		if (at != std::string::npos) out.disc = std::atoi(lower.substr(at, 2).c_str());
-	}
+	out.disc = disc_of_folder(folder, of_album);
 
 	// The album and its artist: from the album's folder, or for a disc image from its own name.
 	std::string album_parent, album_name;
@@ -214,13 +243,13 @@ PathGuess guess_from_path(const std::string& path_in_root, bool file_is_album) {
 	size_t digits = 0;
 	while (digits < stem.size() && is_digit(stem[digits])) ++digits;
 	bool numbered = false;
-	if (digits == 1 && stem.size() > 4 && stem[1] == '-' && is_digit(stem[2]) && is_digit(stem[3]) && !is_digit(stem[4])) {
-		// "2-03 Title": disc and track
-		size_t rest = 4;
+	int disc_in_front = 0, track_in_front = 0;
+	if (const size_t both = disc_and_track(stem, disc_in_front, track_in_front); both != 0) {
+		size_t rest = both;
 		while (rest < stem.size() && (stem[rest] == ' ' || stem[rest] == '.' || stem[rest] == '-' || stem[rest] == '_')) ++rest;
-		if (rest < stem.size() && rest > 4) {
-			if (!out.disc) out.disc = stem[0] - '0';
-			out.track = std::atoi(stem.substr(2, 2).c_str());
+		if (rest < stem.size() && rest > both) {
+			if (!out.disc) out.disc = disc_in_front;
+			out.track = track_in_front;
 			stem = stem.substr(rest);
 			numbered = true;
 		}

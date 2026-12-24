@@ -56,6 +56,7 @@ struct NowPlaying {
 	// by how much, and the words for it that are also part of `output_path`.
 	double level_db = 0;
 	std::string level;
+	bool level_for_peaks = false;      // ... or lower only so that its peaks have room (LevelChoice::for_peaks), with nothing switched on for it
 	// Levelling is on and this track is left at its own level: why ("a disc in the drive is not
 	// measured", "DSD goes out as DSD"). Part of `output_path` as "not levelled (...)", not a
 	// stage: nothing is done to the samples, and the mark stays lit.
@@ -251,6 +252,24 @@ public:
 	// ends playback (halt() does that).
 	void play_at(size_t index, double seconds = 0) { post({Request::Jump, seconds, index}); }
 	void halt() { play_at(SIZE_MAX); }
+	// Whether a play_at(), play_queue() or halt() has still to be carried out: what the events say
+	// until then is of before it was asked.
+	bool jump_to_come() const { return jumps_to_come_ > 0; }
+	// Where playback has gone, and is asked to go, beyond what is heard now.
+	struct Ahead {
+		// The entry it has gone to and that is not heard yet, with nothing else heard meanwhile (its
+		// output may take seconds to open): after "next" or "previous", a jump, or the end of the one
+		// before it. 0: none.
+		uint64_t opening = 0;
+		// It comes by itself behind one that has just ended: "next" is about that one still, and
+		// leads to it.
+		bool by_itself = false;
+		// How many next() are not carried out yet: those asked for since the last play_at(),
+		// play_queue() or halt() that is not either; and of them those since the last set_queue()
+		// that said what to go on at.
+		size_t nexts = 0, nexts_since_named = 0;
+	};
+	Ahead ahead() const;
 	// Stop when the track being heard has ended, instead of going on to the next. It holds for
 	// one stop and is off again afterwards. Whatever was already decoded of the next track is
 	// dropped, so not a sample of it is heard: if that is the case when this is asked for (in a
@@ -270,17 +289,21 @@ public:
 	void set_volume_db(double db) { post({Request::Volume, db}); }
 	void change_volume_db(double step) { post({Request::VolumeStep, step}); }
 	double volume_db() const { return volume_db_.load(); }
-	void stop() { stop_ = true; }
+	void stop() {
+		stop_ = true;
+		leaving_ = true;
+	}
 
 private:
 	struct Request {
 		// Level: another way of levelling. Settings: another setting of what is done to the sound.
 		enum What { Next, Previous, TogglePause, Pause, Seek, SeekTo, Jump, Queue, Volume, VolumeStep, StopAfter, Level, Settings } what;
 		double seconds;
-		size_t index = 0;
+		size_t index = 0;                      // of Jump; of Queue 1: it names a place to go on at, 2: and goes there
 	};
 	void post(Request r);
 	std::vector<Request> take_requests();
+	void going_to(uint64_t id, bool by_itself = false);
 	// Something was asked that moves playback elsewhere or stops it (what an opening that takes
 	// long gives up for).
 	bool moving_asked();
@@ -294,6 +317,11 @@ private:
 	DownmixMode downmix_mode_ = DownmixMode::Auto;
 	int output_bits_ = 0;
 	std::atomic<bool> stop_{false};
+	std::atomic<int> jumps_to_come_{0};
+	// The player is to end, to stop or to go to another entry: what an output that is being opened
+	// (which may wait long for something that does not answer) is given up for. Narrower than
+	// moving_asked(): a change of the queue must not begin a slow opening anew.
+	std::atomic<bool> leaving_{false};
 	std::atomic<double> volume_db_{0.0};
 	std::atomic<bool> stay_{false};
 	std::atomic<Repeat> repeat_{Repeat::Off};
@@ -312,8 +340,11 @@ private:
 	uint64_t conversion_key() const {
 		return ((uint64_t)to_dsd_rate_.load() << 16) | ((uint64_t)to_dsd_order_.load() << 8) | ((uint64_t)filter_.load() << 1) | (upsampling_.load() ? 1 : 0);
 	}
-	std::mutex mutex_;
+	mutable std::mutex mutex_;
 	std::vector<Request> requests_;
+	std::vector<Request> under_way_;           // those taken and not carried out yet, the first being so now
+	uint64_t opening_ = 0;                     // see Ahead
+	bool by_itself_ = false;
 	// What is switched on to change the sound; never null. Under mutex_; replaced as a whole.
 	std::shared_ptr<const Processing> processing_ = std::make_shared<Processing>();
 	template <typename Change> void change_processing(Change change);

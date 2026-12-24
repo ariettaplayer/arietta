@@ -16,6 +16,7 @@
 #include <QtNetwork/qtnetworkglobal.h>
 #if QT_CONFIG(ssl)
 #include <QSslCertificate>
+#include <QSslConfiguration>
 #include <QSslKey>
 #include <QSslSocket>
 #endif
@@ -164,6 +165,103 @@ private:
 	QSslKey key_;
 #endif
 };
+
+#if QT_CONFIG(ssl)
+// One port that speaks HTTPS and, to whoever begins without a TLS hello, plain HTTP: what servers
+// written in Go do (they answer 400 to it), and what somebody in between can.
+class BothWays : public QTcpServer {
+public:
+	struct Asked {
+		bool safe = false;                 // over TLS
+		QByteArray first, body;            // the request's first line, what it sent
+	};
+	QList<Asked> asked;
+	int hellos = 0;
+	std::function<QByteArray(const Asked&)> answer;   // what is sent back, head and all; nothing: the connection is closed over the question
+	// What a TLS hello comes to: a connection, the alert "protocol version" (what a server that knows
+	// older versions only says), or one that ends as the asker has no certificate of its own to show.
+	enum class Hello { Taken, OtherVersion, WantsCertificate };
+	Hello hello = Hello::Taken;
+	bool keeps = false;                // connections are left open for more questions
+	bool hangs = false;                // questions over TLS get no answer
+
+	BothWays(const QByteArray& certificate, const QByteArray& key) : certificate_(certificate), key_(key, QSsl::Ec) { listen(QHostAddress::LocalHost, 0); }
+	// The lines of what was asked in the clear.
+	QStringList in_the_clear() const {
+		QStringList out;
+		for (const Asked& a : asked)
+			if (!a.safe) out << QString::fromLatin1(a.first) + QLatin1Char(' ') + QString::fromUtf8(a.body);
+		return out;
+	}
+	static QByteArray http(int status, const QByteArray& body = {}) {
+		return "HTTP/1.1 " + QByteArray::number(status) + " X\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+	}
+
+protected:
+	void incomingConnection(qintptr handle) override {
+		auto* socket = new QSslSocket(this);
+		if (!socket->setSocketDescriptor(handle)) {
+			delete socket;
+			return;
+		}
+		connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+		connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
+			if (!socket->property("safe").isValid()) {
+				const QByteArray first = socket->peek(1);
+				if (first.isEmpty()) return;
+				socket->setProperty("safe", first[0] == '\x16');
+				if (first[0] == '\x16') {
+					++hellos;
+					if (hello == Hello::OtherVersion) {
+						socket->setProperty("answered", true);
+						socket->write(QByteArray::fromHex("15030100020246"));
+						socket->disconnectFromHost();
+						return;
+					}
+					if (hello == Hello::WantsCertificate) {
+						// (To TLS 1.2: in 1.3 the asker takes the connection for made before the server looks.)
+						QSslConfiguration strict = socket->sslConfiguration();
+						strict.setProtocol(QSsl::TlsV1_2);
+						strict.setPeerVerifyMode(QSslSocket::VerifyPeer);
+						socket->setSslConfiguration(strict);
+					}
+					socket->setLocalCertificate(certificate_);
+					socket->setPrivateKey(key_);
+					socket->startServerEncryption();
+					return;
+				}
+			}
+			const QByteArray got = socket->property("got").toByteArray() + socket->readAll();
+			socket->setProperty("got", got);
+			const qsizetype head_end = got.indexOf("\r\n\r\n");
+			if (head_end < 0 || socket->property("answered").toBool()) return;
+			qsizetype length = 0;
+			for (const QByteArray& line : got.left(head_end).split('\n'))
+				if (line.toLower().startsWith("content-length:")) length = line.mid(15).trimmed().toLongLong();
+			if (got.size() < head_end + 4 + length) return;
+			asked.push_back({socket->property("safe").toBool(), got.left(got.indexOf("\r\n")), got.mid(head_end + 4, length)});
+			if (hangs && asked.back().safe) {
+				socket->setProperty("answered", true);
+				return;
+			}
+			QByteArray out = answer ? answer(asked.back()) : http(404);
+			if (keeps && !out.isEmpty()) {
+				socket->write(out.replace("Connection: close\r\n", ""));
+				socket->setProperty("got", got.mid(head_end + 4 + length));
+				return;
+			}
+			socket->setProperty("answered", true);
+			socket->write(out);
+			socket->flush();
+			socket->disconnectFromHost();
+		});
+	}
+
+private:
+	QSslCertificate certificate_;
+	QSslKey key_;
+};
+#endif
 
 QByteArray a_picture(int size) {
 	QImage image(size, size, QImage::Format_RGB32);

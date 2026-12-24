@@ -393,15 +393,20 @@ Rectangle {
                         name: qsTr("Choose output")
                         tip: name
                         onActivated: {
+                            if (outputs.visible) {
+                                outputs.close()
+                                return
+                            }
                             playback.listOutputs()
                             outputs.open()
                         }
                     }
                     RowMenu {
                         id: outputs
+                        ofButton: true
                         y: -height - 10
                         x: parent.width - width
-                        width: 360
+                        width: 440
                         onOpened: ready()
                         onActionsChanged: if (opened) Qt.callLater(ready)
                         actions: {
@@ -410,8 +415,10 @@ Rectangle {
                             for (let i = 0; i < playback.outputs.count; ++i) {
                                 const kind = playback.outputs.value(i, "kind")
                                 const id = playback.outputs.value(i, "outputId")
-                                const route = kind === "default" ? "" : kind.toUpperCase() + "  ·  "
-                                items.push({ text: route + playback.outputs.value(i, "name"), checked: playback.outputs.value(i, "chosen"),
+                                // Named as in Settings, with the way there behind it (one device may have several).
+                                const way = { pipewire: "PipeWire", alsa: "ALSA", asio: "ASIO", wasapi: "WASAPI", "wasapi-exclusive": "WASAPI exclusive",
+                                              cast: "Google Cast", airplay: "AirPlay", network: "UPnP", endpoint: "Arietta endpoint" }
+                                items.push({ text: playback.outputs.value(i, "name") + (kind === "default" ? "" : "  ·  " + (way[kind] ?? kind)), checked: playback.outputs.value(i, "chosen"),
                                              act: () => playback.chooseOutput(kind, id) })
                             }
                             items.push({ text: qsTr("Output settings…"), act: () => bar.outputSettingsAsked() })

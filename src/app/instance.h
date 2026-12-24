@@ -37,6 +37,10 @@ public:
 	// From now on, what other starts ask arrives at `answer`, in the thread this is called
 	// from (it needs the application's event loop). False if the socket cannot be made.
 	bool serve(std::function<QJsonObject(const QJsonObject&)> answer);
+	// No start is answered any more, though the place is still held: for the time in which this one
+	// ends. A start that comes then waits until this object has gone, and is the one itself (Became);
+	// answered, it would leave what it was asked for to a program that does nothing with it any more.
+	void stopServing();
 
 	// For a start whose claim() failed: hands `request` to whoever holds the lock, once that
 	// one listens (it may itself be starting up), and waits for the answer, `ms` at most in

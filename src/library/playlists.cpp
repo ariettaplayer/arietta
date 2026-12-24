@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The playlists of the library (see library.h).
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <set>
 
+#include "engine/m3u.h"
 #include "engine/path_text.h"
 #include "library/library.h"
 #include "library/text.h"
@@ -37,8 +39,8 @@ int64_t Library::add_playlist(const std::string& wanted) {
 	std::string name = base;
 	// Among the listener's own: one found in a folder may have any name (several "playlist").
 	for (int n = 2; find_playlist(name, true) != 0; ++n) name = base + " " + std::to_string(n);
-	db_.prepare("INSERT INTO playlists (name, folded, created, changed) VALUES (?, ?, ?, ?)").bind(1, name).bind(2, fold(name)).bind(3, now()).bind(4, now()).run();
-	const int64_t id = db_.last_id();
+	const int64_t id = next_number("playlist");
+	db_.prepare("INSERT INTO playlists (id, name, folded, created, changed) VALUES (?, ?, ?, ?, ?)").bind(1, id).bind(2, name).bind(3, fold(name)).bind(4, now()).bind(5, now()).run();
 	change.done();
 	return id;
 }
@@ -126,9 +128,9 @@ int64_t Library::keep_found_playlist(int64_t root, const std::string& path, int6
 		db_.prepare("UPDATE playlists SET name = ?, folded = ?, found_mark = ?, changed = ? WHERE id = ?").bind(1, name).bind(2, fold(name)).bind(3, mark).bind(4, now()).bind(5, id).run();
 		db_.prepare("DELETE FROM playlist_items WHERE playlist = ?").bind(1, id).run();
 	} else {
-		db_.prepare("INSERT INTO playlists (name, folded, created, changed, found_root, found_path, found_mark) VALUES (?, ?, ?, ?, ?, ?, ?)")
-			.bind(1, name).bind(2, fold(name)).bind(3, now()).bind(4, now()).bind(5, root).bind(6, path).bind(7, mark).run();
-		id = db_.last_id();
+		id = next_number("playlist");
+		db_.prepare("INSERT INTO playlists (id, name, folded, created, changed, found_root, found_path, found_mark) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+			.bind(1, id).bind(2, name).bind(3, fold(name)).bind(4, now()).bind(5, now()).bind(6, root).bind(7, path).bind(8, mark).run();
 	}
 	db_.prepare("DELETE FROM passed_lists WHERE root = ? AND path = ?").bind(1, root).bind(2, path).run();
 	put_into_playlist(id, entries, -1);
@@ -280,6 +282,14 @@ void Library::put_into_playlist(int64_t id, const std::vector<PlaylistAddition>&
 		PlaylistAddition noted = a;
 		TrackRow row;
 		if (noted.track == 0) noted.track = find_track(noted.ref);
+		if (noted.track == 0) {
+			// (The library knows files also while their disk is away, which reading the list did not see.)
+			TrackRef reading = noted.ref;
+			for (std::string& path : percent_readings(noted.ref.path)) {
+				reading.path = std::move(path);
+				if ((noted.track = find_track(reading)) != 0) break;
+			}
+		}
 		if (noted.track != 0 && track(noted.track, row)) {
 			noted.ref = row.ref();
 			noted.title = row.title;
@@ -290,6 +300,8 @@ void Library::put_into_playlist(int64_t id, const std::vector<PlaylistAddition>&
 			noted.track = 0;
 		}
 		if (noted.ref.path.empty()) continue;
+		// (SQLite takes NaN for nothing at all, which the column refuses: the whole change would fail.)
+		if (!std::isfinite(noted.seconds) || noted.seconds < 0) noted.seconds = 0;
 		insert.bind(1, id).bind(2, position++).bind_or_null(3, noted.track).bind(4, noted.ref.path).bind(5, noted.ref.subtrack)
 			.bind(6, noted.ref.area == TrackRef::Area::Multichannel ? 1 : 0).bind(7, noted.ref.from).bind(8, noted.ref.to)
 			.bind_or_null(9, noted.title).bind_or_null(10, noted.artist).bind_or_null(11, noted.album).bind(12, noted.seconds);
@@ -344,7 +356,8 @@ void Library::move_in_playlist(int64_t id, int from, int to) {
 // Only when a track came or came back since the last time (entries the library does not hold,
 // from another computer, stay unlinked for good and would be looked for at every step of a scan),
 // and with no question for an entry under none of the library's folders: as find_track, with
-// the folders read once and one statement.
+// the folders read once and one statement. A name that was percent-encoded in a list read before its music
+// was there is looked for decoded too, and is the file's own from then on.
 void Library::relink_playlists() {
 	if (!relink_due_) return;
 	relink_due_ = false;
@@ -369,10 +382,21 @@ void Library::relink_playlists() {
 	}
 	Statement find = db_.prepare("SELECT t.id FROM files f JOIN tracks t ON t.file = f.id WHERE f.root = ?1 AND f.path = ?2 AND t.subtrack = ?3 AND t.area = ?4 LIMIT 1");
 	Statement link = db_.prepare("UPDATE playlist_items SET track = ? WHERE id = ? AND track IS NULL");
+	Statement name = db_.prepare("UPDATE playlist_items SET path = (SELECT (CASE WHEN r.path = '/' THEN '' ELSE r.path END) || '/' || ?2 FROM roots r WHERE r.id = ?3) WHERE id = ?1");
 	for (const Loose& l : loose) {
-		find.bind(1, l.root).bind(2, l.inside).bind(3, (int64_t)l.subtrack).bind(4, (int64_t)l.area);
-		const int64_t track = find.step() ? find.integer(0) : 0;
-		find.reset();
+		const auto known = [&](const std::string& inside) {
+			find.bind(1, l.root).bind(2, inside).bind(3, (int64_t)l.subtrack).bind(4, (int64_t)l.area);
+			const int64_t track = find.step() ? find.integer(0) : 0;
+			find.reset();
+			return track;
+		};
+		int64_t track = known(l.inside);
+		if (track == 0)
+			for (const std::string& inside : percent_readings(l.inside))
+				if ((track = known(inside)) != 0) {
+					name.bind(1, l.id).bind(2, inside).bind(3, l.root).run();
+					break;
+				}
 		if (track != 0) link.bind(1, track).bind(2, l.id).run();
 	}
 }

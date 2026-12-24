@@ -16,9 +16,17 @@ Menu {
     // opens another page. Remember the view through that action.
     property Item origin: null
     property bool fromKeyboard: false
+    // Opened by a button, which closes it again: a press on the button must not close it before the
+    // click arrives, which then opened it anew. (Beside a row a press anywhere closes it.)
+    property bool ofButton: false
+    closePolicy: ofButton ? Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent : Popup.CloseOnEscape | Popup.CloseOnPressOutside
     onClosed: Qt.callLater(clearOrigin)
     function clearOrigin() { if (!visible) fromKeyboard = false }
     function offer(list, over) {
+        if (ofButton && visible) {
+            close()
+            return
+        }
         fromKeyboard = origin?.activeFocus ?? false
         actions = list
         title = over ? over.Accessible.name : ""

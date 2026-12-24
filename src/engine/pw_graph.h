@@ -13,6 +13,11 @@
 // and takes the rate and the format from the card, the channels from the sink, and the volume
 // from all three.
 //
+// One device leads the graph a stream runs in, and the others follow its clock. Which one that is,
+// the stream is told by what it runs with (set_leader). The card's own properties name it too
+// ("node.driver-id"), but PipeWire tells nobody when that changes while the card is open: another
+// device that took the lead in mid-music was not seen, and one that had gone still counted.
+//
 // Create, destroy and set_own_node() with the thread loop locked (or from a loop callback).
 // fill() may be called from any thread.
 #include <cstdint>
@@ -57,8 +62,14 @@ public:
 
 	// The node id of our stream, once PipeWire has given it one.
 	void set_own_node(uint32_t id);
+	// Whose clock our stream runs by: the leading node's id and what it calls its clock. Our own id
+	// says that nothing leads, because the stream does not run (a pause, a move to another output).
+	void set_leader(uint32_t id, std::string clock);
 	// On the PipeWire loop only. Zero while unlinked or linked to several targets.
 	uint64_t sink_serial() const;
+	// The name of that sink ("" as above).
+	std::string sink_name() const;
+	std::string sink_description() const;
 	// Writes the target, device format, volumes and other programs into `facts`.
 	void fill(PathFacts& facts) const;
 	// The programs that have a stream into the node of that name (ours left out). For telling who
@@ -97,8 +108,15 @@ private:
 	uint32_t relay_id_, device_id_;
 	std::unique_ptr<Bound> relay_, device_;
 
-	mutable std::mutex mutex_;          // guards what fill() reads: the Bound data and others_
+	mutable std::mutex mutex_;          // guards what fill() reads: the Bound data and what follows here
 	std::vector<std::string> others_;
+	// The node that leads the graph, as our stream was last told while it ran, the name of its clock
+	// and its own for words ("" until the registry has announced it). It says something of the card
+	// it was told for: a stream that is switched off for a pause is told of nobody, keeps what it
+	// was told, and may be linked to another card meanwhile.
+	uint32_t leader_id_, leader_for_;
+	std::string leader_clock_, leader_name_;
+	bool running_ = false;              // it is told now
 };
 
 }  // namespace arietta

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 
 #include <filesystem>
@@ -21,6 +22,7 @@
 #include "library/db.h"
 #include "library/library.h"
 #include "library/playlist_file.h"
+#include "older_library.h"
 #include "test_files.h"
 
 using namespace arietta;
@@ -112,6 +114,7 @@ struct Shelf {
 // of an index, which SQLite does not drop, so the table is made again without them. Version 16 (the
 // marks of the albums' pictures) goes with it.
 void without_version14(Db& db) {
+	db.exec(test_files::kWithoutVersion21);
 	db.exec("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
 	        " DROP TABLE passed_lists; DROP INDEX playlists_found;"
 	        " CREATE TABLE playlists_before (id INTEGER PRIMARY KEY, name TEXT NOT NULL, folded TEXT NOT NULL, created INTEGER NOT NULL, changed INTEGER NOT NULL, rule TEXT);"
@@ -374,6 +377,32 @@ TEST(Playlists, FilesTheLibraryDoesNotHold) {
 	EXPECT_FALSE(entries[4].in_library);                           // the part of that file is not a track the library has
 }
 
+// The library's file has no place for a length that is no number (its rule for the column makes
+// the whole change fail), so an entry has none where it is given one, wherever it came from.
+TEST(Playlists, ALengthThatIsNoNumberIsNone) {
+	Shelf shelf("lists-no-length");
+	const int64_t list = shelf.lib->add_playlist("Mix");
+	std::vector<PlaylistAddition> what;
+	for (const double seconds : {std::nan(""), HUGE_VAL, -HUGE_VAL, -5.0, 12.5}) {
+		PlaylistAddition a;
+		a.ref.path = "/elsewhere/" + std::to_string(what.size()) + ".flac";
+		a.seconds = seconds;
+		what.push_back(a);
+	}
+	ASSERT_NO_THROW(shelf.lib->add_to_playlist(list, what));
+	const std::vector<PlaylistEntry> entries = shelf.lib->playlist_entries(list);
+	ASSERT_EQ(entries.size(), 5u);
+	for (size_t i = 0; i < 4; ++i) EXPECT_EQ(entries[i].track.seconds, 0.0) << i;
+	EXPECT_EQ(entries[4].track.seconds, 12.5);
+	// A list handed over that says so.
+	const fs::path file = shelf.dir / "said.m3u";
+	std::ofstream(file) << "#EXTM3U\n#EXTINF:NaN,Gone\ngone.mp3\n";
+	PlaylistImport made;
+	std::string error;
+	ASSERT_NO_THROW(EXPECT_TRUE(import_playlist(*shelf.lib, file.generic_string(), "", made, &error))) << error;
+	EXPECT_EQ(made.entries, 1);
+}
+
 // Entries the library does not hold (a list from another computer) are looked for again only when
 // a track came or came back, and then without a question for those under none of the library's
 // folders. Until 2026-12-11 each such entry cost a statement prepared anew and a reading of the
@@ -583,6 +612,7 @@ TEST(Playlists, AProcessKilledDuringUpgradeCanRetry) {
 	shelf.lib.reset();
 	{
 		Db db(shelf.db);
+		db.exec(test_files::kWithoutVersion21);
 		db.exec("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group;"
 		        " ALTER TABLE files DROP COLUMN signature; PRAGMA user_version = 17");
 	}
@@ -973,6 +1003,7 @@ TEST(Playlists, AnOlderLibraryFileIsBroughtAlong) {
 	shelf.lib.reset();
 	{
 		Db db(shelf.db);
+		db.exec(test_files::kWithoutVersion21);
 		db.exec(("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark;"
 		         " UPDATE files SET mtime = 1; INSERT INTO people (key, name, sort) VALUES ('tolhurst smith', 'Laurence Tolhurst, Robert Smith', 'Laurence Tolhurst, Robert Smith');"
 		         " INSERT INTO credits (track, person, role, position) VALUES (" + std::to_string(two) + ", last_insert_rowid(), 3, 0); PRAGMA user_version = 14").c_str());
@@ -996,6 +1027,7 @@ TEST(Playlists, AnOlderLibraryFileIsBroughtAlong) {
 	shelf.lib.reset();
 	{
 		Db db(shelf.db);
+		db.exec(test_files::kWithoutVersion21);
 		db.exec("DROP TABLE notes; DROP TABLE editions; DROP TABLE folder_documents; DROP INDEX tracks_release_group; ALTER TABLE files DROP COLUMN signature; ALTER TABLE tracks DROP COLUMN measured_by; ALTER TABLE folder_images DROP COLUMN mtime; ALTER TABLE albums DROP COLUMN cover_mark; PRAGMA user_version = 15");
 	}
 	shelf.open();

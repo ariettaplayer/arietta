@@ -96,6 +96,10 @@ LoudnessResult measure_loudness(const TrackRef& ref, const std::function<bool()>
 					return result;
 				}
 				const size_t n = source->read(raw.data(), chunk);
+				if (std::string why = source->not_read(); !why.empty()) {   // (the loudness of silence in its place)
+					result.problem = std::move(why);
+					return result;
+				}
 				if (n == 0) break;
 				if (to_pcm) {
 					converted.clear();

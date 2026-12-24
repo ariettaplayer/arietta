@@ -7,6 +7,7 @@
 // generic_string(); a path that comes in as text (the command line, a file manager) is brought
 // to the same form here. On POSIX systems a backslash is a letter of a name and stays.
 #include <algorithm>
+#include <filesystem>
 #include <string>
 
 namespace arietta {
@@ -16,6 +17,32 @@ inline std::string kept_path(std::string path) {
 	std::replace(path.begin(), path.end(), '\\', '/');
 #endif
 	return path;
+}
+
+// The text of a path that a folder's listing gave. False where it has none: NTFS keeps any
+// sixteen-bit units as a name, half of a pair that is one letter only together too (a title cut
+// short in the middle of an emoji), and generic_string() throws for such a one. A name without a
+// text cannot be kept, compared or opened by it; `text` is then as near as it gets, to be shown.
+inline bool listed_name(const std::filesystem::path& path, std::string& text) {
+#ifdef _WIN32
+	std::wstring units = path.native();
+	bool whole = true;
+	for (size_t i = 0; i < units.size(); ++i) {
+		const auto high = [](wchar_t u) { return u >= 0xD800 && u <= 0xDBFF; };
+		const auto low = [](wchar_t u) { return u >= 0xDC00 && u <= 0xDFFF; };
+		if (high(units[i]) && i + 1 < units.size() && low(units[i + 1])) {
+			++i;
+		} else if (high(units[i]) || low(units[i])) {
+			units[i] = 0xFFFD;
+			whole = false;
+		}
+	}
+	text = std::filesystem::path(std::move(units)).generic_string();
+	return whole;
+#else
+	text = path.generic_string();
+	return true;
+#endif
 }
 
 // The computer a path names when it is another one's ("//server/share/...", as kept_path writes

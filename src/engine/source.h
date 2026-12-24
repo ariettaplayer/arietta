@@ -53,8 +53,16 @@ public:
 	// Pieces of the track read so far that were damaged and were skipped or replaced by silence.
 	// What a piece is depends on the format (a frame, a packet, a disc sector).
 	virtual uint64_t damaged_frames() const { return 0; }
+	// Why some of what was read so far is silence though the file may hold it: the disk or the share did
+	// not give it, and the source went on behind that place. In words, empty where everything came. (A
+	// source that cannot go on throws instead.) What is made to be kept, a copy or a measurement, is not to
+	// be made from such a track: the file may be read rightly another time.
+	virtual std::string not_read() const { return {}; }
 	// True if the file holds DSD but the decoder only gives us PCM made from it.
 	virtual bool converted_from_dsd() const { return false; }
+	// Decoded from a kind that keeps no samples of its own (MP3, AAC, Opus ...) into fractions: what
+	// was near full scale in the master comes out above it here and there.
+	virtual bool lossy() const { return false; }
 	// The coded stream this source decodes, if a receiver could be given it undecoded
 	// (open_bitstream in bitstream_source.h then gives the track in that form).
 	virtual CodedStream coded_stream() const { return {}; }

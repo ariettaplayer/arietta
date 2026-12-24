@@ -11,6 +11,22 @@ BrowsePage {
     // The store shares one detail model. Restore it when Back uncovers this page.
     required property var albumKey
     StackView.onActivated: if (album.albumId !== albumKey) library.openAlbum(albumKey)
+    // Names put right can make it another album of the library, with a number of its own, once the
+    // files have been read again: the page goes with its first track. (It stood there empty.)
+    property var firstTrack: 0
+    function follow() {
+        if (StackView.status !== StackView.Active) return
+        const shown = library.album.albumId ?? 0
+        if (shown === albumKey) firstTrack = library.albumTracks.count > 0 ? library.albumTracks.value(0, "trackId") : 0
+        else if (shown === 0 && firstTrack > 0) {
+            const now = library.albumOfTrack(firstTrack)
+            if (now === albumKey || !(now > 0)) return
+            albumKey = now
+            library.openAlbum(now)
+        }
+    }
+    StackView.onStatusChanged: follow()
+    Connections { target: library; function onAlbumChanged() { page.follow() } }
     readonly property var album: library.album
     readonly property string heading: ""
     readonly property string pageName: album.title ?? ""   // (the title stands on the page itself, not in the head)
@@ -23,14 +39,14 @@ BrowsePage {
     // What is done with an album less often: under "More…", a menu as an album tile's.
     function offerMore(over) {
         const id = page.album.albumId
-        more.offer([{ text: qsTr("Add to a playlist…"), act: () => ApplicationWindow.window.choosePlaylist([], id, false) },
+        more.offer([{ text: qsTr("Add to a playlist…"), act: () => ApplicationWindow.window.choosePlaylist(page.otherForm ? library.otherFormOfAlbum(id) : [], id, false) },
                     // Wrong or missing names are put right in the library; the files are left as they are.
                     { text: qsTr("Edit tags"), act: () => ApplicationWindow.window.openNames(id) },
                     // Copies in another kind of file (for a phone, a car, a player without DSD); the music stays as it is.
                     { text: qsTr("Write as other files"), act: () => ApplicationWindow.window.openConvert({ albumId: id, otherForm: page.otherForm }) },
                     { text: qsTr("Show the folder"), act: () => library.showFolder(id) }].concat((playback.setting("tools", []) || []).map(t => ({ text: qsTr("Open in %1").arg(t.name), act: () => library.runTool(t, 0, id) }))), over)
     }
-    RowMenu { id: more }
+    RowMenu { id: more; ofButton: true }
 
     RowLayout {
         anchors.fill: parent
@@ -130,8 +146,8 @@ BrowsePage {
                 Layout.topMargin: page.shortPage ? 4 : 10
                 spacing: 8
                 TextButton { text: qsTr("Play"); strong: true; onClicked: playback.playAlbum(page.album.albumId, 0, page.otherForm) }
-                TextButton { text: qsTr("Next"); onClicked: { playback.queueAlbum(page.album.albumId, true); said(qsTr("is next")) } }
-                TextButton { text: qsTr("Queue"); onClicked: { playback.queueAlbum(page.album.albumId, false); said(qsTr("added")) } }
+                TextButton { text: qsTr("Next"); onClicked: { playback.queueAlbum(page.album.albumId, true, page.otherForm); said(qsTr("is next")) } }
+                TextButton { text: qsTr("Queue"); onClicked: { playback.queueAlbum(page.album.albumId, false, page.otherForm); said(qsTr("added")) } }
                 TextButton {
                     id: moreButton
                     text: qsTr("More…")
@@ -195,8 +211,10 @@ BrowsePage {
             withFormat: page.album.formats === true
             withPlays: true
             onPlayed: row => playback.playAlbum(page.album.albumId, row, page.otherForm)
-            onQueued: (trackId, next) => playback.queueTrack(trackId, next)
-            onListed: trackId => ApplicationWindow.window.choosePlaylist([trackId], 0, false)
+            // (The list is the stereo one; what is heard, queued or kept is the form chosen.)
+            heardFor: trackIds => page.otherForm ? library.otherForms(trackIds) : trackIds
+            onQueued: (trackId, next) => playback.queueTrack(heardFor([trackId])[0], next)
+            onListed: trackId => ApplicationWindow.window.choosePlaylist(heardFor([trackId]), 0, false)
         }
     }
 }

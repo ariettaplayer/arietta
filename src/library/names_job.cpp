@@ -94,9 +94,11 @@ NamesResult write_library_names(Library& library, int64_t album, int64_t track, 
 			Library::Together change(library);
 			for (const int64_t id : work.tracks)
 				for (const auto& [field, value] : work.names) {
-					if (options.what == Written::Ratings) library.file_says_rating(id, std::atoi(value.c_str()));
+					// (What the file says now, which may be a star above the half asked for: noted as anything
+					// else, the next reading would take the file's for a new rating by another program.)
+					if (options.what == Written::Ratings) library.file_says_rating(id, prepared.rating >= 0 ? prepared.rating : std::atoi(value.c_str()));
 					else if (options.what == Written::Loudness) library.file_says_loudness(id, field, parse_number(value));
-					else library.uncorrect(id, field);
+					else library.uncorrect(id, field, true);
 				}
 			change.done();
 			if (prepared.same) ++result.already;

@@ -3,6 +3,7 @@
 // The folder watch: what counts as a change, and that many changes are one report.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -14,6 +15,8 @@
 #include <sys/resource.h>
 #endif
 
+#include "engine/path_text.h"
+#include "library/walk.h"
 #include "library/watch.h"
 #include "portable.h"
 #include "test_files.h"
@@ -236,6 +239,57 @@ TEST(FolderWatch, OtherFoldersCanBeGivenWhileItRuns) {
 	w.watch->wait_until_watching();
 	EXPECT_EQ(w.watch->state().folders, 0u);
 	fs::remove_all(second);
+}
+
+// NTFS keeps any sixteen-bit units as a name, also half of the pair that is one emoji (a title cut
+// short in its middle). Such a name has no text: it is shown as near as it gets, and nothing that
+// lists a folder may throw over it (on the watch's thread that ended Arietta, at every start).
+TEST(FolderWatch, ANameWithoutATextIsShownAsNearAsItGets) {
+	std::string text;
+	EXPECT_TRUE(listed_name(fs::path("folder") / "01 whole.flac", text));
+	EXPECT_EQ(text, "folder/01 whole.flac");
+#ifdef _WIN32
+	const wchar_t half[] = {L'0', L'1', L' ', 0xD83D, L'.', L'f', L'l', L'a', L'c', 0};
+	const wchar_t other_half[] = {0xDE00, L'x', 0}, turned[] = {0xDE00, 0xD83D, 0}, whole[] = {0xD83D, 0xDE00, L'!', 0};
+	EXPECT_FALSE(listed_name(fs::path(half), text));
+	EXPECT_EQ(text, "01 \xEF\xBF\xBD.flac");
+	EXPECT_FALSE(listed_name(fs::path(L"C:\\Music") / fs::path(half), text));
+	EXPECT_EQ(text, "C:/Music/01 \xEF\xBF\xBD.flac");
+	EXPECT_FALSE(listed_name(fs::path(other_half), text));
+	EXPECT_EQ(text, "\xEF\xBF\xBDx");
+	EXPECT_FALSE(listed_name(fs::path(turned), text));
+	EXPECT_TRUE(listed_name(fs::path(whole), text));
+	EXPECT_EQ(text, "\xF0\x9F\x98\x80!");
+#endif
+}
+
+// A folder and a file under such names (made up: no disk of the tests keeps one) are passed by, and
+// what lies beside them is watched.
+TEST(FolderWatch, NamesWithoutATextAreNotGoneInto) {
+	NEEDS_A_WATCH();
+	test_system::set_variable("ARIETTA_TEST_NAMELESS", "half ");
+	{
+		Watched w("watch-nameless");
+		fs::create_directories(w.root / "half a folder" / "below");
+		fs::create_directories(w.root / "a folder");
+		w.put("half a file.flac");
+		w.watch->set_roots({w.root.generic_string()});
+		w.watch->wait_until_watching();
+		std::vector<std::string> seen;
+		std::vector<std::pair<std::string, bool>> nameless;
+		walk_folders(w.root, {}, [&](const WalkedFolder& folder) {
+			seen.push_back(folder.inside);
+			nameless.insert(nameless.end(), folder.nameless.begin(), folder.nameless.end());
+			return true;
+		});
+		std::sort(nameless.begin(), nameless.end());
+		EXPECT_EQ(seen, (std::vector<std::string>{"", "a folder"}));
+		EXPECT_EQ(nameless, (std::vector<std::pair<std::string, bool>>{{"half a file.flac", false}, {"half a folder", true}}));
+		w.reported();                          // what was put there above
+		w.put("a folder/new.flac");
+		EXPECT_TRUE(w.reported());
+	}
+	test_system::unset_variable("ARIETTA_TEST_NAMELESS");
 }
 
 TEST(FolderWatch, CanBeTakenDownWhileChangesArePending) {

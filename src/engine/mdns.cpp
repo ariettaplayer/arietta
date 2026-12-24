@@ -246,7 +246,7 @@ std::vector<MdnsService> mdns_find(const std::vector<std::string>& kinds, int wa
 	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
 	for (;;) {
 		const int left = (int)std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
-		if (left <= 0) break;
+		if (left <= 0 || net::given_up()) break;
 		std::string packet, from;
 		// Both ways in turn, a little at a time.
 		const int step = std::min(left, 25);

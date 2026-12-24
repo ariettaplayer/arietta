@@ -385,13 +385,20 @@ static int rating_in(TagLib::File* file, const TagLib::PropertyMap& map) {
 	}
 	if (auto* asf = dynamic_cast<ASF::File*>(file); asf && asf->tag()) {
 		const ASF::AttributeListMap& attributes = asf->tag()->attributeListMap();
-		if (const auto it = attributes.find("FMPS/Rating"); it != attributes.end() && !it->second.isEmpty())
-			if (const int r = rating_from_fraction(text(it->second.front().toString()))) return r;
+		int shared = 0;
 		if (const auto it = attributes.find("WM/SharedUserRating"); it != attributes.end() && !it->second.isEmpty()) {
 			const unsigned v = it->second.front().toUInt();
 			// Kid3's thresholds: half way between two stars' values.
-			if (v > 0) return v < 13 ? 2 : v < 38 ? 4 : v < 63 ? 6 : v < 87 ? 8 : 10;
+			if (v > 0) shared = v < 13 ? 2 : v < 38 ? 4 : v < 63 ? 6 : v < 87 ? 8 : 10;
 		}
+		if (const auto it = attributes.find("FMPS/Rating"); it != attributes.end() && !it->second.isEmpty()) {
+			const std::string said = text(it->second.front().toString());
+			// Two figures behind the point: Arietta wrote both. Where they do not fit any more, somebody gave
+			// another rating since where Windows keeps one, which leaves the fraction as it is.
+			const bool ours = said.size() == 4 && said[1] == '.' && said[3] == '0';
+			if (const int r = rating_from_fraction(said); r > 0 && !(ours && shared > 0 && shared != (r + 1) / 2 * 2)) return r;
+		}
+		if (shared > 0) return shared;
 	}
 	return 0;
 }

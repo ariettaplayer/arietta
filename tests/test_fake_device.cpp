@@ -15,14 +15,17 @@
 #include <iterator>
 #include <mutex>
 #include <random>
+#include <set>
 #include <thread>
 
+#include "alt_settings.h"
 #include "dolby_test_frames.h"
 #include "engine/alsa_output.h"
 #include "engine/dither.h"
 #include "engine/bitstream.h"
 #include "engine/device_check.h"
 #include "engine/player.h"
+#include "engine/pw_loop.h"
 #include "engine/self_test.h"
 #include "fake_alsa_device.h"
 #include "resampled_pcm.h"
@@ -1252,6 +1255,58 @@ TEST(WithoutPipeWire, NothingToPlayToSaysWhy) {
 	EXPECT_NE(why.find("default"), std::string::npos) << why;
 }
 
+// ALSA's default device leads to PipeWire on most systems of today. Where PipeWire is not there it
+// is not opened at all: PipeWire's plugin then starts and stops a thread of its own, and before
+// 1.6.12 now and then waited for that thread for ever (on Ubuntu 26.04 the app's tests stood still
+// for four hours in it). The stand-in takes the plugin's place and would open.
+TEST(WithoutPipeWire, ADefaultDeviceThatLeadsToPipeWireIsNotOpened) {
+	NoPipeWire none;
+	int n = 0;
+	for (const char* definition : {"{ type pipewire }", "{ type plug  slave.pcm { type pipewire } }", "{ type plug  slave.pcm \"arietta_named\" }", "\"arietta_named\"", "{ type asym  playback.pcm \"arietta_named\"  capture.pcm \"null\" }"}) {
+		SCOPED_TRACE(definition);
+		FakeDevices devices("leads-" + std::to_string(++n), "pcm.arietta_named { type pipewire }\npcm.arietta_card { type hw  card 77 }");
+		devices.as_default(std::string(definition) + "\npcm_type.pipewire { lib \"" ARIETTA_FAKE_ALSA_PLUGIN "\"  open \"_snd_pcm_arietta_fake_open\" }");
+		std::string why;
+		EXPECT_TRUE(list_outputs(Route::Shared, &why).empty());
+		EXPECT_NE(why.find("leads to PipeWire, which is not running"), std::string::npos) << why;
+		EXPECT_TRUE(alsa_leads_to_pipewire("default"));
+		EXPECT_FALSE(alsa_leads_to_pipewire("arietta_card"));
+		EXPECT_FALSE(alsa_leads_to_pipewire("null"));
+		EXPECT_FALSE(alsa_leads_to_pipewire("hw:0,0"));
+		EXPECT_FALSE(alsa_leads_to_pipewire("there-is-no-such-device"));
+		AlsaOutput out("default");
+		std::string error;
+		AudioFormat cd;
+		cd.rate = 44100, cd.channels = 2, cd.bits = 16;
+		EXPECT_FALSE(out.open(cd, &error));
+		EXPECT_NE(error.find("leads to PipeWire, which is not running"), std::string::npos) << error;
+	}
+}
+
+// A loop of ours is in its thread once start_thread_loop() is back: only then is a stop heard by a
+// PipeWire before 1.6.12. Where the thread is not in the loop yet, what is asked of the loop runs in
+// the asking thread, which is how this tells (some of the rounds, with pw_thread_loop_start alone).
+TEST(PwLoop, IsInItsThreadOnceItIsStarted) {
+	pw_init(nullptr, nullptr);
+	for (int i = 0; i < 300; ++i) {
+		pw_thread_loop* loop = new_thread_loop("arietta-test");
+		ASSERT_NE(loop, nullptr);
+		start_thread_loop(loop);
+		// Asked without waiting inside PipeWire: before 1.6 that wants the loop's lock held, or it hangs.
+		static std::atomic<int> ran;   // 1: in the loop's thread, 2: in this one
+		ran = 0;
+		const std::thread::id here = std::this_thread::get_id();
+		pw_loop_invoke(pw_thread_loop_get_loop(loop), [](spa_loop*, bool, uint32_t, const void* asker, size_t, void*) {
+			ran = *static_cast<const std::thread::id*>(asker) == std::this_thread::get_id() ? 2 : 1;
+			return 0;
+		}, 0, &here, sizeof here, false, nullptr);
+		for (int waited = 0; ran == 0 && waited < 5000; ++waited) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		EXPECT_EQ(ran, 1) << "round " << i;
+		pw_thread_loop_stop(loop);
+		pw_thread_loop_destroy(loop);
+	}
+}
+
 // A Dolby Digital stream for a receiver, paused and resumed, then a jump: the device runs on with
 // pause bursts all the while, so that the receiver keeps the stream (until 2026-12-06 the device
 // was stopped, and an AV receiver took half a second to find the stream again each time). What
@@ -1716,4 +1771,179 @@ TEST(FakeDevice, TheSelfTestThroughACardsLoopback) {
 	ASSERT_EQ(results.size(), 1u);
 	EXPECT_FALSE(results[0].clean());
 	EXPECT_FALSE(results[0].verdict.found) << words_of(results[0].verdict);
+}
+
+// Devices whose sample formats, channel counts and rates go together only in some combinations, as
+// a USB device with several settings has them (alt_settings.h). Until 2026-12-24 the direct output
+// chose the sample format first, by itself, and then refused the file: "the device does not run at
+// 44.1 kHz", of a device that plays 16 bits at 44.1 kHz.
+namespace alt {
+
+// Samples no two frames of which are alike for a long way, none of them zero.
+std::string counting_wav(const std::string& name, unsigned channels, uint32_t rate, unsigned bits, uint32_t frames, test_files::Bytes* samples = nullptr) {
+	test_files::Bytes data;
+	const uint32_t most = (1u << (bits - 2)) - 1;
+	for (uint32_t i = 0; i < frames * channels; ++i) test_files::put_le(data, 1 + (i * 2654435761u >> 3) % most, int(bits / 8));
+	if (samples) *samples = data;
+	return test_files::write_file(name, test_files::wav(channels, rate, bits, data));
+}
+
+struct Heard {
+	struct Track {
+		std::string path;
+		bool exact;
+	};
+	std::vector<Track> tracks;
+	std::vector<std::string> errors, notices;
+	std::vector<uint32_t> rates;               // what the output lists
+	bool ended = false;
+	bool said(const std::string& words) const {
+		return std::any_of(notices.begin(), notices.end(), [&](const std::string& n) { return n.find(words) != std::string::npos; });
+	}
+};
+
+Heard play(const std::vector<std::string>& files, double limit = 15, int bits = 0) {
+	Heard h;
+	auto out = std::make_unique<AlsaOutput>("arietta_fake_alt");
+	out->set_trust_clock(true);
+	h.rates = out->capabilities().rates;
+	Player player(std::move(out));
+	player.set_output_bits(bits);
+	std::mutex m;
+	PlayerEvents events;
+	events.on_track = [&](const NowPlaying& n) { std::lock_guard lock(m); h.tracks.push_back({n.output_path, n.exact}); };
+	events.on_error = [&](const std::string& e) { std::lock_guard lock(m); h.errors.push_back(e); };
+	events.on_notice = [&](const std::string& n) { std::lock_guard lock(m); h.notices.push_back(n); };
+	player.set_events(events);
+	std::vector<TrackRef> queue;
+	for (const std::string& f : files) queue.push_back(TrackRef{f});
+	std::atomic<bool> done{false};
+	std::thread t([&] { player.run(queue); done = true; });
+	const auto start = std::chrono::steady_clock::now();
+	while (!done && std::chrono::steady_clock::now() - start < std::chrono::duration<double>(limit)) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	h.ended = done;
+	if (!done) player.stop();
+	t.join();
+	for (const Heard::Track& track : h.tracks) std::printf("    played: %s\n", track.path.c_str());
+	for (const std::string& n : h.notices) std::printf("    notice: %s\n", n.c_str());
+	for (const std::string& e : h.errors) std::printf("    error: %s\n", e.c_str());
+	return h;
+}
+
+// The device's bytes from the first that is no silence on begin with exactly these.
+bool holds(const test_files::Bytes& played, const test_files::Bytes& want, size_t frame) {
+	size_t from = 0;
+	while (from < played.size() && played[from] == 0) ++from;
+	from -= from % frame;
+	return played.size() - from >= want.size() && std::equal(want.begin(), want.end(), played.begin() + std::ptrdiff_t(from));
+}
+
+const std::vector<AltSetting> kNarrowAndWide = {{{SND_PCM_FORMAT_S16_LE}, {2}, {44100, 48000}}, {{SND_PCM_FORMAT_S24_3LE}, {2}, {96000}}};
+const char* const kBoth = "rates [ 44100 48000 96000 ]  formats [ S16_LE S24_3LE ]";
+
+// The stand-in that lists all of it, and what it plays.
+std::string device(FakeDevices& devices, const std::string& lists) {
+	const std::string record = devices.path("played.raw");
+	std::ofstream(devices.path("devices.conf"), std::ios::app) << "pcm.arietta_fake_alt { type arietta_fake  " << lists << "  record \"" << record << "\" }\n";
+	return record;
+}
+
+}  // namespace alt
+
+// 16 bits at 44.1 and 48 kHz where 24-bit samples go with 96 kHz only: in the narrow ones, every
+// sample; and 24 bits at the one rate they go with.
+TEST(FakeDevice, SamplesGoOutInTheFormatThatGoesWithTheirRate) {
+	const AltSettings settings(alt::kNarrowAndWide);
+	for (const auto& [bits, rate] : {std::pair{16u, 44100u}, std::pair{16u, 48000u}, std::pair{24u, 96000u}}) {
+		SCOPED_TRACE(std::to_string(bits) + " bits, " + std::to_string(rate) + " Hz");
+		FakeDevices devices("alt-one-" + std::to_string(rate), "");
+		const std::string record = alt::device(devices, alt::kBoth);
+		test_files::Bytes samples;
+		const alt::Heard h = alt::play({alt::counting_wav("alt-one.wav", 2, rate, bits, rate / 2, &samples)});
+		EXPECT_EQ(h.rates, (std::vector<uint32_t>{44100, 48000, 96000}));
+		EXPECT_TRUE(h.ended);
+		EXPECT_TRUE(h.errors.empty() && h.notices.empty());
+		ASSERT_EQ(h.tracks.size(), 1u);
+		EXPECT_TRUE(h.tracks[0].exact) << h.tracks[0].path;
+		EXPECT_TRUE(alt::holds(read_all(record), samples, 2 * bits / 8));
+	}
+}
+
+// 24 bits at 44.1 kHz there: they are resampled to the rate their bits go with, and that is said.
+// Between two files of 16 bits, which it takes nothing from: those are exact.
+TEST(FakeDevice, WhatOneTrackCannotHaveIsNotTakenFromTheNext) {
+	const AltSettings settings(alt::kNarrowAndWide);
+	FakeDevices devices("alt-sequence", "");
+	const std::string record = alt::device(devices, alt::kBoth);
+	test_files::Bytes last;
+	const std::string a = alt::counting_wav("alt-a16.wav", 2, 44100, 16, 22050), b = alt::counting_wav("alt-b24.wav", 2, 44100, 24, 22050),
+	                  c = alt::counting_wav("alt-c16.wav", 2, 44100, 16, 22050, &last);
+	const alt::Heard h = alt::play({a, b, c}, 20);
+	EXPECT_TRUE(h.ended);
+	EXPECT_TRUE(h.errors.empty());
+	EXPECT_TRUE(h.said("does not take 24 bits in 2 channels at 44.1 kHz"));
+	EXPECT_TRUE(h.said("resamples to 96.0 kHz"));
+	EXPECT_FALSE(h.said("cannot run at 44.1 kHz"));          // it can, and does before and after
+	ASSERT_EQ(h.tracks.size(), 3u);
+	EXPECT_TRUE(h.tracks[0].exact) << h.tracks[0].path;
+	EXPECT_FALSE(h.tracks[1].exact);
+	EXPECT_NE(h.tracks[1].path.find("reduced to 24 bits"), std::string::npos) << h.tracks[1].path;     // from a resampler's doubles
+	EXPECT_TRUE(h.tracks[2].exact) << h.tracks[2].path;
+	EXPECT_TRUE(alt::holds(read_all(record), last, 4));      // (each stream writes the record anew: this is the last)
+}
+
+// A device of six channels that takes them at 48 kHz only: 5.1 at 44.1 kHz is resampled, in all six.
+TEST(FakeDevice, SixChannelsAtARateTheyDoNotGoWithAreResampled) {
+	const AltSettings settings({{{SND_PCM_FORMAT_S16_LE}, {2}, {44100, 48000}}, {{SND_PCM_FORMAT_S16_LE}, {6}, {48000}}});
+	FakeDevices devices("alt-six", "");
+	const std::string record = alt::device(devices, "rates [ 44100 48000 ]  formats [ S16_LE ]  channels [ 2 6 ]  chmaps [ \"FL,FR\" \"FL,FR,FC,LFE,RL,RR\" ]");
+	const alt::Heard h = alt::play({alt::counting_wav("alt-six.wav", 6, 44100, 16, 22050)});
+	EXPECT_TRUE(h.ended);
+	EXPECT_TRUE(h.errors.empty());
+	ASSERT_EQ(h.tracks.size(), 1u);
+	EXPECT_TRUE(h.said("resamples to 48.0 kHz"));
+	EXPECT_NEAR(double(read_all(record).size()) / (6 * 2), 24000.0, 24000 * 0.5);   // half a second, and what silence follows
+}
+
+// One whose six channels go with 16 bits only, at every rate it has: 24-bit 5.1 is brought to 16
+// bits with dither, at its own rate.
+TEST(FakeDevice, SixChannelsThatGoWithFewerBitsOnlyAreReduced) {
+	const AltSettings settings({{{SND_PCM_FORMAT_S16_LE, SND_PCM_FORMAT_S24_3LE}, {2}, {44100, 48000}}, {{SND_PCM_FORMAT_S16_LE}, {6}, {44100, 48000}}});
+	FakeDevices devices("alt-six-16", "");
+	const std::string record = alt::device(devices, "rates [ 44100 48000 ]  formats [ S16_LE S24_3LE ]  channels [ 2 6 ]  chmaps [ \"FL,FR\" \"FL,FR,FC,LFE,RL,RR\" ]");
+	const alt::Heard h = alt::play({alt::counting_wav("alt-six24.wav", 6, 48000, 24, 24000)});
+	EXPECT_TRUE(h.ended);
+	EXPECT_TRUE(h.errors.empty());
+	ASSERT_EQ(h.tracks.size(), 1u);
+	EXPECT_NE(h.tracks[0].path.find("48.0 kHz, S16_LE"), std::string::npos) << h.tracks[0].path;
+	EXPECT_NEAR(double(read_all(record).size()) / (6 * 2), 24000.0, 24000 * 0.5);
+}
+
+// A number of bits asked for (--bits) that the card has at no rate: that is said once, as the reason
+// why the file does not play. (It was tried, and said, nine times over.) Where another rate goes
+// with it, the file is brought there.
+TEST(FakeDevice, BitsAskedForThatTheCardLacksAreRefusedOnce) {
+	const std::string file = alt::counting_wav("alt-bits.wav", 2, 44100, 24, 22050);
+	const std::string faster = alt::counting_wav("alt-bits-faster.wav", 2, 96000, 24, 48000);      // (goes through the resampler)
+	for (const auto& [bits, which] : {std::pair{-1, file}, std::pair{24, file}, std::pair{24, faster}}) {
+		SCOPED_TRACE(which + " " + std::to_string(bits));
+		FakeDevices devices("alt-bits", "");
+		alt::device(devices, "rates [ 44100 48000 ]  formats [ S16_LE ]");
+		const alt::Heard h = alt::play({which}, 15, bits);
+		EXPECT_TRUE(h.ended);
+		EXPECT_TRUE(h.tracks.empty());
+		ASSERT_EQ(h.errors.size(), 1u);
+		EXPECT_NE(h.errors[0].find("no sample format that carries 24 bits"), std::string::npos) << h.errors[0];
+		EXPECT_EQ(std::set<std::string>(h.notices.begin(), h.notices.end()).size(), h.notices.size());   // nothing twice
+		EXPECT_FALSE(h.said("no sample format")) << "said besides";
+	}
+	const AltSettings settings({{{SND_PCM_FORMAT_S16_LE}, {2}, {44100, 48000}}, {{SND_PCM_FORMAT_S24_3LE}, {2}, {96000}}});
+	FakeDevices devices("alt-bits-96", "");
+	alt::device(devices, "rates [ 44100 48000 96000 ]  formats [ S16_LE S24_3LE ]");
+	const alt::Heard h = alt::play({file}, 15, 24);
+	EXPECT_TRUE(h.ended);
+	EXPECT_TRUE(h.errors.empty()) << h.errors[0];
+	ASSERT_EQ(h.tracks.size(), 1u);
+	EXPECT_NE(h.tracks[0].path.find("resampled to 96.0 kHz by Arietta"), std::string::npos) << h.tracks[0].path;
+	EXPECT_EQ(std::set<std::string>(h.notices.begin(), h.notices.end()).size(), h.notices.size());      // nothing twice
 }

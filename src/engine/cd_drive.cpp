@@ -93,8 +93,13 @@ bool toc_of(CdIo_t* cd, CdToc& toc) {
 
 // The music of a disc in a drive, read ahead of what is played: one reader for each drive while
 // a track of its disc is open, shared by the tracks (the player opens the next track before it
-// lets go of the one that ends), so the drive reads on across a change of track as a CD player
-// does, and a track begins from what is read already.
+// lets go of the one that ends, or that a jump leaves), so the drive reads on across a change of
+// track as a CD player does, and a track begins from what is read already.
+//
+// **It reads one disc, the one that was in the drive when it was made.** A reader that has rested
+// for longer than a disc is changed in (a pause: what it reads ahead is full), or that was given
+// nothing by the drive, asks which disc is in the drive before it reads on: another one is never
+// read under the old one's name.
 //
 // **Plain reads, and why** (measured 2026-12-06 on a slim USB DVD writer): libcdio's paranoia hands nothing out until it has read and checked a whole block of
 // the size it takes the drive's cache to be (1200 sectors, 16 seconds), and to check it reads
@@ -108,16 +113,19 @@ bool toc_of(CdIo_t* cd, CdToc& toc) {
 // silence and counted.
 class CdReader {
 public:
-	static std::shared_ptr<CdReader> of(const std::string& device) {
+	// The reader of the disc `id` ("": of whatever disc is there): the one there is, if it reads
+	// that disc and still can, else one made anew, of the disc that is in the drive now.
+	static std::shared_ptr<CdReader> of(const std::string& device, const std::string& id) {
+		const auto serves = [&](const std::shared_ptr<CdReader>& there) { return there && (id.empty() || there->id() == id) && there->reads(); };
 		{
 			std::lock_guard lock(registry_mutex());
-			if (std::shared_ptr<CdReader> there = registry()[device].lock()) return there;
+			if (std::shared_ptr<CdReader> there = registry()[device].lock(); serves(there)) return there;
 		}
 		// Opened without the registry held: a drive may take seconds to answer.
 		auto made = std::make_shared<CdReader>(device);
 		std::lock_guard lock(registry_mutex());
 		std::weak_ptr<CdReader>& slot = registry()[device];
-		if (std::shared_ptr<CdReader> there = slot.lock()) return there;
+		if (std::shared_ptr<CdReader> there = slot.lock(); serves(there)) return there;
 		slot = made;
 		return made;
 	}
@@ -156,6 +164,11 @@ public:
 	const std::vector<CdAudioTrack>& tracks() const { return tracks_; }
 	const CdText& album() const { return album_; }
 	const CdText& text_of(size_t track) const { return track_text_[track]; }
+	// Whether its disc is still there to be read, as far as is known.
+	bool reads() {
+		std::lock_guard lock(mutex_);
+		return !other_ && broken_at_ == INT32_MAX;
+	}
 
 	// Copies the sectors from `at` on (none at or past `end`) into `out`, at least one and at most
 	// `most`, as many as are read: waits for the first. `damaged` counts those the drive could not
@@ -165,8 +178,9 @@ public:
 		if (at >= end || most == 0) return 0;
 		std::unique_lock lock(mutex_);
 		for (;;) {
-			if (at >= broken_at_ && at < next_ + kReach) throw SourceError("the disc can no longer be read");
 			if (at >= base_ && at < std::min(next_, broken_at_)) break;
+			if (other_) throw SourceError("another disc is in the drive now");
+			if (at >= broken_at_ && at < next_ + kReach) throw SourceError("the disc can no longer be read");
 			if (at < base_ || at >= next_ + kReach || next_ >= end_ || next_ >= broken_at_) {
 				// Elsewhere: the reading begins again there (what is on its way is not kept).
 				++generation_;
@@ -196,6 +210,7 @@ private:
 	static constexpr int32_t kReach = 75;          // a place this far beyond what is read is waited for, not jumped to
 	static constexpr int kTries = 3;               // reads of a sector the drive will not give
 	static constexpr int kGivesUp = 75;            // sectors in a row it gives nothing for: the disc is gone
+	static constexpr std::chrono::milliseconds kRest{2000};   // no disc is changed for another in less
 
 	static std::mutex& registry_mutex() {
 		static std::mutex m;
@@ -229,6 +244,18 @@ private:
 		}
 		return n;
 	}
+	// The disc that is in the drive now, by its table of contents: this one, another or none that
+	// can be read. (By a handle of its own: libcdio reads the table once for each.)
+	enum class Now { Same, Other, None };
+	Now disc_now() {
+		if (slow_ms_ > 0) std::this_thread::sleep_for(std::chrono::milliseconds(slow_ms_));
+		Disc cd(open_disc(device_));
+		CdToc toc;
+		if (!cd || !toc_of(cd.get(), toc)) return Now::None;
+		if (musicbrainz_disc_id(toc) != id_) return Now::Other;
+		cd_ = std::move(cd);
+		return Now::Same;
+	}
 	bool stopping() {
 		std::lock_guard lock(mutex_);
 		return stop_;
@@ -237,20 +264,33 @@ private:
 	void run() {
 		std::vector<uint8_t> piece((size_t)kChunk * kCdSectorBytes);
 		uint8_t bad[kChunk];
+		auto last_read = std::chrono::steady_clock::now();
 		std::unique_lock lock(mutex_);
 		while (!stop_) {
 			// What lies well behind the place played makes room.
 			if (taken_ - kBehind > base_ && taken_ - kBehind <= next_) base_ = taken_ - kBehind;
 			const int32_t room = kRing - (next_ - base_);
 			const int32_t n = std::min({kChunk, end_ - next_, room});
-			if (next_ >= end_ || next_ >= broken_at_ || n < std::min(kChunk, end_ - next_)) {
+			if (other_ || next_ >= end_ || next_ >= broken_at_ || n < std::min(kChunk, end_ - next_)) {
 				wake_.wait(lock);
+				continue;
+			}
+			if (unsure_ || std::chrono::steady_clock::now() - last_read > kRest) {
+				lock.unlock();
+				const Now now = disc_now();
+				last_read = std::chrono::steady_clock::now();
+				lock.lock();
+				other_ = now == Now::Other;
+				unsure_ = now == Now::None;
+				if (unsure_) broken_at_ = next_;
+				come_.notify_all();
 				continue;
 			}
 			const int32_t at = next_;
 			const uint64_t generation = generation_;
 			lock.unlock();
 			const int32_t got = read_drive(at, n, piece.data(), bad);
+			last_read = std::chrono::steady_clock::now();
 			lock.lock();
 			if (generation != generation_ || got <= 0) continue;   // asked to read elsewhere meanwhile
 			for (int32_t i = 0; i < got; ++i) {
@@ -258,7 +298,10 @@ private:
 				std::memcpy(&ring_[slot * kCdSectorBytes], piece.data() + (size_t)i * kCdSectorBytes, kCdSectorBytes);
 				bad_[slot] = bad[i];
 				unread_ = bad[i] ? unread_ + 1 : 0;
-				if (unread_ >= kGivesUp && broken_at_ == INT32_MAX) broken_at_ = at + i;
+				if (unread_ >= kGivesUp && broken_at_ == INT32_MAX) {
+					broken_at_ = at + i;
+					unsure_ = true;
+				}
 			}
 			next_ = at + got;
 			come_.notify_all();
@@ -284,6 +327,8 @@ private:
 	int32_t taken_ = 0;                // where the track being played has got to
 	int32_t broken_at_ = INT32_MAX;    // from here the drive gives nothing any more
 	int unread_ = 0;                   // sectors in a row it gave nothing for
+	bool unsure_ = false;              // the drive gave nothing any more: its disc may be another by now
+	bool other_ = false;               // it is: nothing more is read
 	uint64_t generation_ = 0;          // another each time the reading begins elsewhere
 };
 
@@ -293,7 +338,7 @@ public:
 	explicit CdSource(const TrackRef& ref) {
 		std::string device, id;
 		if (!parse_cd_path(ref.path, device, id)) throw SourceError("not a track of a disc: " + ref.path);
-		reader_ = CdReader::of(device);
+		reader_ = CdReader::of(device, id);
 		if (!id.empty() && reader_->id() != id) throw SourceError("another disc is in the drive now");
 		const std::vector<CdAudioTrack>& tracks = reader_->tracks();
 		if (ref.subtrack < 0 || ref.subtrack >= (int)tracks.size()) throw SourceError("the disc has no track " + std::to_string(ref.subtrack + 1));

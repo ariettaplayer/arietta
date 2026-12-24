@@ -126,6 +126,8 @@ public:
 
 	// For tests: the salt given to the next server added (a fresh random one otherwise).
 	void setSalt(const QString& salt) { fixed_salt_ = salt; }
+	// For tests: how long an answer is waited for while a server is added, in ms.
+	void setWait(int ms) { wait_ = ms; }
 
 signals:
 	void changed();
@@ -161,10 +163,12 @@ private:
 	bool jellyfin_shown() const;
 	static QString jellyfin_address(const Server& s, const QString& path, const QList<std::pair<QString, QString>>& more = {});
 	static QNetworkRequest jellyfin_request(const Server& s, const QString& address);
-	void probe(Server s, const QString& password, bool plain_after);
+	enum class Way { AsTyped, HttpsFirst, LookOnly };      // how it was typed: with http:// or https://; with neither; only whether anything answers in the clear
+	void probe(Server s, const QString& password, Way way);
 	void ping_subsonic(Server s, const QString& password);
 	void sign_in_jellyfin(Server s, const QString& password);
 	void sign_out(const Server& s);                         // a Jellyfin server's token given up
+	void see_out(QNetworkReply* reply);                     // nothing is done with its answer, but it is to get there
 	void kept_now(Server s);                                // a server added, or added again
 	// An album's songs in order, with what it is called (in the Subsonic API's form: name,
 	// artist, year, coverArt), of either kind of server.
@@ -187,6 +191,7 @@ private:
 	Playback* playback_;
 	QString pictures_;
 	QNetworkAccessManager net_;
+	int wait_ = 30000;                 // for each answer while a server is added, in ms
 	mutable QMutex mutex_;             // `servers_` is read by the player's thread too
 	QVector<Server> servers_;
 	RowModel kept_{{"key", "name", "address", "user"}};
@@ -196,7 +201,7 @@ private:
 	QString shown_, view_, view_id_, heading_, heading_by_, heading_picture_;
 	QVector<Shown> history_;
 	QList<QPointer<QNetworkReply>> asking_;
-	QList<QPointer<QNetworkReply>> signing_out_;   // Jellyfin sign-outs on their way, waited for when this goes
+	QList<QPointer<QNetworkReply>> leaving_;   // plays and Jellyfin sign-outs on their way, waited for when this goes
 	int generation_ = 0;               // one more whenever something else is shown: late answers are dropped
 	bool adding_ = false;
 	QString said_;

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// A newer Arietta, said where the listener has asked for that: on Windows nothing else tells of
-// one (no package manager), elsewhere it is a word in passing.
+// A newer Arietta, said where the listener has asked for that: on Windows, and where Arietta was
+// installed from a .deb of its releases, nothing else tells of one; elsewhere it is a word in passing.
 //
 // - **Nothing is asked unless the listener switches it on** (Settings, General, "New releases";
 //   the setting `releases`, off by default) **or presses "Look now"**. Switched on, Arietta asks
@@ -36,6 +36,10 @@ std::vector<int> release_numbers(const QString& version);
 // Whether `version` is a later release than `than` (both as above; false where either is none).
 bool later_release(const QString& version, const QString& than);
 
+// Whether this Arietta was installed from the Microsoft Store (or runs from such a package): the Store
+// brings newer ones by itself, so Arietta neither asks nor looks.
+bool from_store();
+
 class ReleaseWatch : public QObject {
 	Q_OBJECT
 	Q_PROPERTY(bool on READ on WRITE setOn NOTIFY changed)
@@ -48,11 +52,13 @@ class ReleaseWatch : public QObject {
 	Q_PROPERTY(QString own READ own CONSTANT)
 	// Installed as a Flatpak: a release from Arietta's repository comes with the others' updates.
 	Q_PROPERTY(bool flatpak READ flatpak CONSTANT)
+	Q_PROPERTY(bool store READ store CONSTANT)
 	// What it is doing or found, or what went wrong (`failed`), in a sentence.
 	Q_PROPERTY(QString said READ said NOTIFY changed)
 	Q_PROPERTY(bool failed READ failed NOTIFY changed)
-	// Whether to ask the listener at this start if Arietta may look (Windows, where nothing else
-	// tells of a newer one): asked once, never where it is on already or was answered.
+	// Whether to ask the listener at this start if Arietta may look (packages of which nothing else
+	// tells of a newer one: ARIETTA_ASK_RELEASES in CMakeLists.txt): asked once, never where it is
+	// on already or was answered.
 	Q_PROPERTY(bool askFirst READ askFirst NOTIFY changed)
 
 public:
@@ -70,6 +76,7 @@ public:
 	QString page() const;
 	QString own() const;
 	bool flatpak() const;
+	bool store() const { return from_store(); }
 	QString said() const { return said_; }
 	bool failed() const { return failed_; }
 
@@ -79,7 +86,7 @@ public:
 	// that got none). The hourly timer calls it; so may a test.
 	void lookIfDue();
 
-	// Whether this start may ask (main.cpp: on Windows, never for a picture); off unless set.
+	// Whether this start may ask (main.cpp: where built with ARIETTA_ASK_RELEASES, never for a picture); off unless set.
 	void setMayAsk(bool may) { may_ask_ = may; emit changed(); }
 	bool askFirst() const;
 	// The listener's answer to that question: kept as asked, and the setting as answered.

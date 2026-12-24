@@ -63,7 +63,7 @@ class Shelves {
 public:
 	explicit Shelves(Db& db) {
 		Statement s = db.prepare("SELECT f.id, r.path, f.path, t.id, t.title, COALESCE(t.rating, 0), t.play_count, t.skip_count, COALESCE(t.last_played, 0), t.artist"
-		                         " FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root ORDER BY f.id, t.id");
+		                         " FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root WHERE t.aside = 0 OR f.problem IS NOT NULL ORDER BY f.id, t.id");
 		int64_t last_file = 0;
 		while (s.step()) {
 			const int64_t file = s.integer(0);

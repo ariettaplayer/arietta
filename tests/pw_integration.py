@@ -283,6 +283,13 @@ class Player:
         size = os.fstat(self.out.fileno()).st_size
         return text in os.pread(self.out.fileno(), size, 0).decode('utf-8', 'replace')
 
+    def path_now(self):
+        """The path line printed last (the player is still running)."""
+        size = os.fstat(self.out.fileno()).st_size
+        text = re.sub(r'\x1b\[K', '', os.pread(self.out.fileno(), size, 0).decode('utf-8', 'replace'))
+        paths = [line.strip() for line in re.split(r'[\r\n]', text) if line.strip().startswith('output:')]
+        return paths[-1] if paths else ''
+
     def finish(self, seconds):
         """Waits for the player to end by itself. Returns its exit code, or None if it had to be killed."""
         try:
@@ -2126,6 +2133,92 @@ def a_second_start_hands_over_to_the_app_that_runs(t, inst, exe, files):
 
 
 @scenario
+def a_start_while_the_last_one_ends_becomes_the_app(t, inst, exe, files):
+    """Arietta told to quit waits a moment for a server of the listener's own to take the last play: a file opened meanwhile is not handed to the one that ends, but played by the start that opened it"""
+    import http.server
+    here = os.path.dirname(os.path.abspath(exe))
+    app = os.path.join(here, 'arietta')
+    if not os.path.exists(app):
+        t.note('the app is not built (no Qt): nothing to test')
+        return
+    env = app_env(inst)
+    song = open(files['count6'], 'rb').read()
+    asked = []
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            what = self.path.split('?')[0]
+            asked.append(what)
+            if what == '/rest/scrobble.view':
+                time.sleep(1.7)
+            body = song if what == '/rest/stream.view' else b'{"subsonic-response": {"status": "ok", "version": "1.16.1"}}'
+            try:
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    db, state = os.path.join(inst.work, 'ending-library.db'), os.path.join(inst.work, 'ending-state.json')
+    with open(state, 'w') as f:
+        json.dump({'version': 1, 'index': 0, 'settings': {'releasesAsked': True, 'servers': [
+            {'key': 'k1', 'product': 'navidrome', 'address': 'http://127.0.0.1:%d' % server.server_port, 'user': 'me', 'salt': 's', 'token': 't'}]}}, f)
+    with open(state + '.queue', 'w') as f:
+        json.dump([{'path': 'server:k1/so-1', 'subtrack': -1, 'from': 0, 'to': -1, 'track': 0, 'title': 'Song', 'artist': 'Band', 'album': 'Album', 'seconds': 6}], f)
+    base = [app, '--library', db, '--state', state, '--silent', '--no-mpris']
+
+    def tell(*args):
+        done = subprocess.run(base + list(args), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        return done.returncode, done.stdout.decode('utf-8', 'replace').strip()
+
+    def place():
+        code, said = tell('--what', '--json')
+        try:
+            answer = json.loads(said)
+        except ValueError:
+            return 0
+        return answer.get('position', 0) if answer.get('playing') else 0
+
+    first = subprocess.Popen(base + ['--play', '--quit-after', '40'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    second = None
+    try:
+        end = time.monotonic() + 20
+        while place() < 3.4 and time.monotonic() < end:
+            time.sleep(0.1)
+        code, said = tell('--quit')
+        t.expect(code == 0, '--quit: %s, %r' % (code, said))
+        end = time.monotonic() + 5
+        while '/rest/scrobble.view' not in asked and time.monotonic() < end:
+            time.sleep(0.02)
+        t.expect('/rest/scrobble.view' in asked, 'the server was not told of the play: %r' % asked)
+        t.expect(first.poll() is None, 'the first one did not wait for the server: nothing is tried here')
+        second = subprocess.Popen(base + [files['count6'], '--quit-after', '40'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        first.wait(20)
+        end = time.monotonic() + 10
+        while place() <= 0 and second.poll() is None and time.monotonic() < end:
+            time.sleep(0.1)
+        t.expect(second.poll() is None, 'the start that opened a file ended with %s: it was handed to the one that was ending' % second.poll())
+        code, said = tell('--what')
+        t.expect(code == 0 and said.startswith('Playing: '), 'the file opened is not played: %s, %r' % (code, said))
+        t.note('after the first one had gone: ' + ' / '.join(said.splitlines()[:2]))
+        tell('--quit')
+        second.wait(20)
+    finally:
+        for p in (first, second):
+            if p and p.poll() is None:
+                p.kill()
+                p.wait()
+        server.shutdown()
+
+
+@scenario
 def next_while_paused(t, inst, exe, files):
     """"next" during a pause: the next track is shown at once, nothing plays until the pause ends"""
     rec = Recorder(inst, 48000)
@@ -2262,6 +2355,88 @@ class CardInParts:
             relay.wait()
         self.inst.remove_sink(CARD)
         time.sleep(0.3)
+
+
+class StandInCards:
+    """Sound cards as the sound system plays to them, without a card: PipeWire's own ALSA sinks on
+    the stand-in ALSA device (fake_alsa_device.cpp), in a private sound system of their own whose
+    ALSA configuration names nothing else. What a card is given, behind everything PipeWire does to
+    the samples, is in a file (`given`). They are sound devices to whoever looks, so DSD over PCM
+    needs no leave to go to them."""
+
+    def __init__(self, t, inst, files, cards=('card_a', 'card_b'), rates='44100 48000 88200 96000 176400 192000'):
+        self.work = tempfile.mkdtemp(prefix='cards-', dir=inst.work)
+        plugin = os.path.join(files['native_build'], 'libasound_module_pcm_arietta_fake.so')
+        if not t.expect(os.path.isfile(plugin), 'build asound_module_pcm_arietta_fake or set --native-build'):
+            raise RuntimeError('no stand-in device')
+        config = os.path.join(self.work, 'alsa.conf')
+        with open(config, 'w') as f:
+            f.write('pcm_type.arietta_fake { lib "%s" }\n' % plugin)
+            for card in cards:
+                f.write('pcm.%s { type arietta_fake rates [ %s ] formats [ S32_LE ] record "%s" }\n' % (card, rates, self.file(card)))
+        self.inst = Instance(self.work)
+        self.inst.env['ALSA_CONFIG_PATH'] = config
+
+    def __enter__(self):
+        try:
+            self.inst.start()
+        except BaseException:
+            self.inst.stop()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.inst.stop()
+
+    def file(self, card):
+        return os.path.join(self.work, card + '.raw')
+
+    def add(self, card, text, more=''):
+        r = self.inst.tool('pw-cli', 'create-node', 'adapter',
+                           '{ factory.name=api.alsa.pcm.sink node.name=%s node.description="%s" media.class=Audio/Sink object.linger=true '
+                           'api.alsa.path=%s device.api=alsa %s }' % (card, text, card, more))
+        wait_for(lambda: self.inst.node_id(card) is not None, 5, 'no %s: %s' % (card, r.stderr))
+        time.sleep(0.5)
+
+    def default(self, card):
+        self.inst.tool('wpctl', 'set-default', str(self.inst.node_id(card)))
+        time.sleep(0.5)
+
+    def move_arietta(self, exe, music, card):
+        """Plays to the default output and moves the stream to `card`, as the listener does it in the
+        desktop's volume mixer. The session manager keeps that: Arietta's streams go there from now on."""
+        player = Player(self.inst, exe, [music])
+        wait_for(lambda: player.path_now(), 10, 'nothing plays')
+        self.inst.tool('pw-metadata', str(self.inst.node_id('arietta')), 'target.object', str(self.props(card)['object.serial']), 'Spa:Id')
+        time.sleep(2.0)
+        player.key(b'q')
+        player.finish(10)
+
+    def lead(self, card, leader, on=True):
+        """What plays to `card` is recorded from its monitor for `leader`, as a program that takes an
+        echo away does it (or no longer): the two then run in one graph, which one of them leads."""
+        for side in ('FL', 'FR'):
+            self.inst.tool('pw-link', *([] if on else ['-d']), '%s:monitor_%s' % (card, side), '%s:playback_%s' % (leader, side))
+
+    def props(self, card):
+        for o in self.inst.dump():
+            if o.get('type') == 'PipeWire:Interface:Node' and o['info'].get('props', {}).get('node.name') == card:
+                return o['info']['props']
+        return {}
+
+    def forget(self, card):
+        """Empties what the card was given so far. Where the card stays open it goes on writing at its
+        place, and what was there before reads as silence."""
+        time.sleep(0.3)
+        if os.path.exists(self.file(card)):
+            os.truncate(self.file(card), 0)
+
+    def given(self, card):
+        if not os.path.exists(self.file(card)):
+            return b''
+        with open(self.file(card), 'rb') as f:
+            data = f.read()
+        return data[:len(data) // 8 * 8]
 
 
 @scenario
@@ -2447,6 +2622,380 @@ def surround_is_mixed_down_at_the_levels_chosen(t, inst, exe, files):
             else:
                 t.expect(abs(got - level) < 0.01, 'the tone of %d Hz is on the %s at %.3f dB, expected %.3f' % (hz, side, got, level))
         t.note('%s: %s' % (side, ', '.join(found)))
+
+
+def reached_as_sent(pcm, frames):
+    """Whether a counter file reached a card with its samples unchanged: (yes or no, in words). On a busy
+    machine the private sound system, which has no real-time priority, now and then loses a block or puts
+    a silent one in its place; what changes the samples changes nearly all of them."""
+    pieces, strange = counter_segments(pcm)
+    came = sum(last - first + 1 for first, last, _, _ in pieces)
+    return strange < 0.01 * frames and came > 0.9 * frames, '%d of %d frames as sent, %d changed' % (came, frames, strange)
+
+
+@scenario
+def a_card_without_a_route_is_turned_down_by_the_sound_system(t, inst, exe, files):
+    """the Pro Audio profile: the card's volume is applied to the samples, said so, and DoP is refused"""
+    wave_file, frames = files['count6'], files['count6_frames']
+    with StandInCards(t, inst, files) as cards:
+        # As PipeWire has them: a card in the Pro Audio profile has no route (nobody to set its own
+        # volume control), one in an ordinary profile has.
+        cards.add('card_a', 'Pro card', 'device.id=4242 device.routes=0')
+        cards.add('card_b', 'Card with a route', 'device.id=4243 device.routes=1')
+
+        def play(card, *args):
+            cards.forget(card)
+            player = Player(cards.inst, exe, ['--target', card] + list(args))
+            code = player.finish(30)
+            t.note('%s: %s' % (card, player.last_path() or player.lines[-1:]))
+            return player, code, cards.given(card)
+
+        player, code, pcm = play('card_a', wave_file)
+        t.expect(code == 0 and player.last_path() == 'output: bit-perfect to Pro card (48.0 kHz, S32LE)', 'at full volume: ' + player.last_path())
+        same, words = reached_as_sent(pcm, frames)
+        t.expect(same, 'at full volume: ' + words)
+
+        cards.inst.set_volume('card_a', 0.7937005)            # half, as a desktop's volume control does it
+        player, code, pcm = play('card_a', wave_file)
+        t.expect(not reached_as_sent(pcm, frames)[0], 'the volume left the samples alone: this test says nothing')
+        t.expect('not bit-perfect: device volume -6.0 dB applied in software' in player.last_path(), 'turned down: ' + player.last_path())
+        t.expect('own volume control' not in player.last_path(), 'put down to the card itself: ' + player.last_path())
+        player, code, pcm = play('card_a', '--dsd', 'dop', files['rand6'])
+        t.expect(code == 1 and player.said('DSD over PCM is not possible: device volume -6.0 dB applied in software'), 'DoP not refused: %s' % player.lines[-2:])
+        t.expect(not any(pcm), 'DoP words went through a volume')
+
+        # The same numbers from a card whose route has its own control do it: nothing touches the samples.
+        cards.inst.tool('pw-cli', 'set-param', str(cards.inst.node_id('card_b')), 'Props', '{ channelVolumes: [ 0.5, 0.5 ], softVolumes: [ 1.0, 1.0 ] }')
+        player, code, pcm = play('card_b', wave_file)
+        same, words = reached_as_sent(pcm, frames)
+        t.expect(same, 'with a route: ' + words)
+        t.expect(player.last_path() == "output: bit-perfect to Card with a route (48.0 kHz, S32LE); then the device's own volume control at -6.0 dB",
+                 'with a route: ' + player.last_path())
+        cards.inst.tool('pw-cli', 'set-param', str(cards.inst.node_id('card_b')), 'Props',
+                        '{ mute: true, softMute: false, channelVolumes: [ 1.0, 1.0 ], softVolumes: [ 1.0, 1.0 ] }')
+        player, code, pcm = play('card_b', wave_file)
+        same, words = reached_as_sent(pcm, frames)
+        t.expect(same, 'muted by its own control: ' + words)
+        t.expect(player.last_path() == "output: bit-perfect to Card with a route (48.0 kHz, S32LE); then the device's own volume control is muted",
+                 'muted by its own control: ' + player.last_path())
+
+
+@scenario
+def a_card_on_the_clock_of_another_is_resampled(t, inst, exe, files):
+    """a card that follows another device's clock: PipeWire resamples for it, the path says so, DoP is refused"""
+    wave_file, frames = files['count6'], files['count6_frames']
+    one_graph = 'node.group=together'
+    for kind, a, b, own in (('two cards', 'api.alsa.pcm.card=7', 'api.alsa.pcm.card=8', False),
+                            ('clocks with names', 'clock.name=clock.one', 'clock.name=clock.two', False),
+                            ('two outputs of one card', 'api.alsa.pcm.card=7', 'api.alsa.pcm.card=7', True),
+                            ('one clock for both', 'clock.name=word.clock', 'clock.name=word.clock', True),
+                            ('a virtual output leads', 'api.alsa.pcm.card=7', None, False)):
+        with StandInCards(t, inst, files) as cards:
+            cards.add('card_a', 'Listening card', 'device.id=4242 device.routes=1 priority.driver=1000 %s %s' % (one_graph, a))
+            if b:
+                cards.add('card_b', 'Leading card', 'device.id=4243 device.routes=1 priority.driver=2000 %s %s' % (one_graph, b))
+            else:
+                cards.inst.tool('pw-cli', 'create-node', 'adapter',
+                                '{ factory.name=support.null-audio-sink node.name=card_b node.description="Leading card" media.class=Audio/Sink '
+                                'object.linger=true audio.position=[FL FR] priority.driver=2000 %s }' % one_graph)
+                wait_for(lambda: cards.inst.node_id('card_b') is not None, 5, 'no virtual output')
+                time.sleep(0.5)
+            player = Player(cards.inst, exe, ['--target', 'card_a', wave_file])
+            time.sleep(2.0)
+            t.expect(cards.props('card_a').get('node.driver-id') == cards.inst.node_id('card_b'), kind + ': the other card does not lead the graph')
+            code = player.finish(30)
+            same, words = reached_as_sent(cards.given('card_a'), frames)
+            t.note('%s: %s; %s' % (kind, words, player.last_path()))
+            t.expect(code == 0, '%s: exit code %s' % (kind, code))
+            if own:
+                t.expect(same, '%s: %s' % (kind, words))
+                t.expect(player.last_path() == 'output: bit-perfect to Listening card (48.0 kHz, S32LE)', '%s: %s' % (kind, player.last_path()))
+                continue
+            t.expect(not same, kind + ': nothing was resampled, this test says nothing')
+            t.expect(player.said('resampled by the sound system to follow the clock of "Leading card"'), '%s: %s' % (kind, player.last_path()))
+            t.expect(not player.said('bit-perfect to'), kind + ': called bit-perfect')
+            cards.forget('card_a')
+            player = Player(cards.inst, exe, ['--target', 'card_a', '--dsd', 'dop', files['rand6']])
+            code = player.finish(30)
+            t.expect(code == 1 and player.said('DSD over PCM is not possible: resampled by the sound system to follow the clock'),
+                     '%s: DoP not refused: %s' % (kind, player.lines[-2:]))
+            t.expect(not any(cards.given('card_a')), kind + ': DoP words went through a resampler')
+
+
+@scenario
+def another_device_takes_the_clock_while_music_plays(t, inst, exe, files):
+    """the clock changes hands in mid-music at one and the same rate, which no node's properties tell: the path says so at once, DoP stops, and what has gone counts no more"""
+    wave_file = os.path.join(inst.work, 'count96.wav')
+    write_counter_wav(wave_file, 40, rate=96000)
+    led = 'resampled by the sound system to follow the clock of "Other card"'
+    exact = 'output: bit-perfect to My DAC (96.0 kHz, S32LE)'
+
+    def two(cards):
+        cards.add('card_a', 'My DAC', 'device.id=4242 device.routes=1 priority.driver=1000 api.alsa.pcm.card=7')
+        cards.add('card_b', 'Other card', 'device.id=4243 device.routes=1 priority.driver=2000 api.alsa.pcm.card=8')
+
+    def came(cards, begin, end):
+        """The frames the DAC was given between two moments, as reached_as_sent() has them."""
+        pcm = cards.given('card_a')[begin // 8 * 8:end // 8 * 8]
+        return reached_as_sent(pcm, len(pcm) // 8)
+
+    with StandInCards(t, inst, files) as cards:
+        two(cards)
+        player = Player(cards.inst, exe, ['--target', 'card_a', wave_file])
+
+        def path_becomes(what, when):
+            try:
+                wait_for(lambda: what(player.path_now()), 4, '')
+            except RuntimeError:
+                pass
+            t.expect(what(player.path_now()), '%s: %s' % (when, player.path_now()))
+
+        def stretch(seconds):
+            """That much from now on, past what was on its way."""
+            time.sleep(1.0)
+            begin = os.path.getsize(cards.file('card_a'))
+            time.sleep(seconds)
+            return came(cards, begin, os.path.getsize(cards.file('card_a')))
+
+        path_becomes(lambda p: p == exact, 'alone')
+        same, words = stretch(1.5)
+        t.expect(same, 'alone: ' + words)
+        cards.lead('card_a', 'card_b')
+        path_becomes(lambda p: led in p, 'another device leads')
+        same, words = stretch(1.5)
+        t.note('another device leads: %s; %s' % (words, player.path_now()))
+        t.expect(not same, 'nothing was resampled, this test says nothing')
+        # The other device leads no more, though it is still there.
+        cards.lead('card_a', 'card_b', on=False)
+        path_becomes(lambda p: p == exact, 'it leads no more')
+        same, words = stretch(1.5)
+        t.expect(same, 'it leads no more: ' + words)
+        # It goes away while it leads, another output is given its number, and the DAC says
+        # something of itself again (its volume was moved).
+        cards.lead('card_a', 'card_b')
+        path_becomes(lambda p: led in p, 'another device leads again')
+        number = cards.inst.node_id('card_b')
+        cards.inst.remove_sink('card_b')
+        path_becomes(lambda p: p == exact, 'the other device has gone')
+        cards.inst.make_sink('unrelated', 'Unrelated sink')
+        t.note('the number of the one that led, %s, is now that of %s' % (number, 'an unrelated output' if cards.inst.node_id('unrelated') == number else 'nobody'))
+        for volume in (0.5, 1.0):
+            cards.inst.tool('pw-cli', 'set-param', str(cards.inst.node_id('card_a')), 'Props', '{ channelVolumes: [ %s, %s ], softVolumes: [ 1.0, 1.0 ] }' % (volume, volume))
+            time.sleep(1.0)
+        path_becomes(lambda p: p == exact, 'the volume was moved and put back')
+        same, words = stretch(1.5)
+        t.expect(same, 'the other device has gone: ' + words)
+        player.key(b'q')
+        code = player.finish(15)
+        t.expect(code == 0, 'exit code %s' % code)
+        t.expect(not player.said('Unrelated sink'), 'an output that has nothing to do with it is named')
+
+    # DSD over PCM: no words through the resampler, and the music goes on as PCM.
+    with StandInCards(t, inst, files) as cards:
+        cards.inst.force_rate(DOP_RATE)               # one rate before and after
+        two(cards)
+        player = Player(cards.inst, exe, ['--target', 'card_a', '--dop', files['rand20']])
+        time.sleep(4.0)
+        t.expect(player.path_now() == 'output: DSD over PCM (DoP, 176.4 kHz) to My DAC', 'no DoP to begin with: ' + player.path_now())
+        begin = max(0, os.path.getsize(cards.file('card_a')) // 8 * 8 - DOP_RATE)
+        cards.lead('card_a', 'card_b')
+        time.sleep(4.0)
+        player.key(b'q')
+        code = player.finish(15)
+        runs = dop_runs(cards.given('card_a')[begin:], files['rand20_audio'])
+        silence = next((i for i, run in enumerate(runs) if run['kind'] == 'zero' and run['seconds'] > 0.2), len(runs))
+        spoilt = sum(run['seconds'] for run in runs[:silence] if run['kind'] == 'other')
+        t.note('DoP: %.0f ms of words came changed; then %s' % (spoilt * 1000, [(run['kind'], round(run['seconds'], 2)) for run in runs[silence:silence + 3]]))
+        t.expect(code == 0, 'exit code %s' % code)
+        t.expect(spoilt < 0.1, '%.2f s of DoP words went through a resampler' % spoilt)
+        t.expect(not any(run['kind'] == 'dop' for run in runs[silence:]), 'DoP words went out again while the other device led')
+        t.expect(player.said('DSD over PCM had to stop: ' + led), 'not said: %s' % player.lines[-3:])
+        t.expect(led in player.last_path() and 'converted to' in player.last_path(), 'the music did not go on as PCM: ' + player.last_path())
+
+
+@scenario
+def dop_stays_with_the_output_it_was_allowed_for(t, inst, exe, files):
+    """--dop on the default output: the default becomes another device, which is never given DoP"""
+    def dop_frames(pcm):
+        return sum(run['end'] - run['start'] for run in dop_runs(pcm, files['rand20_audio']) if run['kind'] == 'dop')
+
+    def two(cards):
+        cards.inst.remove_sink()
+        cards.add('card_a', 'My DoP DAC', 'device.id=4242 device.routes=1')
+        cards.add('card_b', 'Another device', 'device.id=4243 device.routes=1')
+        cards.default('card_a')
+
+    for how in ('chosen', 'unplugged'):
+        with StandInCards(t, inst, files) as cards:
+            two(cards)
+            player = Player(cards.inst, exe, ['--dop', files['rand20']])
+            time.sleep(5.0)
+            t.expect(player.says_now('DSD over PCM (DoP, 176.4 kHz) to My DoP DAC'), how + ': DoP did not go to the DAC it was allowed for')
+            if how == 'chosen':
+                cards.default('card_b')
+            else:
+                cards.inst.remove_sink('card_a')
+            time.sleep(5.0)
+            player.key(b'q')
+            code = player.finish(20)
+            first, second = cards.given('card_a'), cards.given('card_b')
+            t.note('%s: %.2f s of DoP to the first, %d frames to the second; %s' % (how, dop_frames(first) / DOP_RATE, dop_frames(second), player.last_path()))
+            t.expect(code == 0, '%s: exit code %s' % (how, code))
+            t.expect(dop_frames(first) > 3 * DOP_RATE, how + ': the DAC was given too little DoP')
+            t.expect(dop_frames(second) == 0, '%s: %d frames of DoP went to another device' % (how, dop_frames(second)))
+            t.expect(player.said('DSD over PCM had to stop: it is allowed for another output, not for "Another device"'), '%s: not said: %s' % (how, player.lines[-3:]))
+            t.expect(player.said('converting DSD to PCM instead'), how + ': the music did not go on as PCM')
+            t.expect(any(run['kind'] == 'other' for run in dop_runs(second, files['rand20_audio'])), how + ': no music on the second device')
+    # The default moves during a track of PCM, before the first DSD: what was meant is the output there was.
+    with StandInCards(t, inst, files) as cards:
+        two(cards)
+        player = Player(cards.inst, exe, ['--dop', files['count6'], files['rand6']])
+        time.sleep(3.0)
+        cards.default('card_b')
+        code = player.finish(30)
+        second = cards.given('card_b')
+        t.note('before the first DSD: ' + player.last_path())
+        t.expect(code == 0, 'exit code %s' % code)
+        t.expect(dop_frames(second) == 0, 'the next track went to another device as DoP')
+        t.expect(player.said('converting DSD to PCM instead'), 'the next track was not converted')
+    # The default is elsewhere for a moment and then the DAC again: the track that was made into PCM
+    # meanwhile plays on so, and the next is DSD again.
+    with StandInCards(t, inst, files) as cards:
+        two(cards)
+        first, then = os.path.join(inst.work, 'rand10.dff'), files['rand6']
+        write_random_dff(first, 10, 77)
+        player = Player(cards.inst, exe, ['--dop', first, then])
+        time.sleep(3.0)
+        cards.default('card_b')
+        time.sleep(3.0)
+        cards.default('card_a')
+        code = player.finish(40)
+        t.expect(code == 0, 'and back: exit code %s' % code)
+        t.expect(player.said('unprocessed to My DoP DAC'), 'and back: the track did not go on as PCM on the DAC')
+        t.expect(player.last_path() == 'output: DSD over PCM (DoP, 176.4 kHz) to My DoP DAC', 'and back: the next track is no DSD: ' + player.last_path())
+        sent = sum(part[2] - part[1] for run in dop_runs(cards.given('card_a'), files['rand6_audio']) if run['kind'] == 'dop' for part in run['parts'] if part[0] == 'source')
+        t.note('and back: %d of %d bytes of the next track as DoP; %s' % (sent, len(files['rand6_audio']), player.last_path()))
+        t.expect(sent > 0.9 * len(files['rand6_audio']), 'and back: the next track did not reach the DAC as DSD')
+        t.expect(dop_frames(cards.given('card_b')) == 0, 'and back: DoP went to another device')
+
+
+@scenario
+def the_app_keeps_dop_to_the_device_it_was_switched_on_for(t, inst, exe, files):
+    """the app on the default output: DoP goes to the device it was allowed for, also after a start, and to no other default"""
+    app = os.path.join(os.path.dirname(os.path.abspath(exe)), 'arietta')
+    if not os.path.exists(app):
+        t.note('the app is not built (no Qt): nothing to test')
+        return
+    with StandInCards(t, inst, files) as cards:
+        cards.inst.remove_sink()
+        cards.add('card_a', 'My DoP DAC', 'device.id=4242 device.routes=1')
+        cards.add('card_b', 'Another device', 'device.id=4243 device.routes=1')
+        state = os.path.join(cards.work, 'state.json')
+
+        def play(card, *args, default=None):
+            """What `card` is given while it is the default output (or `default` is): seconds of DoP and of other audio."""
+            cards.default(default or card)
+            cards.forget(card)
+            done = subprocess.run([app, '--library', os.path.join(cards.work, 'library.db'), '--state', state, '--no-mpris', '--quit-after', '5'] +
+                                  list(args) + [files['rand20']], env=app_env(cards.inst), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            t.expect(done.returncode == 0, 'the app ended with %s: %s' % (done.returncode, done.stdout.decode('utf-8', 'replace')[-300:]))
+            runs = dop_runs(cards.given(card), files['rand20_audio'])
+            heard = [sum(run['end'] - run['start'] for run in runs if run['kind'] == kind) / DOP_RATE for kind in ('dop', 'other')]
+            with open(state) as f:
+                kept = json.load(f)['output']
+            t.note('%s %s: %.2f s of DoP, %.2f s of PCM; kept: %s for %r' % (card, ' '.join(args), heard[0], heard[1], kept['dop'], kept.get('dopName')))
+            return heard, kept
+
+        heard, kept = play('card_a', '--dop')
+        t.expect(heard[0] > 2 and kept.get('dopFor') == 'card_a', 'switched on: no DoP to the default output of that moment')
+        heard, kept = play('card_b')
+        t.expect(heard[0] == 0, '%.2f s of DoP went to another device' % heard[0])
+        t.expect(heard[1] > 2, 'the music did not go to the other device as PCM')
+        t.expect(kept['dop'] and kept.get('dopFor') == 'card_a', 'the word about the DAC was not kept')
+        heard, kept = play('card_a')
+        t.expect(heard[0] > 2, 'back on its DAC there is no DoP')
+
+    # The listener has moved Arietta to the DAC in the desktop's mixer: the music goes there, whatever
+    # the system's default output is, and the DAC is the device meant.
+    with StandInCards(t, inst, files) as cards:
+        cards.inst.remove_sink()
+        cards.add('card_a', 'My DoP DAC', 'device.id=4242 device.routes=1')
+        cards.add('card_b', 'Loudspeakers', 'device.id=4243 device.routes=1')
+        state = os.path.join(cards.work, 'state.json')
+        cards.default('card_b')
+        cards.move_arietta(exe, files['rand20'], 'card_a')
+        cards.forget('card_b')
+        heard, kept = play('card_a', '--dop', default='card_b')
+        t.expect(heard[0] > 2, 'moved to the DAC: no DoP there')
+        t.expect(kept['dop'] and kept.get('dopFor') == 'card_a', 'moved to the DAC: allowed for %r' % kept.get('dopName'))
+        # "On" in the settings, while the music plays there.
+        tests = os.path.join(os.path.dirname(os.path.abspath(exe)), 'arietta-app-tests')
+        if os.path.exists(tests):
+            cards.forget('card_a')
+            done = subprocess.run([tests, '--gtest_filter=App.DsdOverPcmIsForTheDeviceTheMusicPlaysOn'], env=dict(app_env(cards.inst), ARIETTA_PRIVATE_PW_DSD=files['rand20']),
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+            t.expect(done.returncode == 0 and b'1 test' in done.stdout and b'SKIPPED' not in done.stdout, 'switched on while it plays: ' + done.stdout.decode('utf-8', 'replace')[-900:])
+            seconds = sum(run['seconds'] for run in dop_runs(cards.given('card_a'), files['rand20_audio']) if run['kind'] == 'dop')
+            t.note('switched on while it plays: %.2f s of DoP to the DAC' % seconds)
+            t.expect(seconds > 1.5, 'switched on while it plays: %.2f s of DoP to the DAC' % seconds)
+        t.expect(not any(run['kind'] == 'dop' for run in dop_runs(cards.given('card_b'), files['rand20_audio'])), 'DoP went to the loudspeakers')
+        cards.inst.remove_sink('card_a')
+        heard, kept = play('card_b')
+        t.expect(heard[0] == 0, 'the DAC unplugged: %.2f s of DoP went to the loudspeakers' % heard[0])
+        t.expect(heard[1] > 2, 'the DAC unplugged: the music did not go to the loudspeakers as PCM')
+
+
+@scenario
+def an_endpoint_keeps_dop_to_the_device_it_plays_to(t, inst, exe, files):
+    """arietta-endpoint --dop with no output named: DoP is for the device the music is led to first, not for what the system calls its default, and for no other later"""
+    endpoint_exe = os.path.join(os.path.dirname(os.path.abspath(exe)), 'arietta-endpoint')
+    if not os.path.exists(endpoint_exe):
+        t.note('no arietta-endpoint beside the player: nothing to try')
+        return
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+    with StandInCards(t, inst, files) as cards:
+        cards.inst.remove_sink()
+        cards.add('card_a', 'My DoP DAC', 'device.id=4242 device.routes=1')
+        cards.add('card_b', 'Loudspeakers', 'device.id=4243 device.routes=1')
+        cards.default('card_b')
+        cards.move_arietta(exe, files['rand20'], 'card_a')
+        log_path = os.path.join(cards.work, 'endpoint.log')
+
+        def said():
+            with open(log_path, 'rb') as f:
+                return f.read().decode('utf-8', 'replace')
+
+        def play(card, *args):
+            """Seconds of DoP and of other audio the card is given."""
+            cards.forget(card)
+            player = Player(cards.inst, exe, ['--endpoint', '127.0.0.1:%d' % port] + list(args) + [files['rand6']])
+            code = player.finish(40)
+            t.expect(code == 0, '%s: exit code %s: %s' % (card, code, player.lines[-2:]))
+            runs = dop_runs(cards.given(card), files['rand6_audio'])
+            heard = [sum(run['seconds'] for run in runs if run['kind'] == kind) for kind in ('dop', 'other')]
+            t.note('%s: %.2f s of DoP, %.2f s of PCM; %s' % (card, heard[0], heard[1], player.last_path()))
+            return heard
+
+        with open(log_path, 'wb') as log:
+            endpoint = subprocess.Popen([endpoint_exe, '--dop', '--name', 'Test endpoint', '--port', str(port), '--keys', os.path.join(cards.work, 'endpoint-keys')],
+                                        env=cards.inst.env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            wait_for(lambda: 'type these figures in Arietta: ' in said(), 10, 'the endpoint did not say its figures')
+            heard = play('card_a', '--pair', said().split('type these figures in Arietta: ')[1].split()[0])
+            t.expect(heard[0] > 4, 'no DoP to the device the music is led to')
+            cards.inst.remove_sink('card_a')
+            heard = play('card_b')
+            t.expect(heard[0] == 0, '%.2f s of DoP went to another device' % heard[0])
+            t.expect(heard[1] > 4, 'the music did not go to the other device as PCM')
+        finally:
+            endpoint.send_signal(signal.SIGINT)
+            try:
+                endpoint.wait(10)
+            except subprocess.TimeoutExpired:
+                endpoint.kill()
+                endpoint.wait()
 
 
 @scenario

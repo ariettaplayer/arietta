@@ -202,7 +202,7 @@ BackupSummary describe(const fs::path& folder) {
 		if (said != std::vector<std::string>{"ok"}) refuse("Library integrity check failed");
 		if (db.prepare("PRAGMA foreign_key_check").step()) refuse("Library contains broken references");
 		Statement version = db.prepare("PRAGMA user_version");
-		if (!version.step() || !backup_takes_schema((int)version.integer(0))) refuse("This tool requires Arietta library schema 18 to 20");
+		if (!version.step() || !backup_takes_schema((int)version.integer(0))) refuse("This tool requires Arietta library schema 18 to 21");
 		for (Statement roots = db.prepare("SELECT path FROM roots ORDER BY path"); roots.step();) summary.folders.push_back(roots.text(0));
 		const auto count = [&](const char* table) {
 			Statement s = db.prepare(std::string("SELECT count(*) FROM ") + table);
@@ -297,7 +297,7 @@ Manifest verify(const fs::path& folder) {
 
 }  // namespace
 
-bool backup_takes_schema(int version) { return version >= 18 && version <= 20; }
+bool backup_takes_schema(int version) { return version >= 18 && version <= 21; }
 
 std::span<const char* const> settings_taken_along() { return kSettings; }
 std::span<const char* const> settings_left_behind() { return kLeftBehind; }

@@ -15,6 +15,9 @@ namespace arietta {
 // sets `error` if the sound system cannot be reached.
 std::vector<DeviceCaps> list_pipewire_outputs(std::string* error = nullptr);
 
+// Whether PipeWire can be connected to at all (it is asked nothing).
+bool pipewire_is_there();
+
 // For a report about an output (output_report.h): what PipeWire says of the output `target`
 // (the default if empty) and of the card's node behind it where it is a part of a card: its
 // properties (without serial numbers and the like), the formats it offers and the one it runs

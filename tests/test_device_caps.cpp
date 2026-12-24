@@ -139,7 +139,7 @@ TEST(DeviceCaps, TheRateUpsamplingGoesToIsTheListenersChoice) {
 	EXPECT_EQ(got, exactly);
 	EXPECT_TRUE(parse_upsample_to("=176.4k", got));
 	EXPECT_EQ(got.exactly_hz, 176400u);
-	for (const char* wrong : {"", "3x", "fast", "192 kHz", "=", "100", "192000,all", "=192k,any"}) EXPECT_FALSE(parse_upsample_to(wrong, got)) << wrong;
+	for (const char* wrong : {"", "3x", "fast", "192 kHz", "=", "100", "192000,all", "=192k,any", "nan", "=nank"}) EXPECT_FALSE(parse_upsample_to(wrong, got)) << wrong;
 	// The words to keep a choice by, read back as the same choice.
 	for (const char* words : {"highest", "highest,any", "2x", "16x,any", "192k", "176.4k,any", "=192k", "=352.8k", "=11.025k"}) {
 		UpsampleTo to;
@@ -166,6 +166,34 @@ TEST(DeviceCaps, AGoodDacGetsEverythingUntouched) {
 	EXPECT_EQ(p.dsd_pcm_rate, 176400u);
 	EXPECT_EQ(p.rate, 0u);
 	EXPECT_EQ(p.bits, 0u);
+}
+
+// What a device takes alone and not together (DeviceCaps::refusals): only the audio it concerns
+// goes by it.
+TEST(DeviceCaps, WhatDoesNotGoTogether) {
+	EXPECT_EQ(least_bits(pcm(44100, 16), false), 16u);
+	EXPECT_EQ(least_bits(pcm(44100, 24), false), 24u);
+	EXPECT_EQ(least_bits(pcm(44100, 32), false), 32u);
+	AudioFormat floating = pcm(44100, 32);
+	floating.pcm = PcmFormat::F32;
+	EXPECT_EQ(least_bits(floating, true), 16u);
+	EXPECT_EQ(least_bits(floating, false), 24u);
+
+	DeviceCaps c = onboard();
+	c.max_bits = 24;
+	c.rates = {44100, 48000, 96000};
+	EXPECT_EQ(c.for_audio(24, 2).rates, c.rates);
+	c.refusals = {{24, 2, 44100}, {24, 2, 48000}, {16, 6, 44100}, {16, 6, 96000}, {24, 6, 48000}};
+	EXPECT_FALSE(c.refuses(16, 2, 44100));
+	EXPECT_TRUE(c.refuses(24, 2, 44100) && c.refuses(32, 2, 44100));
+	EXPECT_EQ(c.for_audio(16, 2).rates, c.rates);
+	EXPECT_EQ(c.for_audio(24, 2).rates, (std::vector<uint32_t>{96000}));
+	EXPECT_EQ(c.for_audio(24, 2).max_bits, 24u);
+	EXPECT_EQ(c.for_audio(16, 6).rates, (std::vector<uint32_t>{48000}));
+	EXPECT_EQ(c.for_audio(24, 6).rates, (std::vector<uint32_t>{48000}));      // at no rate in 24 bits: in 16
+	EXPECT_EQ(c.for_audio(24, 6).max_bits, 16u);
+	c.refusals = {{16, 8, 44100}, {16, 8, 48000}, {16, 8, 96000}};
+	EXPECT_TRUE(c.for_audio(24, 8).rates.empty());
 }
 
 TEST(DeviceCaps, AnOnboardChip) {

@@ -41,15 +41,15 @@
   <screenshots>
     <screenshot type="default">
       <caption>An album playing bit-perfect, with the way from the file to the device</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.3/docs/screenshots/now.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.4/docs/screenshots/now.png</image>
     </screenshot>
     <screenshot>
       <caption>The albums of a library</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.3/docs/screenshots/albums.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.4/docs/screenshots/albums.png</image>
     </screenshot>
     <screenshot>
       <caption>Tracks narrowed by kind of file and sorted</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.3/docs/screenshots/tracks.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.4/docs/screenshots/tracks.png</image>
     </screenshot>
   </screenshots>
   <categories>
@@ -79,6 +79,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.4" date="2026-12-24" type="stable">
+      <description>
+        <p>Many faults found by going through all of the code are mended: ratings, plays and notes are kept when music moves, writing tags never costs a file another text, damaged files are silent where they are damaged, a CD repair changes only what it can check, and Next, pause and quitting answer at once.</p>
+      </description>
+    </release>
     <release version="0.6.3" date="2026-12-24" type="stable">
       <description>
         <p>Scratched CDs rip quickly again: 0.6.2 could take several times as long over them as it should. What it ripped was right.</p>

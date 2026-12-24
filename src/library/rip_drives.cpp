@@ -77,6 +77,53 @@ static std::string as_kept(std::string from) {
 	return from;
 }
 
+// An offset from AccurateRip's list of drives says so with these words first.
+static const std::string kFromDriveList = "AccurateRip's drive list";
+
+static bool whole(const std::string& text, int lo, int hi, int& out) {
+	if (text.empty() || text.size() > 7 || text.find_first_not_of("-0123456789") != std::string::npos) return false;
+	out = std::atoi(text.c_str());
+	return out >= lo && out <= hi;
+}
+
+// Until 2026-12-24 one disc was enough to settle a drive's offset, against the drive list too, and that
+// disc may have been another pressing. An offset kept that way is looked for again: from the list's
+// where it named another, else from the one that was found.
+static void doubt_what_one_disc_said(DriveTraits& t) {
+	if (!t.offset_known || t.offset_from.rfind("found on an earlier disc by AccurateRip", 0) != 0) return;
+	const std::string list = "; the drive list says ";
+	const size_t at = t.offset_from.find(list);
+	if (at == std::string::npos) {
+		t.offset_known = false;
+		return;
+	}
+	int listed = 0;
+	if (!whole(t.offset_from.substr(at + list.size()), -6000, 6000, listed)) return;   // "the same"
+	t.offset = listed;
+	t.offset_known = false;
+	t.offset_from = kFromDriveList;
+}
+
+// The offsets discs may have shown, none settled yet: "met=" and for each disc its ids, ":" and the
+// offsets, ";" between two of them. The last field of a record that has it; an older Arietta reads none
+// that far behind.
+static const std::string kMet = "met=";
+static void read_met(const std::string& field, DriveTraits& t) {
+	if (field.rfind(kMet, 0) != 0) return;
+	std::stringstream discs(field.substr(kMet.size()));
+	std::string disc, one;
+	while (std::getline(discs, disc, ';')) {
+		const size_t colon = disc.find(':');
+		if (colon == std::string::npos) continue;
+		DriveTraits::Met m{disc.substr(0, colon), {}};
+		std::stringstream offsets(disc.substr(colon + 1));
+		int offset = 0;
+		while (std::getline(offsets, one, ','))
+			if (whole(one, -6000, 6000, offset)) m.offsets.push_back(offset);
+		if (!m.offsets.empty()) t.met.push_back(std::move(m));
+	}
+}
+
 bool recall_drive(const std::string& memory, const DriveIdentity& drive, DriveTraits& traits) {
 	if (plain(drive.vendor).empty()) return false;     // a disc image, or a drive that does not say what it is
 	std::ifstream in(memory, std::ios::binary);
@@ -88,20 +135,22 @@ bool recall_drive(const std::string& memory, const DriveIdentity& drive, DriveTr
 		std::string part;
 		while (std::getline(s, part, '\t')) f.push_back(part);
 		if (f.size() < 9 || f[0] != key) continue;
-		auto whole = [](const std::string& text, int lo, int hi, int& out) {
-			if (text.empty() || text.size() > 7 || text.find_first_not_of("-0123456789") != std::string::npos) return false;
-			out = std::atoi(text.c_str());
-			return out >= lo && out <= hi;
-		};
 		DriveTraits t;
 		if (!whole(f[1], -6000, 6000, t.offset)) return false;
 		t.offset_known = f[2] == "1";
 		t.offset_from = as_kept(f[3]);
+		doubt_what_one_disc_said(t);
+		t.offset_listed = !t.offset_known && t.offset_from.rfind(kFromDriveList, 0) == 0;
+		if (!t.offset_known && f.size() > 9) read_met(f.back(), t);
 		t.caches = f[4] == "1";
 		if (!whole(f[5], 0, 100000, t.cache_sectors)) return false;
 		t.c2 = f[6] == "1";
+		// ("1" and "no"; "0" is what was kept before 2026-12-24, also where a data track had been in the
+		// way, and what is not known yet. An older Arietta reads all but "1" as no.)
 		t.before_zero = f[7] == "1";
 		t.past_end = f[8] == "1";
+		t.before_zero_sure = t.before_zero || f[7] == "no";
+		t.past_end_sure = t.past_end || f[8] == "no";
 		// The way it is read (since 2026-12-23); a record without it, or one that does not make
 		// sense, has the drive tried again (the last field is what the Q costs; without it the drive
 		// was timed wrongly). An older Arietta reads the fields before and no more.
@@ -137,7 +186,8 @@ void remember_drive(const std::string& memory, const DriveIdentity& drive, const
 	for (char& c : from)
 		if (c == '\t' || c == '\n' || c == '\r') c = ' ';
 	kept += key + "\t" + std::to_string(t.offset) + "\t" + (t.offset_known ? "1" : "0") + "\t" + from + "\t" + (t.caches ? "1" : "0") + "\t" +
-	        std::to_string(t.cache_sectors) + "\t" + (t.c2 ? "1" : "0") + "\t" + (t.before_zero ? "1" : "0") + "\t" + (t.past_end ? "1" : "0");
+	        std::to_string(t.cache_sectors) + "\t" + (t.c2 ? "1" : "0") + "\t" + (t.before_zero ? "1" : t.before_zero_sure ? "no" : "0") + "\t" +
+	        (t.past_end ? "1" : t.past_end_sure ? "no" : "0");
 	// Changed while a disc was read: that may have been the disc's doing, so the next rip tries it anew.
 	if (t.tried && t.changes.empty()) {
 		std::string words = t.tried_words;
@@ -145,6 +195,13 @@ void remember_drive(const std::string& memory, const DriveIdentity& drive, const
 			if (c == '\t' || c == '\n' || c == '\r') c = ' ';
 		kept += "\t" + std::to_string((int)t.way.by) + "\t" + std::to_string(t.way.c2) + "\t" + std::to_string(t.way.sectors) + "\t" + (t.way.q_first ? "1" : "0") + "\t" + (t.q ? "1" : "0") +
 		        "\t" + std::to_string((int)(std::min(t.pace, 999.0) * 10 + 0.5)) + "\t" + (words.empty() ? "-" : words) + "\t" + (t.q_slow ? "1" : "0");
+	}
+	if (!t.offset_known && !t.met.empty()) {
+		kept += "\t" + kMet;
+		for (size_t k = 0; k < t.met.size(); ++k) {
+			kept += (k ? ";" : "") + t.met[k].disc + ":";
+			for (size_t i = 0; i < t.met[k].offsets.size(); ++i) kept += (i ? "," : "") + std::to_string(t.met[k].offsets[i]);
+		}
 	}
 	kept += "\n";
 	std::error_code e;
@@ -174,8 +231,29 @@ DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipF
 		t.c2 = a.way.c2 > 0;
 		t.tried = true;
 	};
+	const auto stopped = [&] { return stop && stop(); };
+	std::string words;
+	// The offset AccurateRip's list of drives has for it, to be found on a disc AccurateRip knows; meanwhile the list's.
+	const auto look_in_the_list = [&] {
+		std::string list, why;
+		int offset = 0, submissions = 0;
+		if (!fetch(kDriveOffsetsUrl, list, why)) {
+			words += "; AccurateRip's drive list could not be had";
+			return;
+		}
+		if (!drive_offset_listed(list, drive.identity(), offset, &submissions)) {
+			words += "; the drive is not in AccurateRip's drive list";
+			return;
+		}
+		t.offset = offset;
+		t.offset_known = false;
+		t.offset_listed = true;
+		t.offset_from = kFromDriveList + " (" + std::to_string(submissions) + (submissions == 1 ? " rip" : " rips") + ")";
+		words += "; offset from AccurateRip's drive list";
+	};
 	if (!memory.empty() && recall_drive(memory, drive.identity(), t)) {
 		if (!t.tried) try_it();                    // (kept by an Arietta that did not)
+		drive.set_way(t.way);                      // (what follows is asked in the way it is read by: it may refuse any other)
 		// A size that was never measured but taken in the middle of a rip, where the drive answered too soon (0.6.2 did
 		// so wrongly over a scratch): measured now. What is measured is a power of two.
 		if (t.caches && t.cache_sectors > 0 && (t.cache_sectors & (t.cache_sectors - 1)) != 0) {
@@ -186,11 +264,14 @@ DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipF
 				t.cache_sectors = sectors;
 			}
 		}
-		drive.set_way(t.way);
-		if (how) *how = "as found at an earlier rip";
+		if (drive.identity().model != "a disc image") examine_edges(drive, t, stop);   // (what a data track kept from being found out)
+		words = "as found at an earlier rip";
+		// Its offset not settled, and the list not seen (the rip before was made without the databases, or by an Arietta
+		// that kept what one disc said): one disc alone does not tell it from another pressing's.
+		if (fetch && !t.offset_known && !t.offset_listed && !stopped()) look_in_the_list();
+		if (how) *how = words;
 		return t;
 	}
-	const auto stopped = [&] { return stop && stop(); };
 	try_it();
 	if (stopped()) return t;                       // given up: nothing more is asked of the drive or the web
 	const bool pointers = t.c2;
@@ -201,17 +282,8 @@ DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipF
 		t.emptied = true;
 	}
 	if (!t.examined) return t;
-	std::string words = "examined now";
-	if (fetch) {
-		std::string list, why;
-		int offset = 0, submissions = 0;
-		if (fetch(kDriveOffsetsUrl, list, why) && drive_offset_listed(list, drive.identity(), offset, &submissions)) {
-			t.offset = offset;
-			t.offset_known = false;     // to be found on a disc AccurateRip knows; meanwhile the list's
-			t.offset_from = "AccurateRip's drive list (" + std::to_string(submissions) + (submissions == 1 ? " rip" : " rips") + ")";
-			words += "; offset from AccurateRip's drive list";
-		} else words += "; the drive is not in AccurateRip's drive list";
-	}
+	words = "examined now";
+	if (fetch) look_in_the_list();
 	if (how) *how = words;
 	return t;
 }

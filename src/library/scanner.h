@@ -11,9 +11,14 @@
 //   renamed in one go) keeps its tracks, with their ratings, counts, corrections and places in
 //   playlists, where it is the only one either way: by its bytes (file_signature.h), or after reading
 //   it by what it says about its music (Library::fingerprint). Different recordings can share a size,
-//   a time and a name: those are never enough by themselves (scan() says what is).
+//   a time and a name: those are never enough by themselves (scan() says what is). So does one that
+//   was copied, scanned, and then deleted at its first place, as a move to another disk goes.
 // - A folder that cannot be reached, or that is empty where the library knows files (a drive that
-//   is not mounted), is left alone: nothing in it is marked as missing.
+//   is not mounted), is left alone: nothing in it is marked as missing. One that goes while its
+//   files are read is left alone from then on, and a file that cannot be opened is asked for again
+//   at the next scan: only a file that was there and harms its reader is noted for what it is.
+// - A file that stays gone is forgotten after 30 days, but not while its folder is still there and
+//   empty: that is what is left of a disk mounted inside a library folder when it is not.
 // - Files are read by helper processes (probe_pool.h).
 #include <cstdint>
 #include <functional>
@@ -58,6 +63,9 @@ struct ScanResult {
 	// Folders that could not be listed (wholly or partly: permissions, a link that leads nowhere now,
 	// an error of the disk) with files of the library under them, which were left as they were.
 	std::vector<std::string> unlisted;
+	// Music and folders left out because their name has no text (listed_name in engine/path_text.h),
+	// as near as it can be shown.
+	std::vector<std::string> nameless;
 	bool isolated = true;              // files were read by helper processes
 	bool cancelled = false;
 	double seconds = 0;

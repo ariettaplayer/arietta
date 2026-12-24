@@ -35,6 +35,7 @@ the lowest priority. What makes a target crash, hang or use too much memory is k
 | `dsf` | DSF files |
 | `sacd` | SACD images and DSDIFF files, plain and DST, and the texts of a disc |
 | `flac` | FLAC blocks as the tag writer reads and rewrites them, and the walk over them to the cue sheet block (an ID3 tag in front passed over) |
+| `tag_texts` | the texts of a file's tags as the tag writer reads them beside TagLib: INFO lists, ID3v2, Vorbis comments, APE tags, MP4's atoms |
 | `correction` | correction filters (WAV) |
 | `probe` | the answers of the scanner's helper processes (which read untrusted files with FFmpeg and TagLib) |
 | `players` | other players' records: Rhythmbox's files, iTunes' and MusicBee's list, addresses, databases read as Strawberry's, Clementine's, Kodi's or MPD's |

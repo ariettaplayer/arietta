@@ -161,10 +161,12 @@ GridView {
             cursorShape: Qt.PointingHandCursor
             onClicked: mouse => {
                 grid.currentIndex = tile.index
-                if (mouse.button === Qt.RightButton) grid.menuAsked(tile.index, tile)
-                else grid.opened(tile.albumId)
+                if (mouse.button === Qt.RightButton) return grid.menuAsked(tile.index, tile)
+                // One click opens the album, a double click plays it: its page is there by the second.
+                const id = tile.albumId
+                grid.opened(id)
+                ApplicationWindow.window.atSecondClick(() => grid.played(id))
             }
-            onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) grid.played(tile.albumId) }
         }
     }
 }

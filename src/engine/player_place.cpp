@@ -17,6 +17,8 @@ constexpr double kFar = 1.5;
 constexpr int kAgree = 3;
 // A player that says it plays and has said "zero" for this long is one that never counts.
 constexpr double kSilent = 5.0;
+// Its times have moved on when they are so many seconds from the first.
+constexpr double kMovedOn = 2.0;
 
 }  // namespace
 
@@ -34,6 +36,11 @@ void PlayerPlace::pause(double now, bool paused) {
 	base_ = clock(now);
 	base_at_ = now;
 	paused_ = paused;
+}
+
+void PlayerPlace::stopped_at(double now, double seconds) {
+	base_ = std::max(0.0, seconds);
+	base_at_ = now;
 }
 
 void PlayerPlace::said(double now, const std::string& state, double seconds, bool of_this) {
@@ -64,6 +71,7 @@ void PlayerPlace::said(double now, const std::string& state, double seconds, boo
 		beyond_ = too_far ? beyond_ + 1 : 0;
 		if (beyond_ >= 3) own_ = true;
 	}
+	if (own_) counted_ = 0;
 	const bool counts = !own_ && about_now && seconds >= 0 && !too_far;
 	if (counts) {
 		if (std::floor(seconds) != seconds) fine_ = true;
@@ -105,6 +113,10 @@ void PlayerPlace::said(double now, const std::string& state, double seconds, boo
 			}
 		} else if (started_ && base_ > high + kFar) {
 			doubt();                               // "zero", well into the stream
+		}
+		if (seconds > 0 && playing_) {
+			if (counted_from_ < 0 || seconds < counted_from_) counted_from_ = seconds;
+			if (seconds - counted_from_ >= kMovedOn) counted_ = seconds;
 		}
 	} else if (playing_ && !started_ && (seconds < 0 || own_)) {
 		// It plays and gives no time that can be used: as long as it has been playing, by our clock.

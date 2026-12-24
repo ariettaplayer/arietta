@@ -40,7 +40,7 @@
 // "order by" (or "sorted by") names what to sort by, several things with commas between, each
 // with "down" for the highest or latest first: title, artist, album, year, added, played, plays,
 // skips, rating, length, rate, bits, format, path, random. Without it the order is the library's:
-// artist, year, album, track. "random" is another order every day, not at every look.
+// artist, year, album, track. "random" is another order every day (the listener's), not at every look.
 // "limit 50" keeps the first fifty; "limit 90 minutes" (or hours) as many as fit into that time.
 //
 // What comes of a rule is SQL over the library's tables, with the values kept apart from it
@@ -53,6 +53,12 @@
 #include <vector>
 
 namespace arietta {
+
+// The place of the row `id` in the order at random that `seed` stands for: every bit of both mixed into
+// every bit of it, so that another seed is another order. (Adding the seed to the id and
+// multiplying, as it was, gave one circular order for ever, begun at another place.) The library's
+// connections know it as an SQL function of that name.
+int64_t at_random(int64_t id, int64_t seed);
 
 struct TrackQuery {
 	// Conditions over t (tracks), f (files), r (roots) and a (albums, which a track may lack),

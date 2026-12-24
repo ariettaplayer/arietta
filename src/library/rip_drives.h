@@ -26,8 +26,8 @@ bool recall_drive(const std::string& memory, const DriveIdentity& drive, DriveTr
 void remember_drive(const std::string& memory, const DriveIdentity& drive, const DriveTraits& traits);
 
 // Everything at once: the drive as it was kept, else examined now (error pointers, the sectors
-// around the program, its cache) with its offset from the list where `fetch` can get it. `how`
-// says which in words.
+// around the program, its cache). Its offset from the list where `fetch` can get it, as long as it is
+// not settled and not the list's already. `how` says which in words.
 // A drive not yet tried (drive_audition.h) is, which takes some seconds; `told` hears of it before,
 // `stop` ends it with the read it is in: what is returned then is not `examined`, and is neither to be
 // ripped with nor kept (rip_disc() with a `progress` that says stop asks nothing of the drive, and

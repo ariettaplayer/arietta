@@ -477,6 +477,7 @@ Item {
             // A newer Arietta said (release_watch.h): nobody is asked unless switched on or "Look now" is pressed.
             Label2 { text: qsTr("New releases"); caps: true; color: Theme.signal; Layout.topMargin: 28; font.pixelSize: Theme.normal }
             RowLayout {
+                visible: !releases.store
                 spacing: 8
                 Label2 { text: qsTr("Say when a newer Arietta is out"); Layout.preferredWidth: 260 }
                 TextButton { choice: true; text: qsTr("Off"); lit: !releases.on; onClicked: releases.on = false }
@@ -489,7 +490,8 @@ Item {
                 font.pixelSize: Theme.normal
                 lineHeight: 1.2
                 wrapMode: Text.Wrap
-                text: releases.newer.length > 0
+                text: releases.store ? qsTr("This Arietta comes from the Microsoft Store, which brings newer ones by itself.")
+                      : releases.newer.length > 0
                       ? qsTr("Arietta %1 is out (this is %2): its page says what is new and has the files.").arg(releases.newer).arg(releases.own)
                         + (releases.flatpak ? " " + qsTr("Installed from Arietta's own Flatpak repository, it comes with the updates of your other Flatpaks.") : "")
                       : releases.on ? qsTr("Arietta asks GitHub once a day whether a newer release is out, and says so here and in the bar. It sends nothing but its name and version, and downloads nothing.")
@@ -497,7 +499,7 @@ Item {
             }
             RowLayout {
                 spacing: 8
-                visible: releases.newer.length > 0
+                visible: !releases.store && releases.newer.length > 0
                 TextButton { text: qsTr("Its page"); onClicked: Qt.openUrlExternally(releases.page) }
             }
             Label2 {
@@ -606,12 +608,18 @@ Item {
             }
             RowLayout {
                 spacing: 8
-                visible: !listenbrainz.on
+                // Also where the token kept is no longer taken: what waits goes with another of the same account.
+                visible: !listenbrainz.on || listenbrainz.connectAgain
                 Field {
                     id: tokenField
                     Layout.preferredWidth: 360
                     hint: qsTr("your user token")
                     onAccepted: listenbrainz.connectWith(text)
+                    // One that was taken does not stand there where another is asked for later.
+                    Connections {
+                        target: listenbrainz
+                        function onChanged() { if (listenbrainz.on && !listenbrainz.connectAgain) tokenField.text = "" }
+                    }
                 }
                 TextButton {
                     text: qsTr("Connect")
@@ -661,7 +669,7 @@ Item {
                 spacing: 8
                 visible: lastfm.available
                 TextButton {
-                    visible: !lastfm.on && !lastfm.waitingForYou
+                    visible: (!lastfm.on || lastfm.connectAgain) && !lastfm.waitingForYou
                     text: qsTr("Connect to Last.fm")
                     onClicked: lastfm.connectAccount()
                 }
@@ -794,14 +802,12 @@ Item {
                     required property string modelData
                     // Taking a folder out takes everything known of its tracks with it, for good:
                     // a second press within a few seconds, after saying what goes.
-                    property bool sure: false
                     property int tracks: 0
                     // The last scan could not reach it: perhaps it is elsewhere now.
                     readonly property bool away: (library.issues.unreachableFolders || []).indexOf(modelData) >= 0
                     readonly property var moving: library.relocation.folder === modelData ? library.relocation : null
                     Layout.fillWidth: true
                     spacing: 4
-                    Timer { running: folderRow.sure; interval: 6000; onTriggered: folderRow.sure = false }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 12
@@ -823,24 +829,18 @@ Item {
                                 elsewhere.open()
                             }
                         }
-                        TextButton {
-                            text: folderRow.sure ? qsTr("Really take it out?") : qsTr("Take out")
-                            name: folderRow.sure ? text : qsTr("Take out %1").arg(folderRow.modelData)
-                            lit: folderRow.sure
+                        SureButton {
+                            id: takeOut
+                            text: sure ? qsTr("Really take it out?") : qsTr("Take out")
+                            name: sure ? text : qsTr("Take out %1").arg(folderRow.modelData)
+                            what: folderRow.modelData
                             enabledNow: !library.scanning
-                            onClicked: {
-                                if (!folderRow.sure) {
-                                    folderRow.tracks = library.tracksUnder(folderRow.modelData)
-                                    folderRow.sure = true
-                                    return
-                                }
-                                folderRow.sure = false
-                                library.removeFolder(folderRow.modelData)
-                            }
+                            onAsked: folderRow.tracks = library.tracksUnder(folderRow.modelData)
+                            onConfirmed: library.removeFolder(folderRow.modelData)
                         }
                     }
                     Label2 {
-                        visible: folderRow.sure
+                        visible: takeOut.sure
                         Layout.fillWidth: true
                         font.pixelSize: Theme.normal
                         lineHeight: 1.2
@@ -966,7 +966,7 @@ Item {
                     readonly property string words: modelData === "unreachable"
                         ? qsTr("%n library folder(s) could not be reached or read at the last scan. What the library knows in them is kept as it was until they are back.", "", count)
                         : modelData === "gone"
-                        ? qsTr("%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again.", "", count)
+                        ? qsTr("%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again or its folder is still there and empty, as that of a disk that is not mounted.", "", count)
                         : modelData === "unreadable"
                         ? qsTr("%n file(s) could not be read.", "", count)
                         : qsTr("%n album(s) have no picture, in their files or beside them. On an album's page, \u201cEdit tags\u201d and \u201cLook it up\u201d find one online when you ask.", "", count)
@@ -1873,7 +1873,8 @@ Item {
                 font.pixelSize: Theme.normal
                 lineHeight: 1.2
                 wrapMode: Text.Wrap
-                text: (playback.dop ? qsTr("On: where the output does not take DSD as DSD, it is sent inside PCM (DoP), and the DAC takes it out again.")
+                text: (playback.dop ? (playback.dopFor === "" ? qsTr("On: where the output does not take DSD as DSD, it is sent inside PCM (DoP), and the DAC takes it out again.")
+                                                              : qsTr("On for %1 alone: where it does not take DSD as DSD, it is sent inside PCM (DoP), and the DAC takes it out again. Another device that the music goes to later gets PCM, unless you press “On” again while it plays there.").arg(playback.dopFor))
                                     : qsTr("Off: where the output does not take DSD as DSD, it is converted to PCM."))
                       + qsTr(" Only for a device whose maker says it takes DoP: one that does not plays it as faint noise or not at all. Most receivers take DSD over HDMI only from disc players, in a form a computer's HDMI output cannot send, and DoP not at all; if yours says it does, switch it on for that output.")
             }
@@ -2501,20 +2502,10 @@ Item {
                                 presetWriter.open()
                             }
                         }
-                        TextButton {
-                            id: forgetPreset
-                            property bool sure: false
+                        SureButton {
                             text: sure ? qsTr("Really take it away?") : qsTr("Take it away")
-                            lit: sure
-                            onClicked: {
-                                if (!sure) {
-                                    sure = true
-                                    return
-                                }
-                                sure = false
-                                playback.removePreset(presetRow.modelData.name)
-                            }
-                            Timer { running: forgetPreset.sure; interval: 6000; onTriggered: forgetPreset.sure = false }
+                            what: presetRow.modelData.name
+                            onConfirmed: playback.removePreset(presetRow.modelData.name)
                         }
                     }
                     // What choosing it would change, setting by setting; or that it is what is set.
@@ -2597,22 +2588,12 @@ Item {
                     onClicked: if (playback.newEq(ApplicationWindow.window.freeEqName())) ApplicationWindow.window.openEq()
                 }
                 TextButton { visible: playback.eqName.length > 0; text: qsTr("Change it"); strong: true; onClicked: ApplicationWindow.window.openEq() }
-                TextButton {
+                SureButton {
                     // Its file goes, filters made by hand and all: a second press first.
-                    id: forgetEq
-                    property bool sure: false
                     visible: playback.eqName.length > 0
                     text: sure ? qsTr("Really forget it?") : qsTr("Forget this one")
-                    lit: sure
-                    onClicked: {
-                        if (!sure) {
-                            sure = true
-                            return
-                        }
-                        sure = false
-                        playback.removeEq(playback.eqName)
-                    }
-                    Timer { running: forgetEq.sure; interval: 6000; onTriggered: forgetEq.sure = false }
+                    what: playback.eqName
+                    onConfirmed: playback.removeEq(playback.eqName)
                 }
                 Field {
                     visible: playback.eqName.length > 0
@@ -2849,21 +2830,11 @@ Item {
                     }
                 }
                 TextButton { text: qsTr("Load a filter"); onClicked: correctionChooser.open() }
-                TextButton {
-                    id: forgetCorrection
-                    property bool sure: false
+                SureButton {
                     visible: playback.correctionName.length > 0
                     text: sure ? qsTr("Really forget it?") : qsTr("Forget this one")
-                    lit: sure
-                    onClicked: {
-                        if (!sure) {
-                            sure = true
-                            return
-                        }
-                        sure = false
-                        playback.removeCorrection(playback.correctionName)
-                    }
-                    Timer { running: forgetCorrection.sure; interval: 6000; onTriggered: forgetCorrection.sure = false }
+                    what: playback.correctionName
+                    onConfirmed: playback.removeCorrection(playback.correctionName)
                 }
                 Field {
                     visible: playback.correctionName.length > 0

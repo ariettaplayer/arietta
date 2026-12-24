@@ -31,6 +31,7 @@ struct ImageSpec {
 	std::vector<std::vector<uint8_t>> frames;    // every frame of the area in order, lead-in included
 	std::vector<Track> tracks;
 	uint64_t sectors_in_front = 0;               // 65536 gives an image like the "offset" rips
+	unsigned other_packet = 0;                   // bytes of a packet of no known kind at the head of every sector
 	// The disc's texts, as the bytes that go on the disc, in the character set it declares.
 	uint8_t character_set = CHAR_SET_ISO646;
 	std::string album_title = "Test Album", album_artist = "Test Artist", album_publisher = {};
@@ -79,6 +80,7 @@ inline Image write_image(const std::string& name, const ImageSpec& spec, const I
 		const unsigned frame_info_size = spec.dst ? 4 : 3;
 		struct Packet { bool start; unsigned frame; size_t offset, length; };
 		struct Pending { std::vector<Packet> packets; unsigned starts = 0; size_t used = 1; };
+		const size_t other = spec.other_packet ? 2 + spec.other_packet : 0;
 
 		img.sectors_in_front = spec.sectors_in_front;
 		img.first_sector.resize(spec.frames.size());
@@ -91,9 +93,13 @@ inline Image write_image(const std::string& name, const ImageSpec& spec, const I
 			audio_frame_header_t h{};
 			h.dst_encoded = spec.dst ? 1 : 0;
 			h.frame_info_count = cur.starts;
-			h.packet_info_count = (uint8_t)cur.packets.size();
+			h.packet_info_count = (uint8_t)(cur.packets.size() + (other ? 1 : 0));
 			std::memcpy(s.data(), &h, 1);
 			size_t pos = 1;
+			if (other) {
+				s[pos++] = (uint8_t)(5 << 3);
+				s[pos++] = (uint8_t)spec.other_packet;
+			}
 			for (const Packet& p : cur.packets) {
 				s[pos++] = (uint8_t)((p.start ? 0x80 : 0) | (DATA_TYPE_AUDIO << 3) | (p.length >> 8));
 				s[pos++] = (uint8_t)(p.length & 0xff);
@@ -103,6 +109,7 @@ inline Image write_image(const std::string& name, const ImageSpec& spec, const I
 				timecode(p.frame, s[pos], s[pos + 1], s[pos + 2]);
 				pos += frame_info_size;
 			}
+			for (unsigned k = 0; k < spec.other_packet; ++k) s[pos++] = 0xEE;
 			for (const Packet& p : cur.packets) {
 				std::memcpy(s.data() + pos, spec.frames[p.frame].data() + p.offset, p.length);
 				pos += p.length;
@@ -116,8 +123,8 @@ inline Image write_image(const std::string& name, const ImageSpec& spec, const I
 			const size_t size = spec.frames[i].size();
 			while (done < size) {
 				const size_t overhead = 2 + (start ? frame_info_size : 0);
-				if (cur.packets.size() == 7 || cur.used + overhead + 1 > SACD_LSN_SIZE) flush();
-				const size_t n = std::min<size_t>({size - done, SACD_LSN_SIZE - cur.used - overhead, 2047});
+				if (cur.packets.size() + (other ? 1 : 0) == 7 || cur.used + other + overhead + 1 > SACD_LSN_SIZE) flush();
+				const size_t n = std::min<size_t>({size - done, SACD_LSN_SIZE - cur.used - other - overhead, 2047});
 				const uint32_t sector = first_audio + (uint32_t)audio.size();
 				if (start) img.first_sector[i] = sector;
 				img.last_sector[i] = sector;

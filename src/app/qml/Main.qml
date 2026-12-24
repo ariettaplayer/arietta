@@ -92,25 +92,31 @@ ApplicationWindow {
     // bar along the bottom): the page scrolls until it is shown. Tab went on to a field out of
     // view, and nothing showed where the typing went. A list keeps its own row in view, so for
     // something in a list it is the list that is shown; something large that is partly in view
-    // is left where it is, so that a click into a long text does not move it.
+    // is left where it is, so that a click into a long text does not move it. A text that scrolls in
+    // a panel of its own (a log, a report) is shown there, and then its panel by the page.
     onActiveFocusItemChanged: showFocused(activeFocusItem)
     function showFocused(item) {
         if (!item || !item.visible) return
-        let shown = item
+        let shown = item, inAPanel = false
         for (let p = item.parent; p; p = p.parent) {
             if (p instanceof ListView || p instanceof GridView) { shown = p; continue }
             if (!(p instanceof Flickable)) continue
-            const top = shown.mapToItem(p.contentItem, 0, 0).y, bottom = top + shown.height
-            const from = p.contentY, to = p.contentY + p.height
-            if (top >= from && bottom <= to) return
-            const room = 16
-            if (shown.height > p.height - 2 * room && bottom > from && top < to) return
-            let want = bottom + room > to ? bottom + room - p.height : from
-            if (top - room < want) want = top - room
-            const lowest = p.originY + Math.max(0, p.contentHeight - p.height)
-            p.contentY = Math.min(lowest, Math.max(p.originY, want))
-            return
+            if (inAPanel && clicking) return           // (the page does not move under a text being marked)
+            scrollTo(p, shown)
+            shown = p
+            inAPanel = true
         }
+    }
+    function scrollTo(flick, shown) {
+        const top = shown.mapToItem(flick.contentItem, 0, 0).y, bottom = top + shown.height
+        const from = flick.contentY, to = flick.contentY + flick.height
+        if (top >= from && bottom <= to) return
+        const room = 16
+        if (shown.height > flick.height - 2 * room && bottom > from && top < to) return
+        let want = bottom + room > to ? bottom + room - flick.height : from
+        if (top - room < want) want = top - room
+        const lowest = flick.originY + Math.max(0, flick.contentHeight - flick.height)
+        flick.contentY = Math.min(lowest, Math.max(flick.originY, want))
     }
     function keysOff() { keysAway.forceActiveFocus() }
     // Whether the keys are on something Tab reaches (or inside it: the row of a list).
@@ -195,16 +201,20 @@ ApplicationWindow {
     // The rule of a playlist that keeps itself: of a new one (no id), or of one that is there.
     function openRule(playlistId, name, rule) { stack.push(rulePage, { playlistId: playlistId, playlistName: name, startRule: rule }, StackView.Immediate) }
     // Resolve names once per library refresh, including on the kept Tracks page.
-    property var artistIds: new Map()
+    // (A plain object, not a Map, which goes through all it holds for each name put in: two
+    // seconds for 20,000 artists. The mark in front keeps a name from being taken for a property
+    // every object has, "constructor".)
+    property var artistIds: ({})
+    function artistKey(name) { return "=" + name.trim().toLowerCase() }
     function indexArtists() {
-        const ids = new Map()
-        for (let i = 0; i < library.artists.count; ++i) {
-            const name = library.artists.value(i, "name").trim().toLowerCase()
-            ids.set(name, ids.has(name) ? 0 : library.artists.value(i, "personId"))
+        const names = library.artists.values("name"), people = library.artists.values("personId"), ids = {}
+        for (let i = 0; i < names.length; ++i) {
+            const key = artistKey(names[i])
+            ids[key] = ids[key] !== undefined ? 0 : people[i]
         }
         artistIds = ids
     }
-    function artistId(name) { return name ? artistIds.get(name.trim().toLowerCase()) ?? 0 : 0 }
+    function artistId(name) { return name ? artistIds[artistKey(name)] ?? 0 : 0 }
     Connections {
         target: library
         function onContentChanged() { window.indexArtists() }
@@ -242,14 +252,24 @@ ApplicationWindow {
             id: results
             required property string linkKind
             required property string linkValue
-            readonly property string heading: linkKind === "artist" ? qsTr("Tracks by %1").arg(linkValue)
+            readonly property string heading: linkKind === "artist" || linkKind === "credited" ? qsTr("Tracks by %1").arg(linkValue)
                     : linkKind === "year" ? qsTr("Year: %1").arg(linkValue) : qsTr("Genre: %1").arg(linkValue)
+            // Its own list, read anew when the library has changed: while the page is shown, or when
+            // it is again (a scan of a large library changes it every two seconds).
+            property var found: library.relatedTracks(linkKind, linkValue)
+            property bool behind: false
+            function readAgain() {
+                behind = StackView.status !== StackView.Active
+                if (!behind) library.readRelated(found, linkKind, linkValue)
+            }
+            StackView.onActivated: if (behind) readAgain()
+            Connections { target: library; function onContentChanged() { results.readAgain() } }
             TrackList {
                 id: relatedList
                 anchors.fill: parent
                 anchors.margins: 12
                 withAlbum: true
-                model: library.relatedTracks(results.linkKind, results.linkValue)
+                model: results.found
                 onPlayed: row => playback.playTracks(model.values("trackId"), row)
                 onQueued: (trackId, next) => playback.queueTrack(trackId, next)
                 onListed: trackId => window.choosePlaylist([trackId], 0, false)
@@ -257,15 +277,22 @@ ApplicationWindow {
             Label2 { anchors.centerIn: parent; visible: relatedList.count === 0; text: qsTr("No matching tracks") }
         }
     }
+    // An artist's page has their albums. Somebody without one of their own (a guest on others', whom
+    // the search and the record of what was heard name) has the page of their tracks, a composer
+    // the one of their works.
     function openArtist(personId) {
         if (!personId || stack.currentItem?.personKey === personId) return
+        const who = library.personPage(personId)
+        if (who.page === "artist" || who.page === "credited") { related(who.page, who.name); return }
+        if (who.page === "composer") { openComposer(personId); return }
+        if (who.page !== "albums") return
         leaving(() => {
             stack.push(artistPage, { personKey: personId }, StackView.Immediate)
         })
     }
     function openComposer(personId) {
-        library.showComposer(personId)
-        stack.push(composerPage, {}, StackView.Immediate)
+        if (stack.currentItem?.composerKey === personId) return
+        leaving(() => stack.push(composerPage, { composerKey: personId }, StackView.Immediate))
     }
 
     Component.onCompleted: {
@@ -415,13 +442,58 @@ ApplicationWindow {
         PointHandler {
             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
             onActiveChanged: {
-                if (!active) return
+                if (!active) {
+                    Qt.callLater(() => { window.clicking = false })
+                    return
+                }
+                window.clicking = true
+                window.pressedAt = point.scenePosition
                 const typing = window.activeFocusItem
                 if (!typing || !(typing instanceof TextInput || typing instanceof TextEdit)) return
                 const at = typing.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
                 if (!typing.contains(Qt.point(at.x, at.y))) window.keysOff()
             }
         }
+    }
+
+    // A click that brings another page may be the first of a double click, and its second press
+    // belongs to what was clicked, not to what the new page has in that place: on an album
+    // without a picture that was "Find cover online", which asked MusicBrainz though nobody
+    // had. So for as long as a double click may take, a press where the click was is taken here
+    // and does what the page before says of a second click (`atSecondClick`), or nothing.
+    property bool clicking: false          // from a press until what it did when let go of is done
+    property point pressedAt
+    function changedUnderTheClick() { if (clicking) secondClick.wait() }    // (also for a page that changes in its place)
+    function atSecondClick(act) { if (secondClick.visible) secondClick.act = act }
+    // keys: none; what was clicked has its own (this only keeps a second press from what came under it)
+    MouseArea {
+        id: secondClick
+        property var act: null
+        property point first
+        parent: stack
+        anchors.fill: parent
+        z: 100
+        visible: false
+        function wait() {
+            act = null
+            first = window.pressedAt
+            visible = true
+            Qt.callLater(waiting.restart)          // (from when the page is there, however long that took)
+        }
+        onPressed: mouse => {
+            const at = mapToItem(null, mouse.x, mouse.y), near = Math.max(5, Qt.styleHints.mouseDoubleClickDistance)
+            if (Math.abs(at.x - first.x) > near || Math.abs(at.y - first.y) > near) {
+                mouse.accepted = false
+                return
+            }
+            waiting.stop()
+            const go = act
+            act = null
+            if (go) go()
+        }
+        onReleased: waiting.restart()
+        onCanceled: waiting.restart()
+        Timer { id: waiting; interval: Qt.styleHints.mouseDoubleClickInterval; onTriggered: secondClick.visible = false }
     }
 
     // The player's keys (PlayerKeys.qml, the same in the mini player); not Space while something
@@ -444,7 +516,9 @@ ApplicationWindow {
     }
     readonly property bool canGoBack: stack.depth > 1 || (stack.currentItem?.canGoUp ?? false)
     function goBack(keyboard) {
-        if (stack.depth > 1) window.leaving(() => stack.pop(StackView.Immediate))
+        const page = stack.currentItem
+        // (Asked first, the page may be gone by itself before the answer.)
+        if (stack.depth > 1) window.leaving(() => { if (stack.currentItem === page) stack.pop(StackView.Immediate) })
         else if (stack.currentItem?.canGoUp) stack.currentItem.goUp(keyboard)
     }
     // Escape: the search emptied; the keys taken off the control they are
@@ -667,6 +741,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
+                onCurrentItemChanged: window.changedUnderTheClick()
             }
             // A scan of the library, on every page while it runs: what it is doing, and how far it has
             // read the files it has to read (a bar that moves back and forth while that is not known).
@@ -763,8 +838,11 @@ ApplicationWindow {
                     text: qsTr("Details")
                     onClicked: {
                         playback.dismissMessage()
-                        window.showSettings("output")
-                        window.openReport()
+                        // (Asked once about what the page holds, not left with the report under the question.)
+                        window.leaving(() => {
+                            window.showSettings("output")
+                            window.openReport()
+                        })
                     }
                 }
                 Label2 {
@@ -913,8 +991,15 @@ ApplicationWindow {
     Component {
         id: namesPage
         NamesPage {
-            // Kept: back to the album, which may be another one now that its name is another.
+            id: editedNames
+            // Kept: back to the album, which may be another one now that its name is another. With
+            // another page opened on this one meanwhile, that one stays (it was closed).
             onKept: albumId => {
+                if (stack.currentItem !== editedNames) {
+                    editedNames.albumId = albumId
+                    editedNames.load()
+                    return
+                }
                 stack.pop(StackView.Immediate)
                 if (stack.currentItem?.albumKey !== undefined) stack.currentItem.albumKey = albumId
                 library.openAlbum(albumId)
@@ -980,11 +1065,13 @@ ApplicationWindow {
             }
         }
     }
-    // Whether Arietta may look for a newer release (asked once, on Windows: release_watch.h).
+    // Whether Arietta may look for a newer release (asked once, where nothing else tells of one: release_watch.h).
     Popup {
         id: releasesQuestion
         objectName: "releasesQuestion"
-        modal: true
+        // Not modal: music dropped on the window, or a click on it, need not wait for the answer.
+        modal: false
+        dim: true
         focus: true
         anchors.centerIn: Overlay.overlay
         width: 480
@@ -993,7 +1080,7 @@ ApplicationWindow {
         onClosed: if (releases.askFirst) releases.answerFirst(false)
         onOpened: yesToReleases.take()
         background: Rectangle { color: Theme.panel; border.color: Theme.line }
-        Overlay.modal: Rectangle { color: "#99000000" }
+        Overlay.modeless: Rectangle { color: "#99000000" }
         contentItem: Column {
             spacing: 14
             Label2 { text: qsTr("New releases"); caps: true; color: Theme.signal }

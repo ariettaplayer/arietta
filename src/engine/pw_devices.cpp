@@ -580,6 +580,18 @@ std::vector<DeviceCaps> list_pipewire_outputs(std::string* error) {
 	return result;
 }
 
+bool pipewire_is_there() {
+	static std::once_flag once;
+	std::call_once(once, [] { pw_init(nullptr, nullptr); });
+	Lister l;
+	l.loop = pw_main_loop_new(nullptr);
+	l.context = l.loop ? pw_context_new(pw_main_loop_get_loop(l.loop), nullptr, 0) : nullptr;
+	pw_core* core = l.context ? pw_context_connect(l.context, nullptr, 0) : nullptr;
+	if (core) pw_core_disconnect(core);
+	let_go(l);
+	return core != nullptr;
+}
+
 std::string pipewire_report(const std::string& target, std::string* alsa_device) {
 	Lister l;
 	l.detail = true;

@@ -162,10 +162,12 @@ KeyedList {
             cursorShape: Qt.PointingHandCursor
             onClicked: mouse => {
                 if (mouse.button === Qt.RightButton) return list.rightClickedAt(line.index, line)
+                // One click opens the album, a double click plays it: its page is there by the second.
+                const id = line.albumId
                 list.clickedAt(line.index)
-                list.opened(line.albumId)
+                list.opened(id)
+                ApplicationWindow.window.atSecondClick(() => list.played(id))
             }
-            onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) list.played(line.albumId) }
         }
     }
 }

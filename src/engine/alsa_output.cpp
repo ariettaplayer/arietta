@@ -20,6 +20,8 @@
 #include <sys/mman.h>
 
 #include "engine/bitstream.h"
+#include "engine/net.h"
+#include "engine/pw_devices.h"
 #include "engine/signal_path.h"
 
 namespace arietta {
@@ -81,6 +83,7 @@ std::string open_error(int err, const std::string& device) {
 	if (err == -EBUSY)
 		return "the device " + device + " is in use by another program";
 	if (err == -ENOENT || err == -ENODEV) return "there is no device " + device;
+	if (err == -EHOSTDOWN) return "the device " + device + " leads to PipeWire, which is not running";
 	return "cannot open " + device + ": " + snd_strerror(err);
 }
 
@@ -188,10 +191,10 @@ int card_of(const std::string& device) {
 constexpr int kOpenMode = SND_PCM_NONBLOCK | SND_PCM_NO_AUTO_RESAMPLE | SND_PCM_NO_AUTO_CHANNELS | SND_PCM_NO_AUTO_FORMAT;
 
 int open_pcm(snd_pcm_t** pcm, const std::string& device, bool just_released) {
-	int err = snd_pcm_open(pcm, device.c_str(), SND_PCM_STREAM_PLAYBACK, kOpenMode);
-	for (int i = 0; err == -EBUSY && just_released && i < 40; ++i) {
+	int err = alsa_open(pcm, device, kOpenMode);
+	for (int i = 0; err == -EBUSY && just_released && i < 40 && !net::given_up(); ++i) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		err = snd_pcm_open(pcm, device.c_str(), SND_PCM_STREAM_PLAYBACK, kOpenMode);
+		err = alsa_open(pcm, device, kOpenMode);
 	}
 	return err;
 }
@@ -507,6 +510,21 @@ bool feeds_a_screen_or_receiver(snd_pcm_t* pcm) {
 	return connected;
 }
 
+// Whether the device takes this sample format, this many channels (0: any) and this rate (0: any)
+// together, as a USB device with several settings may not: each of them alone says little. And if
+// not, how far they go. `chosen`: gets the parameters with them, where they do go together.
+enum class Fits { Nothing, Format, Channels, All };
+Fits go_together(snd_pcm_t* pcm, const snd_pcm_hw_params_t* hw, snd_pcm_format_t format, uint32_t channels, uint32_t rate, snd_pcm_hw_params_t* chosen = nullptr) {
+	snd_pcm_hw_params_t* with;
+	snd_pcm_hw_params_alloca(&with);
+	snd_pcm_hw_params_copy(with, hw);
+	if (snd_pcm_hw_params_set_format(pcm, with, format) < 0) return Fits::Nothing;
+	if (channels != 0 && snd_pcm_hw_params_set_channels(pcm, with, channels) < 0) return Fits::Format;
+	if (rate != 0 && snd_pcm_hw_params_set_rate(pcm, with, rate, 0) < 0) return Fits::Channels;
+	if (chosen) snd_pcm_hw_params_copy(chosen, with);
+	return Fits::All;
+}
+
 void probe(snd_pcm_t* pcm, DeviceCaps& caps) {
 	caps.streams = streams_of_receiver(pcm);
 	snd_pcm_hw_params_t* hw;
@@ -557,16 +575,9 @@ void probe(snd_pcm_t* pcm, DeviceCaps& caps) {
 	if (caps.max_bits != 0)
 		for (uint32_t rate : kUsualRates)
 			if (snd_pcm_hw_params_test_rate(pcm, hw, rate, 0) == 0) caps.rates.push_back(rate);
-	for (const DsdLayout& layout : kDsdLayouts) {
-		if (snd_pcm_hw_params_test_format(pcm, hw, layout.format) != 0) continue;
-		snd_pcm_hw_params_t* dsd;
-		snd_pcm_hw_params_alloca(&dsd);
-		snd_pcm_hw_params_copy(dsd, hw);
-		if (snd_pcm_hw_params_set_format(pcm, dsd, layout.format) < 0) continue;
-		for (uint32_t rate : kDsdRates)
-			if (snd_pcm_hw_params_test_rate(pcm, dsd, rate / (8 * layout.width), 0) == 0) caps.dsd_rates.push_back(rate);
-		break;   // the layout open() would pick
-	}
+	for (const uint32_t rate : kDsdRates)
+		if (std::any_of(std::begin(kDsdLayouts), std::end(kDsdLayouts), [&](const DsdLayout& layout) { return go_together(pcm, hw, layout.format, 0, rate / (8 * layout.width)) == Fits::All; }))
+			caps.dsd_rates.push_back(rate);
 }
 
 }  // namespace
@@ -712,42 +723,52 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 			return refuse(pcm, "this output cannot be marked as carrying data and not sound, without which no stream is handed to a receiver");
 		candidates = {SND_PCM_FORMAT_S16_LE, SND_PCM_FORMAT_S32_LE};
 	}
+	// The first of them that goes with the channels and the rate.
+	snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
 	snd_pcm_format_t format = SND_PCM_FORMAT_UNKNOWN;
+	Fits furthest = Fits::Nothing;
+	const auto takes = [&](snd_pcm_format_t f, uint32_t at) {
+		const Fits fits = go_together(pcm, hw, f, fmt_.channels, at, hw);
+		furthest = std::max(furthest, fits);
+		if (fits == Fits::All) format = f;
+		return fits == Fits::All;
+	};
 	if (transport == Transport::NativeDsd) {
 		for (const DsdLayout& layout : kDsdLayouts)
-			if (snd_pcm_hw_params_test_format(pcm, hw, layout.format) == 0) {
-				format = layout.format;
+			if (takes(layout.format, fmt_.rate / (8 * layout.width))) {
 				dsd_interleave = layout.interleave;
 				rate = fmt_.rate / (8 * layout.width);
 				break;
 			}
-		if (format == SND_PCM_FORMAT_UNKNOWN) return refuse(pcm, "the device " + device + " does not take native DSD");
+		if (furthest == Fits::Nothing) return refuse(pcm, "the device " + device + " does not take native DSD");
 	} else {
 		for (snd_pcm_format_t f : candidates)
-			if (snd_pcm_hw_params_test_format(pcm, hw, f) == 0) {
-				format = f;
-				break;
-			}
-		if (format == SND_PCM_FORMAT_UNKNOWN) {
-			std::snprintf(text, sizeof text, "the device takes no sample format that carries %u bits", transport == Transport::Dop ? 24u : fmt_.pcm == PcmFormat::S16 ? 16u : fmt_.bits);
-			unmark(mark_);
-			return refuse(pcm, text);
+			if (takes(f, rate)) break;
+	}
+	if (format == SND_PCM_FORMAT_UNKNOWN) {
+		// (Fractions, also a stage's doubles, want 24 at the least.)
+		const bool fractions = fmt_.pcm == PcmFormat::F32 || fmt_.pcm == PcmFormat::F64;
+		const unsigned bits = transport == Transport::Dop || fractions ? 24u : fmt_.pcm == PcmFormat::S16 ? 16u : fmt_.bits;
+		const auto listed = [&](uint32_t r) { return std::find(caps_.rates.begin(), caps_.rates.end(), r) != caps_.rates.end(); };
+		const bool layouts_have = std::any_of(caps_.layouts.begin(), caps_.layouts.end(), [&](const DeviceLayout& l) { return l.channels == fmt_.channels; });
+		if (furthest == Fits::Nothing) std::snprintf(text, sizeof text, "the device takes no sample format that carries %u bits", bits);
+		else if (furthest == Fits::Format && !layouts_have) std::snprintf(text, sizeof text, "the device does not take %u channels", fmt_.channels);
+		else if (transport == Transport::NativeDsd) std::snprintf(text, sizeof text, "the device does not take DSD%u", dsd_multiple(fmt_.rate));
+		else if (!listed(rate)) std::snprintf(text, sizeof text, "the device does not run at %.1f kHz", rate / 1000.0);
+		else std::snprintf(text, sizeof text, "the device does not take %u bits in %u channels at %.1f kHz", bits, fmt_.channels, rate / 1000.0);
+		// It has all three, and not together: noted for every rate it lists, so that the player
+		// plans this audio for one that goes with it, and other audio as before.
+		if (transport == Transport::Pcm && (furthest == Fits::Channels || layouts_have)) {
+			const unsigned least = least_bits(fmt_, allow_float_to_16());
+			for (const uint32_t r : caps_.rates)
+				if (!caps_.refuses(least, fmt_.channels, r) &&
+				    std::none_of(candidates.begin(), candidates.end(), [&](snd_pcm_format_t f) { return go_together(pcm, hw, f, fmt_.channels, r) == Fits::All; }))
+					caps_.refusals.push_back({least, fmt_.channels, r});
 		}
+		unmark(mark_);
+		return refuse(pcm, text);
 	}
 	if (transport != Transport::Coded && hardware) mark_as_sound(pcm);
-	snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
-	snd_pcm_hw_params_set_format(pcm, hw, format);
-	if (snd_pcm_hw_params_set_channels(pcm, hw, fmt_.channels) < 0) {
-		std::snprintf(text, sizeof text, "the device does not take %u channels", fmt_.channels);
-		unmark(mark_);
-		return refuse(pcm, text);
-	}
-	if (snd_pcm_hw_params_set_rate(pcm, hw, rate, 0) < 0) {
-		if (transport == Transport::NativeDsd) std::snprintf(text, sizeof text, "the device does not take DSD%u", dsd_multiple(fmt_.rate));
-		else std::snprintf(text, sizeof text, "the device does not run at %.1f kHz", rate / 1000.0);
-		unmark(mark_);
-		return refuse(pcm, text);
-	}
 	// A fifth of a second in the device, fed in pieces of a fortieth: enough to ride out a busy
 	// moment, short enough that a pause is a pause.
 	unsigned buffer_us = 200000, period_us = 25000;
@@ -2191,6 +2212,49 @@ int alsa_card_of(const std::string& device) { return card_of(device); }
 
 void alsa_quiet() { quiet_alsa(); }
 
+namespace {
+
+bool definition_leads_to_pipewire(snd_config_t* top, snd_config_t* definition, int deep);
+
+// A device by its name, or as it is described in place of one.
+bool leads_to_pipewire(snd_config_t* top, const char* name, int deep) {
+	snd_config_t* definition = nullptr;
+	if (deep > 8 || snd_config_search_definition(top, "pcm", name, &definition) < 0) return false;
+	const bool leads = definition_leads_to_pipewire(top, definition, deep + 1);
+	snd_config_delete(definition);
+	return leads;
+}
+
+bool definition_leads_to_pipewire(snd_config_t* top, snd_config_t* definition, int deep) {
+	const char* text = nullptr;
+	if (snd_config_get_string(definition, &text) >= 0) return text && leads_to_pipewire(top, text, deep);
+	snd_config_t* part = nullptr;
+	if (deep > 8 || snd_config_get_type(definition) != SND_CONFIG_TYPE_COMPOUND) return false;
+	if (snd_config_search(definition, "type", &part) >= 0 && snd_config_get_string(part, &text) >= 0 && text && std::strcmp(text, "pipewire") == 0) return true;
+	// What a plugin hands the sound on to: "slave.pcm" (a plug, softvol, a route), or a way out and
+	// a way in of their own (asym).
+	for (const char* behind : {"slave.pcm", "playback.pcm", "capture.pcm"})
+		if (snd_config_search(definition, behind, &part) >= 0 && definition_leads_to_pipewire(top, part, deep + 1)) return true;
+	return false;
+}
+
+}  // namespace
+
+bool alsa_leads_to_pipewire(const std::string& device) {
+	if (alsa_card_of(device) >= 0) return false;
+	quiet_alsa();
+	snd_config_t* top = nullptr;
+	if (snd_config_update_ref(&top) < 0 || !top) return false;
+	const bool leads = leads_to_pipewire(top, device.c_str(), 0);
+	snd_config_unref(top);
+	return leads;
+}
+
+int alsa_open(snd_pcm_t** pcm, const std::string& device, int mode, bool capture) {
+	if (alsa_leads_to_pipewire(device) && !pipewire_is_there()) return -EHOSTDOWN;
+	return snd_pcm_open(pcm, device.c_str(), capture ? SND_PCM_STREAM_CAPTURE : SND_PCM_STREAM_PLAYBACK, mode);
+}
+
 std::vector<DeviceCaps> list_alsa_outputs() {
 	quiet_alsa();
 	std::vector<DeviceCaps> out;
@@ -2312,7 +2376,7 @@ std::string AlsaWay::words() const {
 AlsaWay alsa_way_of(const std::string& device, std::string* why) {
 	quiet_alsa();
 	snd_pcm_t* pcm = nullptr;
-	const int err = snd_pcm_open(&pcm, device.c_str(), SND_PCM_STREAM_PLAYBACK, kOpenMode);
+	const int err = alsa_open(&pcm, device, kOpenMode);
 	if (err < 0) {
 		if (why) *why = open_error(err, device);
 		return {};
@@ -2328,7 +2392,7 @@ DeviceCaps alsa_default_output(std::string* why) {
 	caps.id = "default";
 	caps.is_default = true;
 	snd_pcm_t* pcm = nullptr;
-	const int err = snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, kOpenMode);
+	const int err = alsa_open(&pcm, "default", kOpenMode);
 	if (err < 0) {
 		if (why) *why = "ALSA's default device: " + open_error(err, "default");
 		caps.name = "ALSA's default device";

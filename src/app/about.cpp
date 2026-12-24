@@ -18,6 +18,7 @@
 #include "engine/output_report.h"
 #include "engine/parts.h"
 #include "engine/version.h"
+#include "release_watch.h"
 
 namespace {
 
@@ -83,6 +84,8 @@ QString About::licenceText() const {
 	if (!file.open(QIODevice::ReadOnly)) return {};
 	return QString::fromUtf8(file.readAll());
 }
+
+bool About::store() const { return from_store(); }
 
 bool About::windows() const {
 #ifdef _WIN32

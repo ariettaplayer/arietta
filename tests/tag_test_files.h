@@ -217,8 +217,8 @@ inline Bytes dsdiff_tagged(const std::string& diin_artist, const std::string& di
 }
 
 // WAV with a list of "INFO" texts, as recording programs write them.
-inline Bytes wav_with_info(const Fields& info) {
-	Bytes f = wav(2, 44100, 16, Bytes(4 * 1000, 0));
+inline Bytes wav_with_info(const Fields& info, const Bytes& samples = Bytes(4 * 1000, 0)) {
+	Bytes f = wav(2, 44100, 16, samples);
 	Bytes list;
 	put_text(list, "INFO");
 	for (const auto& [id, value] : info) {

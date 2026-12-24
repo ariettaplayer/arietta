@@ -50,7 +50,8 @@ struct LevelChoice {
 	double wanted_db = 0;              // what would make it as loud as the rest; more than `db` if that would clip
 	bool by_album = false;
 	bool limited = false;
-	bool for_peaks = false;            // lowered for its peaks between samples alone (with_room_for_peaks)
+	bool for_peaks = false;            // lowered for its peaks alone (with_room_for_peaks)
+	bool at_its_rate = false;          // for those of a lossy file as it decodes, not for those another rate brings out
 	double linear() const;
 	// For the signal path: "6.5 dB lower by Arietta (the album's loudness)".
 	std::string text() const;
@@ -66,6 +67,12 @@ LevelChoice choose_level(LevelMode mode, const LoudnessValues& values, bool amon
 // of its loudness is within its peak already (choose_level), and one whose peak is not known is
 // left as it is (its samples over full scale are counted and said).
 // For adjacent tracks on an album, use its common peak so their relative levels survive.
-LevelChoice with_room_for_peaks(LevelChoice level, const LoudnessValues& values, bool among_its_album = false);
+// `at_its_rate`: the rate stays, and the track is a lossy file (Source::lossy). A loud master's own
+// samples come above full scale out of the decoder of such a file, and the device cuts them off. The
+// peak known is the one between samples as a rule (the meter's true peak; the library keeps no
+// other), so a file whose peaks go above full scale only there is lowered as well: a little more
+// than its samples need, and what a converter's own filter would make of them has room too. Lossless
+// audio with such peaks is left alone, since that would cost it its own samples; a lossy file has none.
+LevelChoice with_room_for_peaks(LevelChoice level, const LoudnessValues& values, bool among_its_album = false, bool at_its_rate = false);
 
 }  // namespace arietta

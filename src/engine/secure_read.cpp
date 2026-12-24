@@ -23,6 +23,14 @@ int32_t program_end(const CdToc& toc) {
 	return tracks.empty() ? toc.leadout : tracks.back().end;
 }
 
+// And where what a drive reads as audio begins: sector 0, music hidden before track 1 included, or the
+// first audio track where data lies before it.
+int32_t program_begin(const CdToc& toc) {
+	if (toc.tracks.empty() || toc.tracks.front().audio) return 0;
+	const std::vector<CdAudioTrack> tracks = cd_audio_tracks(toc);
+	return tracks.empty() ? 0 : tracks.front().start;
+}
+
 bool flagged_sector(const uint8_t* c2) {
 	for (int i = 0; i < kCdC2Bytes; ++i)
 		if (c2[i]) return true;
@@ -43,12 +51,12 @@ double timed_read(RipDrive& drive, int32_t lsn, int count, std::vector<uint8_t>&
 }  // namespace
 
 bool measure_cache(RipDrive& drive, bool& caches, int& sectors, const std::function<bool()>& stop) {
-	const int32_t end = program_end(drive.toc());
+	const int32_t begin = program_begin(drive.toc()), end = program_end(drive.toc());
 	const int most = 16384;
-	if (end < 2000) return false;
+	if (end - begin < 2000) return false;
 	// A place with room after it for the longest test, or as much as the disc has; others where the drive has trouble there,
 	// and a second before it is said to keep nothing, since then its memory is not emptied for second readings.
-	const int32_t wide = std::max<int32_t>(0, std::min<int32_t>(end / 3, end - most - 64));
+	const int32_t wide = std::max<int32_t>(begin, std::min<int32_t>(begin + (end - begin) / 3, end - most - 64));
 	std::vector<uint8_t> buffer;
 	int32_t x = -1;
 	double again = 0;
@@ -100,15 +108,23 @@ bool measure_cache(RipDrive& drive, bool& caches, int& sectors, const std::funct
 	return room >= most;
 }
 
+void examine_edges(RipDrive& drive, DriveTraits& traits, const std::function<bool()>& stop) {
+	const CdToc& toc = drive.toc();
+	std::vector<uint8_t> buffer(5 * kCdSectorBytes);
+	const auto ask = [&](bool& reads, bool& sure, int32_t at, bool music) {
+		if (sure || (stop && stop())) return;
+		reads = drive.read_audio(at, 5, buffer.data(), nullptr, nullptr, nullptr);
+		sure = reads || music;
+	};
+	ask(traits.before_zero, traits.before_zero_sure, -5, toc.tracks.empty() || toc.tracks.front().audio);
+	ask(traits.past_end, traits.past_end_sure, program_end(toc), toc.tracks.empty() || toc.tracks.back().audio);
+}
+
 void examine_drive(RipDrive& drive, DriveTraits& traits, const std::function<bool()>& stop) {
 	const auto stopped = [&] { return stop && stop(); };
 	if (stopped()) return;
 	traits.c2 = drive.c2();
-	if (stopped()) return;
-	std::vector<uint8_t> buffer(5 * kCdSectorBytes);
-	traits.before_zero = drive.read_audio(-5, 5, buffer.data(), nullptr, nullptr, nullptr);
-	if (stopped()) return;
-	traits.past_end = drive.read_audio(program_end(drive.toc()), 5, buffer.data(), nullptr, nullptr, nullptr);
+	examine_edges(drive, traits, stop);
 	if (stopped()) return;
 	bool caches = true;
 	int sectors = 0;
@@ -157,7 +173,7 @@ std::vector<int32_t> find_pauses(RipDrive& drive, bool* found, std::vector<int>*
 	for (size_t i = 0; i < tracks.size(); ++i) {
 		const CdAudioTrack& t = tracks[i];
 		if (i == 0) {
-			out.push_back(t.start > 0 ? 0 : -150);
+			out.push_back(t.start == 0 ? -150 : program_begin(drive.toc()));   // (after data: its own start, no pause)
 			continue;
 		}
 		out.push_back(t.start);
@@ -1101,7 +1117,7 @@ bool SecureReader::flush(int32_t near, bool thorough) {
 		read_since_.clear();
 		return true;
 	}
-	const int32_t end = program_end(drive_.toc());
+	const int32_t begin = program_begin(drive_.toc()), end = program_end(drive_.toc());
 	const int keeps = traits_.cache_sectors > 0 ? traits_.cache_sectors * 2 + 27 : traits_.caches ? kDefaultFlush : 0;
 	const int n = thorough ? std::max(keeps, kDefaultFlush) : keeps;
 	int block = traits_.way.c2 ? std::max(1, drive_.largest_read()) : std::clamp(traits_.way.sectors, 1, std::max(1, drive_.largest_read()));
@@ -1113,7 +1129,7 @@ bool SecureReader::flush(int32_t near, bool thorough) {
 		for (const auto& [lsn, gave] : before) traits_.slow_gave[lsn] |= gave;
 	};
 	// As far from where the next reads go as the disc allows, round the places in which the drive had trouble.
-	std::vector<int32_t> places{std::max<int32_t>(0, end - n), 0};
+	std::vector<int32_t> places{std::max<int32_t>(begin, end - n), begin};
 	if (std::abs(places[1] + n / 2 - near) > std::abs(places[0] + n / 2 - near)) std::swap(places[0], places[1]);
 	if (places[0] == places[1]) places.pop_back();
 	int got = 0;

@@ -515,4 +515,10 @@ void TapOutput::set_paused(bool paused) {
 	tap_->pause(this, paused);
 }
 
+std::optional<bool> TapOutput::paused_there(std::string* words) {
+	const std::optional<bool> paused = inner_->paused_there(words);
+	if (paused) tap_->pause(this, *paused);
+	return paused;
+}
+
 }  // namespace arietta

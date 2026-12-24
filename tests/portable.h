@@ -8,10 +8,35 @@
 #ifdef _WIN32
 #include <stdlib.h>
 #else
+#include <csignal>
+#include <cstdint>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
 namespace arietta::test_system {
+
+#ifndef _WIN32
+// Files may grow to so many bytes and no further, for this program and the helpers it starts: a disk
+// that fills up, as whoever writes a file meets it (a short write, and an error).
+struct FullDisk {
+	rlimit before{};
+	void (*was)(int) = SIG_DFL;
+	explicit FullDisk(uint64_t bytes) {
+		was = std::signal(SIGXFSZ, SIG_IGN);
+		getrlimit(RLIMIT_FSIZE, &before);
+		rlimit now = before;
+		now.rlim_cur = bytes;
+		setrlimit(RLIMIT_FSIZE, &now);
+	}
+	~FullDisk() {
+		setrlimit(RLIMIT_FSIZE, &before);
+		std::signal(SIGXFSZ, was);
+	}
+	FullDisk(const FullDisk&) = delete;
+	FullDisk& operator=(const FullDisk&) = delete;
+};
+#endif
 
 // Whether a file protected against writing can be written all the same by this user (root on
 // POSIX systems; on Windows a read-only file is read-only to everybody).

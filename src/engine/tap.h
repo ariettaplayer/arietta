@@ -184,10 +184,12 @@ public:
 	bool is_open() const override { return inner_->is_open(); }
 	const AudioFormat& format() const override { return inner_->format(); }
 	bool write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) override;
+	void asked(bool waiting) override { inner_->asked(waiting); }
 	void finish() override { inner_->finish(); }
 	bool finished() const override { return inner_->finished(); }
 	void discard() override;
 	void set_paused(bool paused) override;
+	std::optional<bool> paused_there(std::string* words) override;
 	double bytes_per_second() const override { return inner_->bytes_per_second(); }
 	uint64_t written_bytes() const override { return inner_->written_bytes(); }
 	uint64_t played_bytes() const override { return inner_->played_bytes(); }
@@ -195,7 +197,10 @@ public:
 	uint64_t recovered_underruns() const override { return inner_->recovered_underruns(); }
 	bool take_route_change() override { return inner_->take_route_change(); }
 	bool needs_layout_update() const override { return inner_->needs_layout_update(); }
+	bool takes_dsd_again() const override { return inner_->takes_dsd_again(); }
+	bool full() const override { return inner_->full(); }
 	std::string moved() const override { return inner_->moved(); }
+	double steady_after() const override { return inner_->steady_after(); }
 	void now_heard(const Heard& h) override { inner_->now_heard(h); }
 	DeviceCaps capabilities() const override { return inner_->capabilities(); }
 	bool failed() const override { return inner_->failed(); }

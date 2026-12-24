@@ -16,7 +16,9 @@
 //   Not sent: stations of internet radio and whatever has no title or no artist.
 // - **A scrobble waits in the library** (`outbox`, as ListenBrainz's listens) until Last.fm has
 //   taken it: fifty at a time, in the order heard; offline or busy, later, waiting longer each time.
-//   A session Last.fm no longer takes stops the sending and says so; what waits stays.
+//   A session Last.fm no longer takes stops the sending and says so; what waits stays, and goes once
+//   the same account is connected again (`connectAgain`: the settings page offers it beside
+//   "Disconnect"). Another account is never sent what waited for the one before.
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QString>
@@ -37,6 +39,7 @@ class LastFm : public QObject {
 	Q_OBJECT
 	Q_PROPERTY(bool available READ available CONSTANT)        // this build carries the project's key
 	Q_PROPERTY(bool on READ on NOTIFY changed)                 // a session is kept
+	Q_PROPERTY(bool connectAgain READ connectAgain NOTIFY changed)   // ... and Last.fm no longer takes it: connecting again mends that
 	Q_PROPERTY(QString user READ user NOTIFY changed)          // whose account it is
 	Q_PROPERTY(bool waitingForYou READ waitingForYou NOTIFY changed)  // Last.fm's page is open for the listener to allow Arietta
 	Q_PROPERTY(QString said READ said NOTIFY changed)
@@ -60,13 +63,15 @@ public:
 
 	bool available() const { return !key_.isEmpty() && !secret_.isEmpty(); }
 	bool on() const { return !session_.isEmpty(); }
+	bool connectAgain() const { return on() && session_refused_; }
 	QString user() const { return user_; }
 	bool waitingForYou() const { return !token_.isEmpty(); }
 	QString said() const { return said_; }
 	bool failed() const { return failed_; }
 	int waiting() const { return waiting_; }
 
-	// Asks Last.fm for a token and opens its page for the listener to allow Arietta.
+	// Asks Last.fm for a token and opens its page for the listener to allow Arietta. What waits goes
+	// once that is done, if it is the account connected before; if not, it is forgotten.
 	Q_INVOKABLE void connectAccount();
 	// Gives up waiting for the listener on Last.fm's page.
 	Q_INVOKABLE void stopWaiting();
@@ -89,7 +94,9 @@ private:
 	void askSession();
 	bool noteSent(const std::vector<int64_t>& ids);
 	void pump();
+	int letGoOfWhatWaits();           // the account it was heard for is gone: how many scrobbles that were
 	bool forgetWhatWaited();          // what a disconnected account left waiting; false: not yet
+	QString refusedWords() const;     // the session is no longer taken, and what waits
 	void tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids);
 	void later(int ms);
 	void countWaiting();
@@ -107,6 +114,7 @@ private:
 	QString session_, user_, said_, token_;
 	bool failed_ = false;
 	bool refused_ = false;             // Last.fm said the session (or the key) is not good
+	bool session_refused_ = false;     // ... the session: allowing Arietta anew gives another
 	int waiting_ = 0;
 	QNetworkReply* asking_ = nullptr;  // for a token or the session
 	QNetworkReply* sending_ = nullptr;

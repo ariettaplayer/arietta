@@ -16,17 +16,12 @@ extern "C" {
 #include "engine/bitstream.h"
 #include "engine/carried.h"
 #include "engine/cd_drive.h"
+#include "engine/ffmpeg_errors.h"
 #include "engine/ffmpeg_source.h"
 
 namespace arietta {
 
 namespace {
-
-std::string av_err(int e) {
-	char buf[AV_ERROR_MAX_STRING_SIZE] = {};
-	av_strerror(e, buf, sizeof buf);
-	return buf;
-}
 
 class BitstreamSource final : public Source {
 public:
@@ -73,8 +68,13 @@ public:
 		// The first bursts are made now: a stream whose frames say another rate than the decoder
 		// did (the core of DTS of 96 kHz, which is at 48), or of which nothing can be carried, is
 		// decoded instead of going out wrong.
+		forget_read_errors(fmt_);
 		uint8_t none[1];
-		read(none, 0);
+		try {
+			read(none, 0);
+		} catch (const SourceError& e) {
+			fail(e.what());
+		}
 		if (pending_.empty()) fail("no frame of the stream could be carried");
 		if (coded_format(as, packer_.audio_rate(), coded.channels, false).rate != format_.rate) fail("the frames of the stream are of another rate than its description");
 	}
@@ -96,6 +96,7 @@ public:
 			const int r = av_read_frame(fmt_, pkt_);
 			if (r < 0) {
 				// The end of the file (or of what can be read of it): the last unit, if it is whole.
+				broken_off_ = why_not_read_on(fmt_);
 				packer_.finish(pending_);
 				ended_ = true;
 				break;
@@ -117,6 +118,7 @@ public:
 			}
 			av_packet_unref(pkt_);
 		}
+		if (pending_.size() == at_ && !broken_off_.empty()) throw SourceError(broken_off_);
 		const size_t n = std::min(max_bytes, pending_.size() - at_);
 		std::memcpy(dst, pending_.data() + at_, n);
 		at_ += n;
@@ -132,6 +134,8 @@ public:
 		pending_.clear();
 		at_ = 0;
 		ended_ = false;
+		broken_off_.clear();
+		forget_read_errors(fmt_);
 		skip_until_ = to;
 		if (words14_) words14_->reset();
 		return true;
@@ -174,6 +178,7 @@ private:
 	std::vector<uint8_t> pending_;     // bursts made and not yet handed on
 	size_t at_ = 0;
 	bool ended_ = false;
+	std::string broken_off_;           // why the file could not be read to its end
 	int64_t skip_until_ = AV_NOPTS_VALUE;
 	bool checked_14bit_ = false;
 	std::unique_ptr<Uncarrier> words14_;

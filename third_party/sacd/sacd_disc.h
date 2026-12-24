@@ -41,6 +41,7 @@ typedef struct {
 	bool    started;
 	int     sector_count;
 	int     dst_encoded;
+	bool    spoilt;   // Arietta: more came for it than a frame holds
 } audio_frame_t;
 
 class sacd_disc_t : public sacd_reader_t {
@@ -99,9 +100,38 @@ public:
 	// Arietta: public, so that the texts of the disc can be read as they are (see sacd_text.h).
 	scarletbook_handle_t* get_handle();
 private:
+	// Arietta: after a place that cannot be read (or makes no sense) as many silent frames are given as
+	// lie there, so that what follows comes at its own time: each sector says the time of every frame
+	// that begins in it. read_frame() hands them out as invalid ones.
+	// The frames of an area are numbered by their time codes, one after the other.
+	int64_t  due;              // the number of the frame to be given next (-1: not known)
+	int64_t  start_due;        // of the track's first, by the disc's list (-1: not reading from there)
+	int      follow;           // frames so far whose number was the one due, 2 at most: this disc's can be gone by
+	bool     looked_ahead;     // whether they can was looked for in the sectors ahead
+	bool     made_otherwise;   // its sectors are not put together as the standard says, and are its all the same
+	int      turned_away;      // sectors in a row that look like the area's and were taken for none of its, by their numbers
+	int      frame_info_idx;   // frames that began in this sector so far
+	uint32_t frame_lsn;        // behind the sector in which the frame being put together began
+	bool     lost;             // something is missing, or may be: the next frame that begins says how much
+	uint32_t lost_lsn;         // where that began
+	uint32_t lost_sectors;     // how many sectors gave nothing since
+	uint32_t lost_begun;       // 1 where a frame had begun before them, which is lost too
+	uint32_t silent_given;     // silent frames given for them so far
+	uint32_t silent_due;       // silent frames to be given before anything else
+	double frames_per_sector();
+	bool lose_sector(bool unread);   // true where a silent frame is to be given for it now
+	bool pass_over(uint8_t* frame_data, size_t* frame_size, frame_type_e* frame_type, bool unread);
+	void doubt(uint32_t since_lsn);
+	bool may_be(int64_t number);
+	int64_t missing_before(int64_t number);
+	int64_t number_in_sector(int idx);
+	bool is_the_areas();
+	bool goes_on(int64_t number);
+	bool numbers_follow();
 	// Arietta: the time code (frames from the start of the area) of the first frame that begins in
-	// the sector at `lsn`; false where none begins there or the sector cannot be read.
-	bool frame_beginning_in(uint32_t lsn, uint32_t& frame);
+	// the sector at `lsn`, and how many begin there; false where none begins there or the sector cannot
+	// be read (`unread`).
+	bool frame_beginning_in(uint32_t lsn, uint32_t& frame, bool* unread = nullptr, int* count = nullptr);
 	bool read_master_toc();
 	bool read_area_toc(int area_idx);
 	void free_area(scarletbook_area_t* area);

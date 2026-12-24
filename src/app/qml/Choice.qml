@@ -11,7 +11,7 @@ import QtQuick.Controls.Basic
 Rectangle {
     id: choice
     property string name               // what is chosen, for a screen reader ("Order", "Kind")
-    property var options: []           // [{ value, text, note }]: note, if any, stands dimmed beside the text in the list
+    property var options: []           // [{ value, text, note }]: note, if any, stands dimmed beside the text in the list (a long one under it)
     property var value
     property string prompt            // a jump menu has no persistent selection
     property int menuWidth: 220
@@ -35,6 +35,8 @@ Rectangle {
         Accessible.ignored: true
         id: word
         x: 14
+        width: Math.min(implicitWidth, choice.width - 42)
+        elide: Text.ElideRight
         anchors.verticalCenter: parent.verticalCenter
         text: choice.prompt || (choice.options.length > 0 ? choice.options[choice.at].text : "")
         color: choice.narrowed ? Theme.signal : Theme.paper
@@ -63,12 +65,27 @@ Rectangle {
     Popup {
         id: list
         property bool keysBack: false      // opened from the keyboard: the keys go back to the choice when it closes
+        // Under the button, or above it where there is too little room below, and never over it: the
+        // second click of a double click fell on what lay there then, and chose it (on the CD's page
+        // another album's names, kept for the disc).
+        property bool above: false
+        property real room: 420
+        function place() {
+            const top = choice.mapToItem(choice.Overlay.overlay, 0, 0).y - 6          // (2 to the button, 4 to the window's edge)
+            const below = choice.Overlay.overlay.height - top - choice.height - 12
+            const most = Math.min(420, choice.options.reduce((sum, o) => sum + (o.note ? 52 : 32), 2 * padding))
+            above = below < most && top > below
+            room = Math.max(100, above ? top : below)
+        }
+        onAboutToShow: place()
         focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent      // (the button closes it itself: a press on it closed the list, and the click opened it again)
         onClosed: if (keysBack) area.forceActiveFocus()
-        y: choice.height + 2
+        y: above ? -height - 2 : choice.height + 2
         width: Math.max(choice.width, choice.menuWidth)
-        margins: choice.prompt ? 4 : -1
-        height: Math.min(items.contentHeight + 2 * padding, 420)
+        leftMargin: 4
+        rightMargin: 4
+        height: Math.min(items.contentHeight + 2 * padding, 420, room)
         padding: 4
         background: Rectangle { color: Theme.panel; border.color: Theme.line }
         onOpened: {
@@ -98,8 +115,11 @@ Rectangle {
                 id: item
                 required property var modelData
                 required property int index
+                // A note that would leave the text no room stands under it: on the CD's page the
+                // editions' words took all of the row, and no album had a title.
+                readonly property bool under: note.implicitWidth > width / 2 && words.implicitWidth + note.implicitWidth + 30 > width
                 width: ListView.view.width
-                height: 32
+                height: under ? 52 : 32
                 color: over.containsMouse || ListView.isCurrentItem ? Theme.raised : "transparent"
                 Accessible.role: Accessible.ListItem
                 Accessible.name: item.modelData.text + (item.modelData.note ? ", " + item.modelData.note : "")
@@ -107,11 +127,10 @@ Rectangle {
                 Text {
                     textFormat: Text.PlainText
                     Accessible.ignored: true
-                    anchors.left: parent.left
-                    anchors.leftMargin: 10
-                    anchors.right: note.left
-                    anchors.rightMargin: 10
-                    anchors.verticalCenter: parent.verticalCenter
+                    id: words
+                    x: 10
+                    width: parent.width - (item.under ? 20 : 30 + note.width)
+                    y: item.under ? 7 : Math.round((parent.height - height) / 2)
                     text: item.modelData.text
                     color: !choice.prompt && item.index === choice.at ? Theme.signal : Theme.paper
                     font.pixelSize: Theme.normal
@@ -120,11 +139,12 @@ Rectangle {
                 Label2 {
                     Accessible.ignored: true
                     id: note
-                    anchors.right: parent.right
-                    anchors.rightMargin: 10
-                    anchors.verticalCenter: parent.verticalCenter
+                    x: parent.width - 10 - width
+                    width: item.under ? parent.width - 20 : implicitWidth
+                    y: item.under ? parent.height - height - 7 : Math.round((parent.height - height) / 2)
                     text: item.modelData.note ?? ""
                     color: Theme.faint
+                    elide: Text.ElideRight
                 }
                 // keys: the list's own (Enter, Space)
                 MouseArea {

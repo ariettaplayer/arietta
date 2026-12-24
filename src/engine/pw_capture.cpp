@@ -11,6 +11,7 @@
 #include <mutex>
 
 #include "engine/pw_channels.h"
+#include "engine/pw_loop.h"
 
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
@@ -105,8 +106,8 @@ struct PwCapture::Inner {
 
 PwCapture::PwCapture(std::string sink, std::string name) : sink_(std::move(sink)), name_(std::move(name)), in_(std::make_unique<Inner>()) {
 	ensure_init();
-	in_->loop = pw_thread_loop_new("arietta-capture", nullptr);
-	pw_thread_loop_start(in_->loop);
+	in_->loop = new_thread_loop("arietta-capture");
+	start_thread_loop(in_->loop);
 }
 
 PwCapture::~PwCapture() {

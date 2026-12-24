@@ -34,8 +34,8 @@ MouseArea {
     acceptedButtons: offersMenu ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
     onClicked: mouse => mouse.button === Qt.RightButton ? press.menuAsked() : press.activated()
 
-    // Space and Enter press it; with the keys on it they are its own, not the shortcuts' (the space
-    // bar plays and pauses everywhere else).
+    // Space and Enter press it, once however long they are held; with the keys on it they are its
+    // own, not the shortcuts' (the space bar plays and pauses everywhere else).
     function presses(event) {
         return (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
                && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
@@ -44,7 +44,7 @@ MouseArea {
     Keys.onPressed: event => {
         if (presses(event)) {
             event.accepted = true
-            press.activated()
+            if (!event.isAutoRepeat) press.activated()
         } else if (offersMenu && (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier))) {
             event.accepted = true
             press.menuAsked()

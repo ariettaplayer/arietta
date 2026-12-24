@@ -117,6 +117,7 @@ std::unique_ptr<Output> open_output(Route route, const std::string& id, const Ou
 	}
 	auto stream = std::make_unique<PwOutput>(id == "default" ? std::string() : id);
 	stream->set_allow_dop(options.allow_dop);
+	stream->set_default_device(options.default_device);
 	stream->set_dop_only(options.dop_only);
 	stream->set_dop_trust_virtual(options.trust_virtual);
 	return stream;

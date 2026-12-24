@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <list>
 #include <mutex>
 #include <random>
 #include <thread>
@@ -64,7 +65,15 @@ struct Endpoint {
 		o.port = port;
 		o.only_here = true;
 		o.keys_file = keys;
-		o.make_output = [this](std::string*) -> std::unique_ptr<Output> { return std::make_unique<fake::Output>(heard); };
+		o.make_output = [this](std::string*) -> std::unique_ptr<Output> {
+			{
+				// A new output begins at full volume, as every real one does (the test outputs share
+				// one state, in which the last one's volume would stand).
+				std::lock_guard lock(heard->mutex);
+				heard->gain = 1.0;
+			}
+			return std::make_unique<fake::Output>(heard);
+		};
 		o.say = [this](const std::string& words) {
 			std::lock_guard lock(mutex);
 			said.push_back(words);
@@ -90,6 +99,63 @@ struct Endpoint {
 			if (s.find(part) != std::string::npos) return true;
 		return false;
 	}
+};
+
+// The network between an endpoint and Arietta: it passes on what comes, until its connections are
+// cut (as when the endpoint's computer starts again). Of those that come then, the first
+// `unanswered` are taken and get no answer (it is not quite back yet).
+class Between {
+public:
+	explicit Between(uint16_t port) : to_(port) {
+		std::string why;
+		EXPECT_TRUE(listener_.listen(0, &why, true)) << why;
+		accepting_ = std::thread([this] {
+			while (!stop_) {
+				net::Stream s = listener_.accept(50);
+				if (!s.valid()) continue;
+				++came_;
+				const bool mute = unanswered_ > 0;
+				if (mute) --unanswered_;
+				passing_.emplace_back([this, mute, cuts = cuts_.load(), s = std::move(s)]() mutable { pass(s, mute, cuts); });
+			}
+		});
+	}
+	~Between() {
+		stop_ = true;
+		accepting_.join();
+		for (std::thread& t : passing_) t.join();
+	}
+	uint16_t port() const { return listener_.port(); }
+	int came() const { return came_; }
+	void cut(int unanswered) {
+		unanswered_ = unanswered;
+		++cuts_;
+	}
+
+private:
+	void pass(net::Stream& a, bool mute, int cuts) {
+		std::vector<char> piece(65536);
+		if (mute) {
+			while (!stop_)
+				if (a.readable(20) && a.read(piece.data(), piece.size(), 0) == 0) return;      // given up there
+			return;
+		}
+		net::Stream b = net::connect_to("127.0.0.1", to_, 2000);
+		while (!stop_ && cuts_ == cuts && b.valid()) {
+			for (const auto& [from, into] : {std::pair{&a, &b}, std::pair{&b, &a}}) {
+				if (!from->readable(1)) continue;
+				const long n = from->read(piece.data(), piece.size(), 0);
+				if (n <= 0 || !into->write_all(piece.data(), (size_t)n, 5000)) return;
+			}
+		}
+	}
+
+	net::Listener listener_;
+	const uint16_t to_;
+	std::atomic<bool> stop_{false};
+	std::atomic<int> cuts_{0}, unanswered_{0}, came_{0};
+	std::list<std::thread> passing_;
+	std::thread accepting_;
 };
 
 Bytes noise(size_t bytes, unsigned seed) {
@@ -317,6 +383,43 @@ TEST(Endpoint, OnlyWhoHasItsKeyPlaysToIt) {
 		EXPECT_FALSE(out.reach(&why));
 		EXPECT_NE(why.find("does not know this Arietta"), std::string::npos) << why;
 	}
+}
+
+// Whoever waits for the endpoint may give that up (net::GiveUp: another song was clicked). The key
+// it made in that moment is kept all the same: its figures are others from then on.
+TEST(Endpoint, APairingIsSeenThroughWhoeverGivesUp) {
+	std::filesystem::remove(test_files::temp_dir() / "seen-through-sender");
+	std::filesystem::remove(test_files::temp_dir() / "seen-through-endpoint-keys");
+	std::atomic<bool> leaving{false};
+	endpoint::Server::Options o;
+	o.name = "seen through";
+	o.only_here = true;
+	o.keys_file = (test_files::temp_dir() / "seen-through-endpoint-keys").generic_string();
+	o.make_output = [](std::string*) -> std::unique_ptr<Output> { return std::make_unique<fake::Output>(std::make_shared<fake::State>()); };
+	// (Said when the key is made and before it is sent.)
+	o.say = [&](const std::string& words) {
+		if (words.find("was paired") == std::string::npos) return;
+		leaving = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	};
+	endpoint::Server server(std::move(o));
+	std::string why;
+	ASSERT_TRUE(server.start(&why)) << why;
+	EndpointOutput::Options to;
+	to.host = "127.0.0.1";
+	to.port = server.port();
+	to.keys_file = (test_files::temp_dir() / "seen-through-sender").generic_string();
+	to.name = "Test Arietta";
+	to.figures = server.figures();
+	{
+		EndpointOutput out(to);
+		const net::GiveUp unless_wanted(leaving);
+		out.reach(&why);
+	}
+	ASSERT_TRUE(leaving);
+	to.figures.clear();
+	EndpointOutput out(to);
+	EXPECT_TRUE(out.reach(&why)) << why;
 }
 
 // An endpoint is left running for months, and anybody on its network may connect to it. Each
@@ -566,6 +669,72 @@ TEST(Endpoint, AnEndpointThatGoesAndComesBack) {
 	out.finish();
 	ASSERT_TRUE(wait_for([&] { return out.finished(); }));
 	EXPECT_EQ(e.heard->snapshot().back().heard, b);
+}
+
+// The volume set while there is no connection to the endpoint is there when it plays again: the
+// endpoint has a new output for each connection, at full volume until it is told otherwise. In the
+// player's order of calls (its abilities, the volume, then the stream), first by themselves, then
+// by the player when the endpoint is back only at the second try: the music came back at full
+// level, with the volume shown turned down (the audit of 2026-12-24).
+TEST(Endpoint, TheVolumeIsThereAfterTheEndpointCameBack) {
+	{
+		Endpoint e("came-back");
+		std::filesystem::remove(test_files::temp_dir() / "came-back-sender");
+		EndpointOutput::Options o = e.sender("came-back-sender");
+		o.answer_ms = 1000;
+		EndpointOutput out(o);
+		std::string why;
+		out.capabilities();
+		EXPECT_TRUE(out.set_gain(0.03));
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		EXPECT_TRUE(wait_for([&] { return e.heard->gain_now() == 0.03; }, 1000)) << e.heard->gain_now();
+		const uint16_t port = e.server->port();
+		e.server.reset();
+		ASSERT_TRUE(wait_for([&] { return out.failed(); }));
+		out.close();
+		EXPECT_TRUE(out.capabilities().rates.empty());                 // away
+		EXPECT_TRUE(out.set_gain(0.02));
+		e.start("came-back", port);
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		EXPECT_TRUE(wait_for([&] { return e.heard->gain_now() == 0.02; }, 1000)) << e.heard->gain_now();
+		// And full volume after that is full volume.
+		EXPECT_TRUE(out.set_gain(1.0));
+		EXPECT_TRUE(wait_for([&] { return e.heard->gain_now() == 1.0; }, 1000)) << e.heard->gain_now();
+	}
+	{
+		Endpoint e("as-loud");
+		std::filesystem::remove(test_files::temp_dir() / "as-loud-sender");
+		Between between(e.server->port());
+		EndpointOutput::Options o = e.sender("as-loud-sender");
+		o.port = between.port();
+		o.answer_ms = 1000;
+		Player player(std::make_unique<EndpointOutput>(o));
+		std::mutex mutex;
+		std::string said;
+		PlayerEvents events;
+		events.on_error = [&](const std::string& s) {
+			std::lock_guard lock(mutex);
+			said += "\n" + s;
+		};
+		player.set_events(events);
+		player.set_volume_db(-30);
+		const std::string file = test_files::write_file("as-loud.wav", test_files::wav(2, 44100, 16, noise(44100 * 4 * 10, 9)));
+		std::thread plays([&] { player.run({TrackRef{file}}); });
+		const auto streams = [&] { return e.heard->snapshot().size(); };
+		const auto quiet = [&] { return std::abs(e.heard->gain_now() - 0.0316) < 0.0001 && e.heard->written_bytes() > 0; };
+		EXPECT_TRUE(wait_for([&] { return streams() == 1 && quiet(); }));
+		for (const int unanswered : {0, 1}) {
+			const size_t before = streams();
+			const int came = between.came();
+			between.cut(unanswered);
+			EXPECT_TRUE(wait_for([&] { return streams() > before && e.heard->written_bytes() > 0; }, 20000));
+			EXPECT_GE(between.came(), came + 2 + unanswered);
+			EXPECT_TRUE(wait_for(quiet, 1000)) << "came back at " << e.heard->gain_now() << " after " << unanswered << " try or tries, the player at " << player.volume_db() << " dB";
+		}
+		player.stop();
+		plays.join();
+		EXPECT_EQ(said, "");
+	}
 }
 
 // A second Arietta takes the endpoint over: the first is told so, in words, and does not try again.

@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "release_watch.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -69,10 +73,26 @@ ReleaseWatch::~ReleaseWatch() {
 	if (reply_) reply_->abort();
 }
 
-bool ReleaseWatch::on() const { return playback_->setting(QStringLiteral("releases"), false).toBool(); }
+bool from_store() {
+	static const bool packaged = [] {
+#ifdef _WIN32
+		// (Looked up: Wine and Windows before 8 need not have it.)
+		using Name = LONG(WINAPI*)(UINT32*, PWSTR);
+		if (const HMODULE kernel = GetModuleHandleW(L"kernel32.dll"))
+			if (const auto name = reinterpret_cast<Name>(reinterpret_cast<void*>(GetProcAddress(kernel, "GetCurrentPackageFullName")))) {
+				UINT32 length = 0;
+				return name(&length, nullptr) == ERROR_INSUFFICIENT_BUFFER;
+			}
+#endif
+		return false;
+	}();
+	return packaged || qEnvironmentVariableIsSet("ARIETTA_TEST_STORE");      // (tests only)
+}
+
+bool ReleaseWatch::on() const { return !from_store() && playback_->setting(QStringLiteral("releases"), false).toBool(); }
 
 bool ReleaseWatch::askFirst() const {
-	return may_ask_ && !on() && !playback_->setting(QStringLiteral("releasesAsked"), false).toBool();
+	return may_ask_ && !from_store() && !on() && !playback_->setting(QStringLiteral("releasesAsked"), false).toBool();
 }
 
 void ReleaseWatch::answerFirst(bool on) {
@@ -138,7 +158,7 @@ void ReleaseWatch::lookIfDue() {
 }
 
 void ReleaseWatch::lookNow() {
-	if (busy()) return;
+	if (busy() || from_store()) return;
 	if (address_.isEmpty()) {
 		say(tr("This Arietta does not know where its releases are published."), true);
 		return;

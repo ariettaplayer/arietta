@@ -3,6 +3,7 @@
 // Playlist files: what is read from the kinds found in the wild, and what is written.
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <clocale>
 #include <cstdio>
 #include <filesystem>
@@ -10,8 +11,10 @@
 #include <vector>
 
 #include "engine/m3u.h"
+#include "engine/numbers.h"
 #include "engine/path_text.h"
 #include "engine/source.h"
+#include "engine/text_in.h"
 #include "sacd_test_image.h"
 #include "test_files.h"
 #include "portable.h"
@@ -143,6 +146,100 @@ TEST(M3u, AddressesNamesFromWindowsAndOldText) {
 	// And the same in UTF-8 stays as it is.
 	const PlaylistFile modern = parse_m3u("Björk/Jóga.mp3\n日本/曲.flac\n", "/m");
 	EXPECT_EQ(paths(modern), (std::vector<std::string>{"/m/Björk/Jóga.mp3", "/m/日本/曲.flac"}));
+}
+
+// Programs that do not know a length write "NaN" or "inf" as well as -1, and what is not a number
+// must not go on as one: the library's file has no place for it, and every scan that met such a
+// list ended there.
+TEST(M3u, WhatIsNoLengthIsNone) {
+	for (const char* said : {"-1", "", "NaN", "nan", "-nan", "inf", "Infinity", "-inf", "1e300", "1e400", "10000000"}) {
+		SCOPED_TRACE(said);
+		const std::string length = said;
+		const PlaylistFile m3u = parse_m3u("#EXTINF:" + length + ",Gone\ngone.mp3\n", "/m");
+		ASSERT_EQ(m3u.entries.size(), 1u);
+		EXPECT_EQ(m3u.entries[0].seconds, 0.0);
+		EXPECT_EQ(m3u.entries[0].title, "Gone");
+		const PlaylistFile pls = parse_pls("[playlist]\nFile1=gone.mp3\nLength1=" + length + "\n", "/m");
+		ASSERT_EQ(pls.entries.size(), 1u);
+		EXPECT_EQ(pls.entries[0].seconds, 0.0);
+		// (Thousandths of a second there.)
+		const PlaylistFile xspf = parse_xspf("<playlist><trackList><track><location>gone.mp3</location><duration>" + length + (length == "10000000" ? "000" : "") + "</duration></track></trackList></playlist>", "/m");
+		ASSERT_EQ(xspf.entries.size(), 1u);
+		EXPECT_EQ(xspf.entries[0].seconds, 0.0);
+	}
+	EXPECT_EQ(parse_m3u("#EXTINF:215,There\na.mp3\n", "/m").entries.at(0).seconds, 215.0);
+	EXPECT_EQ(parse_pls("[playlist]\nFile1=a.mp3\nLength1=215\n", "/m").entries.at(0).seconds, 215.0);
+	// The words the C library takes for numbers are none anywhere text is read as one.
+	for (const char* said : {"nan", "NaN", "inf", "+inf", "-Infinity", "nan(1)"}) {
+		size_t used = 7;
+		EXPECT_EQ(parse_number(said, -3, &used), -3.0) << said;
+		EXPECT_EQ(used, 0u) << said;
+	}
+}
+
+// "%F6" stands for a byte, and the byte may be a letter of an old code page. What it makes must be
+// text all the same: a name that is not UTF-8 is no path on Windows, where it ended the scan.
+TEST(M3u, PercentSignsOfAnOldCodePage) {
+	for (const PlaylistFile& list : {parse_m3u("file:///C:/Music/Bj%F6rk.mp3\n", "C:/Music/Lists"), parse_pls("[playlist]\nFile1=file:///C:/Music/Bj%F6rk.mp3\n", "C:/Music/Lists"),
+	                                 parse_xspf("<playlist><trackList><track><location>file:///C:/Music/Bj%F6rk.mp3</location></track></trackList></playlist>", "C:/Music/Lists")})
+		EXPECT_EQ(paths(list), (std::vector<std::string>{"C:/Music/Bj\xC3\xB6rk.mp3"}));
+	const PlaylistFile relative = parse_xspf("<playlist><trackList><track><location>Bj%F6rk.mp3</location></track><track><location>a&#xD800;b.mp3</location></track>"
+	                                         "<track><location>c%00d.mp3</location></track></trackList></playlist>", test_system::from_top("/m"));
+	ASSERT_EQ(relative.entries.size(), 3u);
+	EXPECT_EQ(relative.entries[0].ref.path, test_system::from_top("/m/Bj\xC3\xB6rk.mp3"));
+	EXPECT_TRUE(valid_utf8(relative.entries[1].ref.path)) << testing::PrintToString(relative.entries[1].ref.path);
+	EXPECT_EQ(relative.entries[2].ref.path.find('\0'), std::string::npos) << "no name holds such a byte";
+	// However many of them a list has: anybody may have put it into a music folder, and each is tried
+	// in some thirty code pages.
+	std::string many;
+	for (int i = 0; i < 100000; ++i) many += "file:///nowhere/%F6" + std::to_string(i) + ".mp3\n";
+	const auto begun = std::chrono::steady_clock::now();
+	EXPECT_EQ(parse_m3u(many, "/nowhere").entries.size(), 100000u);
+	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count(), 20.0) << "it was minutes";
+	// The file that is there says which code page it was.
+	const fs::path dir = folder("m3u-percent-page");
+	put(dir / fs::path(u8"\u010Caj.mp3"), "x");               // "Čaj", 0xC8 in the Central European page, "È" in the Western one
+	const PlaylistFile named = parse_m3u("%C8aj.mp3\nfile://" + std::string(dir.generic_string()[0] == '/' ? "" : "/") + dir.generic_string() + "/%C8aj.mp3\n", dir.generic_string());
+	EXPECT_EQ(paths(named), (std::vector<std::string>(2, dir.generic_string() + "/\xC4\x8C" "aj.mp3")));
+#ifndef _WIN32
+	// Names are bytes here: a file really called so is found by them.
+	put(dir / "Bj\xF6rk.mp3", "x");
+	EXPECT_EQ(paths(parse_m3u("file://" + dir.generic_string() + "/Bj%F6rk.mp3\n", dir.generic_string())), (std::vector<std::string>{dir.generic_string() + "/Bj\xF6rk.mp3"}));
+#endif
+}
+
+// VLC writes the names of files near the list as the end of their addresses: percent-encoded,
+// without the "file:" in front. A file that is there by the name as written goes first.
+TEST(M3u, PercentSignsInANameWithoutAScheme) {
+	const fs::path dir = folder("m3u-percent-names");
+	const std::string at = dir.generic_string();
+	for (const char* name : {"01 One Song.flac", "100%25.flac", "50%20off.flac", "50 off.flac", "Sub/02 Two.flac", "20%.flac"}) put(dir / name, "x");
+	put(dir / fs::path(u8"Caf\u00E9.flac"), "x");
+	const std::vector<std::string> meant = {at + "/01 One Song.flac",       at + "/100%25.flac",  at + "/50%20off.flac", at + "/Caf\xC3\xA9.flac",
+	                                        at + "/nowhere%20at%20all.flac", at + "/Sub/02 Two.flac", at + "/20%.flac"};
+	EXPECT_EQ(paths(parse_m3u("01%20One%20Song.flac\n100%25.flac\n50%20off.flac\nCaf%C3%A9.flac\nnowhere%20at%20all.flac\nSub/02%20Two.flac\n20%.flac\n", at)), meant);
+	EXPECT_EQ(paths(parse_pls("[playlist]\nFile1=01%20One%20Song.flac\nFile2=100%25.flac\nFile3=50%20off.flac\nFile4=Caf%C3%A9.flac\nFile5=nowhere%20at%20all.flac\n"
+	                          "File6=Sub/02%20Two.flac\nFile7=20%.flac\n", at)), meant);
+	// An XSPF location is an address: decoded once, always.
+	put(dir / "a b.flac", "x");
+	EXPECT_EQ(paths(parse_xspf("<playlist><trackList><track><location>a%2520b.flac</location></track><track><location>a%20b.flac</location></track></trackList></playlist>", at)),
+	          (std::vector<std::string>{at + "/a%20b.flac", at + "/a b.flac"}));
+}
+
+// What such a name may mean where its file is not there to say it: its last part decoded, then one more each time.
+TEST(M3u, WhatAPercentEncodedNameMayMean) {
+	const auto readings = [](const char* path) { return percent_readings(path); };
+	EXPECT_EQ(readings("/m/01%20One.flac"), (std::vector<std::string>{"/m/01 One.flac"}));
+	EXPECT_EQ(readings("/m/5%20 Lists/My%20Mix/Plain/02%20Two.flac"),
+	          (std::vector<std::string>{"/m/5%20 Lists/My%20Mix/Plain/02 Two.flac", "/m/5%20 Lists/My Mix/Plain/02 Two.flac", "/m/5  Lists/My Mix/Plain/02 Two.flac"}));
+	EXPECT_EQ(readings("My%20Mix/02.flac"), (std::vector<std::string>{"My Mix/02.flac"}));
+	EXPECT_EQ(readings("/m/Caf%C3%A9.flac"), (std::vector<std::string>{"/m/Caf\xC3\xA9.flac"}));
+	EXPECT_EQ(readings("/m/Bj%F6rk.flac"), (std::vector<std::string>{"/m/Bj\xC3\xB6rk.flac"}));   // an old code page
+	std::string deep;
+	for (int i = 0; i < 100000; ++i) deep += "/a%20b";
+	EXPECT_TRUE(readings(deep.c_str()).empty());
+	EXPECT_EQ(readings(deep.substr(0, 600).c_str()).size(), 32u);
+	for (const char* nothing : {"", "/", "/m/plain.flac", "/m/100%.flac", "/m/%00.flac", "/m/%zz.flac", "%"}) EXPECT_TRUE(readings(nothing).empty()) << nothing;
 }
 
 TEST(M3u, PartsOfFilesInAriettasOwnLine) {

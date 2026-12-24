@@ -22,6 +22,7 @@ Item {
     }
     function visit(key, keyboard, child) {
         library.openFolder(key)
+        ApplicationWindow.window.changedUnderTheClick()      // (a double click went on into the folder inside it)
         // The folder rows live in the header, so ListView does not scroll to them itself.
         Qt.callLater(() => {
             if (page.here.key !== key || !page.visible) return

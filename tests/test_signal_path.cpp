@@ -97,6 +97,25 @@ TEST(SignalPath, WhatCannotBeCheckedIsSaid) {
 	EXPECT_TRUE(contains(p.text, "Windows' sound effects for the device")) << p.text;
 }
 
+// Through Windows' shared engine nothing is ever called bit-perfect: with the device's sound effects
+// switched off there is still what the engine itself does to samples near full scale, which cannot
+// be seen from here. Past the engine (exclusive) the word stands.
+TEST(SignalPath, ThroughWindowsSharedEngineNothingIsCalledBitPerfect) {
+	for (const bool effects_off : {true, false}) {
+		PathFacts f = clean();
+		f.unchecked = windows_engine_unchecked(effects_off, "Speakers (USB DAC)");
+		const OutputPath p = describe_path(f);
+		EXPECT_FALSE(p.exact) << effects_off;
+		EXPECT_FALSE(p.verified) << effects_off;
+		EXPECT_FALSE(contains(p.text, "bit-perfect")) << p.text;
+		EXPECT_TRUE(contains(p.text, "(its limiter)")) << p.text;
+		EXPECT_EQ(contains(p.text, "Windows' sound effects for Speakers (USB DAC)"), !effects_off) << p.text;
+	}
+	PathFacts exclusive = clean();
+	exclusive.no_mixer = true;
+	EXPECT_TRUE(describe_path(exclusive).exact);
+}
+
 TEST(SignalPath, EachThingThatChangesTheSamplesIsNamed) {
 	struct Case {
 		const char* expect;
@@ -109,6 +128,7 @@ TEST(SignalPath, EachThingThatChangesTheSamplesIsNamed) {
 		{"the stream is muted", [](PathFacts& f) { f.stream_muted = true; }},
 		{"device volume -20.0 dB applied in software", [](PathFacts& f) { f.device_volume_min = f.device_volume_max = 0.1; }},
 		{"the device is muted in software", [](PathFacts& f) { f.device_muted = true; }},
+		{"resampled by the sound system to follow the clock of \"A microphone\"", [](PathFacts& f) { f.clock_of = "A microphone"; }},
 		{"shared with Firefox, Notifications", [](PathFacts& f) { f.others = {"Firefox", "Notifications"}; }},
 		{"\"Equalizer Sink\" is not a sound device", [](PathFacts& f) { f.hardware = false; f.target = "Equalizer Sink"; }},
 		{"Bluetooth", [](PathFacts& f) { f.bluetooth = true; }},
@@ -280,6 +300,51 @@ TEST(SignalPath, DopOnlyOverAnUntouchedPath) {
 	EXPECT_EQ(dop_blocker(g, true), "");
 	g.bluetooth = true;
 	EXPECT_NE(dop_blocker(g, true), "");
+}
+
+// PipeWire keeps a card that follows another device's clock in step by resampling, at equal rates
+// too. DSD handed over as DSD it leaves alone.
+TEST(SignalPath, AnotherDevicesClock) {
+	PathFacts f = clean();
+	f.clock_of = "A microphone";
+	OutputPath p = describe_path(f);
+	EXPECT_FALSE(p.exact);
+	EXPECT_FALSE(p.resampled);          // there is no other rate to go to: the player is not to open again for it
+	EXPECT_EQ(p.text, "96.0 kHz to Test DAC; not bit-perfect: resampled by the sound system to follow the clock of \"A microphone\"");
+	EXPECT_TRUE(contains(dop_blocker(f), "the clock of \"A microphone\""));
+	f.transport = PathFacts::Transport::NativeDsd;
+	f.device_is_dsd = true;
+	EXPECT_TRUE(describe_path(f).exact);
+	// It follows another, and whether that keeps a time of its own is not known: nothing is claimed.
+	f = clean();
+	f.clock_open = true;
+	p = describe_path(f);
+	EXPECT_FALSE(p.verified);
+	EXPECT_TRUE(contains(p.text, "not checked yet: whose clock the device follows")) << p.text;
+	bool final_answer = true;
+	EXPECT_FALSE(dop_blocker(f, false, &final_answer).empty());
+	EXPECT_FALSE(final_answer);
+}
+
+// "The default output" becomes another device: DSD over PCM was allowed for the one before.
+TEST(SignalPath, DopStaysWithTheOutputItWasAllowedFor) {
+	PathFacts f = clean();
+	f.stream.rate = f.graph_rate = f.device_rate = 176400;
+	f.transport = PathFacts::Transport::Dop;
+	f.target_id = "dac";
+	EXPECT_FALSE(dop_for_another(f));   // an output chosen by its name: none other can come in its place
+	f.dop_for = "dac";
+	EXPECT_FALSE(dop_for_another(f));
+	EXPECT_EQ(dop_blocker(f), "");
+	f.target_id = "another";
+	f.target = "Another device";
+	EXPECT_TRUE(dop_for_another(f));
+	EXPECT_EQ(dop_blocker(f), "it is allowed for another output, not for \"Another device\"");
+	EXPECT_EQ(dop_blocker(f, true), "it is allowed for another output, not for \"Another device\"");
+	EXPECT_FALSE(describe_path(f).exact);
+	f.have_target = false;              // between two outputs: not known yet, and nothing goes out
+	EXPECT_FALSE(dop_for_another(f));
+	EXPECT_FALSE(dop_blocker(f).empty());
 }
 
 // Arietta's own volume is wanted by the listener, but it changes the samples, and the line says so.

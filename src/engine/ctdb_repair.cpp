@@ -237,10 +237,10 @@ CtdbRepair ctdb_plan_repair(const CtdbSyndromes& ours, const std::string& parity
 		}
 		return any;
 	};
-	auto fixes_of = [&](int p, std::vector<CtdbFix>& out) {
+	auto fixes_of = [&](int p, std::vector<CtdbFix>& out, bool checked) {
 		for (const auto& [m, error] : found) {
 			const int64_t word = p + (int64_t)kCtdbStrideWords * m;
-			out.push_back({music_from + word / 2, (int)(word % 2), error});
+			out.push_back({music_from + word / 2, (int)(word % 2), error, checked});
 		}
 	};
 	for (int p = 0; p < kCtdbStrideWords; ++p) {
@@ -254,19 +254,26 @@ CtdbRepair ctdb_plan_repair(const CtdbSyndromes& ours, const std::string& parity
 		// trusted of them, fewer each time, each try leaving two words of the parity over to
 		// check its answer. (Seen on a real disc: with as many doubted places as words of parity,
 		// nothing checks the answer, and in a column full of other tracks' doubts the "answer"
-		// was wrong and spoilt a track that the parity alone put right.)
-		bool done = decode_column(d, rows, {}, found);
+		// was wrong and spoilt a track that the parity alone put right.) Last, as many errors as the
+		// parity can put right at all, with nothing left over: that answer is said to be unchecked.
+		bool done = decode_column(d, rows, {}, found, kSpare), checked = true;
 		for (size_t count = std::min(known.size(), (size_t)npar); !done && count > 0; --count) {
 			found.clear();
 			done = decode_column(d, rows, least_trusted(known, count), found, kSpare);
 			if (done) r.erased += (int64_t)count;
 		}
 		if (!done) {
+			found.clear();
+			done = decode_column(d, rows, {}, found);
+			checked = false;
+			if (done) ++r.unchecked;
+		}
+		if (!done) {
 			++r.beyond;
 			r.beyond_columns.push_back(p);
 			continue;
 		}
-		fixes_of(p, r.fixes);
+		fixes_of(p, r.fixes, checked);
 	}
 	auto in_order = [](const CtdbFix& a, const CtdbFix& b) { return a.frame != b.frame ? a.frame < b.frame : a.channel < b.channel; };
 	std::sort(r.fixes.begin(), r.fixes.end(), in_order);
@@ -280,7 +287,7 @@ CtdbRepair ctdb_plan_repair(const CtdbSyndromes& ours, const std::string& parity
 				found.clear();
 				if (!decode_column(d, rows, least_trusted(known, count), found, 0) || found.empty()) continue;
 				CtdbGuess g{p, {}};
-				fixes_of(p, g.fixes);
+				fixes_of(p, g.fixes, false);
 				std::sort(g.fixes.begin(), g.fixes.end(), in_order);
 				const bool again = std::any_of(r.guesses.end() - (std::ptrdiff_t)made, r.guesses.end(), [&](const CtdbGuess& h) {
 					return std::equal(h.fixes.begin(), h.fixes.end(), g.fixes.begin(), g.fixes.end(), [](const CtdbFix& a, const CtdbFix& b) {

@@ -191,6 +191,14 @@ void Db::add_text_function(const char* name, std::string (*function)(std::string
 	if (sqlite3_create_function(db_, name, 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, (void*)function, call, nullptr, nullptr) != SQLITE_OK) fail(db_, name);
 }
 
+void Db::add_number_function(const char* name, int64_t (*function)(int64_t, int64_t)) {
+	const auto call = [](sqlite3_context* context, int, sqlite3_value** values) {
+		const auto fn = (int64_t (*)(int64_t, int64_t))sqlite3_user_data(context);
+		sqlite3_result_int64(context, fn(sqlite3_value_int64(values[0]), sqlite3_value_int64(values[1])));
+	};
+	if (sqlite3_create_function(db_, name, 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, (void*)function, call, nullptr, nullptr) != SQLITE_OK) fail(db_, name);
+}
+
 int64_t Db::last_id() const { return sqlite3_last_insert_rowid(db_); }
 int64_t Db::changes() const { return sqlite3_changes64(db_); }
 

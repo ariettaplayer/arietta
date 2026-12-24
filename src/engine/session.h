@@ -204,6 +204,13 @@ private:
 	};
 	void push_queue(size_t if_gone);   // hands the queue to the player; call with the mutex held
 	size_t place_of(uint64_t id) const;
+	// The place what comes "next" is counted from: the entry being heard; the one that was asked
+	// for or that playback has gone to ("next", "previous", the end of the one before), while it
+	// is still being opened; or, while nothing plays, the one "play" goes on with. The queue's
+	// size where there is none ("play" then begins at the first).
+	size_t place_to_go_by() const;
+	void go_on_at(size_t place, double seconds);   // where "play" goes on while nothing plays; no place: at the first
+	void go_on_with_the_next(size_t place);        // that entry was taken out: with the one that stands at `place` now
 	void shuffle_behind(size_t index);
 	void queue_changed();              // another number for the queue; the mutex is held
 	uint64_t queue_version_ = 0;
@@ -239,7 +246,9 @@ private:
 	double heard_ = 0;                 // how long it has been heard so far
 	double heard_until_ = -1;          // the place in it at the last report; -1: none yet
 	uint64_t resume_id_ = 0;           // the entry to continue with while nothing plays; 0: the first
+	uint64_t instead_id_ = 0;          // the one that comes in the place of what was heard and has been taken out
 	double resume_seconds_ = 0;
+	bool asked_ = false;               // that entry was asked for and is not heard yet (its output may take seconds to open)
 	std::atomic<bool> leaving_for_silence_{false};   // halted, cleared or closed: what is left now is not "skipped"
 	NowPlaying now_;
 	double volume_db_ = 0;

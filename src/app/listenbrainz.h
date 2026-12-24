@@ -16,7 +16,9 @@
 //   or down, it goes later, in the order it was heard, a hundred at a time. What the service
 //   says of its limits is kept to (`X-RateLimit-Remaining`, `X-RateLimit-Reset-In`, 429).
 // - A token the service no longer takes stops the sending and says so; what waits stays, and
-//   goes once a token is taken again. Forgetting the token forgets what waits as well.
+//   goes once a token of the same account is given in its place (`connectAgain`: the settings page
+//   asks for one beside "Disconnect"). Another account is never sent what waited for the one before,
+//   and forgetting the token forgets what waits as well.
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -35,6 +37,7 @@ class QNetworkReply;
 class ListenBrainz : public QObject {
 	Q_OBJECT
 	Q_PROPERTY(bool on READ on NOTIFY changed)                 // a token is kept
+	Q_PROPERTY(bool connectAgain READ connectAgain NOTIFY changed)   // ... and the service no longer takes it: another is asked for
 	Q_PROPERTY(QString user READ user NOTIFY changed)          // whose account it is, as the service said
 	Q_PROPERTY(bool busy READ busy NOTIFY changed)             // a token is being checked
 	// What it did last or is doing, or what went wrong (`failed`), in a sentence.
@@ -56,13 +59,15 @@ public:
 	void setPlayingNowAfter(int ms) { playing_now_.setInterval(ms); }
 
 	bool on() const { return !token_.isEmpty(); }
+	bool connectAgain() const { return on() && refused_; }
 	QString user() const { return user_; }
 	bool busy() const { return checking_ != nullptr; }
 	QString said() const { return said_; }
 	bool failed() const { return failed_; }
 	int waiting() const { return waiting_; }
 
-	// The token is checked with the service and kept if it takes it.
+	// The token is checked with the service and kept if it takes it. What waits goes with it, if it
+	// is of the account connected before (its token was made anew there); if not, it is forgotten.
 	Q_INVOKABLE void connectWith(const QString& token);
 	// The token is forgotten, and with it what was waiting to be sent.
 	Q_INVOKABLE void forget();
@@ -78,6 +83,7 @@ private:
 	void say(const QString& words, bool failed);
 	bool noteSent(const std::vector<int64_t>& ids);
 	void pump();                       // sends what waits, if it may now
+	int letGoOfWhatWaits();           // the account it was heard for is gone: how many listens that were
 	bool forgetWhatWaited();          // what a disconnected account left waiting; false: not yet
 	void tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids);
 	void later(int ms);                // pump again after so long

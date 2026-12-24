@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(arietta VERSION 0.6.3 LANGUAGES C CXX)
+project(arietta VERSION 0.6.4 LANGUAGES C CXX)
 # The project's public address, once there is one (docs/releasing.md): the services Arietta asks
 # want a way to reach whoever makes a program, and it goes into what Arietta calls itself there.
 set(ARIETTA_ADDRESS "" CACHE STRING "The project's public address, told to the services Arietta asks (empty: Arietta's own)")
@@ -66,7 +66,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Optional: sd-bus, for asking the sound system to let go of a sound card (see src/engine/alsa_reserve.h).
   pkg_check_modules(SDBUS IMPORTED_TARGET libsystemd)
 endif()
-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec>=61.13.100 libavutil)
 # The library: tags are read with TagLib (2.0 or later: it reads DSF and DSDIFF tags and has one way to get at pictures).
 pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib>=2.0)
 # ... and kept in an SQLite file (with its full-text search, FTS5).
@@ -136,6 +136,7 @@ add_library(arietta_engine STATIC
   src/engine/crossfeed.cpp
   src/engine/null_output.cpp
   src/engine/http_lite.cpp
+  src/engine/net_give_up.cpp
   src/engine/xml_lite.cpp
   src/engine/upnp.cpp
   src/engine/upnp_output.cpp
@@ -300,6 +301,7 @@ add_library(arietta_library STATIC
   src/library/flac_tags.cpp
   src/library/loudness_job.cpp
   src/library/lyrics.cpp
+  src/library/checked_stream.cpp
   src/library/convert.cpp
   src/library/rip_job.cpp
   src/library/rip_drives.cpp
@@ -319,6 +321,7 @@ add_library(arietta_library STATIC
   src/library/query.cpp
   src/library/probe_pool.cpp
   src/library/scanner.cpp
+  src/library/tag_texts.cpp
   src/library/tag_writer.cpp
   src/library/tags.cpp
   src/library/text.cpp
@@ -381,6 +384,13 @@ target_compile_options(arietta-endpoint PRIVATE -Wall -Wextra)
 
 # --- The desktop app (Qt 6 / QML) ---
 option(ARIETTA_APP "Build the desktop app (needs Qt 6)" ON)
+# For packages nothing brings a newer one of: the first start asks whether Arietta may look for new releases
+# (src/app/release_watch.h). Not for a distribution's own packages, which come with its updates.
+set(ARIETTA_ASK_RELEASES_DEFAULT OFF)
+if(WIN32)
+  set(ARIETTA_ASK_RELEASES_DEFAULT ON)
+endif()
+option(ARIETTA_ASK_RELEASES "The first start asks whether Arietta may look for new releases" ${ARIETTA_ASK_RELEASES_DEFAULT})
 if(ARIETTA_APP)
   # 6.8: the oldest Qt it is built with (Debian 13, tools/distro_check.sh); QTP0004 is 6.8's too.
   find_package(Qt6 6.8 QUIET COMPONENTS Quick QuickControls2 Svg Widgets Network)
@@ -441,7 +451,7 @@ if(ARIETTA_APP)
       RESOURCE_PREFIX /qt/qml
       OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/qml/Arietta
       QML_FILES
-        src/app/qml/Main.qml src/app/qml/Theme.qml src/app/qml/Label2.qml src/app/qml/TextButton.qml src/app/qml/Cover.qml
+        src/app/qml/Main.qml src/app/qml/Theme.qml src/app/qml/Label2.qml src/app/qml/TextButton.qml src/app/qml/SureButton.qml src/app/qml/Cover.qml
         src/app/qml/AlbumGrid.qml src/app/qml/TrackList.qml src/app/qml/SeekBar.qml src/app/qml/NowBar.qml
         src/app/qml/AlbumsPage.qml src/app/qml/AlbumPage.qml src/app/qml/ArtistLink.qml src/app/qml/ArtistsPage.qml src/app/qml/ArtistPage.qml src/app/qml/ComposerPage.qml
         src/app/qml/BrowsePage.qml src/app/qml/SearchPage.qml src/app/qml/QueuePage.qml src/app/qml/SettingsPage.qml
@@ -490,6 +500,10 @@ if(ARIETTA_APP)
     set_target_properties(arietta PROPERTIES AUTOMOC ON)
     target_compile_options(arietta PRIVATE -Wall -Wextra)
     target_link_libraries(arietta PRIVATE arietta_app arietta_uiplugin Qt6::Quick Qt6::QuickControls2 Qt6::Svg Qt6::Widgets)
+    if(ARIETTA_ASK_RELEASES)
+      target_compile_definitions(arietta PRIVATE ARIETTA_ASK_RELEASES)
+      message(STATUS "The first start asks whether to look for new releases")
+    endif()
     # Media keys and the desktop's media widget (MPRIS) need the session bus: the desktops of
     # Linux and the BSDs. (MSYS2's Qt for Windows has the bus module too, with no bus to talk to.)
     if(UNIX AND NOT APPLE)

@@ -169,6 +169,7 @@
 #include "engine/dvd_image.h"
 #include "engine/dither.h"
 #include "engine/radio.h"
+#include "engine/path_text.h"
 #include "engine/airplay.h"
 #include "engine/endpoint_output.h"
 #include "engine/cast.h"
@@ -213,7 +214,8 @@ void collect(const fs::path& p, std::vector<std::string>& out) {
 		for (const auto& clip : ordered_bluray_tracks(p)) out.push_back(clip);
 		std::vector<fs::path> entries;
 		for (auto& e : fs::directory_iterator(p, ec)) {
-			if (e.path().filename().generic_string().starts_with('.')) continue;   // e.g. qBittorrent's .unwanted
+			std::string name;
+			if (!listed_name(e.path().filename(), name) || name.starts_with('.')) continue;   // e.g. qBittorrent's .unwanted
 			entries.push_back(e.path());
 		}
 		std::sort(entries.begin(), entries.end());
@@ -807,7 +809,7 @@ int main(int argc, char** argv) {
 				return 2;
 			}
 			if (equaliser->passed_over > 0)
-				std::fprintf(stderr, "arietta-play: %d line%s of the equaliser's file are filters of a kind not known here; they are left out\n", equaliser->passed_over,
+				std::fprintf(stderr, "arietta-play: %d line%s of the equaliser's file could not be read as filters and are left out\n", equaliser->passed_over,
 				             equaliser->passed_over == 1 ? "" : "s");
 		}
 		else if (s == "--convolve") {
@@ -996,9 +998,10 @@ int main(int argc, char** argv) {
 		}
 		else if (s == "--volume") {
 			// In dB, 0 or below: "--volume -12". 0 is full volume and touches nothing.
-			char* end = nullptr;
-			volume_db = std::strtod(argv[++a], &end);
-			if (!end || *end != '\0' || volume_db > 0.0) {
+			const std::string text = argv[++a];
+			size_t used = 0;
+			volume_db = parse_number(text, 1, &used);
+			if (text.empty() || used != text.size() || volume_db > 0.0) {
 				std::fprintf(stderr, "arietta-play: --volume takes decibels at or below 0, for example -12\n%s\n", usage);
 				return 2;
 			}

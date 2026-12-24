@@ -60,6 +60,7 @@ bool sacd_media_file_t::close() {
 }
 
 bool sacd_media_file_t::seek(int64_t position) {
+	unread = false;
 	return os_seek(fd, position + base, SEEK_SET) >= 0;
 }
 
@@ -75,9 +76,12 @@ size_t sacd_media_file_t::read(void* data, size_t size) {
 	// Loop over short reads; return what we got (0 at EOF or on error).
 	size_t done = 0;
 	auto* p = static_cast<unsigned char*>(data);
+	unread = false;
 	while (done < size) {
 		long n = os_read(fd, p + done, size - done);
 		if (n < 0 && errno == EINTR) continue;
+		unread = n < 0;
+		if (unread) unread_times++;
 		if (n <= 0) break;
 		done += (size_t)n;
 	}

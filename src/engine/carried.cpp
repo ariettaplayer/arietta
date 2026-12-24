@@ -171,6 +171,7 @@ public:
 	AsItCame(std::unique_ptr<Source> pcm, Head head) : pcm_(std::move(pcm)), in_(*pcm_, std::move(head)) {}
 	const AudioFormat& format() const override { return pcm_->format(); }
 	std::string codec() const override { return pcm_->codec(); }
+	bool lossy() const override { return pcm_->lossy(); }
 	const TrackInfo& info() const override { return pcm_->info(); }
 	double duration() const override { return pcm_->duration(); }
 	size_t read(uint8_t* dst, size_t max_bytes) override {
@@ -227,6 +228,7 @@ public:
 
 	const AudioFormat& format() const override { return format_; }
 	std::string codec() const override { return codec_; }
+	bool lossy() const override { return format_.kind == SampleKind::PCM && format_.pcm == PcmFormat::F32; }
 	const TrackInfo& info() const override { return info_; }
 	double duration() const override { return duration_; }
 	uint64_t damaged_frames() const override { return bad_ + un_.passed_over(); }
@@ -513,6 +515,8 @@ public:
 	size_t read(uint8_t* dst, size_t max_bytes) override {
 		const uint64_t frames = std::min<uint64_t>(max_bytes / 4, frames_ - at_);
 		const size_t got = std::fread(dst, 4, (size_t)frames, f_);
+		// (A file that is shorter than its head says ends there; one that cannot be read on says so.)
+		if (got == 0 && frames > 0 && std::ferror(f_)) throw SourceError("the file could not be read on");
 		at_ += got;
 		// Little-endian in the file, the machine's order out.
 		for (size_t i = 0; i < got * 2; ++i) {
@@ -523,6 +527,7 @@ public:
 	}
 	bool seek(double seconds) override {
 		at_ = std::min<uint64_t>(frames_, (uint64_t)std::llround(std::max(0.0, seconds) * format_.rate));
+		std::clearerr(f_);
 		return seek_to(f_, data_ + at_ * 4);
 	}
 

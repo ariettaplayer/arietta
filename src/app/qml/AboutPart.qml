@@ -103,7 +103,7 @@ ColumnLayout {
         TextButton { text: qsTr("What is new"); name: qsTr("What is new in each release"); onClicked: Qt.openUrlExternally(about.releasesPage) }
         TextButton { text: qsTr("Report a problem"); name: qsTr("Report a problem on GitHub"); onClicked: Qt.openUrlExternally(about.problemPage) }
         TextButton { text: qsTr("Write an email"); name: qsTr("Write an email about a problem to %1").arg(about.mail); onClicked: Qt.openUrlExternally(about.mailPage) }
-        TextButton { text: qsTr("Support it"); name: qsTr("Support Arietta on Liberapay"); onClicked: Qt.openUrlExternally(about.supportPage) }
+        TextButton { visible: !about.store; text: qsTr("Support it"); name: qsTr("Support Arietta on Liberapay"); onClicked: Qt.openUrlExternally(about.supportPage) }
         TextButton {
             text: part.copied ? qsTr("Copied") : qsTr("Copy these details")
             name: qsTr("Copy the version and the versions of what Arietta is made of, for a report")

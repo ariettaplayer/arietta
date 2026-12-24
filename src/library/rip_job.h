@@ -16,9 +16,9 @@
 // that nobody has is read twice and compared, as the strictest rippers always do.
 //
 // **The read offset is found from the disc** where it is in AccurateRip: a sector of several
-// tracks is checked at every offset a drive may have, and the one where they agree with others'
-// rips is the drive's (DriveTraits::offset_known false asks for that). The list of drives'
-// offsets is only a second opinion.
+// tracks is checked at every offset a drive may have, and where they agree with others' rips is the
+// drive's offset, or that of another pressing (DriveTraits::offset_known false asks for that). So one
+// disc settles it only together with the list of drives' offsets, or two discs that both have it.
 //
 // What goes on the internet, and only when ripping (`fetch` given): the disc's table of contents,
 // to AccurateRip (www.accuraterip.com) and to the CUETools database (db.cuetools.net), plain
@@ -124,6 +124,7 @@ struct RipReport {
 	std::string folder_meant;                // where the names said, where files of the same names were: `folder` was taken instead
 	std::vector<std::string> files;          // music, cue sheet, log
 	DriveTraits traits;                      // as used (the offset as found)
+	std::string offset_said;                 // where the offset is not settled: why, in words
 	AccurateRipId ar_id;
 	std::string ar_said;                     // what came of asking AccurateRip, in words
 	CtdbResult ctdb;

@@ -10,6 +10,8 @@
 // - read back with the library's own reader, it says the names that were asked for;
 // - every other tag is as it was, value for value, and so is every picture and whatever else
 //   of the kind the file carries;
+// - every text its tags hold by our own reading of the file's bytes (tag_texts.h) is in the copy
+//   too: the library that writes tags leaves out what it cannot read, and does not say so;
 // - decoded from its first sample to its last, it gives the audio the file gives, bit for bit;
 // - the file itself has not changed in the meantime.
 // If anything is not so, the copy is thrown away, the file is as it was, and the reason is
@@ -84,6 +86,9 @@ struct NamesWrite {
 	FileMark seen;                     // the file as it was when the copy was made
 	FileMark made;                     // the copy as it was when it had been checked
 	std::vector<std::string> written;  // the fields that are different in the copy
+	// Where a rating was asked for: what the file says of it now, 0 to 10, which is a star more than
+	// the half asked for where the file keeps whole ones only (Traktor's). -1: none was asked for.
+	int rating = -1;
 };
 
 // The first step, which may run in a helper process (probe.h): the copy, the writing, and

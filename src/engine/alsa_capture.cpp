@@ -51,7 +51,7 @@ bool AlsaCapture::start(uint32_t rate, uint32_t channels, const ChannelLayout& l
 		if (error) *error = name_ + ": " + why;
 		return false;
 	};
-	int err = snd_pcm_open(&pcm_, device_.c_str(), SND_PCM_STREAM_CAPTURE, kOpenMode);
+	int err = alsa_open(&pcm_, device_, kOpenMode, true);
 	if (err == -EBUSY && !reserve_) {
 		pcm_ = nullptr;
 		return fail("in use (by the sound system, through which the output plays: it cannot let go of the card meanwhile)");
@@ -64,7 +64,7 @@ bool AlsaCapture::start(uint32_t rate, uint32_t channels, const ChannelLayout& l
 		if (card >= 0) reservation_ = DeviceReservation::acquire(card, "Arietta", device_, &result, &detail);
 		for (int i = 0; err == -EBUSY && reservation_ && i < 40; ++i) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
-			err = snd_pcm_open(&pcm_, device_.c_str(), SND_PCM_STREAM_CAPTURE, kOpenMode);
+			err = alsa_open(&pcm_, device_, kOpenMode, true);
 		}
 		if (err == -EBUSY && !detail.empty()) return fail("in use (" + detail + ")");
 	}

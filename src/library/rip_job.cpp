@@ -11,6 +11,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -21,6 +22,7 @@
 #include "engine/output_report.h"
 #include "engine/processor.h"
 #include "engine/version.h"
+#include "library/checked_stream.h"
 #include "library/convert.h"
 #include "library/cover.h"
 #include "library/file_swap.h"
@@ -229,12 +231,15 @@ struct Writer {
 		finish();
 		std::error_code e;
 		fs::remove(work, e);
+		work.clear();
 	}
 	// The file whole, with its names, in its place.
 	void close(const TagLib::PropertyMap& tags, const Picture* picture) {
 		finish();
+		CheckedStream stream(work);                // TagLib's own would pass over what a full disk did not take
+		bool saved;
 		{
-			TagLib::FileRef ref(work.c_str(), false);
+			TagLib::FileRef ref(&stream, false);
 			if (ref.isNull()) throw std::runtime_error("the new file cannot be read for its tags");
 			ref.file()->setProperties(tags);
 			if (picture) {
@@ -245,18 +250,20 @@ struct Writer {
 				p["description"] = TagLib::String();
 				ref.file()->setComplexProperties("PICTURE", {p});
 			}
-			if (!ref.save()) throw std::runtime_error("the names could not be written into " + path);
+			saved = ref.save();
 		}
+		stream.close();
+		if (!saved) throw std::runtime_error("the names could not be written into " + path);
 		std::error_code e;
 		fs::rename(work, path, e);
 		if (e) throw std::runtime_error("the file could not be put in its place: " + e.message());
+		work.clear();
 	}
+	// A file that did not get to its place is not left behind.
 	~Writer() {
-		if (encoder) {
-			encoder.reset();
-			std::error_code e;
-			fs::remove(work, e);
-		}
+		encoder.reset();
+		std::error_code e;
+		if (!work.empty()) fs::remove(work, e);
 	}
 };
 
@@ -266,12 +273,16 @@ void put(TagLib::PropertyMap& map, const char* key, const std::string& value) {
 
 std::string text_file(const std::string& path, const std::string& text) {
 	const std::string work = working_copy_name(path);
+	std::error_code e;
 	{
 		std::ofstream out(work, std::ios::binary | std::ios::trunc);
 		out << text;
-		if (!out) throw std::runtime_error("could not write " + path);
+		out.close();                               // what a full disk did not take is said here
+		if (!out) {
+			fs::remove(work, e);
+			throw std::runtime_error("could not write " + path);
+		}
 	}
-	std::error_code e;
 	fs::rename(work, path, e);
 	if (e) throw std::runtime_error("could not write " + path + ": " + e.message());
 	return path;
@@ -288,6 +299,64 @@ std::string now_text() {
 	char s[64];
 	std::strftime(s, sizeof s, "%Y-%m-%d %H:%M", &tm);
 	return s;
+}
+
+// What a disc AccurateRip knows says of the drive's read offset: `found` at every offset it may have
+// (accuraterip_offsets), the disc told from others by its ids. Settled, and never looked for again,
+// where the offset the drive list names is among them, or where two different discs or more have shown one
+// offset, and no other as often: the last kMostDiscs of them are remembered, since a disc known only as
+// another pressing may come between two that say the same. Until then the list's offset stays, also for a
+// disc that is not found at it: that disc is most likely another pressing, and one disc does not overrule
+// the list. For a drive that is not in the list the best of this disc's is taken meanwhile. Returns why
+// it is not settled, in words for the log; "" where it is.
+std::string settle_offset(DriveTraits& traits, const std::vector<AccurateRipOffset>& found, const std::string& disc) {
+	if (found.empty()) return "";
+	const auto at = [&](int offset) {
+		return std::find_if(found.begin(), found.end(), [&](const AccurateRipOffset& f) { return f.offset == offset; });
+	};
+	const auto by = [](const AccurateRipOffset& f) { return " by AccurateRip (" + std::to_string(f.tracks) + (f.tracks == 1 ? " track" : " tracks") + ")"; };
+	const auto settle = [&](const AccurateRipOffset& f, const std::string& from) {
+		traits.offset = f.offset;
+		traits.offset_known = true;
+		traits.offset_listed = false;
+		traits.offset_from = from;
+		traits.met.clear();
+		return std::string();
+	};
+	if (traits.offset_listed)
+		if (const auto f = at(traits.offset); f != found.end()) return settle(*f, "found on this disc" + by(*f) + "; the drive list says the same");
+	// This disc beside the earlier ones (the same disc again tells nothing new), and how many showed each offset.
+	constexpr size_t kMostDiscs = 8, kMostOffsets = 64;
+	std::erase_if(traits.met, [&](const DriveTraits::Met& m) { return m.disc == disc; });
+	if (traits.met.size() >= kMostDiscs) traits.met.erase(traits.met.begin(), traits.met.end() - (ptrdiff_t)(kMostDiscs - 1));
+	DriveTraits::Met now{disc, {}};
+	for (size_t i = 0; i < found.size() && i < kMostOffsets; ++i) now.offsets.push_back(found[i].offset);
+	traits.met.push_back(std::move(now));
+	std::map<int, int> shown;
+	int most = 0;
+	for (const DriveTraits::Met& m : traits.met)
+		for (const int offset : m.offsets) most = std::max(most, ++shown[offset]);
+	const auto as_often = [&](int offset) {
+		const auto s = shown.find(offset);
+		return s != shown.end() && s->second == most;
+	};
+	const auto best = std::find_if(found.begin(), found.end(), [&](const AccurateRipOffset& f) { return as_often(f.offset); });
+	const bool alone = std::count_if(shown.begin(), shown.end(), [&](const auto& s) { return s.second == most; }) == 1;
+	if (most >= 2 && alone && best != found.end())
+		return settle(*best, "found on " + (most == 2 ? std::string("two") : std::to_string(most)) + " discs" + by(*best) + (traits.offset_listed ? "; the drive list says " + std::to_string(traits.offset) : ""));
+	const auto elsewhere = [&] {
+		char here[16];
+		std::snprintf(here, sizeof here, "%+d", found.front().offset);
+		return std::string("AccurateRip has this disc only as read at ") + here + ": most likely another pressing of it, so ";
+	};
+	if (traits.offset_listed) return elsewhere() + "the drive list's offset is kept (another disc that says the same would change it)";
+	// The one it was read at so far, where that was shown as often as any other.
+	const bool kept = !traits.offset_from.empty() && as_often(traits.offset);
+	if (best == found.end() && kept) return elsewhere() + "the offset earlier discs were found at is kept";
+	const auto f = kept && at(traits.offset) != found.end() ? at(traits.offset) : best != found.end() ? best : found.begin();
+	traits.offset = f->offset;
+	traits.offset_from = "found on this disc" + by(*f);
+	return "to be confirmed by another disc: this one may be another pressing than the drive's offset is found by";
 }
 
 }  // namespace
@@ -444,7 +513,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 		} else report.ctdb.said = said.find("404") != std::string::npos ? "not in the database" : said;
 	}
 
-	// The drive's offset, from the disc where AccurateRip knows it.
+	// The drive's offset, from the disc where AccurateRip knows it (settle_offset).
 	if (going && !traits.offset_known && !pressings.empty()) {
 		say(RipStage::Offset, "Finding the drive's read offset", 0);
 		const int reach = 2940;
@@ -465,15 +534,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 			learn(raw, r.traits());
 			learn(traits, raw);
 		}
-		int found = 0, agreeing = 0;
-		if (going && accuraterip_offset(pressings, around, reach, found, &agreeing)) {
-			const bool listed = !traits.offset_from.empty();
-			const int before = traits.offset;
-			traits.offset = found;
-			traits.offset_known = true;
-			traits.offset_from = "found on this disc by AccurateRip (" + std::to_string(agreeing) + (agreeing == 1 ? " track" : " tracks") + ")";
-			if (listed) traits.offset_from += before == found ? "; the drive list says the same" : "; the drive list says " + std::to_string(before);
-		}
+		if (going) report.offset_said = settle_offset(traits, accuraterip_offsets(pressings, around, reach), report.ar_id.text());
 	}
 
 	const std::string ending = encode_kind(options.as).ending;
@@ -516,14 +577,15 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 		return map;
 	};
 
-	// The tracks to read: music hidden before track 1 first, where there is room for it.
+	// The tracks to read: music hidden before track 1 first, where there is room for it (what lies
+	// before the first song of a disc that begins with data is that data).
 	struct Plan {
 		RipTrack t;
 		int64_t from = 0, to = 0;       // frames
 		int audio_index = -1;           // in `audio`; -1 for the hidden track
 	};
 	std::vector<Plan> plan;
-	if (options.hidden_track && audio.front().start > 0) {
+	if (options.hidden_track && audio.front().start > 0 && toc.tracks.front().audio) {
 		Plan p;
 		p.t.number = 0;
 		p.t.start = 0;
@@ -917,8 +979,10 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 					}
 				}
 			}
-			// Mended but not proven is written only where what could not be reached explains it.
-			const bool unreached = !plan.beyond_columns.empty() || !wrong_columns.empty();
+			// Mended but not proven is written only where what could not be reached explains it, and
+			// then only what the parity itself checked (CtdbFix::checked). At another offset than the
+			// database's, or against an entry of another pressing, no answer passes that check.
+			const bool unreached = !plan.beyond_columns.empty() || !wrong_columns.empty() || plan.unchecked > 0;
 			size_t mended = 0, unproven = 0;
 			try {
 				for (const auto& [i, kept] : unproved.kept()) {
@@ -968,32 +1032,44 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 						ctdb_confidence = ctdb_track_confidence(report.ctdb.entries, audio_index, own.track(audio_index));
 						return ar_match.accurate() || ctdb_confidence > 0;
 					};
-					bool proven = sums();
-					// Where the parity's checked fixes do not do it: with each guess (or two) as well.
+					bool proven = false;
 					int64_t guessed = 0;
-					size_t tries = 1;
-					for (const auto& w : ways) tries *= w.size();
-					std::vector<size_t> pick(ways.size(), 0);
-					for (size_t n = 1; n < tries && tries <= kMostTries && !proven && !whole; ++n) {
-						for (size_t k = 0; k < pick.size() && ++pick[k] == ways[k].size(); ++k) pick[k] = 0;
-						guessed = 0;
-						for (size_t k = 0; k < ways.size(); ++k) {
-							flip(ways[k][pick[k]]);
-							guessed += (int64_t)ways[k][pick[k]].size();
-						}
+					auto prove = [&] {
 						proven = sums();
-						if (!proven)
-							for (size_t k = 0; k < ways.size(); ++k) flip(ways[k][pick[k]]);
+						// Where the parity's fixes do not do it: with each guess (or two) as well.
+						size_t tries = 1;
+						for (const auto& w : ways) tries *= w.size();
+						std::vector<size_t> pick(ways.size(), 0);
+						for (size_t n = 1; n < tries && tries <= kMostTries && !proven && !whole; ++n) {
+							for (size_t k = 0; k < pick.size() && ++pick[k] == ways[k].size(); ++k) pick[k] = 0;
+							guessed = 0;
+							for (size_t k = 0; k < ways.size(); ++k) {
+								flip(ways[k][pick[k]]);
+								guessed += (int64_t)ways[k][pick[k]].size();
+							}
+							proven = sums();
+							if (!proven)
+								for (size_t k = 0; k < ways.size(); ++k) flip(ways[k][pick[k]]);
+						}
+						if (!proven) guessed = 0;
+					};
+					prove();
+					// Not so: without those the parity could not check, which may be what is wrong.
+					std::vector<CtdbFix> unchecked;
+					std::copy_if(fixes.begin(), fixes.end(), std::back_inserter(unchecked), [](const CtdbFix& f) { return !f.checked; });
+					if (!whole && !proven && !unchecked.empty()) {
+						flip(unchecked);
+						std::erase_if(fixes, [](const CtdbFix& f) { return !f.checked; });
+						if (!fixes.empty() || !ways.empty()) prove();
 					}
-					if (!proven) guessed = 0;
 					if (!whole && !proven) {
-						// (Read at another offset than the database's, what the parity says of a column is chance.)
-						if (fixes.empty() || !unreached || !traits.offset_known) {
+						if (fixes.empty() || !unreached) {
 							if (t.mending.empty()) t.mending = "the parity's fixes in it did not make its sums the databases'";
 							continue;
 						}
 						sums();  // of what the file then holds
 					}
+					const RipTrack as_read = t;
 					t.ar = ar;
 					t.ar_match = ar_match;
 					t.ctdb_confidence = ctdb_confidence;
@@ -1004,20 +1080,28 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 					if ((whole || proven) && !ends) {
 						t.mending.clear();
 						t.verdict = RipVerdict::Repaired;
-						rr.samples += t.repaired;
-						if (guessed > 0) rr.guessed = true;
-						++mended;
 					} else {
 						if (ends) t.mending = "the databases prove the rest of it, but none covers the sectors at its end the drive did not give for certain";
 						else if (t.mending.empty()) t.mending = "the parity's fixes in it did not make its sums the databases'";
 						t.verdict = RipVerdict::Mended;
+					}
+					try {
+						Writer w{options.as, options.kbps, {}, {}, {}, {}, {}};
+						w.open(t.file);
+						w.write(s);
+						w.close(tags_for(t), have_picture ? &picture : nullptr);
+					} catch (...) {
+						t = as_read;                      // which is what its file still holds
+						throw;
+					}
+					if (t.verdict == RipVerdict::Repaired) {
+						rr.samples += t.repaired;
+						if (guessed > 0) rr.guessed = true;
+						++mended;
+					} else {
 						rr.unproven += t.repaired;
 						++unproven;
 					}
-					Writer w{options.as, options.kbps, {}, {}, {}, {}, {}};
-					w.open(t.file);
-					w.write(s);
-					w.close(tags_for(t), have_picture ? &picture : nullptr);
 				}
 			} catch (const std::exception& x) {
 				report.problem = x.what();
@@ -1029,13 +1113,17 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 			const std::string put_right = samples_in(rr.samples, mended) + told;
 			const std::string not_proven = unproven > 0 ? "; " + samples_in(rr.unproven, unproven) + " that could not be proven, written so and marked in the log" : std::string();
 			const std::string guess_words = rr.guessed ? " (where the parity could not check what it said, the databases did)" : "";
-			if (whole && mended > 0) {
+			if (!report.problem.empty()) {
+				rr.said = "a track put right could not be written: " + report.problem + (mended > 0 ? "; before it, " + put_right : std::string());
+			} else if (whole && mended > 0) {
 				rr.done = true;
 				disc_known(e.crc);
 				rr.said = put_right + guess_words + "; the disc's CRC agrees with the entry's (confidence " + std::to_string(e.confidence) + ")";
 			} else {
 				// Why the disc as a whole could not be.
-				std::string why = !plan.ok ? plan.why
+				// (An entry of another pressing has something wrong in every column.)
+				const std::string most = plan.beyond > kCtdbStrideWords / 2 ? ", most of them: its entry is of another pressing, or much of the disc was read wrongly" : "";
+				std::string why = !plan.ok ? plan.why + most
 				                  : plan.fixes.empty() ? "its parity finds nothing wrong, though the disc's CRC is another (another pressing?)"
 				                  : !wrong_columns.empty() ? "its parity would change a track the databases prove right, in " + std::to_string(wrong_columns.size()) + " of its columns"
 				                                           : "what its parity would put right does not give the disc's CRC";
@@ -1143,7 +1231,10 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 	std::snprintf(offset, sizeof offset, "%+d", tr.offset);
 	log += std::string("Read offset correction: ") + offset + " samples, " +
 	       (!tr.offset_from.empty() ? tr.offset_from : tr.offset_known ? std::string("as set") : std::string("not known: the rip cannot be compared with others'")) + "\n";
-	log += std::string("Reads before the program: ") + (tr.before_zero ? "yes" : "no") + "; into the lead-out: " + (tr.past_end ? "yes" : "no") + "\n";
+	if (!report.offset_said.empty()) log += "  " + report.offset_said + "\n";
+	const auto reads = [](bool does, bool sure, bool music) { return does ? "yes" : sure || music ? "no" : "not known (data lies there on this disc)"; };
+	const bool begins = drive.toc().tracks.empty() || drive.toc().tracks.front().audio, ends = drive.toc().tracks.empty() || drive.toc().tracks.back().audio;
+	log += std::string("Reads before the program: ") + reads(tr.before_zero, tr.before_zero_sure, begins) + "; into the lead-out: " + reads(tr.past_end, tr.past_end_sure, ends) + "\n";
 	if (tr.caches)
 		log += "Cache: emptied before every fresh read by reading " +
 		       (tr.cache_sectors > 0 ? std::to_string(tr.cache_sectors * 2 + 27) + " sectors elsewhere (it keeps about " + std::to_string(tr.cache_sectors) + ")"

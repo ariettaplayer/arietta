@@ -24,6 +24,14 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include "engine/http_lite.h"
 #include "engine/net.h"
 #include "engine/upnp.h"
@@ -45,6 +53,7 @@ struct RendererWays {
 	bool drops_dsf = false;            // ... or fetches it and falls silent
 	bool ignores_dsf = false;          // ... or never comes for it
 	bool drops_dsd = false;            // falls silent on DSD of either form
+	double pretends_for = 0;           // what it falls silent on it says it plays first, at zero, for so many seconds (0: it plays a moment of it)
 	int stop_takes_ms = 0;             // told to stop, it is "TRANSITIONING" for so long before it is "STOPPED"
 	// Ways real players have, which the plain stand-in is too well-behaved for.
 	double starts_after = 0;           // seconds between "play" and the first sound, while it fills up ...
@@ -52,9 +61,19 @@ struct RendererWays {
 	bool whole_seconds = false;        // says where it is in whole seconds
 	double stale_for = 0;              // told what to play next, it goes on answering about what it played before for so long
 	double holds = 1.5;                // how many seconds it fetches ahead of what it plays
+	// Its network holds next to nothing on the way to it, as one between two computers does. (Within
+	// one computer the system holds megabytes, seconds of music that the player never asked for.)
+	bool narrow = false;
+	double slow_after = 0;             // after so many seconds played ...
+	double slow_rate = 0;              // ... its network carries so many bytes a second (0: whatever comes), and when it has nothing left to play it stops
 	// While it fetches faster than twice as fast as it plays, its answers hold nothing (no state,
 	// no time) and come this late: an AV receiver, while it filled its buffer.
 	int blank_while_busy_ms = -1;      // -1: never
+	// Paused or stopped and set going again at its own remote, it fetches the stream anew and plays
+	// it from the first byte, counting from zero: an AV receiver, whose pause key stops a stream
+	// that names no end.
+	bool begins_again = false;
+	bool keeps_old_open = false;       // ... and does not close the connection it had
 	std::string name = "Test Player";
 };
 
@@ -98,6 +117,8 @@ public:
 		std::lock_guard lock(mutex_);
 		return state_;
 	}
+	// It says no to the next "play this", whatever it is (busy with something, for a moment).
+	void refuse_once() { refuses_next_ = true; }
 	// How often it was asked what it is doing and where it is.
 	int questions() const {
 		std::lock_guard lock(mutex_);
@@ -177,10 +198,42 @@ private:
 	using Clock = std::chrono::steady_clock;
 
 	double played_now() const {
+		if (too_much_ && ways_.pretends_for > 0) return 0;
 		double played = played_;
 		if (state_ == "PLAYING") played += std::chrono::duration<double>(Clock::now() - since_).count();
 		// Not beyond what it has: a player with nothing left to play stands still.
 		return byte_rate_ > 0 ? std::min(played, (double)audio_bytes_ / byte_rate_) : 0.0;
+	}
+	// The mutex is held. It has had enough: of anything after a while, or of what it cannot play; or
+	// its network is too slow for it, and it has nothing left.
+	bool gives_up() const {
+		if (byte_rate_ <= 0) return false;
+		const double played = played_now();
+		if (ways_.gives_up_after > 0 && played >= ways_.gives_up_after) return true;
+		if (too_much_ && ways_.pretends_for > 0) return state_ == "PLAYING" && std::chrono::duration<double>(Clock::now() - since_).count() >= ways_.pretends_for;
+		if (too_much_) return played >= 0.2;
+		return ways_.slow_rate > 0 && played > ways_.slow_after && (double)audio_bytes_ / byte_rate_ - played < 0.001;
+	}
+	// A connection to a program on this computer through a small window and in small packets.
+	static arietta::net::Stream narrow_connection(uint16_t port) {
+#ifdef _WIN32
+		return arietta::net::connect_to("127.0.0.1", port, 2000);
+#else
+		const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+		if (fd < 0) return {};
+		const int window = 32 << 10, packet = 1400;
+		::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &window, sizeof window);
+		::setsockopt(fd, IPPROTO_TCP, TCP_MAXSEG, &packet, sizeof packet);
+		sockaddr_in to{};
+		to.sin_family = AF_INET;
+		to.sin_port = htons(port);
+		to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		if (::connect(fd, (const sockaddr*)&to, sizeof to) != 0) {
+			::close(fd);
+			return {};
+		}
+		return arietta::net::Stream(fd);
+#endif
 	}
 	void set_state(const std::string& state) {
 		// The mutex is held. The clock runs while it plays.
@@ -271,6 +324,10 @@ private:
 		}
 		if (action == "SetAVTransportURI") {
 			if (state_ != "STOPPED" && state_ != "NO_MEDIA_PRESENT") faults_.push_back("told what to play while it was " + state_);
+			if (refuses_next_.exchange(false)) {
+				status = 500;
+				return refusal(705, "Transport is locked");
+			}
 			if (!ways_.takes || (ways_.only_bare && request.body.find("audio/L16") == std::string::npos) || (ways_.no_dsf && request.body.find("audio/x-dsf") != std::string::npos)) {
 				status = 500;
 				return refusal(714, "Illegal MIME-type");
@@ -284,6 +341,7 @@ private:
 			end_fetch();
 			lock.lock();
 			filling_ = false;
+			last_played_ = 0;
 			address_ = arietta::xml_value(request.body, "CurrentURI");
 			described_ = arietta::xml_value(request.body, "CurrentURIMetaData");
 			set_state("STOPPED");
@@ -297,6 +355,15 @@ private:
 			if (address_.empty()) {
 				status = 500;
 				return refusal(701, "Transition not available");
+			}
+			const bool anew = ways_.begins_again && last_played_ > 0 && (state_ == "PAUSED_PLAYBACK" || state_ == "STOPPED");
+			if (anew) {
+				lock.unlock();
+				end_fetch();
+				lock.lock();
+				set_state("STOPPED");
+				played_ = last_played_ = 0;
+				audio_bytes_ = 0;
 			}
 			const bool resume = state_ == "PAUSED_PLAYBACK";
 			if (!resume && ways_.starts_after > 0) {
@@ -322,6 +389,7 @@ private:
 				return refusal(701, "Transition not available");
 			}
 			set_state("PAUSED_PLAYBACK");
+			last_played_ = played_now();
 			return answer_to(action, kind, "");
 		}
 		if (action == "Stop") {
@@ -332,7 +400,7 @@ private:
 			if (ended_under_it_ && state_ == "PLAYING" && left > 0.3 && std::chrono::duration<double>(Clock::now() - ended_at_).count() < 0.5)
 				faults_.push_back("told to stop after its stream had been ended under it");
 			const bool was_busy = state_ == "PLAYING" || state_ == "PAUSED_PLAYBACK";
-			last_place_ = played_now();
+			last_place_ = last_played_ = played_now();
 			lock.unlock();
 			end_fetch();
 			lock.lock();
@@ -381,8 +449,13 @@ private:
 			index = fetched_.size() - 1;
 		}
 		for (int round = 0; round < (ways_.looks_first ? 2 : 1) && !quit_fetch_ && !stop_; ++round) {
-			arietta::net::Stream connection = arietta::net::connect_to(to.host, to.port, 2000);
+			arietta::net::Stream connection = ways_.narrow ? narrow_connection(to.port) : arietta::net::connect_to(to.host, to.port, 2000);
 			if (!connection.valid()) break;
+			struct Keep {
+				Renderer& of;
+				arietta::net::Stream& it;
+				~Keep() { if (of.ways_.keeps_old_open) of.old_ = std::move(it); }
+			} keep{*this, connection};
 			const std::string ask = "GET " + to.path + " HTTP/1.1\r\nHost: " + to.host + "\r\nUser-Agent: TestPlayer/1\r\n\r\n";
 			connection.write_all(ask.data(), ask.size(), 2000);
 			// The head of the answer, a byte at a time so that nothing of the audio is taken with it.
@@ -406,8 +479,8 @@ private:
 			}
 			// Each GET starts at byte zero. A previous response's count would make
 			// the unsigned difference below wrap when the next response is shorter.
-			auto window_at = Clock::now();
-			size_t window_bytes = 0;
+			auto window_at = Clock::now(), slow_at = window_at;
+			size_t window_bytes = 0, slow_bytes = 0;
 			const bool only_looking = ways_.looks_first && round == 0;
 			std::vector<uint8_t> room(64 << 10);      // as much as one piece of the stream is
 			uint8_t* const buffer = room.data();
@@ -415,6 +488,7 @@ private:
 				if (quit_fetch_ || stop_) return;
 				size_t have = 0;
 				double played = 0, rate = 0;
+				bool enough = false;
 				{
 					std::lock_guard lock(mutex_);
 					have = fetched_[index].body.size();
@@ -439,9 +513,10 @@ private:
 					settle();
 					played = played_now();
 					rate = byte_rate_;
+					enough = gives_up();
 				}
 				if (only_looking && have >= 300) break;
-				if (rate > 0 && ((ways_.gives_up_after > 0 && played >= ways_.gives_up_after) || (too_much_ && played >= 0.2))) {
+				if (enough) {
 					std::lock_guard lock(mutex_);
 					set_state("STOPPED");
 					fetching_ = false;
@@ -462,7 +537,18 @@ private:
 						window_bytes = have;
 					}
 				}
-				const long n = connection.read(buffer, only_looking ? std::min<size_t>(room.size(), 300 - have) : room.size(), 50);
+				if (ways_.slow_rate > 0 && played > ways_.slow_after) {
+					if (slow_bytes == 0) {
+						slow_bytes = have;
+						slow_at = Clock::now();
+					}
+					if ((double)(have - slow_bytes) > ways_.slow_rate * std::chrono::duration<double>(Clock::now() - slow_at).count()) {
+						std::this_thread::sleep_for(std::chrono::milliseconds(2));
+						continue;
+					}
+				}
+				const size_t most = only_looking ? std::min<size_t>(room.size(), 300 - have) : slow_bytes > 0 ? 4096 : room.size();
+				const long n = connection.read(buffer, most, 50);
 				if (n == 0) {
 					// The end of what there is: played out, then it stops.
 					{
@@ -476,8 +562,7 @@ private:
 						{
 							std::lock_guard lock(mutex_);
 							settle();
-							const bool gives_up = (ways_.gives_up_after > 0 && played_now() >= ways_.gives_up_after) || (too_much_ && played_now() >= 0.2);
-							if (gives_up || byte_rate_ == 0 || played_now() >= (double)audio_bytes_ / byte_rate_ - 0.01) {
+							if (gives_up() || byte_rate_ == 0 || played_now() >= (double)audio_bytes_ / byte_rate_ - 0.01) {
 								set_state("STOPPED");
 								fetching_ = false;
 								return;
@@ -497,7 +582,7 @@ private:
 	const Ways ways_;
 	arietta::net::Listener listener_;
 	std::thread server_, fetcher_;
-	std::atomic<bool> stop_{false}, quit_fetch_{false};
+	std::atomic<bool> stop_{false}, quit_fetch_{false}, refuses_next_{false};
 	mutable std::mutex mutex_;
 	std::vector<std::string> orders_;
 	std::vector<Fetch> fetched_;
@@ -517,6 +602,8 @@ private:
 	bool filling_ = false;             // told to play, and no sound yet
 	Clock::time_point sound_from_ = Clock::now(), stale_until_ = Clock::now();
 	std::string old_address_;
+	double last_played_ = 0;           // how far it had played what it is at when it was paused or stopped
+	arietta::net::Stream old_;         // the connection it had (keeps_old_open)
 	double old_place_ = 0, last_place_ = 0;
 };
 

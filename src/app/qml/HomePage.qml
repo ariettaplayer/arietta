@@ -92,7 +92,12 @@ Item {
                         id: tileArea
                         name: qsTr("%1 by %2").arg(tileItem.modelData.title).arg(tileItem.modelData.artist)
                         description: qsTr("Opens the album")
-                        onActivated: page.albumOpened(tileItem.modelData.albumId)
+                        // One click opens the album, a double click plays it, as on the page of albums.
+                        onActivated: {
+                            const id = tileItem.modelData.albumId
+                            page.albumOpened(id)
+                            ApplicationWindow.window.atSecondClick(() => playback.playAlbum(id))
+                        }
                     }
                 }
             }

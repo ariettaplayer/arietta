@@ -23,7 +23,9 @@ KeyedList {
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
     name: qsTr("Tracks")
     keyRole: "trackId"
-    manyDeeds: () => list.trackDeeds(() => list.chosenValues("trackId"))
+    // The tracks heard for those listed (an album's own page: their other form, where it is chosen).
+    property var heardFor: trackIds => trackIds
+    manyDeeds: () => list.trackDeeds(() => list.chosenValues("trackId"), () => list.heardFor(list.chosenValues("trackId")))
 
     onChosen: index => list.played(index)
     onMenuAsked: (index, over) => {

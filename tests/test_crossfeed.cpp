@@ -86,7 +86,7 @@ TEST(Crossfeed, TheSettings) {
 	EXPECT_TRUE(s.name.empty());
 	EXPECT_TRUE(parse_crossfeed("off", s));
 	EXPECT_FALSE(s.on());
-	for (const char* wrong : {"", "loud", "700", "700,", ",6", "700,6x", "100,6", "700,40", "700;6"}) EXPECT_FALSE(parse_crossfeed(wrong, s)) << wrong;
+	for (const char* wrong : {"", "loud", "700", "700,", ",6", "700,6x", "100,6", "700,40", "700;6", "nan,6", "700,nan", "nan,nan", "inf,6"}) EXPECT_FALSE(parse_crossfeed(wrong, s)) << wrong;
 }
 
 TEST(Crossfeed, WhatIsInTheMiddleGoesThroughUntouched) {

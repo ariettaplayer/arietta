@@ -1652,6 +1652,13 @@
         <source>Connected as %1.</source>
         <translation>Verbunden als %1.</translation>
     </message>
+    <message numerus="yes">
+        <source>The %n scrobble(s) that waited for the account before will not be sent.</source>
+        <translation>
+            <numerusform>Der eine gehörte Titel, der für das vorige Konto wartete, wird nicht gesendet.</numerusform>
+            <numerusform>Die %n gehörten Titel, die für das vorige Konto warteten, werden nicht gesendet.</numerusform>
+        </translation>
+    </message>
     <message>
         <source>Last.fm did not connect (%1).</source>
         <translation>Last.fm hat keine Verbindung hergestellt (%1).</translation>
@@ -1683,8 +1690,8 @@
         <translation>Last.fm hat einen gehörten Titel abgelehnt (%1); er wird ausgelassen.</translation>
     </message>
     <message>
-        <source>Last.fm no longer takes Arietta&apos;s connection, so nothing is sent: disconnect and connect again.</source>
-        <translation>Last.fm nimmt Ariettas Verbindung nicht mehr an, daher wird nichts gesendet: Trennen Sie die Verbindung und verbinden Sie erneut.</translation>
+        <source>Last.fm no longer takes Arietta&apos;s connection, so nothing is sent: connect again.</source>
+        <translation>Last.fm nimmt Ariettas Verbindung nicht mehr an, daher wird nichts gesendet: Verbinden Sie erneut.</translation>
     </message>
     <message numerus="yes">
         <source>%n scrobble(s) wait.</source>
@@ -1885,6 +1892,10 @@
     <message>
         <source>this folder could not be read, so the music the library knows in it is left as it was</source>
         <translation>dieser Ordner konnte nicht gelesen werden; die Musik, die die Bibliothek darin kennt, bleibt, wie sie war</translation>
+    </message>
+    <message>
+        <source>%1: left out, because part of its name is not a letter. Give it another name to have it in the library.</source>
+        <translation>%1: weggelassen, weil ein Teil des Namens kein Schriftzeichen ist. Mit einem anderen Namen kommt es in die Bibliothek.</translation>
     </message>
     <message numerus="yes">
         <source>%n file(s) could not be read</source>
@@ -2212,6 +2223,13 @@
     <message>
         <source>Connected as %1.</source>
         <translation>Verbunden als %1.</translation>
+    </message>
+    <message numerus="yes">
+        <source>The %n listen(s) that waited for the account before will not be sent.</source>
+        <translation>
+            <numerusform>Der eine gehörte Titel, der für das vorige Konto wartete, wird nicht gesendet.</numerusform>
+            <numerusform>Die %n gehörten Titel, die für das vorige Konto warteten, werden nicht gesendet.</numerusform>
+        </translation>
     </message>
     <message>
         <source>ListenBrainz does not know this token. Copy it again from listenbrainz.org, Settings, User token.</source>
@@ -3020,6 +3038,14 @@
         <source>Edit tags</source>
         <translation>Tags bearbeiten</translation>
     </message>
+    <message>
+        <source>The names were changed.</source>
+        <translation>Die Namen wurden geändert.</translation>
+    </message>
+    <message>
+        <source>The album&apos;s picture was changed.</source>
+        <translation>Das Bild des Albums wurde geändert.</translation>
+    </message>
     <message numerus="yes">
         <source>%n file(s) have the names now.</source>
         <translation>
@@ -3611,6 +3637,10 @@
 <context>
     <name>Playback</name>
     <message>
+        <source>DSD over PCM (DoP) on the system&apos;s default output is now kept for one device. Switch it on again under Settings, Output, while the music plays on your DAC.</source>
+        <translation>DSD über PCM (DoP) auf der Standardausgabe des Systems gilt jetzt für ein einzelnes Gerät. Schalten Sie es unter Einstellungen, Ausgabe wieder ein, während die Musik über Ihren DAC spielt.</translation>
+    </message>
+    <message>
         <source>a player on the network: Arietta plays, and it fetches the sound from this computer</source>
         <translation>ein Player im Netzwerk: Arietta spielt, und er holt den Ton von diesem Computer ab</translation>
     </message>
@@ -3717,6 +3747,10 @@
     <message>
         <source>The output is being checked: play when the check is done.</source>
         <translation>Die Ausgabe wird gerade geprüft: Spielen Sie ab, wenn die Prüfung fertig ist.</translation>
+    </message>
+    <message>
+        <source>Which device is the system&apos;s default output cannot be told now, so DSD over PCM cannot be switched on for it.</source>
+        <translation>Welches Gerät die Standardausgabe des Systems ist, lässt sich gerade nicht feststellen; DSD über PCM kann dafür nicht eingeschaltet werden.</translation>
     </message>
     <message>
         <source>The system&apos;s default output</source>
@@ -3943,10 +3977,10 @@
         <translation>Das Profil konnte nicht kopiert werden.</translation>
     </message>
     <message numerus="yes">
-        <source>%n line(s) of the profile are filters of a kind not known here; they are left out.</source>
+        <source>%n line(s) of the profile could not be read as filters and are left out.</source>
         <translation>
-            <numerusform>%n Zeile des Profils ist ein Filter einer hier unbekannten Art; sie wird weggelassen.</numerusform>
-            <numerusform>%n Zeilen des Profils sind Filter einer hier unbekannten Art; sie werden weggelassen.</numerusform>
+            <numerusform>%n Zeile des Profils ließ sich nicht als Filter lesen und wird weggelassen.</numerusform>
+            <numerusform>%n Zeilen des Profils ließen sich nicht als Filter lesen und werden weggelassen.</numerusform>
         </translation>
     </message>
     <message>
@@ -3996,6 +4030,10 @@
     <message>
         <source>The bars are lit when the device gets exactly what is in the file.</source>
         <translation>Die Balken leuchten, wenn das Gerät genau das bekommt, was in der Datei steht.</translation>
+    </message>
+    <message>
+        <source>Not here: Arietta plays this track %1 dB lower, so that peaks above full scale, which loud music has in files like this one (MP3, AAC, Opus), are not cut off.</source>
+        <translation>Hier nicht: Arietta spielt diesen Titel %1 dB leiser, damit Spitzen über der Vollaussteuerung, die laute Musik in Dateien wie dieser hat (MP3, AAC, Opus), nicht abgeschnitten werden.</translation>
     </message>
     <message>
         <source>Not here: “everything equally loud” is switched on under Settings, and it plays this track %1 dB lower.</source>
@@ -5848,8 +5886,8 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Das ist kein Server dieser Art, oder nicht unter dieser Adresse.</translation>
     </message>
     <message>
-        <source>The server no longer lets Arietta in: forget it here and add it again.</source>
-        <translation>Der Server lässt Arietta nicht mehr herein: Vergessen Sie ihn hier und fügen Sie ihn wieder hinzu.</translation>
+        <source>The server no longer lets Arietta in: add it again, with the same address, your name and your password.</source>
+        <translation>Der Server lässt Arietta nicht mehr herein: Fügen Sie ihn noch einmal hinzu, mit derselben Adresse, Ihrem Namen und Ihrem Passwort.</translation>
     </message>
     <message>
         <source>A server on this computer</source>
@@ -5878,6 +5916,18 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Asking %1.</source>
         <translation>%1 wird gefragt.</translation>
+    </message>
+    <message>
+        <source>The server&apos;s certificate is not trusted (%1), so your name and password were not sent to it.</source>
+        <translation>Dem Zertifikat des Servers wird nicht vertraut (%1), daher wurden ihm Ihr Name und Ihr Passwort nicht gesendet.</translation>
+    </message>
+    <message>
+        <source>To ask it without encryption, type http:// in front of its address.</source>
+        <translation>Um ihn ohne Verschlüsselung zu fragen, schreiben Sie http:// vor seine Adresse.</translation>
+    </message>
+    <message>
+        <source>The server does not offer encryption (HTTPS), so your name and password were not sent to it.</source>
+        <translation>Der Server bietet keine Verschlüsselung (HTTPS) an, daher wurden ihm Ihr Name und Ihr Passwort nicht gesendet.</translation>
     </message>
     <message>
         <source>%1 lets you in.</source>
@@ -6747,13 +6797,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         </translation>
     </message>
     <message numerus="yes">
-        <source>%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again.</source>
-        <translation>
-            <numerusform>Eine Datei wurde beim letzten Durchsuchen nicht gefunden. Sie wird mit ihren Bewertungen und Wiedergaben 30 Tage danach vergessen, wenn sie nicht wieder auftaucht.</numerusform>
-            <numerusform>%n Dateien wurden beim letzten Durchsuchen nicht gefunden. Jede wird mit ihren Bewertungen und Wiedergaben 30 Tage danach vergessen, wenn sie nicht wieder auftaucht.</numerusform>
-        </translation>
-    </message>
-    <message numerus="yes">
         <source>%n file(s) could not be read.</source>
         <translation>
             <numerusform>Eine Datei konnte nicht gelesen werden.</numerusform>
@@ -6899,6 +6942,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Laden stoppen</translation>
     </message>
     <message>
+        <source>This Arietta comes from the Microsoft Store, which brings newer ones by itself.</source>
+        <translation>Dieses Arietta kommt aus dem Microsoft Store, der neuere Versionen von selbst bringt.</translation>
+    </message>
+    <message>
         <source>Last.fm</source>
         <translation>Last.fm</translation>
     </message>
@@ -6940,6 +6987,13 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Disconnect from Last.fm</source>
         <translation>Verbindung zu Last.fm trennen</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again or its folder is still there and empty, as that of a disk that is not mounted.</source>
+        <translation>
+            <numerusform>Eine Datei wurde beim letzten Durchsuchen nicht gefunden. Sie wird mit ihren Bewertungen und Wiedergaben 30 Tage danach vergessen, außer sie taucht wieder auf oder ihr Ordner ist noch da und leer, wie der eines Laufwerks, das nicht eingehängt ist.</numerusform>
+            <numerusform>%n Dateien wurden beim letzten Durchsuchen nicht gefunden. Jede wird mit ihren Bewertungen und Wiedergaben 30 Tage danach vergessen, außer sie taucht wieder auf oder ihr Ordner ist noch da und leer, wie der eines Laufwerks, das nicht eingehängt ist.</numerusform>
+        </translation>
     </message>
     <message>
         <source>Servers of your own</source>
@@ -7128,6 +7182,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>DoP: DSD over PCM</source>
         <translation>DoP: DSD über PCM</translation>
+    </message>
+    <message>
+        <source>On for %1 alone: where it does not take DSD as DSD, it is sent inside PCM (DoP), and the DAC takes it out again. Another device that the music goes to later gets PCM, unless you press “On” again while it plays there.</source>
+        <translation>Ein, nur für %1: Wo es DSD nicht als DSD annimmt, wird es in PCM verpackt gesendet (DoP), und der DAC packt es wieder aus. Geht die Musik später an ein anderes Gerät, bekommt es PCM, außer Sie drücken noch einmal „Ein“, während sie dort spielt.</translation>
     </message>
     <message>
         <source>DSD volume: the DAC&apos;s own control</source>

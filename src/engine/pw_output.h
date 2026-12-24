@@ -20,6 +20,7 @@
 #include <mutex>
 
 #include "engine/audio_format.h"
+#include "engine/default_device.h"
 #include "engine/dsd_util.h"
 #include "engine/output.h"
 #include "engine/volume.h"
@@ -44,8 +45,14 @@ public:
 	explicit PwOutput(std::string target_node = {});
 	~PwOutput() override;
 	// Allow DSD over PCM when the device does not take native DSD. Only for DACs that understand DoP:
-	// any other DAC plays the carrier as noise.
+	// any other DAC plays the carrier as noise. Without a target the stream goes to the system's default
+	// output, which may become another device at any time: the word holds for one of them alone, the
+	// one named in what set_default_device() was given, or else the one the first stream leads to.
 	void set_allow_dop(bool allow) { allow_dop_ = allow; }
+	// Without a target: where this output says which device its stream leads to (default_device.h).
+	void set_default_device(std::shared_ptr<DefaultDevice> device) {
+		if (device) where_ = std::move(device);
+	}
 	// Do not try native DSD at all: DSD goes out as DoP or not at all.
 	void set_dop_only(bool only) { dop_only_ = only; }
 	// For tests against a silent virtual sink: accept a target that is not a sound device for DoP.
@@ -79,6 +86,7 @@ public:
 	double starved_seconds() const override;
 	bool take_route_change() override { return route_changed_.exchange(false); }
 	bool needs_layout_update() const override;
+	bool takes_dsd_again() const override;
 	DeviceCaps capabilities() const override;
 	bool failed() const override { return failed_.load(); }
 	std::string last_error() const override;
@@ -92,6 +100,7 @@ private:
 	void process();                                  // PipeWire real-time thread
 	void param_changed(uint32_t id, const spa_pod* param);
 	void state_changed(int state, const char* error);
+	void io_changed(uint32_t id, const void* area, uint32_t size);   // loop thread
 	void said_props_are_as_they_were();              // loop thread: see pw_output.cpp
 	void graph_changed();                            // loop thread: the facts around our stream changed
 	void pause_timer_fired();                        // loop thread
@@ -114,6 +123,8 @@ private:
 	Transport transport_ = Transport::Pcm;
 	bool allow_dop_ = false, dop_only_ = false, dop_trust_virtual_ = false;
 	std::unique_ptr<PwGraphWatch> watch_;
+	uint32_t leader_ = UINT32_MAX;      // loop thread: whose clock the stream runs by (PwGraphWatch::set_leader)
+	std::string leader_clock_;
 	uint64_t last_sink_ = 0;   // PipeWire loop only while connected
 	std::atomic<bool> route_changed_{false};
 	std::atomic<bool> moved_{false};   // persists after the notice, including moves during pause
@@ -184,7 +195,12 @@ private:
 	std::atomic<uint32_t> dop_lead_in_{0};   // frames of DSD silence still to send before the audio
 	std::atomic<int64_t> last_process_ms_{0};   // when the real-time thread last ran
 	std::atomic<bool> closing_{false};
-	mutable std::mutex text_mutex_;     // guards error_ and device_layout_
+	std::shared_ptr<DefaultDevice> where_ = std::make_shared<DefaultDevice>();   // never null
+	mutable std::mutex text_mutex_;     // guards error_, device_layout_ and what follows them here
+	// The device that would not have DSD when it was last asked (its node's name): known from the
+	// attempt at DoP, else the one the stream opened instead leads to first.
+	std::string dsd_refused_by_;
+	bool dsd_refused_ = false;
 	std::string error_;
 	std::string device_layout_;         // native DSD: the layout the device asked for
 };

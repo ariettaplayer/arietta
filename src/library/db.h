@@ -75,6 +75,8 @@ public:
 	void exec(const char* sql);
 	// A function of one text for use in SQL (always the same answer for the same text).
 	void add_text_function(const char* name, std::string (*function)(std::string_view));
+	// And one of two whole numbers.
+	void add_number_function(const char* name, int64_t (*function)(int64_t, int64_t));
 	Statement prepare(const char* sql) { return Statement(db_, sql, kept_); }
 	Statement prepare(const std::string& sql) { return Statement(db_, sql.c_str(), kept_); }
 	int64_t last_id() const;

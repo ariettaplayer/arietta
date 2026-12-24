@@ -16,6 +16,9 @@ namespace arietta {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+// What a filter in a profile may be: far beyond any that is used, and near enough that the numbers
+// worked out from it hold (a Q of 1000 raises a low-pass by 60 dB where it turns).
+constexpr double kMostDb = 60, kLeastQ = 0.001, kMostQ = 1000;
 
 std::string upper(std::string_view s) {
 	std::string out(s);
@@ -173,7 +176,7 @@ EqProfile parse_eq(std::string_view text, const std::string& name) {
 		const std::string first = upper(words[0]);
 		if (first == "PREAMP:" && words.size() >= 2) {
 			double db;
-			if (number_of(words[1], db)) profile.preamp_db = std::min(db, 0.0);      // lower, never higher: higher is what clips
+			if (number_of(words[1], db) && db >= -kMostDb) profile.preamp_db = std::min(db, 0.0);      // lower, never higher: higher is what clips
 			continue;
 		}
 		// "Filter 3: ON PK Fc 1000 Hz Gain -2.5 dB Q 1.41", the number optional, also "Filter: ON ..."
@@ -216,16 +219,21 @@ EqProfile parse_eq(std::string_view text, const std::string& name) {
 			double slope;
 			sloped = number_of(after, slope);
 		}
-		bool has_hz = false, has_gain = false;
+		bool has_hz = false, has_gain = false, unreadable = false;
 		for (size_t i = w + 2; i + 1 < words.size(); ++i) {
 			const std::string key = upper(words[i]);
 			double value;
 			// "BW Oct 0.1667": the bell's width in octaves, the cookbook's bandwidth.
-			if (key == "BW" && i + 2 < words.size() && upper(words[i + 1]) == "OCT" && number_of(words[i + 2], value)) {
-				band.q = value > 0 && value < 64 ? std::sqrt(std::pow(2.0, value)) / (std::pow(2.0, value) - 1) : 0.0;
+			if (key == "BW" && i + 2 < words.size() && upper(words[i + 1]) == "OCT") {
+				if (!number_of(words[i + 2], value)) unreadable = true;
+				else band.q = value > 0 && value < 64 ? std::sqrt(std::pow(2.0, value)) / (std::pow(2.0, value) - 1) : 0.0;
 				continue;
 			}
-			if (!number_of(words[i + 1], value)) continue;
+			if (!number_of(words[i + 1], value)) {
+				// A value that is there and cannot be read: not what stands for one that is not there.
+				if (key == "FC" || key == "GAIN" || key == "Q") unreadable = true;
+				continue;
+			}
 			if (key == "FC") {
 				band.hz = value;
 				has_hz = true;
@@ -236,8 +244,9 @@ EqProfile parse_eq(std::string_view text, const std::string& name) {
 				band.q = value;
 			}
 		}
-		// A shelf given as a slope or a kind this does not know: counted, not guessed at.
-		if (!known || sloped || !has_hz || band.hz <= 0 || band.q <= 0 || (needs_gain && !has_gain)) {
+		// A shelf given as a slope, a kind this does not know, a value that is no number or beyond any
+		// filter's: counted, not guessed at.
+		if (!known || sloped || unreadable || !has_hz || band.hz <= 0 || !(band.q >= kLeastQ && band.q <= kMostQ) || std::fabs(band.gain_db) > kMostDb || (needs_gain && !has_gain)) {
 			++profile.passed_over;
 			continue;
 		}

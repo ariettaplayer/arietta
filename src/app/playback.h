@@ -27,6 +27,7 @@
 
 #include "app/library_store.h"
 #include "app/row_model.h"
+#include "engine/default_device.h"
 #include "engine/session.h"
 #include "engine/tap.h"
 #include "sound_pictures.h"
@@ -40,6 +41,7 @@ struct OutputChoice {
 	QString id;                                    // the PipeWire node's name, the ALSA device, or the address of a network player's description
 	QString name;                                  // a network player's name, for words before it has been asked
 	bool dop = false;                              // the DAC understands DSD over PCM
+	QString dop_for, dop_name;                     // said of the default output: the one device meant (its id, and its name for words); empty: the first the music goes to
 	bool card_volume = false;                      // the volume of DSD by the DAC's own control (direct outputs)
 	double delay = 0.5;                            // an AirPlay receiver: seconds between sending and hearing
 	bool given = false;                            // said on the command line: not to be replaced by what was kept
@@ -53,6 +55,8 @@ class Playback : public QObject {
 	Q_PROPERTY(QString outputKind READ outputKind NOTIFY outputChanged)
 	Q_PROPERTY(QString outputId READ outputId NOTIFY outputChanged)
 	Q_PROPERTY(bool dop READ dop NOTIFY outputChanged)
+	// For the system's default output: the name of the one device DSD over PCM is allowed for.
+	Q_PROPERTY(QString dopFor READ dopFor NOTIFY outputChanged)
 	Q_PROPERTY(bool cardVolume READ cardVolume NOTIFY outputChanged)
 	Q_PROPERTY(double airplayDelay READ airplayDelay NOTIFY outputChanged)
 	Q_PROPERTY(bool pairing READ pairing NOTIFY pairingChanged)
@@ -385,6 +389,7 @@ public:
 	QString outputKind() const { return output_.kind; }
 	QString outputId() const { return output_.id; }
 	bool dop() const { return output_.dop; }
+	QString dopFor() const { return !output_.dop ? QString() : output_.dop_name.isEmpty() ? output_.dop_for : output_.dop_name; }
 	bool cardVolume() const { return output_.card_volume; }
 	double airplayDelay() const { return output_.delay; }
 	bool listingOutputs() const { return listing_; }
@@ -440,6 +445,8 @@ public:
 	// Whether listing the outputs asks the network who is there. Off unless the app switches it
 	// on: a test or a picture of the app sends nothing out.
 	void setLookForPlayers(bool on) { look_for_players_ = on; }
+	// Said of the default output, it holds for the device the music goes to now (the system's
+	// default, where nothing plays), and for another when it is said again.
 	Q_INVOKABLE void setDop(bool dop);
 	Q_INVOKABLE void setCardVolume(bool on);
 	Q_INVOKABLE void setAirplayDelay(double seconds);
@@ -470,7 +477,7 @@ public:
 
 	// An album from a place in it; with `otherForm` the multichannel form of a disc that has two.
 	Q_INVOKABLE void playAlbum(qint64 album, int index = 0, bool otherForm = false);
-	Q_INVOKABLE void queueAlbum(qint64 album, bool next = false);
+	Q_INVOKABLE void queueAlbum(qint64 album, bool next = false, bool otherForm = false);
 	// Every album of a page, one after the other: "all" (the albums page) or "artist" (the
 	// albums of the artist that is open). `how`: 0 in the order shown, 1 the tracks at random,
 	// 2 the albums at random, each whole and in its own order. Shuffling is set to match,
@@ -533,6 +540,10 @@ public:
 	// is shown when a track begins, and the like): by name.
 	Q_INVOKABLE QVariant setting(const QString& name, const QVariant& otherwise = {}) const;
 	Q_INVOKABLE void setSetting(const QString& name, const QVariant& value);
+	// Arietta ends: the queue and the place to go on from are kept, the session ends, and the track that
+	// was being heard is said to everybody below, who must still be there (main.cpp). Nothing sounds
+	// from then on.
+	void endSession();
 	// Told of every entry that was left after something of it was heard (in the window's thread),
 	// whatever is kept of it in the record: for what sends it elsewhere (listenbrainz.h).
 	// Whoever else is to be told of every entry left (ListenBrainz, the servers); an empty
@@ -653,9 +664,23 @@ private:
 	std::optional<std::vector<arietta::QueueItem>> queue_to_write_;   // handed over, not taken yet
 	std::atomic<bool> queue_unwritten_{false};   // a write failed: hand the queue over again
 	QJsonArray players_;               // network players the listener added by address: "name", "description"
-	std::thread adder_;
+	// Looks at an address on the network (addPlayer, lookAtEndpoint): a device that does not answer
+	// takes seconds, an address nobody has some twenty. Each has a thread of its own, so another is
+	// begun without a wait for the one before; all are given up when the session ends (net::GiveUp).
+	struct Look {
+		quint64 number = 0;
+		QString where;             // the address typed, of a player being added
+		std::atomic<bool> give_up{false};
+		bool answered = false;     // what it found was handed to the window's thread
+		std::thread thread;
+	};
+	std::vector<std::unique_ptr<Look>> looks_;
+	quint64 looks_begun_ = 0, newest_add_ = 0, newest_endpoint_look_ = 0;
+	// `look` runs in the thread; what it returns is carried out in the window's, with the look's
+	// number, unless Arietta ends. Gives that number.
+	quint64 beginLook(const QString& where, std::function<std::function<void(quint64 number)>()> look);
+	void giveUpLooks();
 	std::thread pairer_;
-	std::thread endpoint_look_;   // whether an endpoint chosen is paired with this Arietta
 	bool pairing_ = false;
 	QVariantMap to_pair_;
 	void lookAtEndpoint(const QString& id, const QString& name);
@@ -705,11 +730,14 @@ private:
 	std::shared_ptr<arietta::Tap> tap_ = std::make_shared<arietta::Tap>();
 	SoundPictures* sound_ = nullptr;
 	std::unique_ptr<arietta::Session> session_;
+	std::shared_ptr<arietta::DefaultDevice> default_device_;   // the session's output says there which device "the default" is
 	arietta::SessionState state_;
 	RowModel queue_;
 	void restoreState();
 	void makeSession(bool silent = false);
 	void changeOutput(const OutputChoice& to);
+	bool takeDop(OutputChoice& to, const QJsonObject& kept) const;
+	void noteDopDevice();
 
 	OutputChoice output_;
 	QString kept_output_id_;           // the id the output had in the state file, where it is known under another now
@@ -717,6 +745,7 @@ private:
 	bool listing_ = false;
 	bool look_for_players_ = false;    // ask the network who is there when outputs are listed (the app does; tests and pictures do not)
 	std::thread lister_;
+	std::atomic<bool> give_up_listing_{false};
 	std::thread reporter_;
 	QString report_;
 	QString event_filter_;
@@ -732,7 +761,8 @@ private:
 	std::thread capture_lister_;
 	QVariantList captures_;
 	bool captures_known_ = false;      // looked for at least once (until then "nothing" is not said)
-	bool closing_ = false;             // the destructor runs: nothing posted from a thread may make a session
+	bool closing_ = false;             // the session has ended or is about to: nothing posted from a thread may make another
+	bool ended_ = false;               // endSession() has run: the queue and place kept stay as they were then
 	// The session made anew on the same output (`silent`: on none), with what plays, the queue
 	// and the settings carried over; what was playing goes on unless it is silent.
 	void remakeSession(bool silent);

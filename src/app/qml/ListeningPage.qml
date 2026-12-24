@@ -436,7 +436,10 @@ Item {
                 TextButton {
                     text: qsTr("Forget what was listened to")
                     visible: !page.forgetAsked && (page.numbers.sinceText ?? "").length > 0
-                    onClicked: page.forgetAsked = true
+                    onClicked: {
+                        page.forgetAsked = true
+                        ApplicationWindow.window.changedUnderTheClick()      // ("Forget it" comes in this place)
+                    }
                 }
                 Label2 { visible: page.forgetAsked; text: qsTr("All of it, for good?"); color: Theme.signal }
                 TextButton {

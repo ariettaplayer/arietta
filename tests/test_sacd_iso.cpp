@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <random>
 
 #include "dst_test_encoder.h"
@@ -289,6 +290,262 @@ TEST(SacdIso, DamagedSectorGivesSilenceAndIsCounted) {
 		EXPECT_EQ(test_files::read_all(*third), d.played(26, 41));
 		EXPECT_EQ(third->damaged_frames(), 0u);
 	}
+}
+
+namespace {
+
+// A file with places that cannot be read: reading stops there and stays there, as it does on a disk
+// with a bad spot.
+struct BadMedia final : sacd_media_file_t {
+	std::vector<std::pair<int64_t, int64_t>> bad;    // bytes from, to
+	unsigned asked = 0;
+	size_t read(void* data, size_t size) override {
+		const int64_t at = get_position();
+		for (const auto& [from, to] : bad) {
+			if (at >= from && at < to) {
+				++asked;
+				return 0;
+			}
+			if (at < from && at + (int64_t)size > from) size = (size_t)(from - at);
+		}
+		return sacd_media_file_t::read(data, size);
+	}
+};
+
+// A frame that says which it is, as the reader hands it out: its number, or -1 for silence.
+Bytes numbered(unsigned i, size_t size) {
+	Bytes f(size, (uint8_t)(i * 37 + 1));
+	for (int b = 0; b < 4; ++b) f[(size_t)b] = (uint8_t)(i >> (8 * b));
+	return f;
+}
+
+struct Given {
+	std::vector<int> frames;
+	unsigned asked = 0;
+};
+
+// Every frame the reader gives of a track (from a place in it, where that is not 0), each with room for so
+// many bytes.
+Given give(const std::string& path, unsigned track, const std::vector<std::pair<int64_t, int64_t>>& bad, const std::vector<Bytes>& frames, double from = 0, size_t room = 70000) {
+	const area_id_e area = path.find("six") == std::string::npos ? AREA_TWOCH : AREA_MULCH;
+	Given g;
+	BadMedia media;
+	EXPECT_TRUE(media.open(path.c_str()));
+	sacd_disc_t reader;
+	EXPECT_TRUE(reader.open(&media, MODE_MULTI_TRACK));
+	reader.select_area(area);
+	EXPECT_TRUE(reader.select_track(track, area));
+	media.bad = bad;
+	if (from > 0) {
+		EXPECT_TRUE(reader.seek(from));
+	}
+	media.asked = 0;
+	Bytes buffer(room);
+	for (unsigned rounds = 0; rounds < 100000; ++rounds) {
+		size_t size = buffer.size();
+		frame_type_e type = FRAME_INVALID;
+		if (!reader.read_frame(buffer.data(), &size, &type)) break;
+		const unsigned i = type == FRAME_INVALID || size < 4 ? UINT32_MAX : (unsigned)(buffer[0] | buffer[1] << 8 | buffer[2] << 16 | buffer[3] << 24);
+		const bool whole = i < frames.size() && size == frames[i].size() && std::equal(frames[i].begin(), frames[i].end(), buffer.begin());
+		g.frames.push_back(whole ? (int)i : -1);
+	}
+	g.asked = media.asked;
+	reader.close();
+	return g;
+}
+
+}  // namespace
+
+// What cannot be read of an image (a disk with a bad spot) costs the frames that lie there and no more:
+// each is a silent one, asked for once, and all that lies behind comes at its own time, to the track's
+// end. Until 2026-12-24 the reader stayed at the bad place, so the rest of the track was silence and the
+// place was asked for again for each of its sectors. Bad stretches of any length at any place, in
+// plain areas and in DST areas, whose frames are of any size.
+TEST(SacdIso, WhatCannotBeReadCostsTheFramesThatLieThere) {
+	std::mt19937 rng(11);
+	const auto n = [&](unsigned lo, unsigned hi) { return lo + rng() % (hi - lo + 1); };
+	for (unsigned round = 0; round < 60; ++round) {
+		const bool dst = round % 2 == 1;
+		sacd_test::ImageSpec spec;
+		spec.channels = round % 4 >= 2 ? 6 : 2;
+		spec.dst = dst;
+		const size_t plain = (size_t)kPerChannel * spec.channels;
+		const unsigned first = n(150, 400), second = n(60, 150);
+		for (unsigned i = 0; i < first + second; ++i) spec.frames.push_back(numbered(i, dst ? n(30, 100) * plain / 100 : plain));
+		if (dst && round % 3 == 0)                  // (silence compresses to next to nothing: many frames a sector)
+			for (unsigned i = first - 30; i < first + 3; ++i) spec.frames[i].resize(300 + i % 50);
+		spec.tracks = {{0, first, "One"}, {first, second, "Two"}};
+		const sacd_test::Image image = sacd_test::write_image(spec.channels == 6 ? "unread-six.iso" : "unread.iso", spec);
+		const uint32_t from = image.first_sector[0], to = image.last_sector[first - 1];
+		const uint32_t length = round % 5 == 0 ? n(20, 200) : n(1, 8);
+		const uint32_t at = round % 7 == 0 ? from : round % 7 == 1 ? to - std::min(to - from, length) : from + n(0, to - from);
+		const std::vector<std::pair<int64_t, int64_t>> bad{{(int64_t)at * SACD_LSN_SIZE, (int64_t)(at + length) * SACD_LSN_SIZE}};
+		SCOPED_TRACE("round " + std::to_string(round) + (dst ? ", DST, " : ", plain, ") + std::to_string(spec.channels) + " channels, " + std::to_string(length) + " sectors at " + std::to_string(at - from) + " of " + std::to_string(to - from));
+		const Given whole = give(image.path, 0, {}, spec.frames);
+		ASSERT_NEAR((double)whole.frames.size(), (double)first, 7);   // (tiny frames that begin in the next track's first sector are its)
+		const Given g = give(image.path, 0, bad, spec.frames);
+		EXPECT_LE(g.asked, length) << "each bad sector is asked for once";
+		if (at + length < to) {
+			EXPECT_EQ(g.frames.size(), whole.frames.size());
+		} else {   // the track ends in what cannot be read: it is as long as the disc's list says
+			EXPECT_GE(g.frames.size(), whole.frames.size());
+			EXPECT_LE(g.frames.size(), std::max<size_t>(whole.frames.size(), first));
+		}
+		unsigned lost = 0, late = 0;
+		for (unsigned i = 0; i < whole.frames.size(); ++i) {
+			const bool there = i < g.frames.size() && g.frames[i] == whole.frames[i];
+			const bool touched = image.first_sector[i] < at + length && image.last_sector[i] >= at;
+			// (A DST frame that ended with the sector before: nothing tells that it was whole.)
+			const bool at_the_edge = dst && image.last_sector[i] + 1 == at && image.first_sector[i + 1] >= at;
+			if (!there && !touched && !at_the_edge) ++lost;
+			if (i < g.frames.size() && g.frames[i] >= 0 && g.frames[i] != whole.frames[i]) ++late;
+		}
+		EXPECT_EQ(lost, 0u) << "frames that lie elsewhere";
+		EXPECT_EQ(late, 0u) << "frames at another time than their own";
+		// The next track, unless the place reaches into it, is whole; and a jump behind the place plays on.
+		if (at + length < image.first_sector[first]) {
+			EXPECT_EQ(give(image.path, 1, bad, spec.frames).frames, give(image.path, 1, {}, spec.frames).frames);
+		}
+		if (at > from + 40 && at + length + 60 < to) {
+			unsigned behind = 0;
+			while (image.first_sector[behind] <= at + length + 20) ++behind;
+			const Given jumped = give(image.path, 0, bad, spec.frames, (behind + 0.5) / 75.0);
+			ASSERT_FALSE(jumped.frames.empty());
+			EXPECT_EQ(jumped.frames.front(), (int)behind);
+		}
+		// Wherever one jumps to, also into the place itself, everything has the time a straight read gives it.
+		for (int k = 0; k < 4; ++k) {
+			const unsigned place = k < 3 ? n(1, (unsigned)whole.frames.size() - 1) : std::min<unsigned>((unsigned)whole.frames.size() - 1, first * (at - from) / (to - from + 1) + n(1, 20));
+			const Given jumped = give(image.path, 0, bad, spec.frames, (place + 0.5) / 75.0);
+			unsigned elsewhere = 0;
+			for (unsigned i = 0; i < jumped.frames.size(); ++i)
+				if (jumped.frames[i] >= 0 && jumped.frames[i] != (int)(place + i)) ++elsewhere;
+			EXPECT_EQ(elsewhere, 0u) << "after a jump to frame " << place;
+			EXPECT_GE(jumped.frames.size() + 1, g.frames.size() - place) << "after a jump to frame " << place;
+			EXPECT_LE(jumped.frames.size(), g.frames.size() - place + 1) << "after a jump to frame " << place;
+		}
+	}
+}
+
+// The same of a sector whose content is gone (a rescued copy has zeros where the disk could not be read):
+// the frame that lay there is lost, and one that began there too, but none behind it comes early.
+TEST(SacdIso, ASectorOfZerosMovesNothingInTime) {
+	sacd_test::ImageSpec spec;
+	for (unsigned i = 0; i < 120; ++i) spec.frames.push_back(numbered(i, (size_t)kPerChannel * 2));
+	spec.tracks = {{0, 100, "One"}, {100, 20, "Two"}};
+	const sacd_test::Image image = sacd_test::write_image("zeros.iso", spec);
+	const Given whole = give(image.path, 0, {}, spec.frames);
+	for (uint32_t s = image.first_sector[50]; s < image.first_sector[52]; ++s) {
+		const sacd_test::Image copy = sacd_test::write_image("zeros.iso", spec);
+		sacd_test::smash_sector(copy, s, Bytes(SACD_LSN_SIZE, 0));
+		const Given g = give(copy.path, 0, {}, spec.frames);
+		ASSERT_EQ(g.frames.size(), whole.frames.size()) << s;
+		for (unsigned i = 0; i < whole.frames.size(); ++i) {
+			if (image.first_sector[i] <= s && image.last_sector[i] >= s) continue;
+			EXPECT_EQ(g.frames[i], whole.frames[i]) << "frame " << i << ", sector " << s;
+		}
+	}
+}
+
+// Nor does anything else that is not the disc's (another file's data in a damaged copy, zeros among it, the
+// first sectors of a track): what passes for a sector of packets is told by its numbers. Before, one such
+// sector in four moved all that followed by a frame or more, and 64 of them nearly always.
+TEST(SacdIso, GarbageMovesNothingInTime) {
+	std::mt19937 rng(17);
+	const auto n = [&](unsigned lo, unsigned hi) { return lo + rng() % (hi - lo + 1); };
+	const unsigned lengths[] = {1, 1, 2, 8, 64};
+	for (unsigned round = 0; round < 160; ++round) {
+		const bool dst = round % 2 == 1;
+		sacd_test::ImageSpec spec;
+		spec.channels = round % 4 >= 2 ? 6 : 2;
+		spec.dst = dst;
+		const size_t plain = (size_t)kPerChannel * spec.channels;
+		const unsigned first = n(100, 200), second = n(40, 80);
+		for (unsigned i = 0; i < first + second; ++i) spec.frames.push_back(numbered(i, dst ? n(30, 100) * plain / 100 : plain));
+		spec.tracks = {{0, first, "One"}, {first, second, "Two"}};
+		const sacd_test::Image image = sacd_test::write_image(spec.channels == 6 ? "garbage-six.iso" : "garbage.iso", spec);
+		const unsigned track = round % 8 >= 4 ? 1 : 0;
+		const uint32_t from = image.first_sector[track ? first : 0], to = track ? image.last_audio_sector : image.last_sector[first - 1];
+		const Given whole = give(image.path, track, {}, spec.frames);
+		const uint32_t length = lengths[round % 5], at = round % 3 == 0 ? from : from + n(0, to - from - length - 1);
+		SCOPED_TRACE("round " + std::to_string(round) + (dst ? ", DST, " : ", plain, ") + std::to_string(spec.channels) + " channels, track " + std::to_string(track + 1) + ", " + std::to_string(length) + " sectors at " + std::to_string(at - from) + " of " + std::to_string(to - from));
+		for (uint32_t s = at; s < at + length; ++s) {
+			Bytes sector(SACD_LSN_SIZE, 0);
+			if (n(1, 5) > 1)
+				for (auto& b : sector) b = (uint8_t)rng();
+			sacd_test::smash_sector(image, s, sector);
+		}
+		const Given g = give(image.path, track, {}, spec.frames, 0, plain + (dst ? 16 : 0));
+		EXPECT_EQ(g.frames.size(), whole.frames.size());
+		unsigned lost = 0, late = 0;
+		for (unsigned i = 0; i < whole.frames.size() && i < g.frames.size(); ++i) {
+			const unsigned f = (unsigned)whole.frames[i];
+			// (A DST frame that ends with the sector before: nothing tells that it was whole.)
+			const bool touched = image.first_sector[f] < at + length && image.last_sector[f] + (dst ? 1 : 0) >= at;
+			if (g.frames[i] >= 0 && g.frames[i] != whole.frames[i]) ++late;
+			if (g.frames[i] < 0 && !touched) ++lost;
+		}
+		EXPECT_EQ(late, 0u) << "frames at another time than their own";
+		EXPECT_EQ(lost, 0u) << "frames that lie elsewhere";
+	}
+}
+
+// The numbers are gone by only where a disc has them. One whose time codes say nothing, or go on from another
+// number in the middle of a track, and one whose sectors are otherwise marked, play whole, as they come.
+TEST(SacdIso, ADiscWithOtherNumbersPlaysAsItComes) {
+	std::mt19937 rng(19);
+	const std::vector<std::pair<const char*, std::function<unsigned(unsigned)>>> numbers = {
+		{"all zero", [](unsigned) { return 0u; }},
+		{"at random", [&](unsigned) { return (unsigned)(rng() % 400000); }},
+		{"no time at all", [](unsigned) { return 75u * 60 * 256; }},
+		{"twice each", [](unsigned i) { return i / 2; }},
+		{"backwards", [](unsigned i) { return 5000 - i; }},
+		{"from another number", [](unsigned i) { return i + 7000; }},
+		{"on from another in the middle", [](unsigned i) { return i < 60 ? i : i + 3; }},
+		{"back in the middle", [](unsigned i) { return i < 60 ? i : i - 40; }},
+		{"none from the middle on", [](unsigned i) { return i < 60 ? i : 0; }},
+		{"as they should be", [](unsigned i) { return i; }},
+	};
+	for (const bool dst : {false, true})
+		for (const auto& [name, number] : numbers)
+			for (const unsigned other : {0u, 10u}) {
+				SCOPED_TRACE(std::string(dst ? "DST, " : "plain, ") + name + (other ? ", other packets too" : ""));
+				sacd_test::ImageSpec spec;
+				spec.dst = dst;
+				spec.other_packet = other;
+				const size_t plain = (size_t)kPerChannel * 2;
+				for (unsigned i = 0; i < 160; ++i) spec.frames.push_back(numbered(i, dst ? 300 + rng() % plain : plain));
+				spec.tracks = {{0, 120, "One"}, {120, 40, "Two"}};
+				const sacd_test::Image image = sacd_test::write_image("numbers.iso", spec);
+				const Given whole = give(image.path, 0, {}, spec.frames);
+				std::FILE* f = std::fopen(image.path.c_str(), "r+b");
+				ASSERT_NE(f, nullptr);
+				unsigned frame = 0;
+				for (uint32_t lsn = image.first_audio_sector; lsn <= image.last_audio_sector; ++lsn) {
+					Bytes s(SACD_LSN_SIZE);
+					std::fseek(f, (long)lsn * SACD_LSN_SIZE, SEEK_SET);
+					ASSERT_EQ(std::fread(s.data(), 1, s.size(), f), s.size());
+					const unsigned begin = s[0] >> 2 & 7, packets = s[0] >> 5;
+					for (unsigned k = 0; k < begin; ++k, ++frame) {
+						const size_t at = 1 + 2 * packets + (dst ? 4 : 3) * k;
+						const unsigned to = number(frame);
+						s[at] = (uint8_t)(to / (75 * 60));
+						s[at + 1] = to >= 75 * 60 * 256 ? 99 : (uint8_t)(to / 75 % 60);
+						s[at + 2] = (uint8_t)(to % 75);
+					}
+					std::fseek(f, (long)lsn * SACD_LSN_SIZE, SEEK_SET);
+					std::fwrite(s.data(), 1, s.size(), f);
+				}
+				std::fclose(f);
+				const Given g = give(image.path, 0, {}, spec.frames);
+				if (std::string(name) == "none from the middle on") {
+					// (Told from garbage only after some sectors, which are lost; then it plays on.)
+					EXPECT_EQ(g.frames.back(), whole.frames.back());
+					EXPECT_GE(std::count_if(g.frames.begin(), g.frames.end(), [](int i) { return i >= 0; }), 100);
+				} else {
+					EXPECT_EQ(g.frames, whole.frames);
+				}
+			}
 }
 
 // A DST-compressed area. Some frames compress to a few hundred bytes, so several of them start in

@@ -146,18 +146,28 @@ Item {
                     : qsTr("Lossy: smaller files that sound nearly the same, but not the CD's samples. The checks are made on what was read, before it is made lossy.")
             }
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 8
                 Label2 { text: qsTr("Files"); Layout.preferredWidth: 200 }
-                TextButton { choice: true; text: qsTr("One for each track"); lit: page.chosen.oneFile !== true; enabledNow: !page.working; onClicked: page.choose("oneFile", false) }
-                TextButton { choice: true; text: qsTr("The whole disc in one, with a cue sheet"); lit: page.chosen.oneFile === true; enabledNow: !page.working; onClicked: page.choose("oneFile", true) }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TextButton { choice: true; text: qsTr("One for each track"); lit: page.chosen.oneFile !== true; enabledNow: !page.working; onClicked: page.choose("oneFile", false) }
+                    TextButton { choice: true; text: qsTr("The whole disc in one, with a cue sheet"); lit: page.chosen.oneFile === true; enabledNow: !page.working; onClicked: page.choose("oneFile", true) }
+                }
             }
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 8
                 Label2 { text: qsTr("Reading"); Layout.preferredWidth: 200 }
-                // While a rip runs, only "once" and the way it began with can be switched to.
-                TextButton { choice: true; text: qsTr("Again where unproved"); lit: !page.once && page.chosen.testAll !== true; enabledNow: !page.working || page.chosen.testAll !== true; onClicked: page.chooseReading("unproved") }
-                TextButton { choice: true; text: qsTr("Every track twice"); lit: !page.once && page.chosen.testAll === true; enabledNow: !page.working || page.chosen.testAll === true; onClicked: page.chooseReading("twice") }
-                TextButton { choice: true; text: qsTr("Once"); lit: page.once; onClicked: page.chooseReading("once") }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    // While a rip runs, only "once" and the way it began with can be switched to.
+                    TextButton { choice: true; text: qsTr("Again where unproved"); lit: !page.once && page.chosen.testAll !== true; enabledNow: !page.working || page.chosen.testAll !== true; onClicked: page.chooseReading("unproved") }
+                    TextButton { choice: true; text: qsTr("Every track twice"); lit: !page.once && page.chosen.testAll === true; enabledNow: !page.working || page.chosen.testAll === true; onClicked: page.chooseReading("twice") }
+                    TextButton { choice: true; text: qsTr("Once"); lit: page.once; onClicked: page.chooseReading("once") }
+                }
             }
             Label2 {
                 visible: page.once
@@ -168,16 +178,26 @@ Item {
                 text: qsTr("For a damaged disc the drive reads slowly: no track is read a second time. The sectors the drive flags or cannot give, and those in which the music breaks off into silence, are read again until they agree; a sector the drive reads wrongly without saying so goes unseen, unless a database knows the track.")
             }
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 8
                 Label2 { text: qsTr("Music hidden before track 1"); Layout.preferredWidth: 200; wrapMode: Text.WordWrap }
-                TextButton { choice: true; text: qsTr("Is ripped as track 0"); lit: page.chosen.hiddenTrack !== false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", true) }
-                TextButton { choice: true; text: qsTr("Is left out"); lit: page.chosen.hiddenTrack === false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", false) }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TextButton { choice: true; text: qsTr("Is ripped as track 0"); lit: page.chosen.hiddenTrack !== false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", true) }
+                    TextButton { choice: true; text: qsTr("Is left out"); lit: page.chosen.hiddenTrack === false; enabledNow: !page.working; onClicked: page.choose("hiddenTrack", false) }
+                }
             }
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 8
                 Label2 { text: qsTr("The databases"); Layout.preferredWidth: 200 }
-                TextButton { choice: true; text: qsTr("Are asked"); lit: page.chosen.check !== false; enabledNow: !page.working; onClicked: page.choose("check", true) }
-                TextButton { choice: true; text: qsTr("Are not asked"); lit: page.chosen.check === false; enabledNow: !page.working; onClicked: page.choose("check", false) }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TextButton { choice: true; text: qsTr("Are asked"); lit: page.chosen.check !== false; enabledNow: !page.working; onClicked: page.choose("check", true) }
+                    TextButton { choice: true; text: qsTr("Are not asked"); lit: page.chosen.check === false; enabledNow: !page.working; onClicked: page.choose("check", false) }
+                }
             }
             Label2 {
                 Layout.fillWidth: true

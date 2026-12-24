@@ -132,18 +132,26 @@ void ListenBrainz::connectWith(const QString& given) {
 	say(ListenBrainz::tr("Asking ListenBrainz about the token."), false);
 	connect(checking_, &QNetworkReply::finished, this, [this, token, reply = checking_] {
 		reply->deleteLater();
+		if (reply != checking_) return;    // disconnected meanwhile
 		checking_ = nullptr;
 		const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
 		if (status == 200 && answer.value(QStringLiteral("valid")).toBool()) {
 			const bool other = token_ != token;
+			const QString user = answer.value(QStringLiteral("user_name")).toString().left(100);
+			// In place of a token that is no longer taken: what waits is this account's only where it is
+			// the same one's (names there are one whatever their capitals).
+			const bool same_account = !on() || !other || (!user.isEmpty() && user.compare(user_, Qt::CaseInsensitive) == 0);
+			const int dropped = same_account ? 0 : letGoOfWhatWaits();
 			token_ = token;
-			user_ = answer.value(QStringLiteral("user_name")).toString().left(100);
+			user_ = user;
 			refused_ = false;
 			failures_ = 0;
 			playback_->setSetting(QStringLiteral("listenbrainzToken"), token_);
 			playback_->setSetting(QStringLiteral("listenbrainzUser"), user_);
-			say(user_.isEmpty() ? ListenBrainz::tr("Connected.") : ListenBrainz::tr("Connected as %1.").arg(user_), false);
+			QString words = user_.isEmpty() ? ListenBrainz::tr("Connected.") : ListenBrainz::tr("Connected as %1.").arg(user_);
+			if (dropped > 0) words += QLatin1Char(' ') + tr("The %n listen(s) that waited for the account before will not be sent.", "", dropped);
+			say(words, false);
 			if (other) said_key_.clear();
 			pump();
 		} else if (status == 200 || status == 400 || status == 401) {
@@ -156,6 +164,11 @@ void ListenBrainz::connectWith(const QString& given) {
 }
 
 void ListenBrainz::forget() {
+	if (checking_) {
+		QNetworkReply* reply = checking_;
+		checking_ = nullptr;
+		reply->abort();
+	}
 	if (sending_) {
 		QNetworkReply* reply = sending_;
 		sending_ = nullptr;
@@ -172,13 +185,7 @@ void ListenBrainz::forget() {
 	pending_key_.clear();
 	playback_->setSetting(QStringLiteral("listenbrainzToken"), QString());
 	playback_->setSetting(QStringLiteral("listenbrainzUser"), QString());
-	const int dropped = waiting_;
-	// What waited was the account's that is gone. Where the library cannot let go of it now
-	// (held by a scan, a full disk), it is let go of before anything is sent again, so that an
-	// account connected later is never sent another's listens.
-	playback_->setSetting(QStringLiteral("listenbrainzForgetUntil"), (qint64)QDateTime::currentSecsSinceEpoch());
-	forgetWhatWaited();
-	countWaiting();
+	const int dropped = letGoOfWhatWaits();
 	say(dropped > 0 ? tr("Not connected. The %n listen(s) that were waiting will not be sent.", "", dropped) : tr("Not connected: nothing is sent."), false);
 }
 
@@ -245,6 +252,17 @@ bool ListenBrainz::noteSent(const std::vector<int64_t>& ids) {
 		later(retry_ms_);
 		return false;
 	}
+}
+
+// What waited was the account's that is gone. Where the library cannot let go of it now (held by a
+// scan, a full disk), it is let go of before anything is sent again, so that an account connected
+// later is never sent another's listens.
+int ListenBrainz::letGoOfWhatWaits() {
+	const int dropped = waiting_;
+	playback_->setSetting(QStringLiteral("listenbrainzForgetUntil"), (qint64)QDateTime::currentSecsSinceEpoch());
+	forgetWhatWaited();
+	countWaiting();
+	return dropped;
 }
 
 bool ListenBrainz::forgetWhatWaited() {

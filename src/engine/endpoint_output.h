@@ -95,6 +95,7 @@ private:
 	mutable std::mutex mutex_;                 // everything below that is not atomic
 	mutable std::condition_variable changed_;
 	net::Stream control_, audio_;
+	double gain_ = 1.0;                        // the volume, told to every session as it begins (with sending_)
 	std::thread reading_, sending_thread_;
 	std::atomic<bool> connected_{false}, quit_{false}, open_{false};
 	endpoint::Id own_{}, endpoint_id_{}, session_{};

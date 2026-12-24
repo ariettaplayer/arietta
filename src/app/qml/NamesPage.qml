@@ -97,13 +97,17 @@ Item {
         else typed[track] = mine
         changes += 1
     }
+    // Whether a field says something else than the library does: spaces typed around a name are
+    // none of it, but those the files have there (a no-break space, which trim() takes away and the
+    // library keeps) are no change of the listener's, and can be taken out.
+    function differs(text, was) { return text !== (was ?? "") && text.trim() !== (was ?? "") }
     // The album's own fields that differ. A title cannot be taken away, only changed.
     function albumChanges() {
         const out = {}
-        if (album.text.trim().length > 0 && album.text.trim() !== (names.album ?? "")) out.album = album.text
-        if (albumArtist.text.trim() !== (names.albumartist ?? "")) out.albumartist = albumArtist.text
-        if (date.text.trim() !== (names.date ?? "")) out.date = date.text
-        if (genre.text.trim() !== (names.genre ?? "")) out.genre = genre.text
+        if (album.text.trim().length > 0 && differs(album.text, names.album)) out.album = album.text
+        if (differs(albumArtist.text, names.albumartist)) out.albumartist = albumArtist.text
+        if (differs(date.text, names.date)) out.date = date.text
+        if (differs(genre.text, names.genre)) out.genre = genre.text
         return out
     }
     function trackChanges() {
@@ -119,7 +123,22 @@ Item {
     }
     readonly property bool anything: changes >= 0 && (Object.keys(albumChanges()).length > 0 || trackChanges().length > 0 || (takePicture && foundPicture.length > 0))
 
+    // What was typed or found and not kept is asked about before the page is left (Main.qml), as
+    // an equaliser's changes and a CD's names are; it was gone without a word.
+    readonly property bool unkept: anything && !waiting
+    readonly property string unkeptWhat: changes >= 0 && (Object.keys(albumChanges()).length > 0 || trackChanges().length > 0)
+                                         ? qsTr("The names were changed.") : qsTr("The album's picture was changed.")
+    function asItWas() {
+        takePicture = false
+        load()
+    }
+    // The number the album has now: names kept, or files read again, make it another one.
+    function follow() {
+        const here = firstTrack > 0 ? library.albumOfTrack(firstTrack) : 0
+        if (here > 0) albumId = here
+    }
     function keep() {
+        follow()                       // (with the number of before, what was typed would go nowhere)
         if (takePicture && foundPicture.length > 0) lookup.keepPicture(albumId)
         library.correctAlbum(albumId, albumChanges(), trackChanges())
         waiting = true
@@ -129,18 +148,19 @@ Item {
         // The files have been read again: the tracks are where their names put them now.
         function onScanChanged() {
             if (library.scanning) return
+            page.follow()
             if (page.rereading) {
                 // Written into the files: the page stays, and shows what the files say now.
                 page.rereading = false
-                const here = page.firstTrack > 0 ? library.albumOfTrack(page.firstTrack) : 0
-                if (here > 0) page.albumId = here
                 page.load()
-                return
+            } else if (page.waiting) {
+                page.waiting = false
+                page.kept(page.albumId)
+            } else if (!page.anything) {
+                // Nothing typed, and the files say something else now: shown.
+                const now = library.albumNames(page.albumId)
+                if ((now.tracks ?? []).length > 0 && JSON.stringify(now) !== JSON.stringify(page.names)) page.load()
             }
-            if (!page.waiting) return
-            page.waiting = false
-            const now = page.firstTrack > 0 ? library.albumOfTrack(page.firstTrack) : 0
-            page.kept(now > 0 ? now : page.albumId)
         }
         function onNamesWritten(written, already, kept, stopped) {
             page.plan = null
@@ -450,6 +470,7 @@ Item {
 
         Label2 { Layout.topMargin: 10; text: qsTr("The album"); caps: true; color: Theme.signal }
         GridLayout {
+            enabled: !page.waiting         // (what was typed after "Keep" would go with the page)
             columns: 4
             columnSpacing: 12
             rowSpacing: 8
@@ -468,6 +489,7 @@ Item {
             model: page.names.tracks ?? []
             RowLayout {
                 id: row
+                enabled: !page.waiting
                 required property var modelData
                 Layout.fillWidth: true
                 spacing: 8

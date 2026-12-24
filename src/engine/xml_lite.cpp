@@ -164,7 +164,8 @@ std::string xml_unescape(std::string_view text) {
 		else if (what.size() > 1 && what[0] == '#') {
 			// A sign by its number, written out as UTF-8.
 			const std::string digits(what.substr(what[1] == 'x' || what[1] == 'X' ? 2 : 1));
-			const unsigned long code = std::strtoul(digits.c_str(), nullptr, what[1] == 'x' || what[1] == 'X' ? 16 : 10);
+			unsigned long code = std::strtoul(digits.c_str(), nullptr, what[1] == 'x' || what[1] == 'X' ? 16 : 10);
+			if (code == 0 || (code >= 0xD800 && code < 0xE000)) code = 0xFFFD;   // no sign: nothing, and the halves of UTF-16 pairs
 			if (code < 0x80) out.push_back((char)code);
 			else if (code < 0x800) {
 				out.push_back((char)(0xC0 | (code >> 6)));

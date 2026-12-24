@@ -45,6 +45,16 @@ inline std::string write_file(const std::string& name, const Bytes& data) {
 	return path;
 }
 
+// What begins as a JPEG and goes on as noise, of so many bytes: a cover for a file's tags.
+inline Bytes jpeg_of(size_t size) {
+	Bytes b(size);
+	uint32_t noise = 1;
+	for (uint8_t& v : b) v = (uint8_t)((noise = noise * 1664525u + 1013904223u) >> 24);
+	const uint8_t head[] = {0xFF, 0xD8, 0xFF, 0xE0};
+	std::copy_n(head, std::min(size, sizeof head), b.begin());
+	return b;
+}
+
 inline void put_be(Bytes& out, uint64_t v, int bytes) {
 	for (int i = bytes - 1; i >= 0; --i) out.push_back((uint8_t)(v >> (8 * i)));
 }

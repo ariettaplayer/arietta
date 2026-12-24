@@ -3,10 +3,21 @@
 #include "library/walk.h"
 
 #include <algorithm>
+#include <cstdlib>
+
+#include "engine/path_text.h"
 
 namespace fs = std::filesystem;
 
 namespace arietta {
+
+namespace {
+// For the tests: a name that counts as one without a text (no disk of theirs keeps one).
+bool made_nameless(const std::string& name) {
+	const char* given = std::getenv("ARIETTA_TEST_NAMELESS");
+	return given && name.starts_with(given);
+}
+}  // namespace
 
 void walk_folders(const fs::path& root, const std::set<std::string>& other_roots, const std::function<bool(const WalkedFolder&)>& visit,
                   std::vector<std::string>* unlisted) {
@@ -20,7 +31,8 @@ void walk_folders(const fs::path& root, const std::set<std::string>& other_roots
 		int depth;
 	};
 	std::error_code root_error;
-	const std::string real_root = fs::canonical(root, root_error).generic_string();
+	std::string real_root;
+	listed_name(fs::canonical(root, root_error), real_root);
 	const auto within = [](const std::string& path, const std::string& folder) {
 		return path == folder || (path.size() > folder.size() && path.compare(0, folder.size(), folder) == 0 && path[folder.size()] == '/');
 	};
@@ -38,8 +50,12 @@ void walk_folders(const fs::path& root, const std::set<std::string>& other_roots
 		if (!ec)
 			for (const fs::directory_iterator end; it != end; it.increment(ec)) {
 				if (ec) break;
-				const std::string name = it->path().filename().generic_string();
-				if (!name.empty() && name[0] != '.') folder.entries.push_back(*it);
+				std::string name;
+				const bool has_text = listed_name(it->path().filename(), name) && !made_nameless(name);
+				if (name.empty() || name[0] == '.') continue;
+				std::error_code e;
+				if (has_text) folder.entries.push_back(*it);
+				else folder.nameless.emplace_back(name, it->is_directory(e));
 			}
 		if (ec) not_listed(level.inside);
 		std::sort(folder.entries.begin(), folder.entries.end(), [](const fs::directory_entry& a, const fs::directory_entry& b) { return a.path().filename() < b.path().filename(); });
@@ -58,7 +74,7 @@ void walk_folders(const fs::path& root, const std::set<std::string>& other_roots
 			if (level.depth >= 64 || other_roots.count(entry.path().generic_string())) continue;
 			std::string real;
 			if (entry.is_symlink(e)) {
-				real = fs::canonical(entry.path(), e).generic_string();
+				if (!listed_name(fs::canonical(entry.path(), e), real)) e = std::make_error_code(std::errc::invalid_argument);
 				if (e) not_listed(inside);
 				if (e || root_error || within(real, real_root) || within(real_root, real)) continue;
 			} else if (!level.real.empty()) {

@@ -32,7 +32,8 @@ struct CastWays {
 	int launch_ms = 0;                             // ... and takes so long about it, saying it has none meanwhile
 	std::string refuses;                           // a kind of audio whose LOAD it refuses ("audio/wav")
 	int ping_ms = 300;                             // how often it pings the sender
-	bool closes_after_load = false;                // its media player is closed a moment after the first LOAD (another phone took it)
+	bool closes_after_load = false;                // its media player is closed a while after the first LOAD (another phone took it)
+	int closes_after_ms = 400;
 };
 
 class Cast {
@@ -79,7 +80,11 @@ public:
 		return connections_;
 	}
 	// Ends the connection that is open (the device restarted, the network went away for a moment).
-	void drop() { drop_ = true; }
+	// `taken`: meanwhile another sender has started the same media player for itself, and plays.
+	void drop(bool taken = false) {
+		taken_ = taken;
+		drop_ = true;
+	}
 
 private:
 	using Clock = std::chrono::steady_clock;
@@ -124,8 +129,8 @@ private:
 			apps.push(Json::object()
 			              .set("appId", Json::text("CC1AD845"))
 			              .set("displayName", Json::text("Default Media Receiver"))
-			              .set("sessionId", Json::text("session-1"))
-			              .set("transportId", Json::text("web-5")));
+			              .set("sessionId", Json::text("session-" + app_))
+			              .set("transportId", Json::text(web())));
 		Json status = Json::object().set("applications", apps).set("volume", Json::object().set("level", Json::of(0.4)).set("muted", Json::yes_no(false)));
 		return Json::object().set("requestId", Json::of(id)).set("type", Json::text("RECEIVER_STATUS")).set("status", status);
 	}
@@ -168,6 +173,7 @@ private:
 		}
 		if (m.space == "urn:x-cast:com.google.cast.tp.connection") {
 			note(type + " " + m.destination);
+			if (type == "CONNECT" && m.destination == web()) joined_ = true;
 			return;
 		}
 		if (type == "SET_VOLUME") {
@@ -190,8 +196,12 @@ private:
 			return;
 		}
 		if (m.space != "urn:x-cast:com.google.cast.media") return;
-		if (m.destination != "web-5" || !launched_ || closed_) {
+		if (m.destination != web() || !launched_ || closed_) {
 			fault("a media order to " + m.destination + ", which runs no media player");
+			return;
+		}
+		if (!joined_) {
+			fault("a media order to " + m.destination + " by one who has not connected to it");
 			return;
 		}
 		if (type == "GET_STATUS") {
@@ -199,14 +209,14 @@ private:
 				std::lock_guard lock(mutex_);
 				++questions_;
 			}
-			send(tls, "web-5", m.source, m.space, media_status(id));
+			send(tls, web(), m.source, m.space, media_status(id));
 			return;
 		}
 		if (type == "LOAD") {
 			const std::string kind = said["media"]["contentType"].str();
 			note("LOAD " + kind);
 			if (!ways_.refuses.empty() && kind == ways_.refuses) {
-				send(tls, "web-5", m.source, m.space, Json::object().set("requestId", Json::of(id)).set("type", Json::text("LOAD_FAILED")));
+				send(tls, web(), m.source, m.space, Json::object().set("requestId", Json::of(id)).set("type", Json::text("LOAD_FAILED")));
 				return;
 			}
 			content_ = said["media"]["contentId"].str();
@@ -214,18 +224,18 @@ private:
 			arietta::UpnpAnswer a = arietta::upnp_tell(transport_, kind_, "SetAVTransportURI", {{"InstanceID", "0"}, {"CurrentURI", content_}, {"CurrentURIMetaData", arietta::upnp_item(content_, kind, title)}}, 3000);
 			if (a.ok && said["autoplay"].boolean) a = arietta::upnp_tell(transport_, kind_, "Play", {{"InstanceID", "0"}, {"Speed", "1"}}, 3000);
 			if (!a.ok) {
-				send(tls, "web-5", m.source, m.space, Json::object().set("requestId", Json::of(id)).set("type", Json::text("LOAD_FAILED")));
+				send(tls, web(), m.source, m.space, Json::object().set("requestId", Json::of(id)).set("type", Json::text("LOAD_FAILED")));
 				return;
 			}
 			media_ = ++sessions_;
-			if (ways_.closes_after_load) close_at_ = Clock::now() + std::chrono::milliseconds(400);
-			send(tls, "web-5", m.source, m.space, media_status(id));
+			if (ways_.closes_after_load) close_at_ = Clock::now() + std::chrono::milliseconds(ways_.closes_after_ms);
+			send(tls, web(), m.source, m.space, media_status(id));
 			return;
 		}
 		if (type == "PLAY" || type == "PAUSE" || type == "STOP") {
 			note(type);
 			if ((long)said["mediaSessionId"].num(-1) != media_) {
-				send(tls, "web-5", m.source, m.space, Json::object().set("requestId", Json::of(id)).set("type", Json::text("INVALID_REQUEST")).set("reason", Json::text("INVALID_MEDIA_SESSION_ID")));
+				send(tls, web(), m.source, m.space, Json::object().set("requestId", Json::of(id)).set("type", Json::text("INVALID_REQUEST")).set("reason", Json::text("INVALID_MEDIA_SESSION_ID")));
 				return;
 			}
 			arietta::upnp_tell(transport_, kind_, type == "PLAY" ? "Play" : type == "PAUSE" ? "Pause" : "Stop", {{"InstanceID", "0"}, {"Speed", "1"}}, 3000);
@@ -234,13 +244,16 @@ private:
 				media_ = 0;
 				answer = media_status(id);
 			}
-			send(tls, "web-5", m.source, m.space, answer);
+			send(tls, web(), m.source, m.space, answer);
 			return;
 		}
 		note(type);
 	}
 
+	std::string web() const { return app_ == "1" ? "web-5" : "web-6"; }
+
 	void talk(arietta::TlsStream& tls) {
+		joined_ = false;
 		std::string in;
 		char buffer[16384];
 		Clock::time_point pinged_at = Clock::now();
@@ -260,7 +273,7 @@ private:
 				closed_ = true;
 				media_ = 0;
 				arietta::upnp_tell(transport_, kind_, "Stop", {{"InstanceID", "0"}}, 3000);
-				send(tls, "web-5", "sender-arietta", "urn:x-cast:com.google.cast.tp.connection", arietta::Json::object().set("type", arietta::Json::text("CLOSE")));
+				send(tls, web(), "sender-arietta", "urn:x-cast:com.google.cast.tp.connection", arietta::Json::object().set("type", arietta::Json::text("CLOSE")));
 			}
 			if (Clock::now() - pinged_at > std::chrono::milliseconds(ways_.ping_ms)) {
 				{
@@ -272,6 +285,11 @@ private:
 				send(tls, "receiver-0", "sender-arietta", "urn:x-cast:com.google.cast.tp.heartbeat", arietta::Json::object().set("type", arietta::Json::text("PING")));
 			}
 		}
+		if (drop_ && taken_) {
+			app_ = "2";
+			media_ = ++sessions_;
+			content_ = "http://192.0.2.1/another-senders.mp3";
+		}
 		drop_ = false;
 	}
 
@@ -281,13 +299,14 @@ private:
 	std::string certificate_, key_;
 	arietta::net::Listener listener_;
 	std::thread server_;
-	std::atomic<bool> stop_{false}, drop_{false};
+	std::atomic<bool> stop_{false}, drop_{false}, taken_{false};
 	mutable std::mutex mutex_;
 	std::vector<std::string> orders_, faults_;
 	int pongs_ = 0, connections_ = 0, questions_ = 0;
 	bool pinged_ = false;
 	// Only the server's thread:
-	bool launched_ = false, closed_ = false;
+	bool launched_ = false, closed_ = false, joined_ = false;      // joined_: the sender has connected to the media player, on this connection
+	std::string app_ = "1";                        // which start of the media player it is
 	Clock::time_point up_at_{}, close_at_{};
 	long media_ = 0, sessions_ = 0;
 	std::string content_;

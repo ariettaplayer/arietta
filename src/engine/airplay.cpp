@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <random>
 
 #include "engine/mdns.h"
@@ -358,6 +359,11 @@ RtspAnswer AirPlayOutput::order(const std::string& method, const std::string& ur
 	for (const auto& [n, v] : headers) request += n + ": " + v + "\r\n";
 	if (!body.empty()) request += "Content-Type: " + type + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
 	request += "\r\n" + body;
+	// The first question may be given up by whoever waits (net::GiveUp: a receiver that says nothing);
+	// one that has answered is not left alone in the middle of being set up.
+	static const std::atomic<bool> never{false};
+	std::optional<net::GiveUp> seen_through;
+	if (method != "OPTIONS") seen_through.emplace(never);
 	const Clock::time_point asked = Clock::now();
 	const RtspAnswer a = ask_rtsp(rtsp_, request, wait_ms > 0 ? wait_ms : options_.timeout_ms);
 	if (debug())
@@ -776,16 +782,42 @@ void AirPlayOutput::answer_packets() {
 	}
 }
 
+void AirPlayOutput::ended_there() {
+	// The mutex is held. A receiver that another device has taken closes the connection to the one
+	// before (as does one that is switched off): it is left to that. Opened again by itself, it
+	// would be taken back from that device, and taken back again.
+	retry_ = false;
+	fail((options_.device.name.empty() ? options_.device.address : options_.device.name) + " ended the connection (switched off, or playing from another device now?)");
+}
+
 bool AirPlayOutput::keep_alive(std::unique_lock<std::mutex>& lock) {
-	// An order now and then: a receiver ends a session of which it hears nothing, and one that has
-	// gone (switched off, taken by another device) is noticed so.
 	const Clock::time_point now = Clock::now();
+	// Whether the receiver has closed the connection is looked at all the time (between two orders:
+	// one that is on its way finds it out by itself).
+	if (now - looked_ >= std::chrono::milliseconds(200)) {
+		looked_ = now;
+		if (std::unique_lock one(rtsp_mutex_, std::try_to_lock); one.owns_lock() && rtsp_.ended()) {
+			ended_there();
+			return false;
+		}
+	}
+	// An order now and then: a receiver ends a session of which it hears nothing, and one whose
+	// network part has stopped is noticed so.
 	if (now - kept_alive_ < std::chrono::milliseconds(options_.keep_alive_ms)) return true;
 	kept_alive_ = now;
 	lock.unlock();
 	const RtspAnswer a = order("OPTIONS", "*", {});
+	bool ended = false;
+	if (a.status == 0) {
+		std::lock_guard one(rtsp_mutex_);
+		ended = rtsp_.ended();
+	}
 	lock.lock();
 	if (a.status != 0 || !open_) return true;
+	if (ended) {
+		ended_there();
+		return false;
+	}
 	retry_ = true;
 	fail((options_.device.name.empty() ? options_.device.address : options_.device.name) + " no longer answers (switched off, or taken by another device?)");
 	return false;

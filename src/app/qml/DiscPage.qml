@@ -26,134 +26,163 @@ Item {
         }
     }
 
+    readonly property bool shortPage: height < 550
     RowLayout {
         visible: discs.present
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 28
+        anchors.margins: page.shortPage ? 14 : 24
+        spacing: 14                        // (and the room of the scroll bar beside the column)
 
-        ColumnLayout {
-            Layout.alignment: Qt.AlignTop
-            Layout.preferredWidth: 300
-            Layout.maximumWidth: 300
-            spacing: 10
-            Cover {
-                Layout.preferredWidth: 300
-                Layout.preferredHeight: 300
-                source: discs.picture
-                name: discs.title !== "" ? discs.title : "CD"
-            }
-            Text {
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                text: discs.title !== "" ? discs.title : qsTr("Audio CD")
-                color: Theme.paper
-                font.pixelSize: Theme.large
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-            }
-            Text {
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                visible: discs.artist !== ""
-                text: discs.artist
-                color: Theme.signal
-                font.pixelSize: Theme.normal + 1
-                elide: Text.ElideRight
-            }
-            Label2 {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                text: {
-                    const parts = []
-                    if (discs.year !== "") parts.push(discs.year)
-                    parts.push(qsTr("%n track(s)", "", discs.tracks.length))
-                    parts.push(library.timeText(discs.seconds))
-                    return parts.join("  ·  ")
-                }
-            }
-            Label2 {
-                Layout.fillWidth: true
-                text: qsTr("CD  ·  16 bits, 44.1 kHz")
-                color: Theme.paper
-            }
-            RowLayout {
-                Layout.topMargin: 10
-                spacing: 8
-                TextButton { text: qsTr("Play"); strong: true; enabledNow: !discs.ripping; onClicked: discs.play(0) }
-                TextButton { text: qsTr("Next"); enabledNow: !discs.ripping; onClicked: { discs.queue(true); said(qsTr("is next")) } }
-                TextButton { text: qsTr("Queue"); enabledNow: !discs.ripping; onClicked: { discs.queue(false); said(qsTr("added")) } }
-            }
-            RowLayout {
-                spacing: 8
-                TextButton { text: discs.ripping ? qsTr("Being ripped") : qsTr("Rip"); lit: discs.ripping; onClicked: ApplicationWindow.window.openRip() }
-                TextButton { text: qsTr("Eject"); enabledNow: !discs.ripping; onClicked: discs.eject() }
-            }
+        // The column scrolls where it is higher than the page: what names the disc stands at its
+        // end, and lay under the player's bar.
+        Flickable {
+            id: side
+            Layout.fillHeight: true
+            Layout.preferredWidth: 314
+            Layout.maximumWidth: 314
+            contentHeight: about.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-            // Where the names are from, and what the lookup is doing or found.
-            Label2 {
-                Layout.fillWidth: true
-                Layout.topMargin: 14
-                wrapMode: Text.Wrap
-                text: discs.namesFrom === "MusicBrainz" ? qsTr("Names from MusicBrainz")
-                      : discs.namesFrom === "the disc" ? qsTr("Names from the disc itself")
-                      : discs.namesFrom === "you" ? qsTr("Names you typed")
-                      : discs.lookingUp ? "" : qsTr("No names for this disc")
-                color: Theme.paper
-            }
-            Label2 {
-                Layout.fillWidth: true
-                visible: text !== ""
-                wrapMode: Text.Wrap
-                text: discs.said
-                color: discs.lookupFailed ? Theme.signal : Theme.dim
-            }
-            // Pressings of the same disc in several editions: which one this is. Or, where MusicBrainz
-            // does not know the disc, albums of as many tracks of about the same lengths, which may be
-            // anything: nothing of those is taken until one is chosen. "None of these" is always there.
-            Choice {
-                id: editionChoice
-                readonly property bool guesses: discs.editions.length > 0 && !discs.editions[0].thisDisc
-                readonly property string chosenId: {
-                    for (const e of discs.editions) if (e.chosen) return e.id
-                    return ""
+            ColumnLayout {
+                id: about
+                width: 300
+                spacing: page.shortPage ? 5 : 10
+                Cover {
+                    // As large as leaves playing and ripping in view, and what names the disc as far as it can.
+                    readonly property real room: side.height - about.spacing - deeds.implicitHeight
+                    readonly property int size: Math.max(80, Math.min(300, Math.max(room - about.spacing - named.implicitHeight, Math.min(150, room))))
+                    Layout.preferredWidth: size
+                    Layout.preferredHeight: size
+                    source: discs.picture
+                    name: discs.title !== "" ? discs.title : "CD"
                 }
-                name: guesses ? qsTr("Album") : qsTr("Edition")
-                visible: discs.editions.length > 1 || discs.editions.length === 1 && chosenId === ""
-                Layout.fillWidth: true
-                lights: false
-                value: chosenId
-                options: (chosenId === "" ? [{ value: "", text: qsTr("Is it one of these?") }] : [])
-                         .concat(discs.editions.map(e => guesses
-                             ? { value: e.id, text: e.artist !== "" ? qsTr("%1 by %2").arg(e.title).arg(e.artist) : e.title,
-                                 note: [e.line, e.words].filter(w => w !== "").join("  ·  ") }
-                             : { value: e.id, text: e.line !== "" ? e.line : e.title }))
-                         .concat([{ value: "none", text: qsTr("None of these") }])
-                onChosen: value => { if (value !== "") discs.choose(value) }
+                ColumnLayout {
+                    id: deeds
+                    Layout.fillWidth: true
+                    spacing: about.spacing
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        Layout.topMargin: 8
+                        text: discs.title !== "" ? discs.title : qsTr("Audio CD")
+                        color: Theme.paper
+                        font.pixelSize: Theme.large
+                        wrapMode: Text.Wrap
+                        maximumLineCount: page.shortPage ? 2 : 3
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        visible: discs.artist !== ""
+                        text: discs.artist
+                        color: Theme.signal
+                        font.pixelSize: Theme.normal + 1
+                        elide: Text.ElideRight
+                    }
+                    Label2 {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: {
+                            const parts = []
+                            if (discs.year !== "") parts.push(discs.year)
+                            parts.push(qsTr("%n track(s)", "", discs.tracks.length))
+                            parts.push(library.timeText(discs.seconds))
+                            return parts.join("  ·  ")
+                        }
+                    }
+                    Label2 {
+                        Layout.fillWidth: true
+                        text: qsTr("CD  ·  16 bits, 44.1 kHz")
+                        color: Theme.paper
+                    }
+                    // (Wrapped where the words of a language are longer: a row held the whole column wider
+                    // than it is shown, and its right side was cut off.)
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.topMargin: page.shortPage ? 4 : 10
+                        spacing: 8
+                        TextButton { text: qsTr("Play"); strong: true; enabledNow: !discs.ripping; onClicked: discs.play(0) }
+                        TextButton { text: qsTr("Next"); enabledNow: !discs.ripping; onClicked: { discs.queue(true); said(qsTr("is next")) } }
+                        TextButton { text: qsTr("Queue"); enabledNow: !discs.ripping; onClicked: { discs.queue(false); said(qsTr("added")) } }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        TextButton { text: discs.ripping ? qsTr("Being ripped") : qsTr("Rip"); lit: discs.ripping; onClicked: ApplicationWindow.window.openRip() }
+                        TextButton { text: qsTr("Eject"); enabledNow: !discs.ripping; onClicked: discs.eject() }
+                    }
+                }
+                ColumnLayout {
+                    id: named
+                    Layout.fillWidth: true
+                    spacing: about.spacing
+                    // Where the names are from, and what the lookup is doing or found.
+                    Label2 {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 14
+                        wrapMode: Text.Wrap
+                        text: discs.namesFrom === "MusicBrainz" ? qsTr("Names from MusicBrainz")
+                              : discs.namesFrom === "the disc" ? qsTr("Names from the disc itself")
+                              : discs.namesFrom === "you" ? qsTr("Names you typed")
+                              : discs.lookingUp ? "" : qsTr("No names for this disc")
+                        color: Theme.paper
+                    }
+                    Label2 {
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        wrapMode: Text.Wrap
+                        text: discs.said
+                        color: discs.lookupFailed ? Theme.signal : Theme.dim
+                    }
+                    // Pressings of the same disc in several editions: which one this is. Or, where MusicBrainz
+                    // does not know the disc, albums of as many tracks of about the same lengths, which may be
+                    // anything: nothing of those is taken until one is chosen. "None of these" is always there.
+                    Choice {
+                        id: editionChoice
+                        readonly property bool guesses: discs.editions.length > 0 && !discs.editions[0].thisDisc
+                        readonly property string chosenId: {
+                            for (const e of discs.editions) if (e.chosen) return e.id
+                            return ""
+                        }
+                        name: guesses ? qsTr("Album") : qsTr("Edition")
+                        visible: discs.editions.length > 1 || discs.editions.length === 1 && chosenId === ""
+                        Layout.fillWidth: true
+                        lights: false
+                        menuWidth: 520                   // (wider than its button: which album, from when and by whom)
+                        value: chosenId
+                        options: (chosenId === "" ? [{ value: "", text: qsTr("Is it one of these?") }] : [])
+                                 .concat(discs.editions.map(e => guesses
+                                     ? { value: e.id, text: e.artist !== "" ? qsTr("%1 by %2").arg(e.title).arg(e.artist) : e.title,
+                                         note: [e.line, e.words].filter(w => w !== "").join("  ·  ") }
+                                     : { value: e.id, text: e.line !== "" ? e.line : e.title }))
+                                 .concat([{ value: "none", text: qsTr("None of these") }])
+                        onChosen: value => { if (value !== "") discs.choose(value) }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        TextButton {
+                            visible: !discs.lookingUp && discs.namesFrom !== "MusicBrainz" && discs.editions.length === 0 || discs.lookupFailed
+                            text: qsTr("Look it up again")
+                            onClicked: discs.lookUp()
+                        }
+                        // Names that are not this disc's, also those kept from an earlier time.
+                        TextButton {
+                            visible: !discs.lookingUp && discs.namesFrom === "MusicBrainz" && !discs.ripping
+                            text: qsTr("Not this album")
+                            onClicked: discs.otherNames()
+                        }
+                        TextButton {
+                            visible: !discs.ripping
+                            text: discs.namesFrom === "" ? qsTr("Type the names") : qsTr("Change the names")
+                            onClicked: ApplicationWindow.window.openDiscNames()
+                        }
+                    }
+                }
             }
-            Flow {
-                Layout.fillWidth: true
-                spacing: 10
-                TextButton {
-                    visible: !discs.lookingUp && discs.namesFrom !== "MusicBrainz" && discs.editions.length === 0 || discs.lookupFailed
-                    text: qsTr("Look it up again")
-                    onClicked: discs.lookUp()
-                }
-                // Names that are not this disc's, also those kept from an earlier time.
-                TextButton {
-                    visible: !discs.lookingUp && discs.namesFrom === "MusicBrainz" && !discs.ripping
-                    text: qsTr("Not this album")
-                    onClicked: discs.otherNames()
-                }
-                TextButton {
-                    visible: !discs.ripping
-                    text: discs.namesFrom === "" ? qsTr("Type the names") : qsTr("Change the names")
-                    onClicked: ApplicationWindow.window.openDiscNames()
-                }
-            }
-            Item { Layout.fillHeight: true }
         }
 
         // From the keyboard (KeyedList.qml): Enter plays from a track, the menu key queues it.

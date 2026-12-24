@@ -15,6 +15,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -28,11 +29,17 @@ void say(std::string* error, const std::string& what) {
 
 bool wait_for(Socket fd, short what, int timeout_ms) {
 	pollfd p{(int)fd, what, 0};
-	for (;;) {
-		const int r = ::poll(&p, 1, timeout_ms);
+	for (int left = timeout_ms; !given_up();) {
+		const int now = one_wait(left);
+		const int r = ::poll(&p, 1, now);
 		if (r < 0 && errno == EINTR) continue;
+		if (r == 0 && now != left) {
+			if (left > 0) left -= now;
+			continue;
+		}
 		return r > 0 && (p.revents & (what | POLLHUP | POLLERR)) != 0;
 	}
+	return false;
 }
 
 std::string text_of(const sockaddr_in& a) {
@@ -84,6 +91,28 @@ long Stream::read(void* to, size_t n, int timeout_ms) {
 
 bool Stream::readable(int timeout_ms) const { return fd_ >= 0 && wait_for(fd_, POLLIN, timeout_ms); }
 
+bool Stream::ended() const {
+	if (fd_ < 0) return true;
+	char one;
+	ssize_t got;
+	do got = ::recv(fd_, &one, 1, MSG_PEEK | MSG_DONTWAIT);
+	while (got < 0 && errno == EINTR);
+	return got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK);
+}
+
+size_t Stream::unconfirmed() const {
+	int bytes = 0;
+#if defined(__linux__)
+	if (fd_ < 0 || ::ioctl(fd_, TIOCOUTQ, &bytes) != 0) return 0;      // (a socket's SIOCOUTQ)
+#elif defined(FIONWRITE)
+	if (fd_ < 0 || ::ioctl(fd_, FIONWRITE, &bytes) != 0) return 0;
+#elif defined(SO_NWRITE)
+	socklen_t length = sizeof bytes;
+	if (fd_ < 0 || ::getsockopt(fd_, SOL_SOCKET, SO_NWRITE, &bytes, &length) != 0) return 0;
+#endif
+	return bytes > 0 ? (size_t)bytes : 0;
+}
+
 bool Stream::write_all(const void* from, size_t n, int timeout_ms) {
 	const char* at = (const char*)from;
 	while (n > 0) {
@@ -123,6 +152,10 @@ std::string Stream::peer_address() const {
 }
 
 Stream connect_to(const std::string& host, uint16_t port, int timeout_ms, std::string* error) {
+	if (given_up()) {
+		say(error, host + " was asked no longer");
+		return Stream();
+	}
 	addrinfo hints{};
 	hints.ai_family = AF_INET;
 	hints.ai_socktype = SOCK_STREAM;

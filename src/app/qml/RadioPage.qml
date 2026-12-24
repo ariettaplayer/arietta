@@ -14,12 +14,16 @@ Item {
     property bool finding: false
     // A kept station is forgotten at the second asking (its address may have come from the
     // directory or a file no longer at hand, and its hours go with it): the station asked about
-    // once, for six seconds.
+    // once, for six seconds. The second press of a double click is no answer (SureButton.qml);
+    // the menu's entry, which has to be looked for again, is one (`read`).
     property var forgetting: 0
-    Timer { running: page.forgetting !== 0; interval: 6000; onTriggered: page.forgetting = 0 }
-    function forget(stationId) {
-        if (page.forgetting !== stationId) {
+    Timer { id: forgetLapse; running: page.forgetting !== 0; interval: 6000; onTriggered: page.forgetting = 0 }
+    Timer { id: forgetUnread; interval: Math.max(700, Qt.styleHints.mouseDoubleClickInterval + 100) }
+    function forget(stationId, read) {
+        if (page.forgetting !== stationId || (forgetUnread.running && !read)) {
             page.forgetting = stationId
+            forgetUnread.restart()
+            forgetLapse.restart()
             return
         }
         page.forgetting = 0
@@ -108,7 +112,7 @@ Item {
             offer([{ text: qsTr("Play"), act: () => playback.playStation(url, name) },
                    { text: qsTr("Play next"), act: () => playback.queueStation(url, name, true) },
                    { text: qsTr("Add to the queue"), act: () => playback.queueStation(url, name, false) },
-                   { text: page.forgetting === id ? qsTr("Really forget it?") : qsTr("Forget the station"), act: () => page.forget(id) }], over)
+                   { text: page.forgetting === id ? qsTr("Really forget it?") : qsTr("Forget the station"), act: () => page.forget(id, true) }], over)
         }
         clip: true
         boundsBehavior: Flickable.StopAtBounds

@@ -4,12 +4,14 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // Where to put music: into one of the playlists, or into a new one. What is put there is said
-// before it is opened: tracks, an album, or the queue as it stands.
+// before it is opened: tracks, an album (its tracks too, where they are those of its other
+// form), or the queue as it stands.
 Popup {
     id: chooser
     property var tracks: []
     property var album: 0
     property bool fromQueue: false
+    readonly property var whole: tracks.length === 0 ? album : 0
 
     // Where some of what is put there is in the playlist already, that is asked about first.
     property var asking: null          // {playlistId, name, there, of}
@@ -23,7 +25,7 @@ Popup {
         open()
     }
     function put(playlistId, listName) {
-        const already = fromQueue ? playback.queueAlreadyIn(playlistId) : library.alreadyInPlaylist(playlistId, tracks, album)
+        const already = fromQueue ? playback.queueAlreadyIn(playlistId) : library.alreadyInPlaylist(playlistId, tracks, whole)
         if (already.there > 0) {
             asking = { playlistId: playlistId, name: listName, there: already.there, of: already.of }
             Qt.callLater(() => leaveOut.take())
@@ -33,7 +35,7 @@ Popup {
     }
     function putAll(playlistId, leaveOutThere) {
         if (fromQueue) playback.addQueueToPlaylist(playlistId, leaveOutThere)
-        else if (album) library.addAlbumToPlaylist(playlistId, album, leaveOutThere)
+        else if (whole) library.addAlbumToPlaylist(playlistId, whole, leaveOutThere)
         else library.addTracksToPlaylist(playlistId, tracks, leaveOutThere)
         asking = null
         close()

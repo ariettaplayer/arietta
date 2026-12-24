@@ -148,6 +148,13 @@ sacd_disc_t::sacd_disc_t() {
 	memset(&audio_sector, 0, sizeof(audio_sector));
 	memset(&frame, 0, sizeof(frame));
 	packet_info_idx = 0;
+	frame_info_idx = 0;
+	due = start_due = -1;
+	follow = turned_away = 0;
+	looked_ahead = made_otherwise = false;
+	frame_lsn = 0;
+	lost = false;
+	lost_lsn = lost_sectors = lost_begun = silent_given = silent_due = 0;
 	memset(sector_buffer, 0, sizeof(sector_buffer));
 	sector_size = 0;
 	sector_bad_reads = 0;
@@ -339,6 +346,8 @@ void sacd_disc_t::set_emaster(bool emaster) {
 }
 
 bool sacd_disc_t::open(sacd_media_t* _sacd_media, open_mode_e _mode) {
+	follow = 0;
+	made_otherwise = false;
 	sacd_media = _sacd_media;
 	mode = _mode;
 	sb_handle.master_data = nullptr;
@@ -478,6 +487,12 @@ void sacd_disc_t::select_area(area_id_e area_id) {
 	is_dst_encoded = get_area(area_id) ? get_area(area_id)->area_toc->frame_format == FRAME_FORMAT_DST : false;
 }
 
+// Arietta: a time of the disc's lists or its sectors as a number of frames.
+template <class Time>
+static int64_t frames_of(const Time& time) {
+	return ((int64_t)time.minutes * 60 + time.seconds) * 75 + time.frames;
+}
+
 bool sacd_disc_t::select_track(uint32_t track_index, area_id_e area_id, uint32_t offset) {
 	scarletbook_area_t* area = get_area(area_id);
 	if (area != nullptr && area->area_tracklist_offset != nullptr && track_index < get_tracks(area_id)) {
@@ -508,6 +523,16 @@ bool sacd_disc_t::select_track(uint32_t track_index, area_id_e area_id, uint32_t
 		memset(&audio_sector, 0, sizeof(audio_sector));
 		memset(&frame, 0, sizeof(frame));
 		packet_info_idx = 0;
+		frame_info_idx = 0;
+		lost = false;
+		silent_due = 0;
+		looked_ahead = false;
+		turned_away = 0;
+		frame_lsn = sel_track_current_lsn;
+		due = start_due = -1;
+		if (offset == 0 && area->area_tracklist_time) {
+			start_due = frames_of(area->area_tracklist_time->start[track_index]);
+		}
 		sacd_media->seek((uint64_t)sel_track_current_lsn * (uint64_t)sector_size);
 		return true;
 	}
@@ -528,25 +553,221 @@ bool sacd_disc_t::select_whole_area(area_id_e area_id) {
 	return true;
 }
 
-bool sacd_disc_t::read_frame(uint8_t* frame_data, size_t* frame_size, frame_type_e* frame_type) {
-	sector_bad_reads = 0;
-	while (sel_track_current_lsn < sel_track_start_lsn + sel_track_length_lsn) {
-		if (sector_bad_reads > 0) {
-			buffer_offset = 0;
-			packet_info_idx = 0;
-			memset(&audio_sector, 0, sizeof(audio_sector));
-			memset(&frame, 0, sizeof(frame));
-			*frame_type = FRAME_INVALID;
+// Arietta: a frame of plain DSD, bytes a channel (Scarlet Book: 1/75 s at 2.8224 MHz).
+static constexpr uint32_t kPlainFrame = 4704;
+
+// Arietta: how many frames begin in a sector on average (in plain DSD always about the same, in DST
+// as small or large as they are), by the selected track's length in sectors and in time.
+double sacd_disc_t::frames_per_sector() {
+	scarletbook_area_t* area = get_area(track_area);
+	double sectors = 0.0;
+	if (area && area->area_tracklist_offset) {
+		const uint32_t begin = area->area_tracklist_offset->track_start_lsn[sel_track_index];
+		const bool last = sel_track_index + 1 >= get_tracks(track_area);
+		const uint32_t end = last ? area->area_toc->track_end + 1 : area->area_tracklist_offset->track_start_lsn[sel_track_index + 1];
+		sectors = end > begin ? (double)(end - begin) : 0.0;
+	}
+	const double frames = get_duration() * 75.0;
+	return sectors > 0.0 && frames > 0.0 ? std::min(frames / sectors, 7.0) : 0.2;
+}
+
+// Arietta: the sector just passed gave nothing, and the frame that lay across its beginning is lost with
+// it. While nothing says how much is missing, silence is given for less than there most likely was
+// (the frame that begins next says the rest), so that a long stretch is not read in one go: at once where
+// sectors cannot be read (a disk may take seconds over each), else from the thousandth on.
+bool sacd_disc_t::lose_sector(bool unread) {
+	if (frame.started || !lost) {
+		doubt(sel_track_current_lsn);
+		lost_sectors = 0;
+		lost_begun = frame.started ? 1 : 0;
+		silent_given = 0;
+		if (due < 0) {
+			due = start_due;
+		}
+		frame.started = false;
+	}
+	lost_sectors++;
+	const double most_likely = unread || lost_sectors >= 1000 ? lost_sectors * frames_per_sector() : 0.0;
+	if (silent_given >= lost_begun + (uint32_t)(most_likely * (is_dst_encoded ? 0.5 : 0.75))) {
+		return false;
+	}
+	silent_given++;
+	if (due >= 0) {
+		due++;
+	}
+	return true;
+}
+
+// Arietta: the sector just passed cannot be read or is none of the area's. True where a frame was made of
+// what was there before it: the one put together so far where it was whole, else a silent one.
+bool sacd_disc_t::pass_over(uint8_t* frame_data, size_t* frame_size, frame_type_e* frame_type, bool unread) {
+	buffer_offset = 0;
+	packet_info_idx = 0;
+	memset(&audio_sector, 0, sizeof(audio_sector));
+	if (frame.started && !frame.dst_encoded && frame.size == (int)(channel_count * kPlainFrame) && (size_t)frame.size <= *frame_size) {
+		memcpy(frame_data, frame.data, frame.size);
+		*frame_size = frame.size;
+		*frame_type = FRAME_DSD;
+		frame.started = false;
+		if (due >= 0) {
+			due++;
+		}
+		silent_due = lose_sector(unread) ? 1 : 0;
+		return true;
+	}
+	*frame_type = FRAME_INVALID;
+	return lose_sector(unread);
+}
+
+// Arietta: from this sector on something may be missing that nothing has shown yet. The frame being put
+// together goes on, and the next one that begins tells by its number.
+void sacd_disc_t::doubt(uint32_t since_lsn) {
+	if (!lost) {
+		lost = true;
+		lost_lsn = since_lsn;
+		lost_sectors = lost_begun = silent_given = 0;
+	}
+}
+
+// Arietta: whether a frame of this number can be the next to begin behind what was lost: not before that,
+// and no further on than as many sectors hold frames (7 at most).
+bool sacd_disc_t::may_be(int64_t number) {
+	const int64_t first = due - silent_given;
+	return due >= 0 && number >= first && number <= first + 7 * ((int64_t)(sel_track_current_lsn - lost_lsn) + 2);
+}
+
+// Arietta: the silent frames still missing before a frame of this number (-1: not known). Negative where
+// more were given than were missing. Where the time code says nothing that can be, as many as lie in so
+// many sectors on average.
+int64_t sacd_disc_t::missing_before(int64_t number) {
+	if (may_be(number)) {
+		return number - due;
+	}
+	return std::max<int64_t>(0, (int64_t)lost_begun + std::llround(lost_sectors * frames_per_sector()) - silent_given);
+}
+
+// Arietta: the number of a frame that begins in the sector just read; -1 where it says none.
+int64_t sacd_disc_t::number_in_sector(int idx) {
+	if (idx >= audio_sector.header.frame_info_count) {
+		return -1;
+	}
+	const auto& time = audio_sector.frame[idx].timecode;
+	return time.seconds < 60 && time.frames < 75 ? frames_of(time) : -1;
+}
+
+// Arietta: whether the sector just read is one of the area's. Garbage (another file's data in a damaged
+// copy) often passes for a sector of packets; its frames would be counted as the music's, and all behind it
+// would come late or early. A sector whose first frame has the number that is due is the area's however it
+// looks. Another is not, where it is put together as no sector is, or the next ones do not go on from it. That
+// is asked only of a disc whose numbers follow one another; any other is read as it comes.
+bool sacd_disc_t::is_the_areas() {
+	const audio_frame_header_t& header = audio_sector.header;
+	if (header.packet_info_count == 0) {   // nothing in it (zeros, where a copy was made of what could be read)
+		if (frame.started) {
+			doubt(sel_track_current_lsn);
+		}
+		return frame.started;
+	}
+	int starts = 0;
+	size_t bytes = AUDIO_SECTOR_HEADER_SIZE + header.packet_info_count * AUDIO_PACKET_INFO_SIZE + header.frame_info_count * (header.dst_encoded ? AUDIO_FRAME_INFO_SIZE : AUDIO_FRAME_INFO_SIZE - 1);
+	bool as_made = (header.dst_encoded != 0) == is_dst_encoded;
+	for (int i = 0; i < header.packet_info_count; i++) {
+		const audio_packet_info_t& packet = audio_sector.packet[i];
+		bytes += packet.packet_length;
+		starts += packet.data_type == DATA_TYPE_AUDIO && packet.frame_start;
+		as_made = as_made && (packet.data_type == DATA_TYPE_AUDIO || packet.data_type == DATA_TYPE_SUPPLEMENTARY || packet.data_type == DATA_TYPE_PADDING);
+	}
+	as_made = made_otherwise || (as_made && bytes <= SACD_LSN_SIZE && starts == header.frame_info_count);
+	if (header.frame_info_count == 0) {
+		if (due < 0 && start_due >= 0 && !frame.started) {   // (a track begins with a sector in which a frame does)
+			doubt(sel_track_current_lsn);
+			due = start_due;
+		}
+		if (as_made || !numbers_follow()) {
 			return true;
 		}
+		if (starts > 0 || !frame.started) {
+			return false;
+		}
+		doubt(sel_track_current_lsn);   // (the frame it may belong to is given as it comes out)
+		return true;
+	}
+	const int64_t number = number_in_sector(0), next = due >= 0 ? due : start_due;
+	if (next < 0 || number == next + (frame.started ? 1 : 0) || (lost && as_made && may_be(number))) {
+		made_otherwise = made_otherwise || (next >= 0 && !as_made);
+		turned_away = 0;
+		return true;
+	}
+	// (Eight sectors of garbage in a row do not look like the area's: then its numbers go on in another way.)
+	if (!numbers_follow() || (as_made && turned_away >= 8) || (number >= 0 && goes_on(number + header.frame_info_count))) {
+		return true;
+	}
+	turned_away = as_made ? turned_away + 1 : 0;
+	return false;
+}
+
+// Arietta: whether the next frame that begins behind this sector has this number. Reading goes on where it was.
+bool sacd_disc_t::goes_on(int64_t number) {
+	const uint32_t end = std::min(sel_track_start_lsn + sel_track_length_lsn, sel_track_current_lsn + 16);
+	uint32_t next = 0;
+	bool unread = false, found = false;
+	for (uint32_t at = sel_track_current_lsn; at < end && !found && !unread; at++) {
+		found = frame_beginning_in(at, next, &unread);
+	}
+	sacd_media->seek((uint64_t)sel_track_current_lsn * (uint64_t)sector_size);
+	return found && next == number;
+}
+
+// Arietta: whether this disc numbers its frames one after the other: seen while it was read, or, where the
+// first sectors of a track are in doubt already, by three in a row in which frames begin, in those ahead or
+// further on in the track.
+bool sacd_disc_t::numbers_follow() {
+	if (follow >= 2 || looked_ahead) {
+		return follow >= 2;
+	}
+	looked_ahead = true;
+	const uint32_t end = sel_track_start_lsn + sel_track_length_lsn;
+	for (uint32_t part = 0; part < 4 && follow < 2; part++) {
+		const uint32_t from = part == 0 ? sel_track_current_lsn : sel_track_start_lsn + (uint32_t)((uint64_t)sel_track_length_lsn * part / 4);
+		uint32_t next = 0;
+		int in_a_row = 0;
+		bool unread = false;
+		for (uint32_t at = from; at < end && at < from + 64 && in_a_row < 3 && !unread; at++) {
+			uint32_t number = 0;
+			int count = 0;
+			if (frame_beginning_in(at, number, &unread, &count)) {
+				in_a_row = in_a_row > 0 && number == next ? in_a_row + 1 : 1;
+				next = number + (uint32_t)count;
+			}
+		}
+		if (in_a_row >= 3) {
+			follow = 2;
+		}
+	}
+	sacd_media->seek((uint64_t)sel_track_current_lsn * (uint64_t)sector_size);
+	return follow >= 2;
+}
+
+bool sacd_disc_t::read_frame(uint8_t* frame_data, size_t* frame_size, frame_type_e* frame_type) {
+	if (silent_due > 0) {
+		silent_due--;
+		*frame_type = FRAME_INVALID;
+		return true;
+	}
+	while (sel_track_current_lsn < sel_track_start_lsn + sel_track_length_lsn) {
 		if (packet_info_idx == audio_sector.header.packet_info_count) {
 			// obtain the next sector data block
 			buffer_offset = 0;
 			packet_info_idx = 0;
+			frame_info_idx = 0;
 			size_t read_bytes = sacd_media->read(sector_buffer, sector_size);
 			sel_track_current_lsn++;
 			if (read_bytes != sector_size) {
-				sector_bad_reads++;
+				// Arietta: on behind it (reading stops where it fails, and stayed there to the track's end).
+				sacd_media->seek((uint64_t)sel_track_current_lsn * (uint64_t)sector_size);
+				if (pass_over(frame_data, frame_size, frame_type, true)) {
+					return true;
+				}
 				continue;
 			}
 			memcpy(&audio_sector.header, buffer + buffer_offset, AUDIO_SECTOR_HEADER_SIZE);
@@ -567,42 +788,88 @@ bool sacd_disc_t::read_frame(uint8_t* frame_data, size_t* frame_size, frame_type
 					buffer_offset += AUDIO_FRAME_INFO_SIZE - 1;
 				}
 			}
+			if (!is_the_areas()) {
+				if (pass_over(frame_data, frame_size, frame_type, false)) {
+					return true;
+				}
+				continue;
+			}
 		}
-		while (packet_info_idx < audio_sector.header.packet_info_count && sector_bad_reads == 0) {
+		bool makes_sense = true;
+		while (packet_info_idx < audio_sector.header.packet_info_count && makes_sense) {
 			audio_packet_info_t* packet = &audio_sector.packet[packet_info_idx];
 			switch (packet->data_type) {
 			case DATA_TYPE_AUDIO:
 				if (frame.started) {
 					if (packet->frame_start) {
-						if ((size_t)frame.size <= *frame_size) {
+						const size_t whole = channel_count * kPlainFrame;
+						if (frame.spoilt || (frame.dst_encoded ? (size_t)frame.size > whole + 16 : (size_t)frame.size != whole)) {
+							doubt(frame_lsn);   // something was among its sectors that is none of its
+						}
+						*frame_type = FRAME_INVALID;
+						if (!frame.spoilt && (size_t)frame.size <= *frame_size) {
 							memcpy(frame_data, frame.data, frame.size);
 							*frame_size = frame.size;
+							*frame_type = frame.dst_encoded ? FRAME_DST : FRAME_DSD;
 						}
-						else {
-							sector_bad_reads++;
-							continue;
-						}
-						*frame_type = sector_bad_reads > 0 ? FRAME_INVALID : frame.dst_encoded ? FRAME_DST : FRAME_DSD;
 						frame.started = false;
+						if (due >= 0) {
+							due++;
+						}
 						return true;
 					}
 				}
 				else {
 					if (packet->frame_start) {
-						frame.size = 0;
-						frame.dst_encoded = audio_sector.header.dst_encoded;
-						frame.started = true;
+						const int64_t number = number_in_sector(frame_info_idx);
+						const int64_t missing = lost ? missing_before(number) : 0;
+						if (lost && missing <= 0 && sel_track_current_lsn >= sel_track_start_lsn + sel_track_length_lsn) {
+							// In a track's last sector its last frame ends; what begins there is the next track's.
+							lost = false;
+							*frame_type = FRAME_INVALID;
+							return false;
+						}
+						if (lost && missing >= 0) {
+							lost = false;
+							due = number >= 0 ? number : due >= 0 ? due + missing : -1;
+						}
+						else if (!lost && number >= 0) {
+							if (number == (due >= 0 ? due : start_due)) {
+								follow = std::min(follow + 1, 2);
+							}
+							else if (follow < 2) {
+								follow = 0;
+							}
+							due = number;
+						}
+						if (missing > 0) {   // this packet is read when they have been given
+							silent_due = (uint32_t)missing - 1;
+							*frame_type = FRAME_INVALID;
+							return true;
+						}
+						if (missing == 0) {
+							frame.size = 0;
+							frame.dst_encoded = audio_sector.header.dst_encoded;
+							frame.started = true;
+							frame.spoilt = false;
+							frame_lsn = sel_track_current_lsn;
+						}   // (else its time has gone by in silence)
 					}
 				}
 				if (frame.started) {
-					if ((size_t)frame.size + packet->packet_length <= *frame_size && buffer_offset + packet->packet_length <= SACD_LSN_SIZE) {
+					if (buffer_offset + packet->packet_length > SACD_LSN_SIZE) {
+						makes_sense = false;
+						continue;
+					}
+					// Arietta: too much for a frame spoils that frame, not the one that begins behind it.
+					frame.spoilt = frame.spoilt || (size_t)frame.size + packet->packet_length > std::min(*frame_size, sizeof(frame.data));
+					if (!frame.spoilt) {
 						memcpy(frame.data + frame.size, buffer + buffer_offset, packet->packet_length);
 						frame.size += packet->packet_length;
 					}
-					else {
-						sector_bad_reads++;
-						continue;
-					}
+				}
+				if (packet->frame_start) {
+					frame_info_idx++;
 				}
 				break;
 			case DATA_TYPE_SUPPLEMENTARY:
@@ -614,22 +881,37 @@ bool sacd_disc_t::read_frame(uint8_t* frame_data, size_t* frame_size, frame_type
 			buffer_offset += packet->packet_length;
 			packet_info_idx++;
 		}
+		if (!makes_sense && pass_over(frame_data, frame_size, frame_type, false)) {
+			return true;
+		}
 	}
 	if (frame.started) {
-		if ((size_t)frame.size <= *frame_size) {
+		frame.started = false;
+		*frame_type = FRAME_INVALID;
+		if (!frame.spoilt && (size_t)frame.size <= *frame_size) {
 			memcpy(frame_data, frame.data, frame.size);
 			*frame_size = frame.size;
+			*frame_type = frame.dst_encoded ? FRAME_DST : FRAME_DSD;
 		}
-		else {
-			sector_bad_reads++;
-			buffer_offset = 0;
-			packet_info_idx = 0;
-			memset(&audio_sector, 0, sizeof(audio_sector));
-			memset(&frame, 0, sizeof(frame));
+		if (due >= 0) {
+			due++;
 		}
-		frame.started = false;
-		*frame_type = sector_bad_reads > 0 ? FRAME_INVALID : frame.dst_encoded ? FRAME_DST : FRAME_DSD;
 		return true;
+	}
+	if (lost) {   // Arietta: the track ends in what could not be read: up to where the list says it ends
+		lost = false;
+		int64_t end = -1;
+		scarletbook_area_t* area = get_area(track_area);
+		if (area && area->area_tracklist_time) {
+			const area_tracklist_time_t& times = *area->area_tracklist_time;
+			end = sel_track_index + 1 < get_tracks(track_area) ? frames_of(times.start[sel_track_index + 1]) : frames_of(times.start[sel_track_index]) + frames_of(times.duration[sel_track_index]);
+		}
+		const int64_t missing = missing_before(end);
+		if (missing > 0) {
+			silent_due = (uint32_t)missing - 1;
+			*frame_type = FRAME_INVALID;
+			return true;
+		}
 	}
 	*frame_type = FRAME_INVALID;
 	return false;
@@ -638,15 +920,22 @@ bool sacd_disc_t::read_frame(uint8_t* frame_data, size_t* frame_size, frame_type
 // Arietta: frames of every SACD area (Scarlet Book: 75 a second).
 static constexpr uint32_t kFramesPerSecond = 75;
 
-bool sacd_disc_t::frame_beginning_in(uint32_t lsn, uint32_t& frame) {
+bool sacd_disc_t::frame_beginning_in(uint32_t lsn, uint32_t& frame, bool* unread, int* count) {
 	uint8_t data[SACD_LSN_SIZE];
-	if (!read_blocks_raw(lsn, 1, data)) {
+	const bool came = read_blocks_raw(lsn, 1, data);
+	if (unread) {
+		*unread = !came;
+	}
+	if (!came) {
 		return false;
 	}
 	audio_frame_header_t header;
 	memcpy(&header, data, AUDIO_SECTOR_HEADER_SIZE);   // as read_frame() reads it
 	if (header.frame_info_count == 0) {
 		return false;
+	}
+	if (count) {
+		*count = header.frame_info_count;
 	}
 	const size_t at = AUDIO_SECTOR_HEADER_SIZE + (size_t)header.packet_info_count * AUDIO_PACKET_INFO_SIZE;
 	const uint8_t minutes = data[at], seconds = data[at + 1], frames = data[at + 2];
@@ -685,7 +974,13 @@ bool sacd_disc_t::seek(double seconds) {
 	};
 	// The track's second 0 is its first frame: the first that begins in one of its sectors.
 	uint32_t origin = 0, origin_lsn = first;
-	while (origin_lsn < end && origin_lsn < first + 64 && !frame_beginning_in(origin_lsn, origin)) {
+	bool unread_there = false;
+	while (origin_lsn < end && origin_lsn < first + 64 && !frame_beginning_in(origin_lsn, origin, &unread_there)) {
+		if (unread_there && get_area(area)->area_tracklist_time) {   // the time the disc's list gives the track
+			origin = (uint32_t)frames_of(get_area(area)->area_tracklist_time->start[index]);
+			origin_lsn = first;
+			break;
+		}
 		origin_lsn++;
 	}
 	if (origin_lsn == end || origin_lsn == first + 64) {
@@ -704,21 +999,31 @@ bool sacd_disc_t::seek(double seconds) {
 		uint32_t probe = probes % 3 == 0 ? lo + (hi - lo) / 2   // every third time halved, so that no layout makes it crawl
 		                                 : lo + (uint32_t)std::min(std::llround((target - lo_frame) * per_frame), (long long)(hi - lo));
 		probe = std::clamp(probe, lo + 1, hi - 1);
-		// A frame of plain DSD spans several sectors: the first from the probe on in which one begins.
-		uint32_t at = probe, frame = 0;
+		// A frame of plain DSD spans several sectors: the first from the probe on in which one begins. Over
+		// sectors that cannot be read in steps that grow (a disk may take seconds over each), to the last
+		// before `hi`: what lies behind them can be reached all the same.
+		uint32_t at = probe, frame = 0, step = 0;
 		bool found = false;
-		for (; at < hi && at < probe + 16; at++) {
-			if (frame_beginning_in(at, frame)) {
+		for (uint32_t none = 0; at < hi && none < 16;) {
+			bool unread = false;
+			if (frame_beginning_in(at, frame, &unread)) {
 				found = true;
 				break;
 			}
+			if (!unread) {
+				none++;
+				at++;
+				continue;
+			}
+			step = step ? step * 2 : 1;
+			at = at + step < hi || at + 16 >= hi ? at + step : hi - 16;
 		}
 		if (found && frame >= lo_frame && frame <= target) {
 			lo = at;
 			lo_frame = frame;
 		}
 		else {
-			hi = probe;
+			hi = found && step ? at : probe;
 			hi_frame = found ? frame : 0;
 			hi_known = found && frame > target;
 		}
@@ -736,14 +1041,27 @@ bool sacd_disc_t::seek(double seconds) {
 		return false;
 	}
 	// Reading begins with the first frame that begins in that sector; those before the target are
-	// passed over (a damaged one ends that: what follows is played from there).
+	// passed over, a silent one for each that cannot be read. After a few of those the rest up to the
+	// target count as given (reading on to them may take a bad disk minutes).
+	due = from_frame;
 	std::vector<uint8_t> passed(MAX_DATA_SIZE);
-	for (uint32_t frame = from_frame; frame < target; frame++) {
+	int unread = 0;
+	uint32_t before = from_frame;
+	for (; before < target && (unread < 16 || !lost); before++) {
 		size_t size = passed.size();
 		frame_type_e type = FRAME_INVALID;
-		if (!read_frame(passed.data(), &size, &type) || type == FRAME_INVALID) {
+		if (!read_frame(passed.data(), &size, &type)) {
 			break;
 		}
+		unread += type == FRAME_INVALID;
+	}
+	if (unread >= 16 && lost && before < target) {
+		const uint32_t ready = std::min(silent_due, target - before);   // (counted already)
+		silent_due -= ready;
+		if (due >= 0) {
+			due += target - before - ready;
+		}
+		silent_given += target - before - ready;
 	}
 	return true;
 }

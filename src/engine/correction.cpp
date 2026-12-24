@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <numbers>
 
+#include "engine/path_text.h"
 #include "engine/processor.h"
 #include "engine/resampler.h"
 #include "engine/source.h"
@@ -281,7 +282,8 @@ std::vector<std::string> correction_files_in(const std::string& folder) {
 	std::vector<std::string> files;
 	std::error_code ec;
 	for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-		if (!entry.is_regular_file(ec)) continue;
+		std::string text;
+		if (!entry.is_regular_file(ec) || !listed_name(entry.path(), text)) continue;
 		const std::string ext = lower(entry.path().extension().generic_string());
 		if (ext == ".wav" || ext == ".flac" || ext == ".w64" || ext == ".aiff" || ext == ".aif" || ext == ".wv") files.push_back(entry.path().generic_string());
 	}

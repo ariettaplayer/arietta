@@ -27,6 +27,7 @@ public:
 	size_t read(uint8_t* dst, size_t max_bytes) override;
 	bool seek(double seconds) override;
 	uint64_t damaged_frames() const override;
+	std::string not_read() const override;
 
 	// Number of tracks in an ISO's area (for expand_path). Returns 0 if the area is missing.
 	static unsigned iso_track_count(const std::string& path, TrackRef::Area area);
@@ -40,6 +41,7 @@ private:
 	std::unique_ptr<DstDecoder> dst_;   // created when the first DST frame arrives
 	bool is_dst_ = false;               // the container declares DST-compressed audio
 	bool input_done_ = false;
+	bool broken_off_ = false;           // DSDIFF: it ended where the file could not be read
 	AudioFormat format_;
 	TrackInfo info_;
 	double duration_ = 0;

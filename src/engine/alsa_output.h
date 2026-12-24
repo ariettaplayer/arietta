@@ -226,6 +226,13 @@ std::vector<DeviceCaps> list_alsa_outputs();
 int alsa_card_of(const std::string& device);
 // ALSA's library keeps its complaints to itself from now on (we say what matters).
 void alsa_quiet();
+// Whether a device that is not simply a card's leads to PipeWire by ALSA's own plugin for it, as
+// ALSA's configuration has it ("default" on most systems of today); nothing is opened.
+bool alsa_leads_to_pipewire(const std::string& device);
+// snd_pcm_open(), but for a device that leads to PipeWire while PipeWire is not there: -EHOSTDOWN at
+// once. PipeWire's plugin gives up there too, and before PipeWire 1.6.12 now and then waited for
+// ever for its own thread instead (pw_loop.h), and Arietta with it when it was closed.
+int alsa_open(snd_pcm_t** pcm, const std::string& device, int mode, bool capture = false);
 
 // A control of a card as alsa-lib lists it, for own_volume_control().
 struct CardControl {
