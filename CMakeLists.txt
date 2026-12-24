@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(arietta VERSION 0.6.2 LANGUAGES C CXX)
+project(arietta VERSION 0.6.3 LANGUAGES C CXX)
 # The project's public address, once there is one (docs/releasing.md): the services Arietta asks
 # want a way to reach whoever makes a program, and it goes into what Arietta calls itself there.
 set(ARIETTA_ADDRESS "" CACHE STRING "The project's public address, told to the services Arietta asks (empty: Arietta's own)")

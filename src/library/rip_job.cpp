@@ -312,8 +312,15 @@ double rip_time_left(const RipTiming& t) {
 	const double first = t.copying / (double)t.copied;   // a second reading takes as long as the first
 	const double again = t.once ? 0 : t.finished > 0 ? t.again / (double)t.finished : first;
 	const double settling = t.finished > 0 ? t.settling / (double)t.finished : 0;
+	// Damage lies in places: that the tracks done with took longer than a second reading is taken for the whole disc's way
+	// only as far as much of it is done with (until a scratch on track 1 was, a rip of half an hour was said to take two).
+	double after = again + settling;
+	if (after > first && t.finished > 0) {
+		const double done = (double)t.finished, doubt = (double)t.sectors / 5;
+		after = (after * done + first * doubt) / (done + doubt);
+	}
 	const double copying_left = first * (double)std::max<int64_t>(0, t.sectors - t.copied);
-	return copying_left + std::max(0.0, (again + settling) * (double)std::max<int64_t>(0, t.sectors - t.finished) - t.now_after);
+	return copying_left + std::max(0.0, after * (double)std::max<int64_t>(0, t.sectors - t.finished) - t.now_after);
 }
 
 RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& names, const RipOptions& options,
@@ -330,7 +337,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 	traits.next_search = 1;
 	traits.stalled = false;
 	traits.vain = 0;
-	traits.emptied = false;
+	traits.emptied = traits.memory_sure = false;
 	traits.slow_gave.clear();
 	traits.shunned.clear();
 	traits.proven.clear();
@@ -355,6 +362,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 		to.emptied = from.emptied;
 		to.caches = from.caches;
 		to.untimed = from.untimed;
+		to.memory_sure = from.memory_sure;
 		to.cache_sectors = from.cache_sectors;
 		to.slow_gave = from.slow_gave;
 		to.shunned = from.shunned;

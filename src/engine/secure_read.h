@@ -83,6 +83,7 @@ struct DriveTraits {
 	std::string offset_from;          // in words: "AccurateRip, from this disc", "the drive list" ...
 	bool caches = true;               // answers a sector asked for again from its memory
 	bool untimed = false;             // its answers come too quickly to tell its memory's from the disc's
+	bool memory_sure = false;         // in this rip: emptied by that much, it did not give a place just read at once
 	int cache_sectors = 0;            // how much it keeps, measured; 0 where not (kDefaultFlush is read)
 	bool c2 = false;                  // gives error pointers
 	ReadWay way;                      // how it is asked (drive_audition.h; changed where reading shows it is no good)
@@ -293,7 +294,7 @@ private:
 	bool stopping_ = false;
 	bool slow_ = false;               // the last read took seconds
 	bool stale_ = false;              // the drive's memory could not be emptied before this reading
-	int32_t asked_to_ = INT32_MIN / 2;  // where the last read ended
+	std::vector<std::pair<int32_t, int32_t>> read_since_;  // what was asked for since the memory was last emptied
 	bool due_ = false;                // its memory was emptied, or it is said to have none: the next read must come from the disc
 	double usual_ = 0;                // seconds a sector takes, by the last reads (0: not known yet)
 	int form_trials_ = 0;

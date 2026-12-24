@@ -1551,6 +1551,18 @@ TEST(RipJob, TheTimeLeft) {
 	// Never less than the first readings left.
 	t.now_after = 500;
 	EXPECT_DOUBLE_EQ(rip_time_left(t), 100);
+	// A scratch on the first of twenty tracks: ten times as long over it as over its first reading. The others
+	// are not taken to be like it; with half the disc like that, they mostly are.
+	RipTiming bad;
+	bad.sectors = 20000;
+	bad.copied = bad.finished = 1000;
+	bad.copying = 10;
+	bad.settling = 100;
+	EXPECT_DOUBLE_EQ(rip_time_left(bad), 190 + 19000 * (0.1 * 1000 + 0.01 * 4000) / 5000);
+	bad.copied = bad.finished = 10000;
+	bad.copying = 100;
+	bad.settling = 1000;
+	EXPECT_NEAR(rip_time_left(bad), 100 + 10000 * 0.0742857, 0.01);
 }
 
 TEST(RipJob, AWrongSectorTheDatabasesShowIsNamed) {
@@ -2627,6 +2639,55 @@ TEST(RipJob, ADiscThatFitsIntoTheDrivesMemoryIsNotReadTwice) {
 	}
 }
 
+// A scratch comes round at every turn, nine or ten sectors on: the blocks its sectors are read again with lie over one
+// another, and the second comes at once from what was read for the first. The drive keeps no more for that.
+TEST(Rip, BlocksThatLieOverOneAnotherAreNoSignOfALargerMemory) {
+	for (const bool c2 : {true, false}) {
+		SCOPED_TRACE(c2);
+		fake::RipDrive d(fake::make_disc({6000, 6000, 6000, 6000}, {}, 0, 17));
+		d.cache = 60;
+		d.gives_c2 = c2;
+		d.spoils = [](const ReadWay&, int count, bool, bool) { return count == 1; };       // (so they are asked for in blocks)
+		for (int32_t at = 6500; at < 9500; at += 9 + at % 2) d.faults[at] = {fake::Fault::Flaky, 0.6, c2};
+		DriveTraits t = arietta::prepare_drive(d, "", nullptr);
+		ASSERT_TRUE(t.tried);
+		ASSERT_TRUE(t.caches);
+		const int measured = t.cache_sectors;
+		EXPECT_LE(measured, 128);
+		const auto [from, to] = frames_of(d, 1);
+		SecureReader r(d, t, from, to);
+		const int64_t before = d.disc_sectors;
+		ASSERT_TRUE(r.copy());
+		ASSERT_TRUE(r.test());
+		ASSERT_TRUE(r.settle());
+		EXPECT_EQ(r.audio(), d.truth(from, to));
+		EXPECT_EQ(r.traits().cache_sectors, measured);
+		EXPECT_FALSE(r.traits().untimed);
+		EXPECT_LT(d.disc_sectors - before, 30000);
+		EXPECT_TRUE(r.traits().memory_sure);
+	}
+}
+
+// 0.6.2 kept a memory of 4800 sectors for a drive with next to none (see above): the next rip measures it again.
+TEST(RipDrives, AMemoryThatWasNeverMeasuredIsMeasuredAtTheNextRip) {
+	fake::RipDrive d(fake::make_disc({6000, 6000, 6000}, {}, 0, 19));
+	d.cache = 60;
+	d.gives_c2 = true;
+	const std::string memory = rip_folder("rip-memory") + "/drives.txt";
+	DriveTraits t = arietta::prepare_drive(d, "", nullptr);
+	const int measured = t.cache_sectors;
+	ASSERT_GT(measured, 0);
+	for (const int kept : {4800, 1200, measured}) {
+		t.cache_sectors = kept;
+		arietta::remember_drive(memory, d.identity(), t);
+		std::string how;
+		const DriveTraits again = arietta::prepare_drive(d, memory, nullptr, &how);
+		EXPECT_EQ(how, "as found at an earlier rip");
+		EXPECT_EQ(again.cache_sectors, measured) << kept;
+		EXPECT_TRUE(again.caches);
+	}
+}
+
 // A drive whose trial found no music to measure by is read plainly, and a way that was tried is always asked for as many
 // sectors as it was tried with.
 TEST(RipJob, NoWayIsUsedThatWasNotTried) {
@@ -2859,6 +2920,16 @@ std::string liar_rip(unsigned seed, double& took, double& held, std::string& ver
 }
 
 }  // namespace
+
+// Drives whose memory is larger than it is taken for, and that answer quickly beside what was just read: a first
+// way of telling blocks that lie over one another from a larger memory believed them.
+TEST(RipTorture, ALargerMemoryIsSeenBesideWhatWasJustRead) {
+	for (const unsigned seed : {4003320u, 4003545u, 4000288u}) {
+		double took = 0, held = 0;
+		std::string verdicts;
+		EXPECT_EQ(liar_rip(seed, took, held, verdicts), "") << seed;
+	}
+}
 
 TEST(RipTorture, WhatIsNotTheDiscsIsNeverSaidToBe) {
 	int from = 1, count = 40;

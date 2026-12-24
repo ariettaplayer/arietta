@@ -176,6 +176,16 @@ DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipF
 	};
 	if (!memory.empty() && recall_drive(memory, drive.identity(), t)) {
 		if (!t.tried) try_it();                    // (kept by an Arietta that did not)
+		// A size that was never measured but taken in the middle of a rip, where the drive answered too soon (0.6.2 did
+		// so wrongly over a scratch): measured now. What is measured is a power of two.
+		if (t.caches && t.cache_sectors > 0 && (t.cache_sectors & (t.cache_sectors - 1)) != 0) {
+			bool caches = true;
+			int sectors = 0;
+			if (measure_cache(drive, caches, sectors, stop)) {
+				t.caches = caches;
+				t.cache_sectors = sectors;
+			}
+		}
 		drive.set_way(t.way);
 		if (how) *how = "as found at an earlier rip";
 		return t;

@@ -41,15 +41,15 @@
   <screenshots>
     <screenshot type="default">
       <caption>An album playing bit-perfect, with the way from the file to the device</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.2/docs/screenshots/now.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.3/docs/screenshots/now.png</image>
     </screenshot>
     <screenshot>
       <caption>The albums of a library</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.2/docs/screenshots/albums.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.3/docs/screenshots/albums.png</image>
     </screenshot>
     <screenshot>
       <caption>Tracks narrowed by kind of file and sorted</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.2/docs/screenshots/tracks.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.3/docs/screenshots/tracks.png</image>
     </screenshot>
   </screenshots>
   <categories>
@@ -79,6 +79,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.3" date="2026-12-24" type="stable">
+      <description>
+        <p>Scratched CDs rip quickly again: 0.6.2 could take several times as long over them as it should. What it ripped was right.</p>
+      </description>
+    </release>
     <release version="0.6.2" date="2026-12-23" type="stable">
       <description>
         <p>CD ripping reworked: each drive is tried for the way of reading that suits it. A first scan two to three times as fast, a quicker window and search, and no pause between kinds of file on HDMI receivers.</p>

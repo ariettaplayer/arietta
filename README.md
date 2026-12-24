@@ -8,7 +8,7 @@
 A music player for Linux and Windows that plays your music untouched, from MP3 to hi-res and
 DSD, and shows you what happens to the sound on its way to your speakers.
 
-**Status:** 0.6.2 (December 2026): early, for those who want to try it.
+**Status:** 0.6.3 (December 2026): early, for those who want to try it.
 
 ![Now playing: an album of a made-up collection, bit-perfect to a USB DAC](docs/screenshots/now.png)
 

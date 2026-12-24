@@ -498,7 +498,8 @@ bool SecureReader::ask(int32_t lsn, int n, uint8_t* audio, uint8_t* c2, uint8_t*
 	const bool came = drive_.read_audio(lsn, n, audio, c2, q, nullptr);
 	const double seconds = drive_.clock() - began;
 	if (took) *took = seconds;
-	asked_to_ = lsn + n;
+	if (!read_since_.empty() && read_since_.back().second == lsn) read_since_.back().second = lsn + n;
+	else read_since_.emplace_back(lsn, lsn + n);
 	for (int i = 0; came && seconds >= kStall && i < n; ++i) traits_.slow_gave[lsn + i] |= !silent_sector(audio + (size_t)i * kCdSectorBytes);
 	return came;
 }
@@ -872,7 +873,8 @@ void SecureReader::watch(int32_t next, int32_t end, int sectors, double seconds,
 bool SecureReader::took_seconds(double seconds, int n) {
 	const double limit = n > 1 ? std::clamp(3 * n * usual_, kStall, kSlowest) : kStall;
 	const double each = seconds / n;
-	usual_ = usual_ <= 0 ? each : 0.9 * usual_ + 0.1 * std::min(each, 3 * usual_);
+	// (What came from its memory says nothing of how it reads the disc.)
+	if (each >= kNoDisc || usual_ <= kNoDisc) usual_ = usual_ <= 0 ? each : 0.9 * usual_ + 0.1 * std::min(each, 3 * usual_);
 	usual_ = std::min(usual_, 0.2);
 	return seconds >= limit;
 }
@@ -973,7 +975,10 @@ bool SecureReader::read_into(int32_t first, int count, int64_t& done, int64_t to
 	const auto read = [&](int32_t lsn, int n, bool all) {
 		const bool left_out = aim(all);
 		believed = trusted(lsn, n, pointers, places);
-		const bool due = due_ && (lsn < asked_to_ || lsn > asked_to_ + kAhead);   // (just ahead of the last read it may well come at once)
+		const bool due = due_;
+		// What was read since the memory was emptied, or lies just ahead of it, may well come at once: the blocks round the
+		// places of a scratch lie over one another. It may as well come from before that.
+		const bool beside = std::any_of(read_since_.begin(), read_since_.end(), [&](const auto& r) { return lsn < r.second + kAhead && lsn + n > r.first; });
 		due_ = false;
 		double asked = drive_.clock();
 		bool came = read_checked(lsn, n, audio.data(), pointers, places, empty);
@@ -981,13 +986,31 @@ bool SecureReader::read_into(int32_t first, int count, int64_t& done, int64_t to
 		// than was found out, and more is read to empty it. Where that changes nothing the drive is as quick as that, and
 		// its clock says nothing here. (So with a disc image, too.)
 		const auto too_soon = [&] { return came && !stopping_ && drive_.clock() - asked < kSoonest && usual_ > kNoDisc; };
-		if (due && !traits_.untimed && too_soon()) {
+		bool larger = due && !traits_.untimed && !(beside && traits_.memory_sure) && too_soon();
+		if (larger && beside) {
+			// Which of the two is found out once: emptied, it is asked for the same with nothing read beside it. Twice, since
+			// what lay in its memory for long may go sooner than what has just come from the disc.
+			larger = false;
+			for (int i = 0; i < 2 && !larger; ++i) {
+				if (!flush(lsn)) {
+					stale_ = true;
+					break;
+				}
+				asked = drive_.clock();
+				came = read_checked(lsn, n, audio.data(), pointers, places, empty);
+				if (!came) break;
+				larger = too_soon();
+				traits_.memory_sure = i == 1 && !larger;
+			}
+		}
+		if (larger) {
 			const bool caches = traits_.caches;
 			const int sectors = traits_.cache_sectors;
 			for (const int keeps : {kDefaultFlush / 2, kDefaultFlush * 2}) {
 				if (caches && keeps <= sectors) continue;
 				traits_.caches = true;
 				traits_.cache_sectors = keeps;
+				traits_.memory_sure = false;
 				if (!flush(lsn, true)) {
 					stale_ = true;
 					break;
@@ -1074,7 +1097,10 @@ bool SecureReader::read_into(int32_t first, int count, int64_t& done, int64_t to
 }
 
 bool SecureReader::flush(int32_t near, bool thorough) {
-	if (!traits_.caches && !thorough) return true;
+	if (!traits_.caches && !thorough) {
+		read_since_.clear();
+		return true;
+	}
 	const int32_t end = program_end(drive_.toc());
 	const int keeps = traits_.cache_sectors > 0 ? traits_.cache_sectors * 2 + 27 : traits_.caches ? kDefaultFlush : 0;
 	const int n = thorough ? std::max(keeps, kDefaultFlush) : keeps;
@@ -1095,6 +1121,7 @@ bool SecureReader::flush(int32_t near, bool thorough) {
 	// What came after seconds on the way is itself pushed out by as much as the drive keeps read behind it.
 	std::vector<std::pair<int32_t, int>> on_the_way;       // the first sector, and how much had come by then
 	const auto pushed_out = [&] {
+		read_since_.clear();
 		for (const auto& [lsn, by_then] : on_the_way)
 			if (got - by_then >= std::max(keeps, kDefaultFlush)) traits_.slow_gave.erase(traits_.slow_gave.lower_bound(lsn), traits_.slow_gave.lower_bound(lsn + block));
 		return true;
@@ -1192,7 +1219,7 @@ bool SecureReader::test(int64_t keep_from, int64_t keep_to) {
 	while (!wanted[first]) ++first;
 	if (!step(0, total)) return false;
 	// (A drive that took seconds over some of them is not believed about how much it keeps.)
-	stale_ = !flush(first_lsn_ + (int32_t)first, traits_.stalled || slow_place(first_lsn_, (int)sectors_.size()));
+	stale_ = !flush(first_lsn_ + (int32_t)first, (traits_.stalled && !traits_.memory_sure) || slow_place(first_lsn_, (int)sectors_.size()));
 	for (size_t i = first; i < sectors_.size();) {
 		if (!wanted[i]) {
 			++i;
@@ -1267,7 +1294,7 @@ bool SecureReader::settle() {
 	int64_t done = 0;
 	bool going = step(0, total);
 	for (int round = 0; round < options_.most_rereads && !left.empty() && going; ++round) {
-		stale_ = !flush(first_lsn_ + (int32_t)left.front(), traits_.stalled || slow_place(first_lsn_ + (int32_t)left.front(), (int)(left.back() - left.front()) + 1));
+		stale_ = !flush(first_lsn_ + (int32_t)left.front(), (traits_.stalled && !traits_.memory_sure) || slow_place(first_lsn_ + (int32_t)left.front(), (int)(left.back() - left.front()) + 1));
 		going = !stopping_;
 		for (size_t k = 0; k < left.size() && going;) {
 			// Neighbours that are both suspects go in one read, but one that came from another

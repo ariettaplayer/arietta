@@ -4,6 +4,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Changes
 
+## 0.6.3 (2026-12-24)
+
+- **Scratched CDs rip quickly again.** 0.6.2 could take several times as long over a scratched disc as it should: 40
+  minutes instead of 12 over one. What it ripped was right. A drive it had slowed down is put right by itself at the next rip.
+- **The time left** while a CD is ripped no longer says hours because the first track is damaged.
+
 ## 0.6.2 (2026-12-23)
 
 - **CD ripping, reworked.** Before its first rip Arietta tries your drive for the way of reading that

@@ -164,7 +164,8 @@ struct RipTiming {
 };
 // The seconds a rip has left: its first readings at their pace so far, and as much past them for
 // each track as the tracks done with took (before one is done: as long as its first reading, which
-// is what reading it again takes). -1 before anything has been read.
+// is what reading it again takes; where they took longer, that counts the more the more of the disc is done
+// with, since damage lies in places). -1 before anything has been read.
 double rip_time_left(const RipTiming& timing);
 
 // Rips the disc in the drive. `traits` is what is known of the drive (offset_known false: found
