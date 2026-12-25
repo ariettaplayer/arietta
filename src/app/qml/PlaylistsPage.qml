@@ -28,10 +28,11 @@ Item {
         if (made) page.playlistOpened(made)
     }
 
-    Row {
+    Flow {
         id: tools
         x: 24
         y: 16
+        width: parent.width - 48
         spacing: 8
         Field {
             id: name
@@ -43,7 +44,8 @@ Item {
         TextButton { text: qsTr("One that keeps itself"); onClicked: page.ruleAsked() }
     }
     Label2 {
-        anchors.centerIn: parent
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.max(tools.y + tools.height + 20, (parent.height - height) / 2)
         width: parent.width - 80
         visible: library.playlists.count === 0
         horizontalAlignment: Text.AlignHCenter
@@ -56,7 +58,7 @@ Item {
         id: list
         anchors.fill: parent
         anchors.margins: 12
-        anchors.topMargin: 66
+        anchors.topMargin: tools.y + tools.height + 16
         model: library.playlists
         name: qsTr("Playlists")
         onChosen: index => page.playlistOpened(currentItem.playlistId)

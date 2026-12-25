@@ -4,7 +4,6 @@
 
 #include <cdio/cdio.h>
 #include <cdio/cdtext.h>
-#include <cdio/logging.h>
 #include <cdio/memory.h>
 #include <cdio/mmc.h>
 #include <cdio/mmc_ll_cmds.h>
@@ -16,21 +15,14 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
-#include <mutex>
 #include <thread>
 #include <vector>
+
+#include "engine/libcdio_open.h"
 
 namespace arietta {
 
 namespace {
-
-void quiet(cdio_log_level_t level, const char* message) {
-	if (level >= CDIO_LOG_ERROR && message) std::fprintf(stderr, "arietta: libcdio: %s\n", message);
-}
-
-bool is_image(const std::string& device) {
-	return device.size() > 4 && (device.compare(device.size() - 4, 4, ".cue") == 0 || device.compare(device.size() - 4, 4, ".CUE") == 0);
-}
 
 std::string trimmed(const char* s) {
 	std::string out = s ? s : "";
@@ -423,15 +415,12 @@ private:
 }  // namespace
 
 std::unique_ptr<RipDrive> open_rip_drive(const std::string& device, std::string* why) {
-	static std::once_flag once;
-	std::call_once(once, [] { cdio_log_set_handler(quiet); });
-	const bool image = is_image(device);
-	CdIo_t* cd = cdio_open(device.c_str(), image ? DRIVER_BINCUE : DRIVER_DEVICE);
+	CdIo_t* cd = open_through_libcdio(device);
 	if (!cd) {
 		if (why) *why = "the drive " + device + " could not be opened (is a disc in it?)";
 		return nullptr;
 	}
-	auto drive = std::make_unique<CdioRipDrive>(cd, device, image);
+	auto drive = std::make_unique<CdioRipDrive>(cd, device, is_disc_image(device));
 	if (!drive->load(why)) return nullptr;
 	return drive;
 }

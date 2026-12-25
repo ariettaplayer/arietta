@@ -49,7 +49,7 @@ BEGIN
 			VALUE "CompanyName", "Arietta contributors"
 			VALUE "FileDescription", ARIETTA_RC_DESCRIPTION
 			VALUE "FileVersion", ARIETTA_RC_VERSION_TEXT
-			VALUE "LegalCopyright", "GPL-3.0-or-later"
+			VALUE "LegalCopyright", "Copyright 2026 Arietta contributors, GNU GPL version 3"
 			VALUE "ProductName", "Arietta"
 			VALUE "ProductVersion", ARIETTA_RC_VERSION_TEXT
 		END

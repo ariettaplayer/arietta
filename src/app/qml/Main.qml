@@ -545,21 +545,29 @@ ApplicationWindow {
         Rectangle {
             visible: !window.focusedPlayer
             id: rail
-            readonly property bool shortRail: height < 660
+            // How far its words stand apart: as far as there is room for all of them, since a CD in the drive and a
+            // server of one's own add one each. ("Settings", the last, went under the player's bar with both in a
+            // window of 1280 by 800.) The library's numbers above it are shown where the words keep their distance.
+            readonly property real free: height - 40 - mark.implicitHeight - settingsWord.implicitHeight - (handedOver.visible ? handedOver.implicitHeight : 0)
+                                         - places.count * railFace.height
+            readonly property real besideNumbers: (free - numbers.implicitHeight - 8) / (places.count + 1)
+            readonly property real gap: Math.max(2, Math.min(22, Math.floor(besideNumbers >= 16 ? besideNumbers : free / (places.count + 1))))
+            FontMetrics { id: railFace; font.family: Theme.face; font.pixelSize: 17 }
             Layout.preferredWidth: 200
             Layout.fillHeight: true
             color: Theme.panel
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 20
-                spacing: rail.shortRail ? 1 : 4
+                spacing: 0
                 Image {
+                    id: mark
                     source: Theme.logotype
                     sourceSize.width: 150
-                    Layout.bottomMargin: rail.shortRail ? 10 : 26
-                    Layout.topMargin: 4
+                    Layout.bottomMargin: rail.gap
                 }
                 Repeater {
+                    id: places
                     // A CD in the drive (or one being read, or a drive that may not be opened) has a page of its own.
                     model: [{ name: "home", word: qsTr("Home") }, { name: "now", word: qsTr("Now playing") }, { name: "visuals", word: qsTr("Visuals") }].concat(discs.present || discs.state !== "" ? [{ name: "disc", word: qsTr("CD") }] : []).concat([{ name: "albums", word: qsTr("Albums") }, { name: "tracks", word: qsTr("Tracks") }, { name: "artists", word: qsTr("Artists") }, { name: "playlists", word: qsTr("Playlists") }].concat(servers.kept.count > 0 ? [{ name: "server", word: qsTr("Server") }] : []).concat([
                             { name: "radio", word: qsTr("Radio") }, { name: "folders", word: qsTr("Folders") }, { name: "queue", word: qsTr("Queue") }, { name: "listening", word: qsTr("Listening") }]))
@@ -569,8 +577,8 @@ ApplicationWindow {
                         required property var modelData
                         readonly property bool here: (stack.currentItem?.personKey ? "artists" : window.place) === modelData.name && searchField.text.length === 0
                         Layout.fillWidth: true
-                        topPadding: rail.shortRail ? (rail.height < 500 ? 2 : 5) : 9
-                        bottomPadding: topPadding
+                        Layout.preferredHeight: railFace.height + rail.gap
+                        verticalAlignment: Text.AlignVCenter
                         text: modelData.word
                         color: here ? Theme.signal : railArea.containsMouse ? Theme.paper : Theme.dim
                         font.family: Theme.face
@@ -581,6 +589,7 @@ ApplicationWindow {
                 Item { Layout.fillHeight: true }
                 // Music handed over from outside is being read (a large folder takes a moment).
                 Label2 {
+                    id: handedOver
                     Layout.fillWidth: true
                     visible: playback.opening
                     text: qsTr("Reading what was handed over")
@@ -588,14 +597,16 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                 }
                 Label2 {
+                    id: numbers
                     Layout.fillWidth: true
-                    visible: !rail.shortRail
+                    visible: rail.besideNumbers >= 16
                     text: library.summary.split(" · ").join("\n")
                     lineHeight: 1.3
                     wrapMode: Text.Wrap
                     color: Theme.faint
                 }
                 Text {
+                    id: settingsWord
                     textFormat: Text.PlainText
                     Accessible.ignored: true
                     Layout.fillWidth: true
@@ -615,6 +626,9 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
             RowLayout {
+                id: head
+                // What the page's heading and the search have between them beside the buttons there.
+                readonly property real room: width - [backWord, focusButton, popButton, wholeButton].reduce((sum, item) => sum + (item.visible ? item.implicitWidth + spacing : 0), spacing)
                 Layout.fillWidth: true
                 visible: !window.focusedPlayer
                 Layout.preferredHeight: 60
@@ -622,6 +636,7 @@ ApplicationWindow {
                 Layout.rightMargin: 20
                 spacing: 14
                 Label2 {
+                    id: backWord
                     Accessible.ignored: true
                     visible: window.canGoBack
                     text: qsTr("← back")
@@ -630,16 +645,21 @@ ApplicationWindow {
                     Press { id: backArea; anchors.margins: -8; name: qsTr("Back"); onActivated: window.goBack(activeFocus) }
                 }
                 Text {
+                    id: pageHeading
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: stack.currentItem ? stack.currentItem.heading : ""
                     color: Theme.paper
                     font.family: Theme.face
                     font.pixelSize: Theme.large
+                    // In a small window a long heading takes room from the search, then gets a little smaller.
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 17
                     font.weight: Font.Light
                     elide: Text.ElideRight
                 }
                 TextButton {
+                    id: focusButton
                     visible: window.place === "now" && stack.depth === 1
                     text: qsTr("Focus")
                     name: qsTr("Hide navigation (F11)")
@@ -664,8 +684,7 @@ ApplicationWindow {
                     onClicked: window.visualsWhole(true)
                 }
                 Rectangle {
-                    Layout.preferredWidth: window.onVisualsPage
-                        ? Math.max(120, Math.min(280, window.width - 400 - popButton.implicitWidth - wholeButton.implicitWidth)) : 280
+                    Layout.preferredWidth: Math.max(120, Math.min(280, head.room - pageHeading.implicitWidth))
                     Layout.preferredHeight: 34
                     color: Theme.panel
                     border.color: searchField.activeFocus ? Theme.signal : Theme.line

@@ -36,4 +36,19 @@ QtObject {
     readonly property int large: 22
     readonly property int huge: 34
     readonly property int gap: 16
+
+    // How wide a word of Arietta's own in small capitals is (a heading of a table), so that a column is
+    // as wide as its heading needs in the language in use.
+    readonly property FontMetrics capitals: FontMetrics {
+        font.family: "Arietta Sans"
+        font.pixelSize: 12
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: 1.2
+    }
+    readonly property FontMetrics words: FontMetrics {
+        font.family: "Arietta Sans"
+        font.pixelSize: 12
+    }
+    function wordWidth(word) { return Math.ceil(words.advanceWidth(word)) + 2 }
+    function headingWidth(word) { return Math.ceil(capitals.advanceWidth(word)) + 18 }      // with the mark of the order beside it
 }

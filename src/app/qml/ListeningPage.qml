@@ -164,7 +164,8 @@ Item {
             width: Math.min(flick.width - 14, 1180)
             spacing: 10
 
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Repeater {
                     model: [qsTr("7 days"), qsTr("30 days"), qsTr("12 months"), qsTr("Everything")]
@@ -423,7 +424,8 @@ Item {
                                  : (since ? qsTr("No record is kept of what you listen to; what is shown is from before.") : qsTr("No record is kept of what you listen to.")))
                       + (page.kept || since ? " " + qsTr("The record is in Arietta's library on this computer and goes nowhere else.") : "")
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Layout.bottomMargin: 12
                 TextButton {
@@ -441,7 +443,7 @@ Item {
                         ApplicationWindow.window.changedUnderTheClick()      // ("Forget it" comes in this place)
                     }
                 }
-                Label2 { visible: page.forgetAsked; text: qsTr("All of it, for good?"); color: Theme.signal }
+                RowWord { visible: page.forgetAsked; text: qsTr("All of it, for good?"); color: Theme.signal }
                 TextButton {
                     text: qsTr("Forget it")
                     strong: true

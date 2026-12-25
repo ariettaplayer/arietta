@@ -378,40 +378,49 @@ Item {
             // The words. With times, the line being sung is lit and kept in the middle, and a
             // click on a line goes to where it is sung; the list is left alone for a while
             // after the listener moved it by hand.
-            // No words in the song's files: they may be looked up, when the listener asks.
-            ColumnLayout {
+            // No words in the song's files: they may be looked up, when the listener asks. (It scrolls where the
+            // window is small: what is said to whom could not be read to its end.)
+            Flickable {
+                id: noWords
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.topMargin: 8
-                Layout.rightMargin: 12
                 visible: page.showWords && !page.hasWords
-                spacing: 14
-                Label2 {
-                    Layout.fillWidth: true
-                    text: qsTr("This song's files have no words.")
-                    font.pixelSize: Theme.normal + 1
-                    color: Theme.paper
-                    wrapMode: Text.Wrap
+                contentHeight: offer.implicitHeight
+                clip: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                ColumnLayout {
+                    id: offer
+                    width: noWords.width - 12
+                    spacing: 14
+                    Label2 {
+                        Layout.fillWidth: true
+                        text: qsTr("This song's files have no words.")
+                        font.pixelSize: Theme.normal + 1
+                        color: Theme.paper
+                        wrapMode: Text.Wrap
+                    }
+                    TextButton {
+                        text: lyricsLookup.busy ? qsTr("Looking…") : qsTr("Look them up online")
+                        enabledNow: !lyricsLookup.busy
+                        onClicked: if (!lyricsLookup.busy) lyricsLookup.lookUp()
+                    }
+                    Label2 {
+                        Layout.fillWidth: true
+                        text: qsTr("This asks LRCLIB, a free collection of song words on the internet, with the song's title, artist, album and length, and nothing else. What is found is kept by Arietta, not written into the files.")
+                        color: Theme.faint
+                        wrapMode: Text.Wrap
+                    }
+                    Label2 {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: lyricsLookup.said
+                        color: lyricsLookup.failed ? Theme.signal : Theme.dim
+                        wrapMode: Text.Wrap
+                    }
                 }
-                TextButton {
-                    text: lyricsLookup.busy ? qsTr("Looking…") : qsTr("Look them up online")
-                    enabledNow: !lyricsLookup.busy
-                    onClicked: if (!lyricsLookup.busy) lyricsLookup.lookUp()
-                }
-                Label2 {
-                    Layout.fillWidth: true
-                    text: qsTr("This asks LRCLIB, a free collection of song words on the internet, with the song's title, artist, album and length, and nothing else. What is found is kept by Arietta, not written into the files.")
-                    color: Theme.faint
-                    wrapMode: Text.Wrap
-                }
-                Label2 {
-                    Layout.fillWidth: true
-                    visible: text.length > 0
-                    text: lyricsLookup.said
-                    color: lyricsLookup.failed ? Theme.signal : Theme.dim
-                    wrapMode: Text.Wrap
-                }
-                Item { Layout.fillHeight: true }
             }
 
             ListView {
@@ -443,11 +452,11 @@ Item {
                               (playback.lyricsTimed ? "" : " · " + qsTr("without times, so the lines are not followed"))
                     }
                     // Where a file's times are off: all lines a little sooner or later (kept for the song).
-                    Row {
+                    Flow {
+                        width: parent.width
                         visible: playback.lyricsTimed
                         spacing: 8
-                        Label2 {
-                            anchors.verticalCenter: parent.verticalCenter
+                        RowWord {
                             color: Theme.faint
                             text: playback.lyricsShift === 0 ? qsTr("The lines come as the file says")
                                   : playback.lyricsShift > 0 ? qsTr("The lines come %1 s later than the file says").arg(playback.lyricsShift.toLocaleString(Qt.locale(), "f", 2))

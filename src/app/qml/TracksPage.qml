@@ -106,15 +106,20 @@ BrowsePage {
 
             // A column chosen is left out where the window is too narrow for it.
             readonly property int gap: 14
-            readonly property int yearWidth: page.shows("year") && width > 760 ? 46 : 0
-            readonly property int lengthWidth: page.shows("length") ? 52 : 0
-            readonly property int kindWidth: page.shows("format") && width > 980 ? 104 : 0
-            readonly property int rateWidth: page.shows("rate") && width > 760 ? 78 : 0
-            readonly property int bitsWidth: page.shows("bits") && width > 760 ? 36 : 0
-            readonly property int ratingWidth: page.shows("rating") ? 70 : 0
-            readonly property int playsWidth: page.shows("plays") && width > 1180 ? 46 : 0
-            readonly property int playedWidth: page.shows("played") && width > 980 ? 86 : 0
-            readonly property int addedWidth: page.shows("added") && width > 1180 ? 86 : 0
+            readonly property int yearWidth: page.shows("year") && width > 760 ? room("year", 46) : 0
+            readonly property int lengthWidth: page.shows("length") ? room("length", 52) : 0
+            readonly property int kindWidth: page.shows("format") && width > 980 ? room("format", 104) : 0
+            readonly property int rateWidth: page.shows("rate") && width > 760 ? room("rate", 78) : 0
+            readonly property int bitsWidth: page.shows("bits") && width > 760 ? room("bits", 36) : 0
+            readonly property int ratingWidth: page.shows("rating") ? room("rating", 70) : 0
+            readonly property int playsWidth: page.shows("plays") && width > 1180 ? room("plays", 46) : 0
+            readonly property int playedWidth: page.shows("played") && width > 980 ? room("played", 86) : 0
+            readonly property int addedWidth: page.shows("added") && width > 1180 ? room("added", 86) : 0
+            // What stands in the column needs `least`, its heading what the language in use needs.
+            function room(key, least) {
+                const column = page.allColumns.find(c => c.key === key)
+                return Math.max(least, Theme.headingWidth(column.heading ?? column.text))
+            }
             readonly property var fixedWidths: [yearWidth, lengthWidth, kindWidth, rateWidth, bitsWidth, ratingWidth, playsWidth, playedWidth, addedWidth]
             readonly property int fixed: fixedWidths.reduce((sum, w) => sum + w, 0)
             readonly property int shownColumns: 1 + page.shows("artist") + page.shows("album") + fixedWidths.filter(w => w > 0).length

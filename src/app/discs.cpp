@@ -100,6 +100,7 @@ Discs::Found Discs::Watcher::look(bool fresh) {
 	}
 	if (fresh) said_once = false;
 	Found found;
+	found.look = ++looks;
 	DiscState best = DiscState::Gone;
 	std::string best_device;
 	for (const std::string& device : cd_drives()) {
@@ -165,6 +166,11 @@ void Discs::lookNow() { take(watcher_->look(true)); }
 
 void Discs::take(const Found& found) {
 	if (found.device == "-") return;
+	// The watching thread's answer comes by way of the window's events, so one asked for meanwhile
+	// (lookNow) is here before it. What the older look saw is no news then, and nobody would put
+	// it right: the thread too goes by the later one from then on.
+	if (found.look < taken_) return;
+	taken_ = found.look;
 	const QString state_before = state_;
 	switch (found.state) {
 	case DiscState::NotReady: state_ = Discs::tr("A disc is being read."); break;

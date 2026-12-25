@@ -113,10 +113,10 @@ Item {
             }
 
             // Lossy: how many bits a second.
-            RowLayout {
+            SettingRow {
                 visible: !page.kind.lossless
-                spacing: 8
-                Label2 { text: qsTr("Bit rate"); Layout.preferredWidth: 200 }
+                title: qsTr("Bit rate")
+                titleWidth: 200
                 Repeater {
                     model: page.rates[page.kind.id] ?? []
                     TextButton {
@@ -130,10 +130,10 @@ Item {
                 }
             }
             // Lossless: rate, bits and channels.
-            RowLayout {
+            SettingRow {
                 visible: page.kind.lossless
-                spacing: 8
-                Label2 { text: qsTr("Highest rate"); Layout.preferredWidth: 200 }
+                title: qsTr("Highest rate")
+                titleWidth: 200
                 Repeater {
                     model: [{ value: 0, text: qsTr("As the music has it") }, { value: 96000, text: qsTr("%1 kHz").arg(96) }, { value: 48000, text: qsTr("%1 kHz").arg(48) }]
                     TextButton {
@@ -146,10 +146,10 @@ Item {
                     }
                 }
             }
-            RowLayout {
+            SettingRow {
                 visible: page.kind.lossless
-                spacing: 8
-                Label2 { text: qsTr("Bits"); Layout.preferredWidth: 200 }
+                title: qsTr("Bits")
+                titleWidth: 200
                 Repeater {
                     model: [{ value: 0, text: qsTr("As the music has them") }, { value: 24, text: qsTr("%1 bits").arg(24) }, { value: 16, text: qsTr("%1 bits").arg(16) }]
                     TextButton {
@@ -162,10 +162,10 @@ Item {
                     }
                 }
             }
-            RowLayout {
+            SettingRow {
                 visible: page.kind.lossless
-                spacing: 8
-                Label2 { text: qsTr("Channels"); Layout.preferredWidth: 200 }
+                title: qsTr("Channels")
+                titleWidth: 200
                 TextButton { choice: true; text: qsTr("As the music has them"); lit: !page.chosen.stereo; enabledNow: !page.working; onClicked: page.choose("stereo", false) }
                 TextButton { choice: true; text: qsTr("Mixed down to stereo"); lit: page.chosen.stereo === true; enabledNow: !page.working; onClicked: page.choose("stereo", true) }
             }
@@ -197,6 +197,7 @@ Item {
 
             Label2 { Layout.topMargin: 12; text: qsTr("Where to"); caps: true; color: Theme.signal }
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton { text: qsTr("Choose a folder"); enabledNow: !page.working; onClicked: folderChooser.open() }
                 Label2 {
@@ -205,17 +206,17 @@ Item {
                     color: page.chosen.folder ? Theme.paper : Theme.dim
                 }
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("Files that are there already"); Layout.preferredWidth: 200 }
+            SettingRow {
+                title: qsTr("Files that are there already")
+                titleWidth: 200
                 TextButton { choice: true; text: qsTr("Are left as they are"); lit: !page.again; enabledNow: !page.working; onClicked: page.again = false }
                 TextButton { choice: true; text: qsTr("Are made again"); lit: page.again; enabledNow: !page.working; onClicked: page.again = true }
             }
             // Tracks chosen in a list are no album or playlist the folder could be kept in step with.
-            RowLayout {
+            SettingRow {
                 visible: page.what.tracks === undefined
-                spacing: 8
-                Label2 { text: qsTr("Made here before for this, and no longer part of it"); Layout.preferredWidth: 200; wrapMode: Text.WordWrap }
+                title: qsTr("Made here before for this, and no longer part of it")
+                titleWidth: 200
                 TextButton { choice: true; text: qsTr("Is left as it is"); lit: page.chosen.inStep !== true; enabledNow: !page.working; onClicked: page.choose("inStep", false) }
                 TextButton { choice: true; text: qsTr("Is removed"); lit: page.chosen.inStep === true; enabledNow: !page.working; onClicked: page.choose("inStep", true) }
             }
@@ -241,7 +242,8 @@ Item {
                 }
             }
 
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 Layout.topMargin: 12
                 spacing: 8
                 TextButton {

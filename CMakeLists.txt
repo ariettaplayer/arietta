@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(arietta VERSION 0.6.4 LANGUAGES C CXX)
+project(arietta VERSION 0.6.5 LANGUAGES C CXX)
 # The project's public address, once there is one (docs/releasing.md): the services Arietta asks
 # want a way to reach whoever makes a program, and it goes into what Arietta calls itself there.
 set(ARIETTA_ADDRESS "" CACHE STRING "The project's public address, told to the services Arietta asks (empty: Arietta's own)")
@@ -455,7 +455,7 @@ if(ARIETTA_APP)
         src/app/qml/AlbumGrid.qml src/app/qml/TrackList.qml src/app/qml/SeekBar.qml src/app/qml/NowBar.qml
         src/app/qml/AlbumsPage.qml src/app/qml/AlbumPage.qml src/app/qml/ArtistLink.qml src/app/qml/ArtistsPage.qml src/app/qml/ArtistPage.qml src/app/qml/ComposerPage.qml
         src/app/qml/BrowsePage.qml src/app/qml/SearchPage.qml src/app/qml/QueuePage.qml src/app/qml/SettingsPage.qml
-        src/app/qml/EditMenu.qml src/app/qml/Field.qml src/app/qml/NoteEditor.qml src/app/qml/PlaylistChooser.qml src/app/qml/PlaylistsPage.qml src/app/qml/PlaylistPage.qml src/app/qml/RadioPage.qml src/app/qml/ServerPage.qml
+        src/app/qml/EditMenu.qml src/app/qml/Field.qml src/app/qml/SettingRow.qml src/app/qml/RowWord.qml src/app/qml/NoteEditor.qml src/app/qml/PlaylistChooser.qml src/app/qml/PlaylistsPage.qml src/app/qml/PlaylistPage.qml src/app/qml/RadioPage.qml src/app/qml/ServerPage.qml
         src/app/qml/FoldersPage.qml src/app/qml/NowPage.qml src/app/qml/Rating.qml src/app/qml/EqPage.qml src/app/qml/EqCurve.qml src/app/qml/ReportPage.qml src/app/qml/RulePage.qml src/app/qml/NamesPage.qml src/app/qml/ConvertPage.qml src/app/qml/RipPage.qml
         src/app/qml/ListeningPage.qml src/app/qml/VisualsPage.qml
         src/app/qml/Chevron.qml src/app/qml/Choice.qml src/app/qml/BrowseBar.qml src/app/qml/SortHeading.qml src/app/qml/AlbumList.qml src/app/qml/TracksPage.qml src/app/qml/DiscPage.qml src/app/qml/DiscNamesPage.qml

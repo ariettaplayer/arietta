@@ -1097,6 +1097,18 @@ TEST(Window, ARowsMenuAndARatingFromTheKeyboard) {
 	EXPECT_TRUE(QTest::qWaitFor([&] { return !w.focus().contains(QStringLiteral("rated")); }, 3000)) << w.focus().toStdString();
 }
 
+// Whether a button of this name is there for a screen reader (and so on the page).
+bool button_shown(Window& w, const QString& button) {
+	bool found = false;
+	std::function<void(QAccessibleInterface*, int)> walk = [&](QAccessibleInterface* node, int depth) {
+		if (found || !node || !node->isValid() || depth > 80 || node->state().invisible) return;
+		if (node->role() == QAccessible::Button && node->text(QAccessible::Name) == button) found = true;
+		for (int i = 0; i < node->childCount(); ++i) walk(node->child(i), depth + 1);
+	};
+	walk(QAccessible::queryAccessibleInterface(w.target()), 0);
+	return found;
+}
+
 // Several tracks chosen from the keyboard (KeyedList.qml): a plain move chooses the row the keys
 // land on, Shift+Down widens the choice, Ctrl+A chooses all, Escape none (the window's Escape
 // only after that), Ctrl+Space one more or one less; the bar under the rows says how many, and
@@ -1114,16 +1126,7 @@ TEST(Window, ManyTracksChosenByKeysAndClicks) {
 	while (list && !list->property("chosenCount").isValid()) list = list->parentItem();
 	ASSERT_NE(list, nullptr);
 	const auto chosen = [&] { return list->property("chosenCount").toInt(); };
-	const auto shown = [&](const QString& button) {
-		bool found = false;
-		std::function<void(QAccessibleInterface*, int)> walk = [&](QAccessibleInterface* node, int depth) {
-			if (found || !node || !node->isValid() || depth > 80 || node->state().invisible) return;
-			if (node->role() == QAccessible::Button && node->text(QAccessible::Name) == button) found = true;
-			for (int i = 0; i < node->childCount(); ++i) walk(node->child(i), depth + 1);
-		};
-		walk(QAccessible::queryAccessibleInterface(w.target()), 0);
-		return found;
-	};
+	const auto shown = [&](const QString& button) { return button_shown(w, button); };
 	w.press(Qt::Key_Down);
 	EXPECT_TRUE(w.focus().startsWith(QStringLiteral("row: Second"))) << w.focus().toStdString();
 	EXPECT_EQ(chosen(), 1);
@@ -1196,6 +1199,40 @@ TEST(Window, ManyTracksChosenByKeysAndClicks) {
 	w.press(Qt::Key_Return);
 	EXPECT_TRUE(QTest::qWaitFor([&] { return !w.library.tracksView().value(QStringLiteral("columns")).toStringList().contains(QStringLiteral("artist")); }, 3000));
 	EXPECT_TRUE(w.library.tracksView().value(QStringLiteral("columns")).toStringList().contains(QStringLiteral("album")));
+	EXPECT_TRUE(w.unnamed().isEmpty()) << joined(w.unnamed()).toStdString();
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The bar for several chosen rows leaves the rows their room in a small window: what is done less often is
+// under "More…" there. (In German it took four lines of a window that shows six rows.)
+TEST(Window, TheBarForSeveralChosenIsShortInASmallWindow) {
+	Music music("window-many-small");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("tracks:chosen"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.window->resize(1280, 800);
+	w.settle(300);
+	EXPECT_TRUE(button_shown(w, QStringLiteral("Rate…")));
+	EXPECT_FALSE(button_shown(w, QStringLiteral("More…")));
+	w.window->resize(900, 560);
+	w.settle(200);
+	EXPECT_TRUE(button_shown(w, QStringLiteral("Add to the queue")));
+	EXPECT_FALSE(button_shown(w, QStringLiteral("Rate…")));
+	EXPECT_TRUE(button_shown(w, QStringLiteral("Choose none")));
+	// Its menu has the rest, and does it for all that are chosen.
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: More…"))) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	EXPECT_TRUE(QTest::qWaitFor([&] { return w.focus() == QStringLiteral("menu item: Add to a playlist…"); }, 3000)) << w.focus().toStdString();
+	w.press(Qt::Key_Down);
+	EXPECT_EQ(w.focus(), QStringLiteral("menu item: Rate…"));
+	w.press(Qt::Key_Return);
+	EXPECT_TRUE(QTest::qWaitFor([&] { return w.focus() == QStringLiteral("menu item: Rated 5 of 5"); }, 3000)) << w.focus().toStdString();
+	w.press(Qt::Key_Return);
+	const auto rated = [&] {
+		const QVariantList all = w.library.tracks()->values(QStringLiteral("rating"));
+		return std::count_if(all.begin(), all.end(), [](const QVariant& r) { return r.toInt() == 10; });
+	};
+	EXPECT_TRUE(QTest::qWaitFor([&] { return rated() == 2; }, 3000)) << rated();
 	EXPECT_TRUE(w.unnamed().isEmpty()) << joined(w.unnamed()).toStdString();
 	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
 }
@@ -2132,6 +2169,195 @@ TEST(Window, NamesTypedForACdAreThatDiscs) {
 		fs::remove(fs::path(cue).replace_extension(".bin"));
 	}
 }
+
+// Every text shown with the place its letters take, and every button, as far as what clips it, and what is painted
+// over it, lets it be seen.
+struct Shown {
+	const QQuickItem* item;
+	QString text;
+	QRectF letters;                       // (of a button: all of it)
+	double left, right, top, bottom;      // the part of the window it may be seen in
+	bool button = false, scrolls = false; // scrolls: it is in something that scrolls, and may be out of view
+	QRectF seen() const {
+		const double x = std::max(letters.left(), left), y = std::max(letters.top(), top);
+		return QRectF(x, y, std::max(0.0, std::min(letters.right(), right) - x), std::max(0.0, std::min(letters.bottom(), bottom) - y));
+	}
+};
+
+// The bar a list has over its rows, at the head or the foot (KeyedList.qml): rows scroll under it.
+bool bar_of_its_list(const QQuickItem* bar, const QQuickItem* row) {
+	for (const QQuickItem* list = row; list; list = list->parentItem())
+		if (list->inherits("QQuickListView"))
+			for (const char* which : {"headerItem", "footerItem"}) {
+				const auto* its = list->property(which).value<QQuickItem*>();
+				if (its && (its == bar || its->isAncestorOf(bar)) && !its->isAncestorOf(row)) return true;
+			}
+	return false;
+}
+
+// The window's items in the order they are painted: the texts, and what hides a text painted before it.
+void paint(QQuickItem* item, double left, double right, double top, double bottom, double opacity, bool scrolls, std::vector<Shown>& texts, QStringList& hidden) {
+	if (!item || !item->isVisible() || (opacity *= item->opacity()) <= 0) return;
+	scrolls = scrolls || item->inherits("QQuickFlickable");
+	const QRectF its = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+	if (item->clip()) {
+		left = std::max(left, its.left());
+		right = std::min(right, its.right());
+		top = std::max(top, its.top());
+		bottom = std::min(bottom, its.bottom());
+	}
+	QList<QQuickItem*> children = item->childItems();
+	std::stable_sort(children.begin(), children.end(), [](const QQuickItem* a, const QQuickItem* b) { return a->z() < b->z(); });
+	const auto above = std::find_if(children.cbegin(), children.cend(), [](const QQuickItem* c) { return c->z() >= 0; });
+	for (auto c = children.cbegin(); c != above; ++c) paint(*c, left, right, top, bottom, opacity, scrolls, texts, hidden);
+	if (item->inherits("QQuickRectangle") && opacity >= 1 && item->property("color").value<QColor>().alpha() == 255) {
+		const QRectF over(QPointF(std::max(its.left(), left), std::max(its.top(), top)), QPointF(std::min(its.right(), right), std::min(its.bottom(), bottom)));
+		for (Shown& t : texts) {
+			const QRectF both = over.isValid() ? t.seen() & over : QRectF();
+			if (both.width() <= 3 || both.height() <= (t.button ? 1 : 4) || t.item->isAncestorOf(item)) continue;
+			if (!bar_of_its_list(item, t.item)) hidden << QStringLiteral("%1 (under something: %2 by %3 of it)").arg(t.text).arg(both.width(), 0, 'f', 0).arg(both.height(), 0, 'f', 0);
+			if (over.top() > t.letters.top()) t.bottom = std::min(t.bottom, over.top());
+			else t.top = std::max(t.top, over.bottom());
+		}
+	}
+	if (QByteArray(item->metaObject()->className()).startsWith("TextButton"))
+		texts.push_back({item, QStringLiteral("the button ") + item->property("text").toString(), its, left, right, top, bottom, true, scrolls});
+	const QString text = item->inherits("QQuickText") ? item->property("text").toString().trimmed() : QString();
+	if (!text.isEmpty()) {
+		const double wide = item->property("contentWidth").toDouble(), high = item->property("contentHeight").toDouble();
+		const int side = item->property("effectiveHorizontalAlignment").toInt(), level = item->property("verticalAlignment").toInt();
+		const double x = side == Qt::AlignRight ? item->width() - wide : side == Qt::AlignHCenter ? (item->width() - wide) / 2 : 0;
+		const double y = level == Qt::AlignBottom ? item->height() - high : level == Qt::AlignVCenter ? (item->height() - high) / 2 : 0;
+		texts.push_back({item, text, item->mapRectToScene(QRectF(x, y, wide, high)), left, right, top, bottom, false, scrolls});
+	}
+	for (auto c = above; c != children.cend(); ++c) paint(*c, left, right, top, bottom, opacity, scrolls, texts, hidden);
+}
+
+// What is wrong with the words shown: Arietta's own cut with "…" for want of room, or running out of what
+// shows them (a field, a button, the window's edge); any that lie under something else, or over each other.
+// Its own words are those in its own face; names of music, in the system's, are as long as they like and may
+// be cut, and so may what has `long_one` in it (a folder's path).
+QStringList wrong_with_words(QQuickWindow* window, const QString& long_one) {
+	std::vector<Shown> all;
+	QStringList found;
+	paint(window->contentItem(), 0, window->width(), 0, window->height(), 1, false, all, found);
+	for (const Shown& t : all) {
+		const double above = t.top - t.letters.top(), under = t.letters.bottom() - t.bottom, much = t.button ? 1.5 : 4;
+		if (!t.scrolls && (above > much || under > much) && !found.contains(t.text)) found << QStringLiteral("%1 (out of view: %2 above, %3 under)").arg(t.text).arg(above, 0, 'f', 0).arg(under, 0, 'f', 0);
+		if (t.button) continue;
+		if (t.item->property("font").value<QFont>().family() != QStringLiteral("Arietta Sans") || t.text.contains(long_one)) continue;
+		double from = t.left, to = t.right;
+		const QQuickItem* button = t.item->parentItem();
+		if (button && QByteArray(button->metaObject()->className()).startsWith("TextButton")) {
+			const QRectF its = button->mapRectToScene(QRectF(0, 0, button->width(), button->height()));
+			from = std::max(from, its.left());
+			to = std::min(to, its.right());
+		}
+		if (t.item->property("truncated").toBool()) found << QStringLiteral("%1 (cut: it needs %2, has %3)").arg(t.text).arg(t.item->implicitWidth(), 0, 'f', 0).arg(t.item->width(), 0, 'f', 0);
+		else if (t.letters.left() < from - 1 || t.letters.right() > to + 1)
+			found << QStringLiteral("%1 (runs out: %2 to %3, has %4 to %5)").arg(t.text).arg(t.letters.left(), 0, 'f', 0).arg(t.letters.right(), 0, 'f', 0).arg(from, 0, 'f', 0).arg(to, 0, 'f', 0);
+	}
+	for (size_t i = 0; i < all.size(); ++i)
+		for (size_t k = i + 1; k < all.size(); ++k) {
+			if (all[i].button || all[k].button) continue;
+			const QRectF both = all[i].seen() & all[k].seen();
+			if (both.width() > 3 && both.height() > 4) found << QStringLiteral("%1 (lies over: %2)").arg(all[k].text, all[i].text);
+		}
+	return found;
+}
+
+// Every page in every language, in the window as it usually is and as small as it gets (a laptop of 1366 by
+// 768 with the largest words has no more): no word of Arietta's own is cut or runs out of the window, and
+// none, nor a button, lies under something else. Until 2026-12-25 one row that gave no way widened a whole
+// page of the settings, and its paragraphs ran out with it; headings and fields were as wide as their English
+// words; and with a CD in the drive and a server kept, "Settings" lay under the player's bar. In parts, each
+// a test of its own, so that they can run beside each other.
+struct Look {
+	const char* name;
+	std::vector<const char*> pages;       // what follows a space says what state the page is in
+};
+void PrintTo(const Look& look, std::ostream* out) { *out << look.name; }
+
+class NoWordIsCut : public ::testing::TestWithParam<Look> {};
+
+TEST_P(NoWordIsCut, InAnyLanguage) {
+	Music music(QStringLiteral("window-cut-words-%1").arg(QString::fromLatin1(GetParam().name)).toStdString());
+	{
+		arietta::Library library(music.db.toStdString());
+		for (const arietta::AlbumRow& a : library.albums())
+			for (const arietta::TrackRow& t : library.album_tracks(a.id))
+				for (int n = 0; n < 11; ++n) library.count_play(t.id);
+		library.add_playlist("A list");
+	}
+	// A CD in the drive and a server of the listener's own: the list of pages at the left is as long as it gets.
+	const cd_test::Disc disc = cd_test::write_disc(std::string("window-cut-words-cd-") + GetParam().name, {{"One", "", 500}, {"Two", "", 520}}, "Disc", "Band");
+	qputenv("ARIETTA_CD_DRIVES", QByteArray(disc.cue.c_str()));
+	const QVariantList a_server{QVariantMap{{QStringLiteral("key"), QStringLiteral("k1")}, {QStringLiteral("address"), QStringLiteral("http://127.0.0.1:9")}, {QStringLiteral("product"), QStringLiteral("Navidrome")},
+	                                        {QStringLiteral("user"), QStringLiteral("somebody")}, {QStringLiteral("salt"), QStringLiteral("s")}, {QStringLiteral("token"), QStringLiteral("t")}}};
+	{
+		// (Kept for the windows after it, with every explanation of the settings shown.)
+		Window w(music, QStringLiteral("albums"));
+		w.playback.setSetting(QStringLiteral("servers"), a_server);
+		w.playback.setSetting(QStringLiteral("settingsExplanations"), true);
+	}
+	const QString folder = QString::fromStdString(music.dir.filename().string());
+	std::map<QString, QStringList> where;
+	// (A look counts once two running are the same: until then things are still finding their places.)
+	const auto look = [&](Window& w, QQuickWindow* window, const char* page, std::initializer_list<QSize> sizes) {
+		for (const QSize& size : sizes) {
+			window->resize(size);
+			for (const char* language : {"en", "de", "hr"}) {
+				w.languages.choose(QString::fromLatin1(language));
+				w.settle(40);
+				QStringList wrong = wrong_with_words(window, folder), before;
+				for (int n = 0; n < 25 && (n == 0 || wrong != before); ++n) {
+					w.settle(20);
+					before = std::exchange(wrong, wrong_with_words(window, folder));
+				}
+				for (const QString& word : wrong) where[word] << QStringLiteral("%1 %2 %3").arg(QString::fromLatin1(page)).arg(size.width()).arg(QString::fromLatin1(language));
+				// (To look at them all: a folder for a picture of each. Not of the outputs, which are the computer's own.)
+				const QString pictures = qEnvironmentVariable("ARIETTA_TEST_PICTURES"), name = QString::fromLatin1(page).replace(QRegularExpression(QStringLiteral("[: ]")), QStringLiteral("_"));
+				if (!pictures.isEmpty() && name != QStringLiteral("settings_output"))
+					window->grabWindow().save(QStringLiteral("%1/%2-%3-%4.png").arg(pictures, name).arg(size.width()).arg(QString::fromLatin1(language)));
+			}
+		}
+	};
+	for (const char* page : GetParam().pages) {
+		const QString name = QString::fromLatin1(page);
+		if (name == QStringLiteral("mini")) {
+			Window w(music, QStringLiteral("albums"));
+			ASSERT_NE(w.mini, nullptr);
+			w.playback.playAlbum(1);
+			w.desktop.setMini(true);
+			w.settle(200);
+			look(w, w.mini, "the mini player", {QSize(440, 150), w.mini->minimumSize()});
+			w.desktop.setMini(false);
+			continue;
+		}
+		Window w(music, name.section(QLatin1Char(' '), 0, 0));
+		ASSERT_NE(w.window, nullptr) << page << ":\n  " << joined(w.complaints).toStdString();
+		if (name.endsWith(QStringLiteral("as a table"))) w.library.setAlbumsView({{QStringLiteral("list"), true}});
+		if (name.endsWith(QStringLiteral("with every column")))
+			w.library.setTracksView({{QStringLiteral("columns"), QStringList{QStringLiteral("artist"), QStringLiteral("album"), QStringLiteral("year"), QStringLiteral("length"), QStringLiteral("format"), QStringLiteral("rate"), QStringLiteral("bits"),
+			                                                                 QStringLiteral("rating"), QStringLiteral("plays"), QStringLiteral("played"), QStringLiteral("added")}}});
+		if (name.endsWith(QStringLiteral("with a profile"))) ASSERT_TRUE(w.playback.newEq(QStringLiteral("Headphones")));
+		w.playback.playAlbum(1);
+		w.settle(100);
+		w.playback.togglePause();
+		look(w, w.window, page, {QSize(1280, 800), QSize(900, 560)});
+	}
+	qputenv("ARIETTA_CD_DRIVES", "");
+	QStringList all;
+	for (const auto& [word, places] : where) all << word + QStringLiteral("   [") + places.join(QStringLiteral(", ")) + QStringLiteral("]");
+	EXPECT_TRUE(all.isEmpty()) << joined(all).toStdString();
+}
+
+INSTANTIATE_TEST_SUITE_P(Window, NoWordIsCut,
+                         ::testing::Values(Look{"Library", {"home", "albums", "albums as a table", "album:1", "tracks", "tracks:chosen", "tracks with every column", "folders", "search:key"}},
+                                           Look{"Lists", {"artists", "artist:1", "composers", "playlists", "playlist:1", "rule", "radio", "radio:find:", "queue", "listening"}},
+                                           Look{"Playing", {"now", "lyrics", "visuals", "eq", "eq with a profile", "report", "disc", "disc:names", "mini"}},
+                                           Look{"Settings", {"rip", "names:1", "convert:album:1", "settings:general", "settings:library", "settings:output", "settings:sound", "settings:about"}}),
+                         [](const auto& of) { return std::string(of.param.name); });
 
 // The window speaks the language chosen, at once; counted things are counted in English too.
 TEST(Window, TheWindowSpeaksTheLanguageChosen) {
@@ -3413,7 +3639,9 @@ struct CdInTheWindow {
 		w.discs.lookNow();                               // (the window's own, which asks nobody: its notice now, not later)
 		discs->lookNow();
 		EXPECT_TRUE(discs->present());
-		EXPECT_TRUE(QTest::qWaitFor([&] { return !discs->lookingUp() && discs->editions().size() == offered; }, 10000));
+		EXPECT_TRUE(QTest::qWaitFor([&] { return !discs->lookingUp() && discs->editions().size() == offered; }, 10000))
+		    << (discs->present() ? "the disc is there" : "the disc is gone") << "; " << discs->state().toStdString() << (discs->lookingUp() ? " still asking" : "") << "; "
+		    << discs->said().toStdString() << "; " << discs->editions().size() << " albums of " << offered << "; the catalogue was asked " << catalogue.asked.size() << " times";
 		QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("disc")));
 		w.settle(250);
 	}

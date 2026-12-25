@@ -116,6 +116,14 @@
         <translation>Was in jeder Version neu ist</translation>
     </message>
     <message>
+        <source>Privacy</source>
+        <translation>Datenschutz</translation>
+    </message>
+    <message>
+        <source>Arietta&apos;s privacy policy</source>
+        <translation>Ariettas Datenschutzerklärung</translation>
+    </message>
+    <message>
         <source>Report a problem</source>
         <translation>Ein Problem melden</translation>
     </message>
@@ -1605,6 +1613,10 @@
             <numerusform>%n Titel ausgewählt</numerusform>
             <numerusform>%n Titel ausgewählt</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>More…</source>
+        <translation>Mehr…</translation>
     </message>
 </context>
 <context>
@@ -6474,10 +6486,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>%1 entfernen</translation>
     </message>
     <message>
-        <source>a player that is not in the list: its address on the network, like 192.168.1.20</source>
-        <translation>ein Player, der nicht in der Liste steht: seine Adresse im Netzwerk, etwa 192.168.1.20</translation>
-    </message>
-    <message>
         <source>Add</source>
         <translation>Hinzufügen</translation>
     </message>
@@ -7042,6 +7050,14 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>An ASIO® driver in the list is the device maker&apos;s own way to the device alone, with nothing of Windows&apos; in between. Arietta plays two channels through it, on its first two outputs, and native DSD where the driver takes it. ASIO is a registered trademark of Steinberg Media Technologies GmbH.</source>
         <translation>Ein ASIO®-Treiber in der Liste ist der eigene Weg des Geräteherstellers exklusiv zum Gerät, ohne etwas von Windows dazwischen. Arietta spielt darüber zwei Kanäle auf seinen ersten beiden Ausgängen, und natives DSD, wo der Treiber es annimmt. ASIO ist eine eingetragene Marke der Steinberg Media Technologies GmbH.</translation>
+    </message>
+    <message>
+        <source>A player that is not in the list</source>
+        <translation>Ein Player, der nicht in der Liste steht</translation>
+    </message>
+    <message>
+        <source>its address on the network, like 192.168.1.20</source>
+        <translation>seine Adresse im Netzwerk, etwa 192.168.1.20</translation>
     </message>
     <message>
         <source>Pairing…</source>

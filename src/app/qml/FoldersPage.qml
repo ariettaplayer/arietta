@@ -65,6 +65,10 @@ Item {
                 spacing: 6
                 Text {
                     textFormat: Text.PlainText
+                    // (A library folder is its whole path: cut in the middle where it is longer than the line, or it
+                    // went on under the buttons.)
+                    width: Math.min(implicitWidth, way.width - 20)
+                    elide: Text.ElideMiddle
                     text: crumb.modelData.name
                     color: crumb.last ? Theme.paper : crumbArea.containsMouse ? Theme.signal : Theme.dim
                     font.pixelSize: Theme.normal

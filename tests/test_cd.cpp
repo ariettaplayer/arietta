@@ -4,9 +4,11 @@
 // was built in), from images the tests write.
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <thread>
+#include <vector>
 
 #include "cd_test_image.h"
 #include "dolby_test_frames.h"
@@ -464,6 +466,49 @@ TEST(Cd, ADtsCdInTheDrive) {
 	const std::unique_ptr<Source> stream = open_bitstream(ref, *decoded, Coding::None);
 	EXPECT_EQ(stream->format().kind, SampleKind::Coded);
 	EXPECT_EQ(everything(*stream), bursts);
+}
+
+// Several threads open discs: the one that watches the drives, the player's, the ripper's. libcdio
+// up to 2.3 (Debian 13, Ubuntu 26.04 and Fedora 44 have such) takes a cue sheet apart with strtok, whose
+// place in the text is the whole program's: two at once read on in each other's lines, and a disc
+// that was there was refused.
+TEST(Cd, ADiscReadByManyThreadsAtOnceIsThatDisc) {
+	const cd_test::Disc image = cd_test::write_disc("cd-many-threads", std::vector<cd_test::Track>(8, cd_test::Track{"", "", 30}));
+	CdDisc alone;
+	ASSERT_TRUE(read_cd(image.cue, alone));
+	ASSERT_EQ(alone.tracks.size(), 8u);
+	std::atomic<int> refused{0}, another{0};
+	std::vector<std::thread> threads;
+	for (int t = 0; t < 4; ++t)
+		threads.emplace_back([&] {
+			for (int i = 0; i < 250; ++i) {
+				CdDisc disc;
+				if (!read_cd(image.cue, disc)) ++refused;
+				else if (disc.id != alone.id) ++another;
+			}
+		});
+	for (std::thread& t : threads) t.join();
+	EXPECT_EQ(refused, 0);
+	EXPECT_EQ(another, 0);
+}
+
+// The same libcdio ended the whole program ("Assertion `0' failed") where two threads had
+// something to say in its log at the same moment, if only that a drive cannot be opened.
+TEST(Cd, ManyThreadsRefusedAtOnceDoNotEndTheProgram) {
+#ifdef _WIN32
+	const std::string none = "Q:";
+#else
+	const std::string none = (test_files::temp_dir() / "no-such-drive").generic_string();
+#endif
+	std::atomic<int> refused{0};
+	std::vector<std::thread> threads;
+	for (int t = 0; t < 4; ++t)
+		threads.emplace_back([&] {
+			CdDisc disc;
+			for (int i = 0; i < 5000; ++i) refused += !read_cd(none, disc);
+		});
+	for (std::thread& t : threads) t.join();
+	EXPECT_EQ(refused, 4 * 5000);
 }
 
 #else

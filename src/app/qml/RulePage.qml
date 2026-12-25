@@ -75,12 +75,13 @@ Item {
         anchors.topMargin: 16
         spacing: 10
 
-        RowLayout {
+        Flow {
+            Layout.fillWidth: true
             spacing: 8
             Field {
                 id: name
                 visible: !page.playlistId
-                Layout.preferredWidth: 320
+                least: 320
                 hint: qsTr("Its name")
                 onAccepted: rule.forceActiveFocus()
             }
@@ -90,8 +91,8 @@ Item {
                 enabledNow: page.result.ok && (page.playlistId || name.text.trim().length > 0)
                 onClicked: page.keep()
             }
-            Label2 {
-                Layout.leftMargin: 12
+            RowWord {
+                leftPadding: 12
                 visible: page.result.ok
                 text: page.result.ok ? qsTr("finds %n track(s)", "", page.result.tracks) + (page.result.tracks > 0 ? "  ·  " + page.result.duration : "") : ""
                 color: page.result.tracks > 0 ? Theme.paper : Theme.dim

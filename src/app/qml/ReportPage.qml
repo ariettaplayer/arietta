@@ -172,7 +172,8 @@ Item {
                     onClicked: playback.countAgain()
                 }
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton {
                     text: page.live ? qsTr("Report") : qsTr("Live events")
@@ -206,7 +207,7 @@ Item {
                     enabledNow: !playback.reporting
                     onClicked: if (enabledNow) playback.makeReport()
                 }
-                Label2 { visible: playback.reporting; text: qsTr("asking the sound system and the driver") }
+                RowWord { visible: playback.reporting; text: qsTr("asking the sound system and the driver") }
             }
             Field {
                 Layout.fillWidth: true
@@ -233,7 +234,8 @@ Item {
                            + "(whether it opened, what the driver set the device to, how fast it took the samples). Arietta plays nothing meanwhile. Turn the volume down first all the same: "
                            + "a device that misreads a format can make noise of silence, and DSD silence read as PCM is a thump.")
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: !page.live && playback.checkable
                 // While music sounds the output is not free; paused, the music lets go of it for the check
@@ -262,10 +264,11 @@ Item {
                            + "(or the card's own loopback). Then whether every sample came back as it was sent, and if not, what became of it: a volume, dither, bits cut, "
                            + "resampling, samples lost or repeated, channels moved. Turn the volume down first and take off headphones.")
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: !page.live && playback.checkable
-                Label2 {
+                RowWord {
                     visible: playback.captures.length > 0
                     text: qsTr("Record from")
                 }
@@ -283,19 +286,18 @@ Item {
                     enabledNow: !playback.checking && page.outputFree
                     onClicked: if (enabledNow) playback.selfTest(page.capture)
                 }
-                Label2 {
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 860
-                    wrapMode: Text.Wrap
+                RowWord {
+                    width: Math.min(implicitWidth, parent.width, 860)
                     visible: playback.capturesKnown && playback.captures.length === 0
                     text: qsTr("Nothing here can record what this output plays: through PipeWire its own recording of the output does, and played directly an input of this computer does.")
                 }
             }
-            RowLayout {
+            Flow {
                 id: underWay
+                Layout.fillWidth: true
                 spacing: 8
                 visible: !page.live && playback.checkable && (playback.checking || !page.outputFree || playback.check.length > 0)
-                Label2 {
+                RowWord {
                     visible: !playback.checking && !page.outputFree
                     text: qsTr("Pause or stop the music first: the check needs the output to itself.")
                 }
@@ -313,7 +315,7 @@ Item {
                         copyCheckButton.said(qsTr("copied"))
                     }
                 }
-                Label2 { visible: playback.checking; text: playback.selfTesting ? qsTr("playing the pattern") : qsTr("checking") }
+                RowWord { visible: playback.checking; text: playback.selfTesting ? qsTr("playing the pattern") : qsTr("checking") }
             }
             TextPanel {
                 Layout.fillWidth: true

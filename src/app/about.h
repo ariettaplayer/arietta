@@ -19,6 +19,7 @@ class About : public QObject {
 	Q_PROPERTY(QString maker READ maker CONSTANT)            // who makes it, by the name they go by in public
 	Q_PROPERTY(QString address READ address CONSTANT)        // the project's public repository
 	Q_PROPERTY(QString site READ site CONSTANT)              // its website
+	Q_PROPERTY(QString privacyPage READ privacyPage CONSTANT)     // what goes where on the internet, and what is kept
 	Q_PROPERTY(QString releasesPage READ releasesPage CONSTANT)   // every release with what is new in it
 	Q_PROPERTY(QString problemPage READ problemPage CONSTANT)     // where a problem is reported
 	Q_PROPERTY(QString mail READ mail CONSTANT)              // where a problem can be written to without a GitHub account
@@ -39,6 +40,7 @@ public:
 	QString maker() const { return QStringLiteral("aposhtol"); }
 	QString address() const;
 	QString site() const;
+	QString privacyPage() const { return site() + QStringLiteral("privacy.html"); }
 	QString releasesPage() const { return address() + QStringLiteral("/releases"); }
 	QString problemPage() const { return address() + QStringLiteral("/issues/new/choose"); }
 	QString mail() const { return QStringLiteral("aposhtol@zohomail.eu"); }

@@ -192,7 +192,8 @@ Item {
         width: flick.width - 14
         spacing: 10
 
-        RowLayout {
+        Flow {
+            Layout.fillWidth: true
             spacing: 8
             TextButton { text: qsTr("Keep"); strong: true; enabledNow: page.anything && !page.waiting; onClicked: page.keep() }
             TextButton {
@@ -208,8 +209,8 @@ Item {
                 enabledNow: !page.waiting && !lookup.busy
                 onClicked: page.lookUp()
             }
-            Label2 {
-                Layout.leftMargin: 12
+            RowWord {
+                leftPadding: 12
                 visible: page.waiting
                 text: qsTr("Reading the files again")
                 color: Theme.signal
@@ -350,7 +351,8 @@ Item {
                             wrapMode: Text.Wrap
                             text: qsTr("\"Take these names\" puts what this edition says into the fields below, for you to look at. Nothing is kept before \"Keep\".")
                         }
-                        RowLayout {
+                        Flow {
+                            Layout.fillWidth: true
                             spacing: 8
                             TextButton { text: qsTr("Take these names"); strong: true; onClicked: { page.takeNames(); said(qsTr("taken")) } }
                             TextButton {
@@ -360,7 +362,7 @@ Item {
                                 visible: page.foundPicture.length > 0
                                 onClicked: page.takePicture = !page.takePicture
                             }
-                            Label2 { visible: page.foundPicture.length > 0; text: lookup.chosen.pictureSize ?? "" }
+                            RowWord { visible: page.foundPicture.length > 0; text: lookup.chosen.pictureSize ?? "" }
                         }
                     }
                 }
@@ -375,6 +377,7 @@ Item {
             spacing: 8
             visible: (page.names.corrected ?? 0) > 0 || library.writingNames || page.outcome.length > 0
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: page.plan === null && !library.writingNames
                 TextButton {
@@ -432,7 +435,8 @@ Item {
                             text: qsTr("Not written to, its names stay in Arietta: %1 (%2)").arg(modelData.file).arg(modelData.why)
                         }
                     }
-                    RowLayout {
+                    Flow {
+                        Layout.fillWidth: true
                         spacing: 8
                         TextButton {
                             text: qsTr("Write")
@@ -445,9 +449,10 @@ Item {
                 }
             }
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 12
                 visible: library.writingNames
-                Label2 { text: library.namesWriteText; color: Theme.signal }
+                Label2 { Layout.fillWidth: true; wrapMode: Text.Wrap; elide: Text.ElideNone; text: library.namesWriteText; color: Theme.signal }
                 TextButton { text: qsTr("Stop"); onClicked: library.stopWritingNames() }
             }
             Label2 {

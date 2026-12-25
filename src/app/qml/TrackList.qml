@@ -11,6 +11,7 @@ KeyedList {
     id: list
     property bool withAlbum: false
     property bool withFormat: withAlbum    // each track's kind and quality (an album's own page: where they differ)
+    readonly property int playsWidth: Math.max(70, Theme.wordWidth(qsTr("%n play(s)", "", 888)))
     property bool withPlays: false         // how often each was played (an album's own page)
     property string albumArtist
     signal played(int row)
@@ -212,7 +213,7 @@ KeyedList {
                 Label2 {
                     visible: list.withPlays && list.width >= 550
                     text: row.plays > 0 ? qsTr("%n play(s)", "", row.plays) : ""
-                    width: 70
+                    width: list.playsWidth
                     horizontalAlignment: Text.AlignRight
                 }
                 Label2 {

@@ -7,11 +7,13 @@ Rectangle {
     id: cover
     property string source
     property string name
+    property real taken: 0          // what stands at its foot where there is no picture takes this much of it
     color: Theme.raised
 
     Text {
         textFormat: Text.PlainText
         anchors.centerIn: parent
+        anchors.verticalCenterOffset: -cover.taken / 2
         visible: picture.status !== Image.Ready
         text: {
             const words = cover.name.split(/\s+/).filter(w => w.length > 0)
@@ -19,7 +21,7 @@ Rectangle {
         }
         color: Theme.faint
         font.family: Theme.face
-        font.pixelSize: Math.max(12, cover.width * 0.3)
+        font.pixelSize: Math.max(12, Math.min(cover.width * 0.3, (cover.height - cover.taken) * 0.5))
         font.weight: Font.Light
     }
     Image {

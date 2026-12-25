@@ -4,7 +4,6 @@
 
 #include <cdio/cdio.h>
 #include <cdio/cdtext.h>
-#include <cdio/logging.h>
 
 #include <algorithm>
 #include <chrono>
@@ -27,29 +26,13 @@
 #include <unistd.h>
 #endif
 
+#include "engine/libcdio_open.h"
+
 namespace arietta {
 
 namespace fs = std::filesystem;
 
 namespace {
-
-// libcdio says what it thinks of every drive it opens on the terminal; only its errors are kept.
-void quiet(cdio_log_level_t level, const char* message) {
-	if (level >= CDIO_LOG_ERROR && message) std::fprintf(stderr, "arietta: libcdio: %s\n", message);
-}
-void keep_libcdio_quiet() {
-	static std::once_flag once;
-	std::call_once(once, [] { cdio_log_set_handler(quiet); });
-}
-
-bool is_image(const std::string& device) {
-	return device.size() > 4 && (device.compare(device.size() - 4, 4, ".cue") == 0 || device.compare(device.size() - 4, 4, ".CUE") == 0);
-}
-
-CdIo_t* open_disc(const std::string& device) {
-	keep_libcdio_quiet();
-	return cdio_open(device.c_str(), is_image(device) ? DRIVER_BINCUE : DRIVER_DEVICE);
-}
 
 struct Closer {
 	void operator()(CdIo_t* p) const { cdio_destroy(p); }
@@ -130,7 +113,7 @@ public:
 		return made;
 	}
 	explicit CdReader(const std::string& device) : device_(device) {
-		cd_.reset(open_disc(device));
+		cd_.reset(open_through_libcdio(device));
 		if (!cd_) throw SourceError("the drive " + device + " could not be opened (is a disc in it?)");
 		CdToc toc;
 		if (!toc_of(cd_.get(), toc)) throw SourceError("the disc in " + device + " could not be read");
@@ -249,7 +232,7 @@ private:
 	enum class Now { Same, Other, None };
 	Now disc_now() {
 		if (slow_ms_ > 0) std::this_thread::sleep_for(std::chrono::milliseconds(slow_ms_));
-		Disc cd(open_disc(device_));
+		Disc cd(open_through_libcdio(device_));
 		CdToc toc;
 		if (!cd || !toc_of(cd.get(), toc)) return Now::None;
 		if (musicbrainz_disc_id(toc) != id_) return Now::Other;
@@ -467,7 +450,7 @@ std::vector<std::string> cd_drives() {
 
 DiscState disc_state(const std::string& device, bool* changed, bool known) {
 	if (changed) *changed = false;
-	if (is_image(device)) {
+	if (is_disc_image(device)) {
 		std::error_code ec;
 		return fs::exists(device, ec) ? DiscState::Disc : DiscState::Gone;
 	}
@@ -511,7 +494,7 @@ DiscState disc_state(const std::string& device, bool* changed, bool known) {
 	(void)known;
 	static std::mutex tables_mutex;
 	static std::map<std::string, std::string> tables;   // each drive's table at the last look
-	Disc cd(open_disc(device));
+	Disc cd(open_through_libcdio(device));
 	CdToc toc;
 	const bool read = cd && toc_of(cd.get(), toc);
 	std::string table;
@@ -541,7 +524,7 @@ bool read_cd(const std::string& device, CdDisc& disc, std::string* why) {
 	disc.device = device;
 	// For the tests: a drive that takes this many milliseconds to answer (one spinning up).
 	if (const char* slow = std::getenv("ARIETTA_CD_SLOW_TABLE")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
-	Disc cd(open_disc(device));
+	Disc cd(open_through_libcdio(device));
 	if (!cd) {
 		if (why) *why = "the drive could not be opened";
 		return false;
@@ -574,7 +557,7 @@ bool read_cd(const std::string& device, CdDisc& disc, std::string* why) {
 }
 
 bool eject_cd(const std::string& device, std::string* why) {
-	if (is_image(device)) {
+	if (is_disc_image(device)) {
 		if (why) *why = "an image of a disc has no tray";
 		return false;
 	}

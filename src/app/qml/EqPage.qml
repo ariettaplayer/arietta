@@ -255,12 +255,6 @@ Item {
             }
         }
 
-        Label2 {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            text: (playback.eqLowered > 0.05 ? qsTr("Played %1 dB lower, so that what the curve raises cannot clip.").arg(playback.eqLowered.toLocaleString(Qt.locale(), "f", 1)) : qsTr("The curve raises nothing, so nothing is played lower."))
-                  + " " + qsTr("Drag a mark to move its filter; the wheel over a mark makes it wider or narrower. Or type a number and press Enter. A change is heard at once, with a short gap in the music.")
-        }
         // What was changed is heard and not written down: that is the listener's to say.
         RowLayout {
             Layout.fillWidth: true
@@ -276,104 +270,120 @@ Item {
             TextButton { text: qsTr("As it was"); onClicked: playback.revertEq() }
         }
 
-        // The filters as numbers.
-        ListView {
+        // What is said of the filters, the filters as numbers, and what else can be done: in one place that
+        // scrolls, since the curve leaves little room under it in a small window (and the keys are followed
+        // there: Main.qml, showFocused).
+        Flickable {
             id: rows
             Layout.fillWidth: true
             Layout.fillHeight: true
-            model: playback.eqBands
+            contentHeight: below.implicitHeight
             clip: true
-            spacing: 6
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-            delegate: RowLayout {
-                id: row
-                required property int index
-                required property string kind
-                required property double hz
-                required property double gain
-                required property double q
-                required property bool hasGain
+            ColumnLayout {
+                id: below
                 width: rows.width - 12
-                spacing: 8
-                onHzChanged: hzField.text = page.hzText(hz)
-                onGainChanged: gainField.text = page.dbText(gain)
-                onQChanged: qField.text = page.qText(q)
-
+                spacing: 6
                 Label2 {
-                    Layout.preferredWidth: 22
-                    text: row.index + 1
-                    horizontalAlignment: Text.AlignRight
-                    font.pixelSize: Theme.normal
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: 4
+                    wrapMode: Text.Wrap
+                    text: (playback.eqLowered > 0.05 ? qsTr("Played %1 dB lower, so that what the curve raises cannot clip.").arg(playback.eqLowered.toLocaleString(Qt.locale(), "f", 1)) : qsTr("The curve raises nothing, so nothing is played lower."))
+                          + " " + qsTr("Drag a mark to move its filter; the wheel over a mark makes it wider or narrower. Or type a number and press Enter. A change is heard at once, with a short gap in the music.")
                 }
-                TextButton {
-                    Layout.preferredWidth: 120
-                    text: row.kind
-                    onClicked: playback.setEqBand(row.index, playback.nextEqKind(row.kind), row.hz, row.gain, row.q)
-                }
-                Field {
-                    id: hzField
-                    Layout.preferredWidth: 90
-                    hint: "Hz"
-                    Component.onCompleted: text = page.hzText(row.hz)
-                    // (All three: at Enter or with the keys gone elsewhere. A number left in a field
-                    // without Enter stayed shown while the filter kept its old value. Nothing changed:
-                    // nothing is heard anew, Playback::hearEq.)
-                    onEditingFinished: {
-                        const v = page.number(text)
-                        if (!isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, v, row.gain, row.q)
-                        text = page.hzText(row.hz)
-                    }
-                }
-                Label2 { text: "Hz" }
-                Field {
-                    id: gainField
-                    Layout.preferredWidth: 80
-                    opacity: row.hasGain ? 1 : 0.3
-                    enabled: row.hasGain
-                    hint: "dB"
-                    Component.onCompleted: text = page.dbText(row.gain)
-                    onEditingFinished: {
-                        const v = page.number(text)
-                        if (!isNaN(v)) playback.setEqBand(row.index, row.kind, row.hz, v, row.q)
-                        text = page.dbText(row.gain)
-                    }
-                }
-                Label2 { text: "dB"; opacity: row.hasGain ? 1 : 0.3 }
-                Field {
-                    id: qField
-                    Layout.preferredWidth: 80
-                    hint: "Q"
-                    Component.onCompleted: text = page.qText(row.q)
-                    onEditingFinished: {
-                        const v = page.number(text)
-                        if (!isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, row.hz, row.gain, v)
-                        text = page.qText(row.q)
-                    }
-                }
-                Label2 { text: qsTr("Q (higher: narrower)") }
-                Item { Layout.fillWidth: true }
-                TextButton {
-                    text: qsTr("Take out")
-                    enabledNow: playback.eqBands.count > 1
-                    onClicked: playback.removeEqBand(row.index)
-                }
-            }
-        }
+                Repeater {
+                    model: playback.eqBands
+                    RowLayout {
+                        id: row
+                        required property int index
+                        required property string kind
+                        required property double hz
+                        required property double gain
+                        required property double q
+                        required property bool hasGain
+                        Layout.fillWidth: true
+                        spacing: 8
+                        onHzChanged: hzField.text = page.hzText(hz)
+                        onGainChanged: gainField.text = page.dbText(gain)
+                        onQChanged: qField.text = page.qText(q)
 
-        RowLayout {
-            spacing: 8
-            TextButton { text: qsTr("Add a filter"); onClicked: playback.addEqBand() }
-            Item { Layout.preferredWidth: 12 }
-            Field {
-                Layout.preferredWidth: 240
-                hint: qsTr("Keep a copy under another name")
-                onAccepted: {
-                    if (text.trim().length > 0) playback.copyEq(playback.eqName, text)
-                    text = ""
+                        Label2 {
+                            Layout.preferredWidth: 22
+                            text: row.index + 1
+                            horizontalAlignment: Text.AlignRight
+                            font.pixelSize: Theme.normal
+                        }
+                        TextButton {
+                            Layout.preferredWidth: 120
+                            text: row.kind
+                            onClicked: playback.setEqBand(row.index, playback.nextEqKind(row.kind), row.hz, row.gain, row.q)
+                        }
+                        Field {
+                            id: hzField
+                            Layout.preferredWidth: 90
+                            hint: "Hz"
+                            Component.onCompleted: text = page.hzText(row.hz)
+                            // (All three: at Enter or with the keys gone elsewhere. A number left in a field
+                            // without Enter stayed shown while the filter kept its old value. Nothing changed:
+                            // nothing is heard anew, Playback::hearEq.)
+                            onEditingFinished: {
+                                const v = page.number(text)
+                                if (!isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, v, row.gain, row.q)
+                                text = page.hzText(row.hz)
+                            }
+                        }
+                        Label2 { text: "Hz" }
+                        Field {
+                            id: gainField
+                            Layout.preferredWidth: 80
+                            opacity: row.hasGain ? 1 : 0.3
+                            enabled: row.hasGain
+                            hint: "dB"
+                            Component.onCompleted: text = page.dbText(row.gain)
+                            onEditingFinished: {
+                                const v = page.number(text)
+                                if (!isNaN(v)) playback.setEqBand(row.index, row.kind, row.hz, v, row.q)
+                                text = page.dbText(row.gain)
+                            }
+                        }
+                        Label2 { text: "dB"; opacity: row.hasGain ? 1 : 0.3 }
+                        Field {
+                            id: qField
+                            Layout.preferredWidth: 80
+                            hint: "Q"
+                            Component.onCompleted: text = page.qText(row.q)
+                            onEditingFinished: {
+                                const v = page.number(text)
+                                if (!isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, row.hz, row.gain, v)
+                                text = page.qText(row.q)
+                            }
+                        }
+                        Label2 { text: rows.width > 780 ? qsTr("Q (higher: narrower)") : "Q" }
+                        Item { Layout.fillWidth: true }
+                        TextButton {
+                            text: qsTr("Take out")
+                            enabledNow: playback.eqBands.count > 1
+                            onClicked: playback.removeEqBand(row.index)
+                        }
+                    }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    spacing: 8
+                    TextButton { text: qsTr("Add a filter"); onClicked: playback.addEqBand() }
+                    Item { width: 12; height: 1 }
+                    Field {
+                        hint: qsTr("Keep a copy under another name")
+                        onAccepted: {
+                            if (text.trim().length > 0) playback.copyEq(playback.eqName, text)
+                            text = ""
+                        }
+                    }
+                    RowWord { text: playback.eqUnkept ? qsTr("the changes go into the copy, and this one stays as it was") : qsTr("to try changes on the copy and keep this one as it is") }
                 }
             }
-            Label2 { text: playback.eqUnkept ? qsTr("the changes go into the copy, and this one stays as it was") : qsTr("to try changes on the copy and keep this one as it is") }
         }
     }
 }

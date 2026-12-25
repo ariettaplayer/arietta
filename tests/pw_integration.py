@@ -2740,6 +2740,7 @@ def another_device_takes_the_clock_while_music_plays(t, inst, exe, files):
         return reached_as_sent(pcm, len(pcm) // 8)
 
     with StandInCards(t, inst, files) as cards:
+        cards.inst.force_rate(96000)                  # one rate before and after, whatever the system's own is
         two(cards)
         player = Player(cards.inst, exe, ['--target', 'card_a', wave_file])
 

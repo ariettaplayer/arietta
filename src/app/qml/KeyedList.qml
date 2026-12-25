@@ -173,6 +173,15 @@ ListView {
         visible: view.many && view.manyDeeds !== null
         height: visible ? deeds.implicitHeight + 20 : 0
         color: Theme.panel
+        // Where all of it would take more than two lines (a small window, longer words), what is done less often goes
+        // under "More…": the bar must leave the rows their room.
+        readonly property real whole: {
+            let sum = howMany.implicitWidth + none.implicitWidth
+            for (let i = 0; i < all.count; ++i) sum += (all.itemAt(i)?.implicitWidth ?? 0) + deeds.spacing
+            return sum
+        }
+        readonly property bool brief: all.count > 4 && whole > 1.8 * deeds.width
+        RowMenu { id: rest; ofButton: true }
         Rectangle { width: parent.width; height: 1; color: Theme.line }
         Flow {
             id: deeds
@@ -181,6 +190,7 @@ ListView {
             width: parent.width - 24
             spacing: 8
             Label2 {
+                id: howMany
                 height: 32
                 rightPadding: 8
                 verticalAlignment: Text.AlignVCenter
@@ -188,16 +198,20 @@ ListView {
                 text: qsTr("%n track(s) chosen", "", view.chosenCount) + (view.chosenSeconds > 0 ? " · " + library.timeText(view.chosenSeconds) : "")
             }
             Repeater {
+                id: all
                 model: chosenBar.visible ? view.manyDeeds() : []
                 TextButton {
                     id: deed
                     required property var modelData
+                    required property int index
+                    visible: index < 3 || !chosenBar.brief
                     text: modelData.text
                     enabledNow: modelData.enabled !== false
                     onClicked: modelData.act(deed)
                 }
             }
-            TextButton { text: qsTr("Choose none"); onClicked: view.chooseNone() }
+            TextButton { id: more; visible: chosenBar.brief; text: qsTr("More…"); onClicked: rest.offer(view.manyDeeds().slice(3), more) }
+            TextButton { id: none; text: qsTr("Choose none"); onClicked: view.chooseNone() }
         }
     }
 }

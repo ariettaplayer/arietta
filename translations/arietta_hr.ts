@@ -116,6 +116,14 @@
         <translation>Što je novo u svakom izdanju</translation>
     </message>
     <message>
+        <source>Privacy</source>
+        <translation>Privatnost</translation>
+    </message>
+    <message>
+        <source>Arietta&apos;s privacy policy</source>
+        <translation>Ariettina pravila privatnosti</translation>
+    </message>
+    <message>
         <source>Report a problem</source>
         <translation>Prijavite problem</translation>
     </message>
@@ -1624,6 +1632,10 @@
             <numerusform>Odabrane %n pjesme</numerusform>
             <numerusform>Odabrano %n pjesama</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>More…</source>
+        <translation>Više…</translation>
     </message>
 </context>
 <context>
@@ -7169,8 +7181,12 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
         <translation>Google Cast uređaji primaju do 96 kHz i 24 bita, AirPlay prijamnici 44,1 kHz i 16 bita (više se preuzorkuje i ditherira), i to prvim AirPlay načinom, koji većina njih prima: onaj koji prima samo AirPlay 2 nije na popisu.</translation>
     </message>
     <message>
-        <source>a player that is not in the list: its address on the network, like 192.168.1.20</source>
-        <translation>reproduktor koji nije na popisu: njegova adresa na mreži, npr. 192.168.1.20</translation>
+        <source>A player that is not in the list</source>
+        <translation>Reproduktor kojeg nema na popisu</translation>
+    </message>
+    <message>
+        <source>its address on the network, like 192.168.1.20</source>
+        <translation>njegova adresa na mreži, npr. 192.168.1.20</translation>
     </message>
     <message>
         <source>%1 is an endpoint of Arietta&apos;s own that is not paired with this Arietta yet. Type the six figures it shows (in the window where it runs):</source>

@@ -30,6 +30,8 @@
 # PROGRAM --builtin COMMAND ARGS runs one of Wine's own (reg) in the same prefix and sandbox, and
 # leaves Wine's background processes running: a test changes the registry under a program that
 # plays meanwhile.
+# GTEST_TOTAL_SHARDS and GTEST_SHARD_INDEX reach the program: a suite in parts beside each other, each in a
+# BUILD folder of its own (one program at a time in a prefix).
 # ARIETTA_WINE_QT_LOG=1 lets the app's own complaints through (a program with a window sends
 # them to the debugger otherwise).
 set -eu
@@ -134,7 +136,7 @@ if [ -n "$asio" ]; then
   wine_env wine reg add "$driver" /v CLSID /d "$clsid" /f >/dev/null
   wine_env wine reg add "$driver" /v Description /d "Arietta's stand-in" /f >/dev/null
 fi
-wine_env WINEPATH="$libraries" ${qt_log:+QT_FORCE_STDERR_LOGGING=1} ${ARIETTA_WASAPI_DEBUG:+ARIETTA_WASAPI_DEBUG=1} \
+wine_env WINEPATH="$libraries" ${GTEST_TOTAL_SHARDS:+GTEST_TOTAL_SHARDS=$GTEST_TOTAL_SHARDS GTEST_SHARD_INDEX=$GTEST_SHARD_INDEX} ${qt_log:+QT_FORCE_STDERR_LOGGING=1} ${ARIETTA_WASAPI_DEBUG:+ARIETTA_WASAPI_DEBUG=1} \
   ${asio:+ARIETTA_FAKE_ASIO="$(dos "$asio")"} \
   ${ARIETTA_WASAPI_FAULT:+ARIETTA_WASAPI_FAULT="$ARIETTA_WASAPI_FAULT"} \
   ${ARIETTA_DOP_TRUST_VIRTUAL:+ARIETTA_DOP_TRUST_VIRTUAL=$ARIETTA_DOP_TRUST_VIRTUAL} \

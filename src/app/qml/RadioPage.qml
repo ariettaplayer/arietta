@@ -65,21 +65,23 @@ Item {
         TextButton { choice: true; text: qsTr("Kept stations"); lit: !page.finding; onClicked: page.finding = false }
         TextButton { choice: true; text: qsTr("Find in the directory"); lit: page.finding; onClicked: page.find("") }
     }
-    Row {
+    // In as many lines as the window asks for: the lists below begin under them.
+    Flow {
         id: tools
         x: 24
         y: 62
+        width: parent.width - 48
         spacing: 8
         visible: !page.finding
         Field {
             id: name
-            width: 220
+            least: 220
             hint: qsTr("Its name")
             onAccepted: address.take()
         }
         Field {
             id: address
-            width: 380
+            least: 380
             hint: qsTr("Its address: https://...")
             onAccepted: page.keep()
         }
@@ -88,7 +90,9 @@ Item {
         TextButton { text: qsTr("Take in a station file"); onClicked: importer.open() }
     }
     Label2 {
-        anchors.centerIn: parent
+        // In the middle, but never over the buttons, which take a second line in a small window.
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.max(tools.y + tools.height + 20, (parent.height - height) / 2)
         width: parent.width - 80
         visible: !page.finding && library.stations.count === 0
         horizontalAlignment: Text.AlignHCenter
@@ -102,7 +106,7 @@ Item {
         id: list
         anchors.fill: parent
         anchors.margins: 12
-        anchors.topMargin: 112
+        anchors.topMargin: tools.y + tools.height + 16
         visible: !page.finding
         model: library.stations
         name: qsTr("Stations")
@@ -200,16 +204,17 @@ Item {
     }
 
     // --- The directory ------------------------------------------------------------------------
-    Row {
+    Flow {
         id: finder
         x: 24
         y: 62
+        width: parent.width - 48
         spacing: 8
         visible: page.finding
         property bool byGenre: false
         Field {
             id: looked
-            width: 380
+            least: 380
             hint: finder.byGenre ? qsTr("A genre: jazz, classical, news...") : qsTr("Words of its name")
             clearable: true
             onAccepted: stationFinder.search(text, finder.byGenre)
@@ -221,7 +226,7 @@ Item {
     Label2 {
         id: foundSaid
         x: 26
-        y: 104
+        y: finder.y + finder.height + 8
         width: parent.width - 52
         visible: page.finding
         text: stationFinder.said
@@ -229,7 +234,8 @@ Item {
         color: stationFinder.failed ? Theme.signal : Theme.dim
     }
     Label2 {
-        anchors.centerIn: parent
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.max(finder.y + finder.height + 36, (parent.height - height) / 2)
         width: parent.width - 80
         visible: page.finding && stationFinder.found.count === 0 && !stationFinder.busy && stationFinder.said.length === 0
         horizontalAlignment: Text.AlignHCenter
@@ -242,7 +248,7 @@ Item {
         id: foundList
         anchors.fill: parent
         anchors.margins: 12
-        anchors.topMargin: 132
+        anchors.topMargin: finder.y + finder.height + 36
         visible: page.finding
         model: stationFinder.found
         name: qsTr("Stations found")

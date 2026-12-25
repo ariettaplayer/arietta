@@ -154,7 +154,7 @@ Popup {
             spacing: 8
             Field {
                 id: name
-                width: 240
+                least: 240
                 hint: qsTr("A new playlist")
                 onAccepted: chooser.putIntoNew()
             }

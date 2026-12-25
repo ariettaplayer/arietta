@@ -110,6 +110,7 @@
 #include "library/scanner.h"
 #include "library/tags.h"
 #include "app/remote.h"
+#include "app/typeface.h"
 #include "engine/http_lite.h"
 #include "engine/net.h"
 #include "library/db.h"
@@ -7008,6 +7009,35 @@ TEST(App, ACdIsRipped) {
 	qunsetenv("ARIETTA_CD_DRIVES");
 }
 
+// The thread that watches the drives hands over what it saw by way of the window's events, so a look
+// made meanwhile (lookNow) is taken first. The older one must not undo it: nobody would put that
+// right, since the thread too goes by the later one from then on. (Seen on GitHub's Fedora on
+// 2026-12-24: the older look had misread the disc, and the window took it for gone.)
+TEST(App, AnOlderLookAtTheDrivesDoesNotUndoALaterOne) {
+	Shelf shelf("app-cd-older-look");
+	LibraryStore library(shelf.db);
+	const cd_test::Disc first = cd_test::write_disc("app-cd-older-look", {{"Song One", "", 300}}, "The First Disc", "Test Band");
+	const cd_test::Disc second = cd_test::write_disc("app-cd-later-look", {{"Song One", "", 450}}, "The Second Disc", "Test Band");
+	Lookup lookup(&library, QString::fromStdString((shelf.dir / "passing").generic_string()));
+	Playback playback(&library, {}, nowhere());
+	for (const bool taken_out : {false, true}) {
+		SCOPED_TRACE(taken_out ? "the later look sees no disc" : "the later look sees another disc");
+		qputenv("ARIETTA_CD_DRIVES", QByteArray(first.cue.c_str()));
+		Discs discs(&playback, &lookup, QString(), false);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the thread has looked: its answer waits for the window
+		EXPECT_FALSE(discs.present());
+		qputenv("ARIETTA_CD_DRIVES", taken_out ? QByteArray() : QByteArray(second.cue.c_str()));
+		discs.lookNow();
+		EXPECT_EQ(discs.title(), taken_out ? QString() : QStringLiteral("The Second Disc"));
+		QElapsedTimer clock;
+		clock.start();
+		while (clock.elapsed() < 100) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);   // now that answer comes
+		EXPECT_EQ(discs.title(), taken_out ? QString() : QStringLiteral("The Second Disc"));
+		EXPECT_EQ(discs.present(), !taken_out);
+	}
+	qunsetenv("ARIETTA_CD_DRIVES");
+}
+
 // Quitting while a drive takes seconds to answer (a slow drive spinning up) does not wait for it.
 // Until 2026-12-06 it did, and the music played on meanwhile.
 TEST(App, QuittingDoesNotWaitForASlowDrive) {
@@ -7040,6 +7070,7 @@ int main(int argc, char** argv) {
 	QGuiApplication app(argc, argv);
 	std::setlocale(LC_NUMERIC, "C");                              // as the app does (see main.cpp)
 	Languages english(QStringLiteral("en"));                      // as the app has: English, with its counted words
+	load_typeface();
 	::testing::InitGoogleTest(&argc, argv);
 	const int result = RUN_ALL_TESTS();
 	// There is no app.exec() here. Give the last offscreen window's Qt Quick

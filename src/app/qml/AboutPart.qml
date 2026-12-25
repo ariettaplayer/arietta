@@ -13,6 +13,8 @@ ColumnLayout {
     spacing: 12
     property bool licenceShown: false
     property bool copied: false
+    // In a small window the columns of its tables stand closer.
+    readonly property bool wide: width > 820
 
     // What each part is used for, in the window's words (about.h names it by a key).
     function useOf(key) {
@@ -101,6 +103,7 @@ ColumnLayout {
         TextButton { text: qsTr("Website"); name: qsTr("Arietta's website"); onClicked: Qt.openUrlExternally(about.site) }
         TextButton { text: qsTr("Source code"); name: qsTr("Arietta's source code"); onClicked: Qt.openUrlExternally(about.address) }
         TextButton { text: qsTr("What is new"); name: qsTr("What is new in each release"); onClicked: Qt.openUrlExternally(about.releasesPage) }
+        TextButton { text: qsTr("Privacy"); name: qsTr("Arietta's privacy policy"); onClicked: Qt.openUrlExternally(about.privacyPage) }
         TextButton { text: qsTr("Report a problem"); name: qsTr("Report a problem on GitHub"); onClicked: Qt.openUrlExternally(about.problemPage) }
         TextButton { text: qsTr("Write an email"); name: qsTr("Write an email about a problem to %1").arg(about.mail); onClicked: Qt.openUrlExternally(about.mailPage) }
         TextButton { visible: !about.store; text: qsTr("Support it"); name: qsTr("Support Arietta on Liberapay"); onClicked: Qt.openUrlExternally(about.supportPage) }
@@ -210,18 +213,24 @@ ColumnLayout {
                 text: modelData.name
                 color: Theme.paper
                 font.pixelSize: Theme.normal
-                Layout.preferredWidth: 260
-                Layout.maximumWidth: 260
+                Layout.preferredWidth: part.wide ? 260 : 170
+                Layout.maximumWidth: part.wide ? 260 : 170
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
             }
             Label2 {
                 text: modelData.version
                 font.pixelSize: Theme.normal
-                Layout.preferredWidth: 90
-                Layout.maximumWidth: 90
+                Layout.preferredWidth: part.wide ? 90 : 70
+                Layout.maximumWidth: part.wide ? 90 : 70
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
             }
             Label2 {
                 text: part.useOf(modelData.use)
                 font.pixelSize: Theme.normal
+                Layout.fillWidth: true
+                Layout.minimumWidth: 100
                 Layout.preferredWidth: 380
                 Layout.maximumWidth: 380
                 wrapMode: Text.Wrap
@@ -231,6 +240,8 @@ ColumnLayout {
                 text: part.licenceOf(modelData.licence)
                 font.pixelSize: Theme.normal
                 Layout.fillWidth: true
+                Layout.minimumWidth: 100
+                Layout.preferredWidth: 300
                 wrapMode: Text.Wrap
                 elide: Text.ElideNone
             }
@@ -254,19 +265,21 @@ ColumnLayout {
     }
     RowLayout {
         visible: about.system.length > 0
+        Layout.fillWidth: true
         spacing: 8
-        Label2 { text: qsTr("System"); Layout.preferredWidth: 260; font.pixelSize: Theme.normal }
-        Label2 { text: about.system; color: Theme.paper; font.pixelSize: Theme.normal }
+        Label2 { text: qsTr("System"); Layout.preferredWidth: part.wide ? 260 : 170; font.pixelSize: Theme.normal }
+        Label2 { text: about.system; color: Theme.paper; font.pixelSize: Theme.normal; Layout.fillWidth: true; wrapMode: Text.Wrap; elide: Text.ElideNone }
     }
     Repeater {
         model: about.places
         RowLayout {
             required property var modelData
+            Layout.fillWidth: true
             spacing: 8
             Label2 {
                 text: part.placeOf(modelData.what)
-                Layout.preferredWidth: 260
-                Layout.maximumWidth: 260
+                Layout.preferredWidth: part.wide ? 260 : 170
+                Layout.maximumWidth: part.wide ? 260 : 170
                 wrapMode: Text.Wrap
                 elide: Text.ElideNone
                 font.pixelSize: Theme.normal
@@ -275,6 +288,7 @@ ColumnLayout {
                 text: modelData.path
                 color: Theme.paper
                 font.pixelSize: Theme.normal
+                Layout.fillWidth: true
                 Layout.maximumWidth: 520
                 elide: Text.ElideMiddle
             }

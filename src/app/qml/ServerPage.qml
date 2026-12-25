@@ -15,7 +15,9 @@ Item {
     readonly property bool songsShown: view === "album" || (view === "search" && found === "songs")
     readonly property bool albumsShown: view === "albums" || view === "artist" || (view === "search" && found === "albums")
     readonly property bool artistsShown: view === "artists" || (view === "search" && found === "artists")
-    readonly property int listTop: view === "album" ? 214 : view === "search" ? 160 : view === "artist" ? 150 : 96
+    // Where the lists begin: under what stands above them, with a line more where its buttons need one.
+    readonly property int listTop: (view === "album" ? 214 + deeds.height - 42 : view === "search" ? 160 + kinds.height - 42 : view === "artist" ? 150 : 96)
+                                   + views.height - 34
 
     Component.onCompleted: if (servers.shown === "" && servers.kept.count > 0) servers.show(servers.kept.value(0, "key"))
 
@@ -26,10 +28,11 @@ Item {
     }
 
     // What to look at: the server (where there are several), its albums or artists, a search.
-    Row {
+    Flow {
         id: views
         x: 24
         y: 16
+        width: parent.width - 48
         spacing: 8
         Repeater {
             model: servers.kept.count > 1 ? servers.kept : null
@@ -47,7 +50,7 @@ Item {
         TextButton { choice: true; text: qsTr("Artists"); role: Accessible.PageTab; lit: page.view === "artists"; visible: servers.shown !== ""; onClicked: servers.showArtists() }
         Field {
             id: looked
-            width: 300
+            least: 300
             visible: servers.shown !== ""
             hint: qsTr("Words of a name on the server")
             clearable: true
@@ -72,9 +75,9 @@ Item {
     Item {
         id: head
         x: 24
-        y: 62
+        y: views.y + views.height + 12
         width: parent.width - 48
-        height: page.listTop - 62
+        height: page.listTop - y
         visible: page.view === "artist" || page.view === "album" || page.view === "search"
         Image {
             id: albumPicture
@@ -108,7 +111,9 @@ Item {
                 font.pixelSize: Theme.normal + 1
                 elide: Text.ElideRight
             }
-            Row {
+            Flow {
+                id: deeds
+                width: parent.width
                 visible: page.view === "album"
                 spacing: 8
                 topPadding: 8
@@ -116,7 +121,9 @@ Item {
                 TextButton { text: qsTr("Play next"); name: qsTr("Play the album next"); enabledNow: servers.tracks.count > 0; onClicked: servers.queueTracks(-1, true) }
                 TextButton { text: qsTr("Add to the queue"); name: qsTr("Add the album to the queue"); enabledNow: servers.tracks.count > 0; onClicked: servers.queueTracks(-1, false) }
             }
-            Row {
+            Flow {
+                id: kinds
+                width: parent.width
                 visible: page.view === "search"
                 spacing: 8
                 topPadding: 8

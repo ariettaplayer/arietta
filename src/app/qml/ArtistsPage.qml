@@ -23,10 +23,11 @@ BrowsePage {
         playback.setSetting("composersShown", yes ? "all" : "classical")
     }
 
-    Row {
+    Flow {
         id: choice
         x: 24
         y: 12
+        width: parent.width - 48
         spacing: 8
         TextButton {
             choice: true

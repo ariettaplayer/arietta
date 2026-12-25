@@ -31,9 +31,9 @@ KeyedList {
     property bool down: false
 
     readonly property int gap: 16
-    readonly property int yearWidth: 52
-    readonly property int tracksWidth: 80
-    readonly property int lengthWidth: 70
+    readonly property int yearWidth: Math.max(52, Theme.headingWidth(qsTr("Year")))
+    readonly property int tracksWidth: Math.max(80, Theme.headingWidth(qsTr("Tracks")))
+    readonly property int lengthWidth: Math.max(70, Theme.headingWidth(qsTr("Length")))
     readonly property int kindWidth: width > 900 ? 130 : 0
     readonly property real rest: width - 12 - 40 - yearWidth - tracksWidth - lengthWidth - kindWidth - 7 * gap
     readonly property real titleWidth: Math.max(80, rest * 0.55)

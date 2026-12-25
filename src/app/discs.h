@@ -124,6 +124,7 @@ private:
 		std::string device;            // "-": nothing changed since the last look
 		arietta::CdDisc disc;
 		arietta::DiscState state = arietta::DiscState::Gone;
+		quint64 look = 0;              // which look saw it, counted from 1
 	};
 	// What the watching thread works with. It is shared with the thread, so that a Discs that
 	// goes while a drive takes seconds to answer need not wait for it (the thread is let go and
@@ -139,6 +140,7 @@ private:
 		std::string said_device, said_id, said_why;
 		arietta::DiscState said_state = arietta::DiscState::Gone;
 		bool said_once = false;
+		quint64 looks = 0;
 		Found look(bool fresh);       // one look at every drive; `fresh`: say what is there even if it was said
 		void run();                   // the thread
 	};
@@ -166,6 +168,7 @@ private:
 	int heard_ = -1;
 	bool asked_ = false;                          // the lookup was asked about this disc
 	bool refused_ = false;                        // the listener said none of MusicBrainz's albums is this disc
+	quint64 taken_ = 0;                           // the look that what is shown was seen in
 
 	// The thread's own: what it last said to the window (it says nothing new while nothing changes).
 	std::shared_ptr<Watcher> watcher_;

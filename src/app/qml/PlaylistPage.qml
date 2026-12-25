@@ -66,7 +66,7 @@ BrowsePage {
         Field {
             id: name
             visible: !page.found
-            width: 220
+            least: 220
             hint: qsTr("Another name")
             onAccepted: {
                 if (text.trim().length > 0) library.renamePlaylist(page.list.playlistId, text)

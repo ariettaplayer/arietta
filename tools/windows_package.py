@@ -258,17 +258,21 @@ def main(build, root, out, make_zip, ffmpeg=None):
              'mingw-w64-NAME-VERSION.src.tar.zst. Their licences: licences\\libraries\\NAME.', '']
     for name, ver in sorted(used):
         lines.append('%s %s' % (name, ver))
-        lic = os.path.join(root, 'ucrt64', 'share', 'licenses', name)
-        if os.path.isdir(lic):
-            shutil.copytree(lic, os.path.join(out, 'licences', 'libraries', name))
+        # Its licence: MSYS2's packages have it, but for some, whose licences (from the libraries' own
+        # sources) are kept here. A library without one is not taken along unsaid.
+        for lic in (os.path.join(root, 'ucrt64', 'share', 'licenses', name), os.path.join(here, 'packaging', 'windows', 'licences', name)):
+            if os.path.isdir(lic) and os.listdir(lic):
+                shutil.copytree(lic, os.path.join(out, 'licences', 'libraries', name))
+                break
+        else:
+            sys.exit('%s: no licence of it in MSYS2\'s package; put the one from its sources into packaging/windows/licences/%s' % (name, name))
     if compiler:
         lines += ['', 'From the compiler (MinGW-w64 GCC %s): %s.' % (subprocess.run([TRIPLE + '-gcc', '-dumpversion'], check=True, capture_output=True, text=True).stdout.strip(), ', '.join(sorted(compiler))),
                   "GCC's runtime libraries are under the GNU GPL version 3 with the GCC Runtime Library Exception",
                   '(https://www.gnu.org/licenses/gcc-exception-3.1.html); winpthreads under its own licence',
                   '(licences\\libraries\\winpthreads).']
-        winpthreads = '/usr/share/licenses/mingw-w64-winpthreads'
-        if os.path.isdir(winpthreads):
-            shutil.copytree(winpthreads, os.path.join(out, 'licences', 'libraries', 'winpthreads'))
+        # (copytree fails where it is not there, as it should)
+        shutil.copytree('/usr/share/licenses/mingw-w64-winpthreads', os.path.join(out, 'licences', 'libraries', 'winpthreads'))
     if ours:
         # FFmpeg as built for Arietta: its sources, how it was configured, its licence.
         base = os.path.basename(ffmpeg)

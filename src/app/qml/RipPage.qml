@@ -210,6 +210,7 @@ Item {
 
             Label2 { Layout.topMargin: 12; text: qsTr("Where to"); caps: true; color: Theme.signal }
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton { text: qsTr("Choose a folder"); enabledNow: !page.working; onClicked: folderChooser.open() }
                 Label2 {
@@ -227,7 +228,8 @@ Item {
                 text: qsTr("If it is one of the library's folders, the album comes into the library by itself.")
             }
 
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 Layout.topMargin: 12
                 spacing: 8
                 TextButton {

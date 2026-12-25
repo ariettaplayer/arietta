@@ -13,7 +13,10 @@ Rectangle {
     signal editingFinished()           // Enter, or the keys gone elsewhere
     function take() { input.forceActiveFocus() }
 
-    implicitWidth: 240
+    // As wide as its hint needs in the language in use, and `least` at the least (a field whose hint is
+    // the only word of what belongs in it must show it whole).
+    property real least: 240
+    implicitWidth: Math.max(least, said.implicitWidth + 26)
     implicitHeight: 34
     color: Theme.panel
     border.color: input.activeFocus ? Theme.signal : Theme.line
@@ -48,8 +51,11 @@ Rectangle {
         }
         EditMenu { id: editMenu }
         Label2 {
+            id: said
             Accessible.ignored: true
             anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, input.width)
+            elide: Text.ElideRight
             visible: input.text.length === 0
             text: field.hint
             font.pixelSize: Theme.normal

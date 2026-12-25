@@ -187,7 +187,8 @@ Item {
         anchors.rightMargin: 36
         spacing: 10
         // The settings in four parts and About, one shown at a time; the part last looked at is kept.
-        RowLayout {
+        Flow {
+            Layout.fillWidth: true
             spacing: 8
             Repeater {
                 model: [{ key: "general", name: qsTr("General") }, { key: "library", name: qsTr("Library") },
@@ -298,9 +299,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("Language"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("Language")
                 Choice {
                     name: qsTr("Language")
                     lights: false
@@ -309,9 +309,8 @@ Item {
                     onChosen: value => languages.choose(value)
                 }
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("Text size"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("Text size")
                 Repeater {
                     model: [{ word: qsTr("Usual"), scale: 1.0 }, { word: qsTr("A little larger"), scale: 1.15 }, { word: qsTr("Large"), scale: 1.3 }, { word: qsTr("Largest"), scale: 1.5 }]
                     TextButton {
@@ -326,8 +325,10 @@ Item {
             // Qt takes its scale when a program starts: the size chosen comes with a fresh start.
             RowLayout {
                 visible: Math.abs(page.textSize - page.textSizeAtStart) > 0.01
+                Layout.fillWidth: true
                 spacing: 12
                 Label2 {
+                    Layout.fillWidth: true
                     Layout.maximumWidth: 640
                     font.pixelSize: Theme.normal
                     lineHeight: 1.2
@@ -343,22 +344,19 @@ Item {
                 }
             }
             // The ground: the system's dark or light, or one of them always (Theme.qml).
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("Colours"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("Colours")
                 TextButton { choice: true; text: qsTr("As the system's"); lit: ApplicationWindow.window?.themeChosen === "system"; onClicked: ApplicationWindow.window?.chooseTheme("system") }
                 TextButton { choice: true; text: qsTr("Dark", "the colours of the window"); lit: ApplicationWindow.window?.themeChosen === "dark"; onClicked: ApplicationWindow.window?.chooseTheme("dark") }
                 TextButton { choice: true; text: qsTr("Light", "the colours of the window"); lit: ApplicationWindow.window?.themeChosen === "light"; onClicked: ApplicationWindow.window?.chooseTheme("light") }
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("Contrast"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("Contrast")
                 TextButton { choice: true; text: qsTr("Usual"); lit: !Theme.more; onClicked: page.contrast(false) }
                 TextButton { choice: true; text: qsTr("More"); lit: Theme.more; onClicked: page.contrast(true) }
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("List spacing"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("List spacing")
                 TextButton {
                     choice: true
                     text: qsTr("Comfortable")
@@ -372,9 +370,8 @@ Item {
                     onClicked: { Theme.compact = true; playback.setSetting("compactRows", true) }
                 }
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("Now playing background"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("Now playing background")
                 TextButton {
                     choice: true
                     text: qsTr("Plain")
@@ -390,14 +387,12 @@ Item {
             }
             // The mini player (MiniPlayer.qml): shown in this window's place, and kept above the
             // other windows where a program may ask for that (desktop.h).
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("The mini player"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("The mini player")
                 TextButton { text: qsTr("Show it"); onClicked: desktop.mini = true }
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("Above other windows"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("Above other windows")
                 TextButton { choice: true; text: qsTr("Off"); lit: !desktop.miniAbove; onClicked: desktop.miniAbove = false }
                 TextButton { choice: true; text: qsTr("On"); lit: desktop.miniAbove; enabledNow: desktop.abovePossible; onClicked: desktop.miniAbove = true }
             }
@@ -421,21 +416,18 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("A note when a track begins"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("A note when a track begins")
                 TextButton { choice: true; text: qsTr("Off"); lit: !desktop.notes; onClicked: desktop.notes = false }
                 TextButton { choice: true; text: qsTr("On"); lit: desktop.notes; enabledNow: desktop.notesPossible; onClicked: desktop.notes = true }
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("An icon in the panel"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("An icon in the panel")
                 TextButton { choice: true; text: qsTr("Off"); lit: !desktop.tray; onClicked: desktop.tray = false }
                 TextButton { choice: true; text: qsTr("On"); lit: desktop.tray; onClicked: desktop.tray = true }
             }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("When the window is closed"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("When the window is closed")
                 TextButton { choice: true; text: qsTr("Arietta ends"); lit: !desktop.keepRunning; onClicked: desktop.keepRunning = false }
                 TextButton { choice: true; text: qsTr("The music plays on"); lit: desktop.keepRunning; onClicked: desktop.keepRunning = true }
             }
@@ -457,9 +449,8 @@ Item {
 
             // Where a long track that was left in the middle begins when it is started again.
             Label2 { text: qsTr("Playing"); caps: true; color: Theme.signal; Layout.topMargin: 28; font.pixelSize: Theme.normal }
-            RowLayout {
-                spacing: 8
-                Label2 { text: qsTr("A long track left in the middle"); Layout.preferredWidth: 260 }
+            SettingRow {
+                title: qsTr("A long track left in the middle")
                 TextButton { choice: true; text: qsTr("Begins again"); lit: !page.goOn; onClicked: page.setGoOn(false) }
                 TextButton { choice: true; text: qsTr("Goes on where it was left"); lit: page.goOn; onClicked: page.setGoOn(true) }
             }
@@ -476,10 +467,9 @@ Item {
 
             // A newer Arietta said (release_watch.h): nobody is asked unless switched on or "Look now" is pressed.
             Label2 { text: qsTr("New releases"); caps: true; color: Theme.signal; Layout.topMargin: 28; font.pixelSize: Theme.normal }
-            RowLayout {
+            SettingRow {
                 visible: !releases.store
-                spacing: 8
-                Label2 { text: qsTr("Say when a newer Arietta is out"); Layout.preferredWidth: 260 }
+                title: qsTr("Say when a newer Arietta is out")
                 TextButton { choice: true; text: qsTr("Off"); lit: !releases.on; onClicked: releases.on = false }
                 TextButton { choice: true; text: qsTr("On"); lit: releases.on; onClicked: releases.on = true }
                 TextButton { text: qsTr("Look now"); enabledNow: !releases.busy; onClicked: if (enabledNow) releases.lookNow() }
@@ -497,7 +487,8 @@ Item {
                       : releases.on ? qsTr("Arietta asks GitHub once a day whether a newer release is out, and says so here and in the bar. It sends nothing but its name and version, and downloads nothing.")
                       : qsTr("Off: nobody is asked. On, Arietta asks GitHub once a day whether a newer release is out, and says so here and in the bar; it sends nothing but its name and version, and downloads nothing. \"Look now\" asks once.")
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: !releases.store && releases.newer.length > 0
                 TextButton { text: qsTr("Its page"); onClicked: Qt.openUrlExternally(releases.page) }
@@ -515,7 +506,8 @@ Item {
 
             // Arietta from a phone: a page in the phone's browser that shows what plays and tells this Arietta what to do.
             Label2 { text: qsTr("Remote control: from a phone"); caps: true; color: Theme.signal; Layout.topMargin: 28; font.pixelSize: Theme.normal }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton { choice: true; text: qsTr("Off"); lit: !remote.on; onClicked: remote.on = false }
                 TextButton { choice: true; text: qsTr("On"); lit: remote.on; onClicked: remote.on = true }
@@ -533,6 +525,7 @@ Item {
             }
             RowLayout {
                 visible: remote.on && remote.addresses.length > 0
+                Layout.fillWidth: true
                 spacing: 14
                 Text {
                     textFormat: Text.PlainText
@@ -542,11 +535,15 @@ Item {
                     font.pixelSize: Theme.huge
                     font.letterSpacing: 4
                 }
-                TextButton { text: qsTr("Other figures"); onClicked: remote.newCode() }
-                TextButton {
-                    text: qsTr("Forget the %n phone(s) that were let in", "", remote.phones)
-                    visible: remote.phones > 0
-                    onClicked: remote.forgetPhones()
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TextButton { text: qsTr("Other figures"); onClicked: remote.newCode() }
+                    TextButton {
+                        text: qsTr("Forget the %n phone(s) that were let in", "", remote.phones)
+                        visible: remote.phones > 0
+                        onClicked: remote.forgetPhones()
+                    }
                 }
             }
             // The same as a code for the phone's camera: the address with the figures behind it.
@@ -606,13 +603,14 @@ Item {
                         + (listenbrainz.waiting > 0 ? " " + qsTr("%n listen(s) wait to be sent.", "", listenbrainz.waiting) : "")
                       : qsTr("Off: nothing is sent. With your token from listenbrainz.org (Settings, User token), what you listen to goes to your own account there, for your statistics and its recommendations: a track once half of it or four minutes were heard. What is heard while the computer is offline is sent later.")
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 // Also where the token kept is no longer taken: what waits goes with another of the same account.
                 visible: !listenbrainz.on || listenbrainz.connectAgain
                 Field {
                     id: tokenField
-                    Layout.preferredWidth: 360
+                    least: 360
                     hint: qsTr("your user token")
                     onAccepted: listenbrainz.connectWith(text)
                     // One that was taken does not stand there where another is asked for later.
@@ -627,7 +625,8 @@ Item {
                     onClicked: if (enabledNow) listenbrainz.connectWith(tokenField.text)
                 }
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: listenbrainz.on
                 TextButton {
@@ -665,7 +664,8 @@ Item {
                           + (lastfm.waiting > 0 ? " " + qsTr("%n scrobble(s) wait to be sent.", "", lastfm.waiting) : "")
                         : qsTr("Off: nothing is sent. Connect, and your browser opens Last.fm, where you allow Arietta; from then on what you listen to is scrobbled to your account there. What is heard while the computer is offline is sent later.")
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: lastfm.available
                 TextButton {
@@ -712,9 +712,10 @@ Item {
                 RowLayout {
                     required property var modelData
                     required property int index
+                    Layout.fillWidth: true
                     spacing: 8
                     Label2 { text: modelData.name; Layout.preferredWidth: 180; elide: Text.ElideRight }
-                    Label2 { text: modelData.command; color: Theme.dim; Layout.preferredWidth: 420; elide: Text.ElideRight }
+                    Label2 { text: modelData.command; color: Theme.dim; Layout.fillWidth: true; Layout.maximumWidth: 420; elide: Text.ElideRight }
                     TextButton {
                         text: qsTr("Remove")
                         name: qsTr("Remove %1 from the menus").arg(modelData.name)
@@ -726,16 +727,17 @@ Item {
                     }
                 }
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Field {
                     id: toolName
-                    Layout.preferredWidth: 180
+                    least: 180
                     hint: qsTr("its name in the menu")
                 }
                 Field {
                     id: toolCommand
-                    Layout.preferredWidth: 420
+                    least: 420
                     hint: qsTr("its command, such as: kid3 %F")
                     onAccepted: toolAdd.add()
                 }
@@ -775,9 +777,10 @@ Item {
                 ]
                 RowLayout {
                     required property var modelData
+                    Layout.fillWidth: true
                     spacing: 8
-                    Label2 { text: modelData[0]; Layout.preferredWidth: 260 }
-                    Label2 { text: modelData[1]; color: Theme.dim; Layout.maximumWidth: 600; wrapMode: Text.Wrap; font.pixelSize: Theme.normal; lineHeight: 1.2 }
+                    Label2 { text: modelData[0]; Layout.preferredWidth: 260; Layout.alignment: Qt.AlignTop; Layout.topMargin: 2; wrapMode: Text.Wrap; elide: Text.ElideNone }
+                    Label2 { text: modelData[1]; color: Theme.dim; Layout.fillWidth: true; Layout.maximumWidth: 600; wrapMode: Text.Wrap; font.pixelSize: Theme.normal; lineHeight: 1.2 }
                 }
             }
         }
@@ -879,7 +882,8 @@ Item {
                             wrapMode: Text.Wrap
                             text: folderRow.moving && folderRow.moving.notThereFirst ? qsTr("Not there, for instance: %1").arg(folderRow.moving.notThereFirst.slice(0, 5).join(", ")) : ""
                         }
-                        RowLayout {
+                        Flow {
+                            Layout.fillWidth: true
                             spacing: 8
                             TextButton {
                                 visible: folderRow.moving !== null && folderRow.moving.state === "ready" && folderRow.moving.there + folderRow.moving.reread > 0
@@ -898,7 +902,8 @@ Item {
                     }
                 }
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 Layout.topMargin: 6
                 spacing: 8
                 TextButton { text: qsTr("Add a folder"); strong: true; onClicked: chooser.open() }
@@ -1018,7 +1023,9 @@ Item {
                             wrapMode: Text.Wrap
                             text: qsTr("Send the album titles and artists to MusicBrainz? Arietta will fetch covers from the Cover Art Archive for close matches only. Existing pictures and music files stay unchanged.")
                         }
-                        RowLayout {
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
                             visible: batch.confirm
                             TextButton {
                                 text: qsTr("Fetch pictures")
@@ -1142,7 +1149,9 @@ Item {
                             + qsTr("Restore into a new profile. Your current library stays intact. For a moved music folder, use Find it elsewhere after the first scan.")
                     }
                 }
-                RowLayout {
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
                     visible: copies.undo || copies.stage === "preview" || copies.stage === "restored"
                     TextButton {
                         strong: true
@@ -1169,15 +1178,16 @@ Item {
             }
             Repeater {
                 model: servers.kept
-                RowLayout {
+                Flow {
                     id: serverRow
                     required property string key
                     required property string name
                     required property string address
                     required property string user
+                    Layout.fillWidth: true
                     spacing: 8
-                    Label2 { text: serverRow.name; Layout.preferredWidth: 180; elide: Text.ElideRight; color: Theme.paper }
-                    Label2 { text: qsTr("%1 as %2").arg(serverRow.address).arg(serverRow.user); color: Theme.dim; Layout.preferredWidth: 420; elide: Text.ElideMiddle }
+                    Label2 { text: serverRow.name; width: Math.min(180, serverRow.width); height: 34; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; color: Theme.paper }
+                    Label2 { text: qsTr("%1 as %2").arg(serverRow.address).arg(serverRow.user); color: Theme.dim; width: Math.min(420, serverRow.width); height: 34; verticalAlignment: Text.AlignVCenter; elide: Text.ElideMiddle }
                     TextButton {
                         text: qsTr("Show")
                         name: qsTr("Show the music on %1").arg(serverRow.name)
@@ -1192,7 +1202,7 @@ Item {
                         onClicked: servers.forget(serverRow.key)
                     }
                     Field {
-                        Layout.preferredWidth: 200
+                        least: 200
                         hint: qsTr("Another name for it")
                         onAccepted: {
                             if (text.trim().length > 0) servers.rename(serverRow.key, text)
@@ -1201,29 +1211,24 @@ Item {
                     }
                 }
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Field {
                     id: serverAddress
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 80
-                    Layout.preferredWidth: 300
+                    least: 300
                     hint: qsTr("its address: http://192.168.1.10:4533")
                     onAccepted: serverUser.take()
                 }
                 Field {
                     id: serverUser
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 80
-                    Layout.preferredWidth: 160
+                    least: 160
                     hint: qsTr("your name there")
                     onAccepted: serverPassword.take()
                 }
                 Field {
                     id: serverPassword
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 80
-                    Layout.preferredWidth: 160
+                    least: 160
                     hint: qsTr("your password there")
                     secret: true
                     onAccepted: page.addServer()
@@ -1263,7 +1268,8 @@ Item {
                 wrapMode: Text.Wrap
                 text: qsTr("Ratings, play counts and playlists that another player kept: Strawberry, Clementine, Rhythmbox, Kodi, the stickers of MPD, or the library list iTunes and MusicBee write. Its record is only read. A track rated here keeps its rating; plays are added, and taking in the same record again adds only what was played there since.")
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Repeater {
                     model: page.otherPlayers
@@ -1291,7 +1297,8 @@ Item {
                           : state === "done" ? qsTr("Taken in from %1:").arg(library.playerImport.player) : "")
                          + (state === "failed" ? "" : "\n") + (library.playerImport.lines || []).join("\n"))
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: (library.playerImport.state || "") === "plan" || (library.playerImport.state || "") === "done"
                 TextButton {
@@ -1324,9 +1331,11 @@ Item {
                 text: qsTr("Ratings that other programs wrote into the files themselves are taken when the files are read. The library's ratings can be written into the files as well, where other players look for them; each file is written as a copy that is checked, tags and audio, before it takes the file's place.")
             }
             RowLayout {
+                Layout.fillWidth: true
                 spacing: 12
                 visible: page.ratingsUnread > 0 && !library.scanning
                 Label2 {
+                    Layout.fillWidth: true
                     Layout.maximumWidth: 640
                     font.pixelSize: Theme.normal
                     lineHeight: 1.2
@@ -1377,7 +1386,8 @@ Item {
                     return lines.join("\n")
                 }
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: (library.ratingsWrite.state || "") !== "" && (library.ratingsWrite.state || "") !== "looking"
                 TextButton {
@@ -1405,7 +1415,8 @@ Item {
             Layout.minimumWidth: 0
             readonly property string searchPart: "output"
             visible: page.tab === searchPart
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 Layout.topMargin: 18
                 spacing: 14
                 Label2 { id: outputsHeading; text: qsTr("Where the sound goes"); caps: true; color: Theme.signal; font.pixelSize: Theme.normal }
@@ -1444,7 +1455,7 @@ Item {
                     required property bool chosen
                     required property bool added
                     width: outputList.width
-                    height: 50
+                    height: Math.max(50, words.implicitHeight + 16)
                     color: outputArea.containsMouse ? Theme.raised : "transparent"
                     // The two bars of the mark, lit for the one in use.
                     Column {
@@ -1457,6 +1468,7 @@ Item {
                         }
                     }
                     Column {
+                        id: words
                         x: 32
                         width: parent.width - 44 - (forget.visible ? forget.width + 12 : 0)
                         anchors.verticalCenter: parent.verticalCenter
@@ -1469,7 +1481,7 @@ Item {
                             font.pixelSize: Theme.normal
                             elide: Text.ElideRight
                         }
-                        Label2 { width: parent.width; text: row.detail }
+                        Label2 { width: parent.width; text: row.detail; wrapMode: Text.Wrap; elide: Text.ElideNone }
                     }
                     Press {
                         id: outputArea
@@ -1531,14 +1543,12 @@ Item {
                       + qsTr("The player keeps its own volume: turn it down before the first try. A jump or another track is heard a few seconds late there. DSD goes out as DSD if the player says it takes DSD files (and then has no volume of Arietta's), else as PCM. What the player does with the sound cannot be checked, so the mark's bars stay unlit. ")
                       + qsTr("Google Cast devices are sent up to 96 kHz and 24 bits, AirPlay receivers 44.1 kHz and 16 bits (more is resampled and dithered), and those by the first AirPlay's way, which most of them take: one that takes AirPlay 2 alone is not listed.")
             }
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.maximumWidth: 860
-                spacing: 8
+            SettingRow {
+                title: qsTr("A player that is not in the list")
                 Field {
                     id: playerAddress
-                    Layout.fillWidth: true
-                    hint: qsTr("a player that is not in the list: its address on the network, like 192.168.1.20")
+                    least: 300
+                    hint: qsTr("its address on the network, like 192.168.1.20")
                     onAccepted: addPlayerButton.clicked()
                 }
                 TextButton {
@@ -1641,7 +1651,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 // Quieter while "everything as DSD" is on, which raises the rate itself (and can still be set).
                 opacity: playback.toDsd === 0 ? 1 : 0.45
@@ -1726,7 +1737,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Repeater {
                     model: [{ word: qsTr("Off"), multiple: 0 }, { word: "DSD64", multiple: 64 }, { word: "DSD128", multiple: 128 }, { word: "DSD256", multiple: 256 }, { word: "DSD512", multiple: 512 }]
@@ -1760,7 +1772,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton { choice: true; text: qsTr("Goes out as PCM"); lit: !playback.dsdStays; onClicked: playback.setDsdStays(false) }
                 TextButton { choice: true; text: qsTr("Made anew as DSD"); lit: playback.dsdStays; onClicked: playback.setDsdStays(true) }
@@ -1783,7 +1796,8 @@ Item {
                 visible: playback.toDsd !== 0 || playback.dsdStays
                 text: qsTr("The modulator")
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 visible: playback.toDsd !== 0 || playback.dsdStays
                 spacing: 8
                 Repeater {
@@ -1830,7 +1844,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 visible: playback.outputKind === "airplay"
                 spacing: 8
                 Repeater {
@@ -1862,7 +1877,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton { choice: true; text: qsTr("Off"); lit: !playback.dop; onClicked: playback.setDop(false) }
                 TextButton { choice: true; text: qsTr("On"); lit: playback.dop; onClicked: playback.setDop(true) }
@@ -1889,7 +1905,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 visible: playback.outputKind === "alsa" && Qt.platform.os === "linux"
                 spacing: 8
                 TextButton { choice: true; text: qsTr("Off"); lit: !playback.cardVolume; onClicked: playback.setCardVolume(false) }
@@ -1916,7 +1933,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Repeater {
                     model: [{ word: qsTr("Standard"), filter: 0 }, { word: qsTr("Steep"), filter: 1 }, { word: qsTr("Wide"), filter: 2 }]
@@ -1942,7 +1960,8 @@ Item {
                       + qsTr(" Used wherever DSD becomes PCM: an output that takes no DSD, the volume turned down, the equaliser and the like. DSD that goes out as DSD is not touched.")
             }
             Label2 { text: qsTr("Its level") }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton { choice: true; text: qsTr("As on the disc"); lit: !playback.dsdUp; onClicked: playback.setDsdToPcm(playback.dsdFilter, false) }
                 TextButton { choice: true; text: qsTr("6 dB up"); lit: playback.dsdUp; onClicked: playback.setDsdToPcm(playback.dsdFilter, true) }
@@ -1966,7 +1985,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton { choice: true; text: qsTr("Decoded here"); lit: !playback.streams; onClicked: playback.setStreams(false) }
                 TextButton { choice: true; text: qsTr("As the file has it"); lit: playback.streams; onClicked: playback.setStreams(true) }
@@ -2007,7 +2027,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Repeater {
                     model: [{ word: qsTr("Off"), mode: 0 }, { word: qsTr("By tracks"), mode: 1 }, { word: qsTr("By albums"), mode: 2 }, { word: qsTr("Automatic"), mode: 3 }]
@@ -2019,7 +2040,7 @@ Item {
                         onClicked: playback.setLevelMode(modelData.mode)
                     }
                 }
-                Item { Layout.preferredWidth: 12 }
+                Item { width: 12; height: 1 }
                 TextButton {
                     text: library.measuring ? qsTr("Stop measuring") : library.measurementStopped ? qsTr("Resume measuring") : qsTr("Measure now")
                     enabledNow: !library.empty
@@ -2061,10 +2082,10 @@ Item {
                 text: library.loudnessText
                 color: library.measuring ? Theme.signal : Theme.dim
             }
-            RowLayout {
+            SettingRow {
                 visible: playback.levelMode !== 0
-                spacing: 8
-                Label2 { text: qsTr("How loud"); Layout.rightMargin: 10 }
+                title: qsTr("How loud")
+                titleWidth: 0
                 Repeater {
                     model: [{ word: "-23 LUFS", lufs: -23 }, { word: "-18 LUFS", lufs: -18 }, { word: "-14 LUFS", lufs: -14 }]
                     TextButton {
@@ -2135,7 +2156,8 @@ Item {
                     return lines.join("\n")
                 }
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: (library.loudnessWrite.state || "") !== "" && (library.loudnessWrite.state || "") !== "looking"
                 TextButton {
@@ -2164,7 +2186,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton {
                     choice: true
@@ -2197,7 +2220,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Repeater {
                     model: [{ word: qsTr("Off"), seconds: 0 }, { word: qsTr("2 s"), seconds: 2 }, { word: qsTr("4 s"), seconds: 4 },
@@ -2212,7 +2236,8 @@ Item {
                     }
                 }
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: playback.crossfade > 0
                 TextButton {
@@ -2258,7 +2283,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 TextButton {
                     choice: true
@@ -2327,7 +2353,8 @@ Item {
                     onClicked: playback.stepSpeedOf(false, 1)
                 }
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 visible: playback.speedPossible
                 TextButton {
@@ -2473,7 +2500,7 @@ Item {
                         Field {
                             id: presetName
                             visible: presetRow.renaming
-                            width: 220
+                            least: 220
                             hint: qsTr("Another name for it")
                             onAccepted: {
                                 if (text.trim().length > 0) playback.renamePreset(presetRow.modelData.name, text)
@@ -2547,7 +2574,7 @@ Item {
                 spacing: 8
                 Field {
                     id: newPreset
-                    width: 240
+                    least: 240
                     hint: qsTr("A name for what is set now")
                     onAccepted: if (text.trim().length > 0 && playback.keepPreset(text)) text = ""
                 }
@@ -2597,7 +2624,7 @@ Item {
                 }
                 Field {
                     visible: playback.eqName.length > 0
-                    width: 200
+                    least: 200
                     hint: qsTr("Another name for it")
                     onAccepted: {
                         if (text.trim().length > 0) playback.renameEq(playback.eqName, text)
@@ -2642,12 +2669,13 @@ Item {
                       + qsTr(" A profile is a text file as Equalizer APO and the AutoEq project write them (for headphones: the file called ParametricEQ.txt).")
             }
             // A profile for one's headphones from the AutoEq project (headphone_lookup.h): only when asked.
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 Layout.topMargin: 8
                 spacing: 8
                 Field {
                     id: headphoneWords
-                    Layout.preferredWidth: 320
+                    least: 320
                     hint: qsTr("Your headphones' name")
                     onAccepted: headphones.search(text)
                 }
@@ -2724,7 +2752,8 @@ Item {
                 font.pixelSize: Theme.normal
                 color: Theme.signal
             }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: 8
                 Repeater {
                     model: [{ word: qsTr("Off"), strength: 0 }, { word: qsTr("Light"), strength: 1 }, { word: qsTr("Medium"), strength: 2 }, { word: qsTr("Strong"), strength: 3 }]
@@ -2762,7 +2791,8 @@ Item {
                 columnSpacing: 18
                 rowSpacing: 8
                 Label2 { text: qsTr("The centre") }
-                RowLayout {
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 8
                     Repeater {
                         model: [{ word: "-3 dB", db: -3 }, { word: "-4.5 dB", db: -4.5 }, { word: "-6 dB", db: -6 }]
@@ -2776,7 +2806,8 @@ Item {
                     }
                 }
                 Label2 { text: qsTr("The surrounds") }
-                RowLayout {
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 8
                     Repeater {
                         model: [{ word: "-3 dB", db: -3 }, { word: "-6 dB", db: -6 }, { word: qsTr("Left out"), db: -100 }]
@@ -2790,7 +2821,8 @@ Item {
                     }
                 }
                 Label2 { text: qsTr("The bass channel") }
-                RowLayout {
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 8
                     TextButton { choice: true; text: qsTr("Left out"); lit: !playback.mixLfe; onClicked: playback.setMixLevels(playback.mixCentre, playback.mixSurrounds, false) }
                     TextButton { choice: true; text: qsTr("Mixed in"); lit: playback.mixLfe; onClicked: playback.setMixLevels(playback.mixCentre, playback.mixSurrounds, true) }
@@ -2838,7 +2870,7 @@ Item {
                 }
                 Field {
                     visible: playback.correctionName.length > 0
-                    width: 200
+                    least: 200
                     hint: qsTr("Another name for it")
                     onAccepted: {
                         if (text.trim().length > 0) playback.renameCorrection(playback.correctionName, text)

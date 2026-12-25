@@ -61,7 +61,6 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QFontDatabase>
 #include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -117,6 +116,7 @@
 #include "app/lookup_client.h"
 #include "app/playback.h"
 #include "app/remote.h"
+#include "app/typeface.h"
 #include "engine/system_audio.h"
 #include "engine/upnp_output.h"
 #include "engine/version.h"
@@ -468,9 +468,8 @@ static int run(int argc, char** argv, QStringList& again) {
 	quit_when_told(app);
 #endif
 
-	for (const char* weight : {"Light", "Regular", "Bold"})
-		if (QFontDatabase::addApplicationFont(QStringLiteral(":/arietta/branding/font/AriettaSans-%1.ttf").arg(QLatin1String(weight))) < 0)
-			std::fprintf(stderr, "arietta: the typeface Arietta Sans (%s) could not be loaded\n", weight);
+	for (const QString& weight : load_typeface())
+		std::fprintf(stderr, "arietta: the typeface Arietta Sans (%s) could not be loaded\n", qPrintable(weight));
 
 	// An output named here is used for this run; otherwise the one chosen in the app last time.
 	OutputChoice output;

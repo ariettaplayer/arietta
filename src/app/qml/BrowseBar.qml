@@ -59,7 +59,7 @@ Column {
         spacing: 8
         Field {
             id: words
-            width: 156
+            least: 156
             hint: bar.which === "albums" ? qsTr("Filter albums") : qsTr("Filter tracks")
             clearable: true
             text: bar.view.words ?? ""

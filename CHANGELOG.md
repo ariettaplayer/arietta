@@ -4,6 +4,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Changes
 
+## 0.6.5 (2026-12-25)
+
+If you come from 0.6.3 or older: the first start brings your library up to date, and older versions cannot open it
+afterwards. The library as it was stays beside it.
+
+- **Words are shown whole** in German and Croatian and in small windows, where buttons, headings and explanations were cut
+  off or ran out of the window. With an audio CD in the drive and a music server added, "Settings" no longer slides under
+  the player's bar.
+- **Several tracks chosen in a small window**: what is done less often is under "More…", so the list keeps its room.
+- **Speex files** play in the Flatpak and on Windows too.
+- **Debian and Ubuntu packages**: Arietta could end when two parts of it looked at an audio CD at the same moment.
+- Settings, About has a link to Arietta's privacy policy.
+- The Windows folder and installer carry the licence texts of every library in them; six were missing.
+
 ## 0.6.4 (2026-12-24)
 
 Most of this release mends faults found by going through all of Arietta's code. Update before you write tags into WAV, Ogg,

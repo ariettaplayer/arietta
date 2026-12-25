@@ -74,8 +74,10 @@ packaging/windows/manifest.rc
 cmake/windows-cross.cmake
 packaging/ffmpeg/configure.sh
 packaging/windows/arietta.nsi
+packaging/windows/licences/
 tools/msys2_fetch.py
 tools/source_archive.py
 tools/windows_package.py
 tools/windows_installer.py
+tools/windows_store.py
 tools/public-files.txt
