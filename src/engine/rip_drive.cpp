@@ -150,6 +150,7 @@ public:
 	}
 
 	DriveIdentity identity() const override { return identity_; }
+	bool image() const override { return image_; }
 	const CdToc& toc() const override { return toc_; }
 	std::string device() const override { return device_; }
 

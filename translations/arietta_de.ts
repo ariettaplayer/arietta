@@ -192,8 +192,8 @@
         <translation>Die GNU General Public License</translation>
     </message>
     <message>
-        <source>ASIO compatible</source>
-        <translation>ASIO-kompatibel</translation>
+        <source>Names of albums and discs come from MusicBrainz (its names CC0, its genres CC BY-NC-SA 3.0), rips are checked against AccurateRip and the CUETools database, stations come from radio-browser.info and the words of songs from LRCLIB: each only when you ask for it, but for the names of a CD, which are looked up when it is put in. SACD, DSD, Dolby, DTS, Google Cast, AirPlay and other names of formats and products are trademarks of their owners; Arietta is not affiliated with any of them.</source>
+        <translation>Namen von Alben und CDs kommen von MusicBrainz (seine Namen CC0, seine Genres CC BY-NC-SA 3.0), Rips werden mit AccurateRip und der CUETools-Datenbank verglichen, Sender kommen von radio-browser.info und Liedtexte von LRCLIB: jeweils nur, wenn Sie danach fragen, außer den Namen einer CD, die beim Einlegen nachgeschlagen werden. SACD, DSD, Dolby, DTS, Google Cast, AirPlay und andere Namen von Formaten und Produkten sind Marken ihrer Inhaber; Arietta ist mit keinem von ihnen verbunden.</translation>
     </message>
     <message>
         <source>ASIO is a registered trademark of Steinberg Media Technologies GmbH.</source>
@@ -202,10 +202,6 @@
     <message>
         <source>Made with</source>
         <translation>Gebaut mit</translation>
-    </message>
-    <message>
-        <source>Names of albums and discs come from MusicBrainz (its names CC0, its genres CC BY-NC-SA 3.0), rips are checked against AccurateRip and the CUETools database, stations come from radio-browser.info and the words of songs from LRCLIB: each only when you ask for it. SACD, DSD, Dolby, DTS, Google Cast, AirPlay and other names of formats and products are trademarks of their owners; Arietta is not affiliated with any of them.</source>
-        <translation>Namen von Alben und CDs kommen von MusicBrainz (seine Namen CC0, seine Genres CC BY-NC-SA 3.0), Rips werden mit AccurateRip und der CUETools-Datenbank verglichen, Sender kommen von radio-browser.info und Liedtexte von LRCLIB: jeweils nur, wenn Sie danach fragen. SACD, DSD, Dolby, DTS, Google Cast, AirPlay und andere Namen von Formaten und Produkten sind Marken ihrer Inhaber; Arietta ist mit keinem von ihnen verbunden.</translation>
     </message>
     <message>
         <source>On this computer</source>
@@ -565,6 +561,10 @@
         <translation>Alle zeigen</translation>
     </message>
     <message>
+        <source>Where is your music?</source>
+        <translation>Wo liegt Ihre Musik?</translation>
+    </message>
+    <message>
         <source>Tell Arietta where your music is.</source>
         <translation>Sagen Sie Arietta, wo Ihre Musik liegt.</translation>
     </message>
@@ -578,6 +578,23 @@
     <message>
         <source>Open artist %1</source>
         <translation>Künstler %1 öffnen</translation>
+    </message>
+</context>
+<context>
+    <name>ArtistPage</name>
+    <message numerus="yes">
+        <source>%n album(s)</source>
+        <translation>
+            <numerusform>%n Album</numerusform>
+            <numerusform>%n Alben</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n Titel</numerusform>
+            <numerusform>%n Titel</numerusform>
+        </translation>
     </message>
 </context>
 <context>
@@ -603,6 +620,14 @@
         <translation>Alle Komponisten</translation>
     </message>
     <message>
+        <source>List</source>
+        <translation>Liste</translation>
+    </message>
+    <message>
+        <source>Tiles</source>
+        <translation>Kacheln</translation>
+    </message>
+    <message>
         <source>No composer of classical music was found. A composer is listed here for a track that names its work (the WORK tag, which MusicBrainz Picard writes for classical recordings) or whose genre is classical music. “Every composer” lists the writers of songs too.</source>
         <translation>Kein Komponist klassischer Musik gefunden. Ein Komponist steht hier, wenn ein Titel sein Werk nennt (das Tag WORK, das MusicBrainz Picard für klassische Aufnahmen schreibt) oder sein Genre klassische Musik ist. „Alle Komponisten“ führt auch die Schreiber von Liedern auf.</translation>
     </message>
@@ -619,6 +644,13 @@
             <numerusform>%n Titel</numerusform>
             <numerusform>%n Titel</numerusform>
         </translation>
+    </message>
+</context>
+<context>
+    <name>AsioLogo</name>
+    <message>
+        <source>ASIO compatible</source>
+        <translation>ASIO-kompatibel</translation>
     </message>
 </context>
 <context>
@@ -1123,6 +1155,10 @@
 <context>
     <name>DiscPage</name>
     <message>
+        <source>CD</source>
+        <translation>CD</translation>
+    </message>
+    <message>
         <source>Arietta was built without libcdio, which reads audio CDs.</source>
         <translation>Arietta wurde ohne libcdio gebaut, das Audio-CDs liest.</translation>
     </message>
@@ -1328,6 +1364,1714 @@
     </message>
 </context>
 <context>
+    <name>EngineWords</name>
+    <message>
+        <source>the sound system changed outputs during playback. A brief interruption is possible.</source>
+        <translation>das Audiosystem hat während der Wiedergabe die Ausgabe gewechselt. Eine kurze Unterbrechung ist möglich.</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale in decoding, as loud masters do in lossy files (measured by Arietta, it is played just low enough for them)</source>
+        <translation>Anzahl der Samples über Vollaussteuerung beim Decodieren: %1. Das kommt bei laut gemasterter, verlustbehaftet komprimierter Musik vor. Arietta hat die Spitzen gemessen und senkt den Pegel nur so weit wie nötig</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale behind %2</source>
+        <translation>Samples über Vollaussteuerung: %1. Gemessen nach der Verarbeitungsstufe „%2“</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale in the conversion from DSD</source>
+        <translation>Samples über Vollaussteuerung bei der Umwandlung aus DSD: %1</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale in the conversion from DSD (6 dB up)</source>
+        <translation>Samples über Vollaussteuerung bei der Umwandlung aus DSD mit 6 dB Verstärkung: %1</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) were at or beyond full scale and were clipped in the reduction to %2 bits</source>
+        <translation>Anzahl der Samples bei oder über Vollaussteuerung, die bei der Reduktion auf %2 Bit begrenzt wurden: %1</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale after resampling</source>
+        <translation>Samples über Vollaussteuerung nach der Abtastratenwandlung: %1</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) were louder than DSD can carry and were rounded off</source>
+        <translation>Anzahl der Samples über dem DSD-Maximalpegel, deren Spitzen abgerundet wurden: %1</translation>
+    </message>
+    <message>
+        <source>%1 time(s) the modulator that makes the DSD was driven too hard and distorted for a moment</source>
+        <translation>Anzahl der Übersteuerungen des DSD-Modulators mit kurzzeitigen Verzerrungen: %1</translation>
+    </message>
+    <message>
+        <source>the output ran out of audio for %1 in total</source>
+        <translation>Die Audioausgabe blieb insgesamt %1 lang ohne Audiodaten</translation>
+    </message>
+    <message>
+        <source>recovered from %1 device underrun</source>
+        <translation>Wiedergabe nach %1 Pufferunterlauf am Gerät fortgesetzt</translation>
+    </message>
+    <message>
+        <source>recovered from %1 device underruns</source>
+        <translation>Wiedergabe nach %1 Pufferunterläufen am Gerät fortgesetzt</translation>
+    </message>
+    <message>
+        <source>native DSD has no volume in the player: the volume stays at full, the DAC&apos;s own applies</source>
+        <translation>Bei nativem DSD bleibt die Lautstärke im Player auf Maximum. Stellen Sie die Lautstärke am DAC ein</translation>
+    </message>
+    <message>
+        <source>%1; carrying on another way</source>
+        <translation>%1. Die Wiedergabe wird auf andere Weise fortgesetzt</translation>
+    </message>
+    <message>
+        <source>output failed: %1</source>
+        <translation>Ausgabe fehlgeschlagen: %1</translation>
+    </message>
+    <message>
+        <source>this output does not take the %1 stream as it is now (%2); decoding it here instead</source>
+        <translation>Dieser Ausgang akzeptiert den unveränderten %1-Datenstrom derzeit nicht (%2). Arietta decodiert ihn deshalb selbst</translation>
+    </message>
+    <message>
+        <source>a station is heard as it comes, at its own speed and pitch</source>
+        <translation>Radiosender werden mit unveränderter Geschwindigkeit und Tonhöhe wiedergegeben</translation>
+    </message>
+    <message>
+        <source>this output has no loudspeakers for all the channels of this audio (%1)</source>
+        <translation>Für die Kanalbelegung dieser Aufnahme (%1) stehen an diesem Ausgang nicht genügend passende Lautsprecher zur Verfügung</translation>
+    </message>
+    <message>
+        <source>%1, and this audio is %2</source>
+        <translation>%1. Kanalbelegung der Aufnahme: %2</translation>
+    </message>
+    <message>
+        <source>%1; Arietta mixes it down to %2 itself</source>
+        <translation>%1. Arietta mischt die Kanäle selbst auf folgendes Format herunter: %2</translation>
+    </message>
+    <message>
+        <source>%1; Arietta mixes it down to %2 itself, for which the DSD is converted to PCM</source>
+        <translation>%1. Arietta wandelt DSD in PCM um und mischt die Kanäle selbst auf folgendes Format herunter: %2</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which DSD as DSD cannot follow: the DSD is converted to PCM for that and made into %1 again</source>
+        <translation>Die Lautstärke ist reduziert. Da sich der Pegel bei direkter DSD-Ausgabe nicht ändern lässt, wandelt Arietta DSD in PCM und anschließend wieder in %1 um</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which DSD as DSD cannot follow: converting DSD to PCM meanwhile</source>
+        <translation>Solange die Lautstärke reduziert ist, wandelt Arietta DSD in PCM um. Bei direkter DSD-Ausgabe lässt sich die Lautstärke nicht ändern</translation>
+    </message>
+    <message>
+        <source>%1 is on: the DSD is converted to PCM for that and made into %2 again</source>
+        <translation>Aktiv: %1. Für die Verarbeitung wandelt Arietta DSD in PCM und anschließend wieder in %2 um</translation>
+    </message>
+    <message>
+        <source>%1 are on: the DSD is converted to PCM for that and made into %2 again</source>
+        <translation>Aktiv: %1. Für die Verarbeitung wandelt Arietta DSD in PCM und anschließend wieder in %2 um</translation>
+    </message>
+    <message>
+        <source>%1 is on and works on PCM only: converting DSD to PCM meanwhile</source>
+        <translation>Aktiv: %1. Diese Funktion erfordert PCM. Solange sie aktiv ist, wandelt Arietta DSD in PCM um</translation>
+    </message>
+    <message>
+        <source>%1 are on and work on PCM only: converting DSD to PCM meanwhile</source>
+        <translation>Aktiv: %1. Diese Funktionen erfordern PCM. Solange sie aktiv sind, wandelt Arietta DSD in PCM um</translation>
+    </message>
+    <message>
+        <source>playing DSD as loud as the rest: it is converted to PCM for that and made into %1 again</source>
+        <translation>Damit DSD genauso laut klingt wie die übrigen Titel, wandelt Arietta es in PCM und anschließend wieder in %1 um</translation>
+    </message>
+    <message>
+        <source>playing DSD as loud as the rest means converting it to PCM, as asked</source>
+        <translation>Um die Lautstärke von DSD wie gewünscht an die übrigen Titel anzugleichen, wandelt Arietta DSD in PCM um</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, and the device&apos;s own volume cannot follow it now: the DSD is converted to PCM for that and made into %1 again</source>
+        <translation>Die Lautstärke ist reduziert, lässt sich aber derzeit nicht am Gerät anpassen. Deshalb wandelt Arietta DSD in PCM und anschließend wieder in %1 um</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, and the device&apos;s own volume cannot follow it now: converting DSD to PCM meanwhile</source>
+        <translation>Die Lautstärke ist reduziert, lässt sich aber derzeit nicht am Gerät anpassen. Deshalb wandelt Arietta DSD vorübergehend in PCM um</translation>
+    </message>
+    <message>
+        <source>%1 does not reach DSD that goes out as DSD</source>
+        <translation>Bei direkter DSD-Ausgabe bleibt folgende Funktion ohne Wirkung: %1</translation>
+    </message>
+    <message>
+        <source>%1 do not reach DSD that goes out as DSD</source>
+        <translation>Bei direkter DSD-Ausgabe bleiben folgende Funktionen ohne Wirkung: %1</translation>
+    </message>
+    <message>
+        <source>this output does not take native DSD now (%1); converting DSD to PCM instead</source>
+        <translation>Dieser Ausgang akzeptiert derzeit kein natives DSD (%1). Arietta wandelt DSD stattdessen in PCM um</translation>
+    </message>
+    <message>
+        <source>this output does not take native DSD now (%1); converting DSD to PCM instead, and that to %2</source>
+        <translation>Dieser Ausgang akzeptiert derzeit kein natives DSD (%1). Arietta wandelt DSD stattdessen zuerst in PCM und dann in %2 um</translation>
+    </message>
+    <message>
+        <source>upsampling to %1 was asked for, which this output does not take: %2 goes out as it is</source>
+        <translation>Dieser Ausgang unterstützt das gewünschte Upsampling auf %1 nicht. Die Abtastrate bleibt bei %2</translation>
+    </message>
+    <message>
+        <source>this DSD format cannot be converted to PCM</source>
+        <translation>dieses DSD-Format lässt sich nicht in PCM umwandeln</translation>
+    </message>
+    <message>
+        <source>the correction filter cannot be brought to %1: this is played without it</source>
+        <translation>Der Korrekturfilter lässt sich nicht an die Abtastrate %1 anpassen. Die Wiedergabe erfolgt ohne diesen Filter</translation>
+    </message>
+    <message>
+        <source>the correction filter is made for %1 channels and this audio has %2: it is played without it</source>
+        <translation>Die Kanalzahlen stimmen nicht überein (Korrekturfilter: %1, Aufnahme: %2). Die Wiedergabe erfolgt ohne diesen Filter</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which DSD cannot follow: playing PCM meanwhile</source>
+        <translation>Da sich die DSD-Lautstärke nicht anpassen lässt, gibt Arietta bei reduzierter Lautstärke PCM wieder</translation>
+    </message>
+    <message>
+        <source>this output does not take %1 now (%2): playing PCM instead</source>
+        <translation>Dieser Ausgang akzeptiert %1 derzeit nicht (%2). Arietta gibt stattdessen PCM wieder</translation>
+    </message>
+    <message>
+        <source>%1 PCM cannot be made into %2: playing PCM instead</source>
+        <translation>PCM mit %1 lässt sich nicht in %2 umwandeln. Arietta gibt stattdessen PCM wieder</translation>
+    </message>
+    <message>
+        <source>the sound system runs at %1 and would resample this %2 audio; Arietta does it instead, with its own filter</source>
+        <translation>Das Audiosystem arbeitet mit %1 und würde die Abtastrate von %2 daran anpassen. Arietta übernimmt diese Umwandlung mit ihrem eigenen Filter</translation>
+    </message>
+    <message>
+        <source>this output does not take this audio at %1; Arietta resamples to %2, with its own filter</source>
+        <translation>Dieser Ausgang akzeptiert diese Audiodaten nicht mit %1. Arietta wandelt die Abtastrate mit ihrem eigenen Filter auf %2 um</translation>
+    </message>
+    <message>
+        <source>this output cannot run at %1; Arietta resamples to %2, with its own filter</source>
+        <translation>Dieser Ausgang unterstützt die Abtastrate %1 nicht. Arietta wandelt die Abtastrate mit ihrem eigenen Filter auf %2 um</translation>
+    </message>
+    <message>
+        <source>reducing the audio to %1 bits with dither, as asked</source>
+        <translation>Arietta verringert die Bittiefe wie gewünscht mit Dithering auf %1 Bit</translation>
+    </message>
+    <message>
+        <source>the device takes %1 bits; Arietta reduces the audio to %2 bits with dither, instead of letting the sound system round the rest away</source>
+        <translation>Das Gerät unterstützt %1 Bit. Arietta reduziert die Bittiefe mit Dithering auf %2 Bit, statt die Samples vom Audiosystem runden zu lassen</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which a stream handed to the receiver as it is cannot follow: the %1 stream is decoded here meanwhile</source>
+        <translation>Bei unveränderter Übertragung an den Receiver lässt sich die Lautstärke nicht regeln. Solange sie reduziert ist, decodiert Arietta den %1-Datenstrom selbst</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which a stream handed to the receiver as it is cannot follow: the %1 stream is decoded here meanwhile, without %2</source>
+        <translation>Bei unveränderter Übertragung an den Receiver lässt sich die Lautstärke nicht regeln. Solange sie reduziert ist, decodiert Arietta den %1-Datenstrom selbst, ohne %2</translation>
+    </message>
+    <message>
+        <source>%1 is on, which a stream handed to the receiver as it is would go past: the %2 stream is decoded here meanwhile</source>
+        <translation>Aktiv: %1. Bei unveränderter Übertragung an den Receiver hätte diese Funktion keine Wirkung. Deshalb decodiert Arietta den %2-Datenstrom vorübergehend selbst</translation>
+    </message>
+    <message>
+        <source>%1 are on, which a stream handed to the receiver as it is would go past: the %2 stream is decoded here meanwhile</source>
+        <translation>Aktiv: %1. Bei unveränderter Übertragung an den Receiver hätten diese Funktionen keine Wirkung. Deshalb decodiert Arietta den %2-Datenstrom vorübergehend selbst</translation>
+    </message>
+    <message>
+        <source>%1 is on, which a stream handed to the receiver as it is would go past: the %2 stream is decoded here meanwhile, without %3</source>
+        <translation>Aktiv: %1. Bei unveränderter Übertragung an den Receiver hätte diese Funktion keine Wirkung. Deshalb decodiert Arietta den %2-Datenstrom vorübergehend selbst, ohne %3</translation>
+    </message>
+    <message>
+        <source>%1 are on, which a stream handed to the receiver as it is would go past: the %2 stream is decoded here meanwhile, without %3</source>
+        <translation>Aktiv: %1. Bei unveränderter Übertragung an den Receiver hätten diese Funktionen keine Wirkung. Deshalb decodiert Arietta den %2-Datenstrom vorübergehend selbst, ohne %3</translation>
+    </message>
+    <message>
+        <source>The receiver is given the DTS core of this DTS-HD track, without what DTS-HD adds to it: it decodes DTS, and not DTS-HD over this output</source>
+        <translation>Der Receiver erhält nur den DTS-Kern dieser DTS-HD-Tonspur ohne die DTS-HD-Erweiterungen. Über diesen Ausgang decodiert er nur DTS, kein DTS-HD</translation>
+    </message>
+    <message>
+        <source>The receiver is given the DTS core of this DTS-HD track, without what DTS-HD adds to it (DTS:X among it): it decodes DTS, and not DTS-HD over this output</source>
+        <translation>Der Receiver erhält nur den DTS-Kern dieser DTS-HD-Tonspur. Die DTS-HD-Erweiterungen einschließlich DTS:X entfallen. Über diesen Ausgang decodiert er nur DTS, kein DTS-HD</translation>
+    </message>
+    <message>
+        <source>%1 piece(s) of audio are damaged or missing (skipped or played as silence)</source>
+        <translation>Anzahl der beschädigten oder fehlenden Audioabschnitte, die übersprungen oder durch Stille ersetzt wurden: %1</translation>
+    </message>
+    <message>
+        <source>its audio changes its kind again and again (%1, %2), as damaged data does; it ends here</source>
+        <translation>Das Audioformat wechselt immer wieder (%1, %2). Das deutet auf beschädigte Daten hin. Die Wiedergabe endet hier</translation>
+    </message>
+    <message>
+        <source>the audio changes from %1 to %2 here; it plays on in a stream of that kind</source>
+        <translation>Das Audioformat wechselt hier von %1 zu %2. Die Wiedergabe wird mit einem Datenstrom im neuen Format fortgesetzt</translation>
+    </message>
+    <message>
+        <source>the station changed its kind of audio; it plays on as it sends it now</source>
+        <translation>Der Sender hat das Audioformat gewechselt. Die Wiedergabe wird im neuen Format fortgesetzt</translation>
+    </message>
+    <message>
+        <source>the equaliser</source>
+        <translation>Equalizer</translation>
+    </message>
+    <message>
+        <source>the correction filter</source>
+        <translation>Korrekturfilter</translation>
+    </message>
+    <message>
+        <source>the mono mix</source>
+        <translation>Mono-Mischung</translation>
+    </message>
+    <message>
+        <source>the crossfeed</source>
+        <translation>Crossfeed</translation>
+    </message>
+    <message>
+        <source>the change of speed</source>
+        <translation>Geschwindigkeitsänderung</translation>
+    </message>
+    <message>
+        <source>the change of pitch</source>
+        <translation>Tonhöhenänderung</translation>
+    </message>
+    <message>
+        <source>the de-emphasis</source>
+        <translation>De-Emphasis</translation>
+    </message>
+    <message>
+        <source>a track on a server</source>
+        <translation>Titel auf einem Server</translation>
+    </message>
+    <message>
+        <source>cannot connect to PipeWire: %1</source>
+        <translation>keine Verbindung zu PipeWire: %1</translation>
+    </message>
+    <message>
+        <source>timed out waiting for PipeWire to accept the stream</source>
+        <translation>PipeWire hat den Datenstrom nicht rechtzeitig angenommen</translation>
+    </message>
+    <message>
+        <source>the path to the device could not be checked</source>
+        <translation>Der Signalweg zum Gerät ließ sich nicht überprüfen</translation>
+    </message>
+    <message>
+        <source>the chosen output (%1) is no longer there (unplugged or switched off?)</source>
+        <translation>Der gewählte Audioausgang (%1) ist nicht mehr verfügbar. Wurde das Gerät getrennt oder ausgeschaltet?</translation>
+    </message>
+    <message>
+        <source>the connection to the sound system was lost</source>
+        <translation>die Verbindung zum Audiosystem ist abgebrochen</translation>
+    </message>
+    <message>
+        <source>the default output is another one now, which does not take this DSD</source>
+        <translation>Der neue Standardausgang unterstützt dieses DSD-Format nicht</translation>
+    </message>
+    <message>
+        <source>DSD over PCM had to stop: %1</source>
+        <translation>Die Übertragung von DSD über PCM musste abgebrochen werden: %1</translation>
+    </message>
+    <message>
+        <source>DSD over PCM is not possible: %1</source>
+        <translation>DSD über PCM ist nicht möglich: %1</translation>
+    </message>
+    <message>
+        <source>the output now takes DSD another way (%1 before, %2 now)</source>
+        <translation>Das Datenformat für DSD an diesem Ausgang hat sich geändert (bisher %1, jetzt %2)</translation>
+    </message>
+    <message>
+        <source>the output stopped taking audio (was the device unplugged or switched off?)</source>
+        <translation>Der Ausgang nimmt keine Audiodaten mehr an. Wurde das Gerät getrennt oder ausgeschaltet?</translation>
+    </message>
+    <message>
+        <source>the device stopped taking audio (was it unplugged or switched off?)</source>
+        <translation>Das Gerät nimmt keine Audiodaten mehr an. Wurde es getrennt oder ausgeschaltet?</translation>
+    </message>
+    <message>
+        <source>the device %1 is in use by another program</source>
+        <translation>das Gerät %1 wird von einem anderen Programm benutzt</translation>
+    </message>
+    <message>
+        <source>the device %1 is in use: %2</source>
+        <translation>das Gerät %1 wird benutzt: %2</translation>
+    </message>
+    <message>
+        <source>there is no device %1</source>
+        <translation>es gibt kein Gerät %1</translation>
+    </message>
+    <message>
+        <source>the device %1 leads to PipeWire, which is not running</source>
+        <translation>Das Gerät „%1“ verwendet PipeWire, aber PipeWire läuft nicht</translation>
+    </message>
+    <message>
+        <source>cannot open %1: %2</source>
+        <translation>%1 lässt sich nicht öffnen: %2</translation>
+    </message>
+    <message>
+        <source>cannot open %1</source>
+        <translation>%1 lässt sich nicht öffnen</translation>
+    </message>
+    <message>
+        <source>the device %1 cannot be set up</source>
+        <translation>das Gerät %1 lässt sich nicht einrichten</translation>
+    </message>
+    <message>
+        <source>it needs a hardware device (&quot;hw:...&quot;), which passes the samples on untouched; %1 is not one</source>
+        <translation>Erforderlich ist ein Hardwaregerät („hw:...“), das die Samples unverändert weiterleitet. „%1“ erfüllt diese Voraussetzung nicht</translation>
+    </message>
+    <message>
+        <source>it needs a hardware device (&quot;hw:...&quot;), which passes the words on untouched; %1 is not one</source>
+        <translation>Erforderlich ist ein Hardwaregerät („hw:...“), das die Datenwörter unverändert weiterleitet. „%1“ erfüllt diese Voraussetzung nicht</translation>
+    </message>
+    <message>
+        <source>it is allowed for another output, not for &quot;%1&quot;</source>
+        <translation>DSD über PCM ist für einen anderen Ausgang freigegeben, nicht für „%1“</translation>
+    </message>
+    <message>
+        <source>this output cannot be marked as carrying data and not sound, without which no stream is handed to a receiver</source>
+        <translation>Dieser Ausgang lässt sich nicht für die Übertragung von Daten anstelle von Audiosignalen kennzeichnen. Ohne diese Kennzeichnung sendet Arietta keinen Datenstrom an den Receiver</translation>
+    </message>
+    <message>
+        <source>the device %1 does not take native DSD</source>
+        <translation>Das Gerät „%1“ unterstützt kein natives DSD</translation>
+    </message>
+    <message>
+        <source>%1: its clock is not valid at that rate (set to an outside clock that is not there?)</source>
+        <translation>%1. Der Gerätetakt ist bei dieser Abtastrate ungültig. Ist eine externe Taktquelle eingestellt, die kein Signal liefert?</translation>
+    </message>
+    <message>
+        <source>the device refused the settings: %1</source>
+        <translation>das Gerät hat die Einstellungen abgelehnt: %1</translation>
+    </message>
+    <message>
+        <source>the device reports no buffer</source>
+        <translation>Das Gerät meldet keine nutzbare Puffergröße</translation>
+    </message>
+    <message>
+        <source>the device has its channels in another order (%1) than the audio (%2)</source>
+        <translation>Die Kanalreihenfolge am Gerät (%1) weicht von der Reihenfolge in der Aufnahme ab (%2)</translation>
+    </message>
+    <message>
+        <source>the device does not start (%1)</source>
+        <translation>das Gerät startet nicht (%1)</translation>
+    </message>
+    <message>
+        <source>the device does not start: %1</source>
+        <translation>das Gerät startet nicht: %1</translation>
+    </message>
+    <message>
+        <source>the device is gone (unplugged or switched off?)</source>
+        <translation>Das Gerät ist nicht mehr verfügbar. Wurde es getrennt oder ausgeschaltet?</translation>
+    </message>
+    <message>
+        <source>the device reported: %1</source>
+        <translation>das Gerät meldet: %1</translation>
+    </message>
+    <message>
+        <source>the sound card (%1) whose output %2 is connected to is not there</source>
+        <translation>die Soundkarte (%1), an deren Ausgang %2 angeschlossen ist, ist nicht da</translation>
+    </message>
+    <message>
+        <source>more than one output of this computer has a %1 connected, and by name they cannot be told apart: choose one of them anew</source>
+        <translation>An mehreren Ausgängen dieses Computers sind Geräte mit dem Namen „%1“ angeschlossen. Wählen Sie den gewünschten Ausgang erneut aus</translation>
+    </message>
+    <message>
+        <source>%1 is not connected at the moment: it is switched off or in standby, or its cable is out. Nothing is played anywhere else instead</source>
+        <translation>Das Gerät „%1“ ist derzeit nicht verbunden. Vielleicht ist es ausgeschaltet, im Standby oder das Kabel ist abgezogen. Arietta wechselt nicht zu einem anderen Ausgang</translation>
+    </message>
+    <message>
+        <source>ALSA&apos;s default device: %1</source>
+        <translation>ALSAs Standardgerät: %1</translation>
+    </message>
+    <message>
+        <source>%1 holds the device and will not let go of it</source>
+        <translation>%1 belegt das Gerät und gibt es nicht frei</translation>
+    </message>
+    <message>
+        <source>%1 holds the device and did not give it up</source>
+        <translation>%1 belegt das Gerät weiterhin und hat es nicht freigegeben</translation>
+    </message>
+    <message>
+        <source>another program</source>
+        <translation>ein anderes Programm</translation>
+    </message>
+    <message>
+        <source>PipeWire offers no outputs</source>
+        <translation>PipeWire bietet keine Audioausgänge an</translation>
+    </message>
+    <message>
+        <source>PipeWire is not there (%1)</source>
+        <translation>PipeWire ist nicht verfügbar (%1)</translation>
+    </message>
+    <message>
+        <source>ASIO® drivers are Windows&apos; (there are none on Linux)</source>
+        <translation>ASIO®-Treiber gibt es nur unter Windows (unter Linux keine)</translation>
+    </message>
+    <message>
+        <source>the device is in use (another program has it to itself, or, for the exclusive way, other programs play through it)</source>
+        <translation>Das Gerät ist belegt. Ein anderes Programm nutzt es exklusiv oder andere Programme geben darüber Ton aus und verhindern so den exklusiven Zugriff</translation>
+    </message>
+    <message>
+        <source>Windows&apos; sound settings do not let programs have this device to themselves (its properties, Advanced: &quot;Allow applications to take exclusive control of this device&quot;)</source>
+        <translation>Die Windows-Soundeinstellungen erlauben keinen exklusiven Zugriff auf dieses Gerät. Prüfen Sie in den Geräteeigenschaften unter „Erweitert“ die Option für die alleinige Kontrolle durch Anwendungen</translation>
+    </message>
+    <message>
+        <source>the device does not take this format</source>
+        <translation>Das Gerät unterstützt dieses Format nicht</translation>
+    </message>
+    <message>
+        <source>the device is gone (unplugged, switched off or disabled?)</source>
+        <translation>Das Gerät ist nicht mehr verfügbar. Wurde es getrennt, ausgeschaltet oder deaktiviert?</translation>
+    </message>
+    <message>
+        <source>the device&apos;s settings were changed while it played</source>
+        <translation>die Einstellungen des Geräts wurden während der Wiedergabe geändert</translation>
+    </message>
+    <message>
+        <source>Windows&apos; audio service is not running</source>
+        <translation>der Audiodienst von Windows läuft nicht</translation>
+    </message>
+    <message>
+        <source>Windows could not open the device</source>
+        <translation>Windows konnte das Gerät nicht öffnen</translation>
+    </message>
+    <message>
+        <source>Windows&apos; audio engine is overloaded</source>
+        <translation>das Audiomodul von Windows ist überlastet</translation>
+    </message>
+    <message>
+        <source>out of memory</source>
+        <translation>zu wenig Arbeitsspeicher</translation>
+    </message>
+    <message>
+        <source>access denied</source>
+        <translation>Zugriff verweigert</translation>
+    </message>
+    <message>
+        <source>streams for a receiver to decode do not go through this output yet</source>
+        <translation>Dieser Ausgang unterstützt die Weiterleitung von Datenströmen zur Decodierung im Receiver noch nicht</translation>
+    </message>
+    <message>
+        <source>Windows has no native DSD, and DSD over PCM is not switched on for this output</source>
+        <translation>Windows unterstützt kein natives DSD. DSD über PCM ist für diesen Ausgang nicht aktiviert</translation>
+    </message>
+    <message>
+        <source>DSD over PCM needs the device to itself (the exclusive way): through Windows&apos; audio engine it cannot be kept intact</source>
+        <translation>DSD über PCM erfordert exklusiven Zugriff auf das Gerät. Das Windows-Audiomodul kann den Datenstrom bei gemeinsamer Nutzung nicht unverändert weiterleiten</translation>
+    </message>
+    <message>
+        <source>this DSD rate cannot be sent as DSD over PCM</source>
+        <translation>Bei dieser DSD-Abtastrate ist keine Übertragung über PCM möglich</translation>
+    </message>
+    <message>
+        <source>the device cannot wake Arietta (%1)</source>
+        <translation>Das Gerät kann Arietta nicht benachrichtigen, wenn es Audiodaten benötigt (%1)</translation>
+    </message>
+    <message>
+        <source>the device takes no audio (%1)</source>
+        <translation>Das Gerät nimmt keine Audiodaten an (%1)</translation>
+    </message>
+    <message>
+        <source>Windows&apos; COM could not be started for the sound</source>
+        <translation>Die Windows-Komponente COM ließ sich für die Audiowiedergabe nicht initialisieren</translation>
+    </message>
+    <message>
+        <source>Windows&apos; list of sound devices cannot be read (%1)</source>
+        <translation>die Liste der Audiogeräte von Windows lässt sich nicht lesen (%1)</translation>
+    </message>
+    <message>
+        <source>Windows has no sound output to play to</source>
+        <translation>In Windows steht kein Audioausgang für die Wiedergabe zur Verfügung</translation>
+    </message>
+    <message>
+        <source>this output is not there (unplugged, switched off or disabled?)</source>
+        <translation>Dieser Audioausgang wurde nicht gefunden. Wurde das Gerät getrennt, ausgeschaltet oder deaktiviert?</translation>
+    </message>
+    <message>
+        <source>this output is not available now (unplugged, switched off or disabled?)</source>
+        <translation>Dieser Audioausgang ist derzeit nicht verfügbar. Wurde das Gerät getrennt, ausgeschaltet oder deaktiviert?</translation>
+    </message>
+    <message>
+        <source>the device cannot be opened (%1)</source>
+        <translation>das Gerät lässt sich nicht öffnen (%1)</translation>
+    </message>
+    <message>
+        <source>the device cannot be asked for its format (%1)</source>
+        <translation>Das Audioformat des Geräts lässt sich nicht abfragen (%1)</translation>
+    </message>
+    <message>
+        <source>the device would not open (%1)</source>
+        <translation>das Gerät ließ sich nicht öffnen (%1)</translation>
+    </message>
+    <message>
+        <source>the device does not take the carrier of DSD over PCM (%1, 24 bits)</source>
+        <translation>Das Gerät unterstützt das für DSD über PCM erforderliche PCM-Format nicht (%1, 24 Bit)</translation>
+    </message>
+    <message>
+        <source>Windows&apos; default output is now %1; the music goes on there</source>
+        <translation>Die Standardausgabe von Windows ist jetzt %1. Die Wiedergabe wird dort fortgesetzt</translation>
+    </message>
+    <message>
+        <source>another one</source>
+        <translation>eine andere</translation>
+    </message>
+    <message>
+        <source>the device would not start again after the pause (%1)</source>
+        <translation>das Gerät startete nach der Pause nicht wieder (%1)</translation>
+    </message>
+    <message>
+        <source>the device would not start again after the pause</source>
+        <translation>das Gerät startete nach der Pause nicht wieder</translation>
+    </message>
+    <message>
+        <source>there is no ASIO® driver called &quot;%1&quot; (uninstalled?)</source>
+        <translation>es gibt keinen ASIO®-Treiber namens „%1“ (deinstalliert?)</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver &quot;%1&quot; is registered wrongly</source>
+        <translation>der ASIO®-Treiber „%1“ ist falsch registriert</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver &quot;%1&quot; would not start: %2</source>
+        <translation>der ASIO®-Treiber „%1“ startete nicht: %2</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver &quot;%1&quot; would not start</source>
+        <translation>der ASIO®-Treiber „%1“ startete nicht</translation>
+    </message>
+    <message>
+        <source>no ASIO® driver is installed</source>
+        <translation>es ist kein ASIO®-Treiber installiert</translation>
+    </message>
+    <message>
+        <source>streams for a receiver to decode do not go through an ASIO® driver</source>
+        <translation>Ein ASIO®-Treiber kann keine Datenströme zur Decodierung an den Receiver weiterleiten</translation>
+    </message>
+    <message>
+        <source>the ASIO® output takes one or two channels, and the audio has %1</source>
+        <translation>Der ASIO®-Ausgang unterstützt nur einen oder zwei Kanäle. Kanalzahl der Aufnahme: %1</translation>
+    </message>
+    <message>
+        <source>Windows&apos; COM could not be started for the ASIO® driver</source>
+        <translation>COM von Windows ließ sich für den ASIO®-Treiber nicht starten</translation>
+    </message>
+    <message>
+        <source>another ASIO® driver plays in Arietta now</source>
+        <translation>Arietta verwendet gerade einen anderen ASIO®-Treiber für die Wiedergabe</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver takes no native DSD at %1</source>
+        <translation>Der ASIO®-Treiber unterstützt bei %1 kein natives DSD</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver takes no native DSD</source>
+        <translation>Der ASIO®-Treiber unterstützt kein natives DSD</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver does not take the carrier of DSD over PCM (%1)</source>
+        <translation>Der ASIO®-Treiber unterstützt das für DSD über PCM erforderliche PCM-Format nicht (%1)</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver does not take %1</source>
+        <translation>Der ASIO®-Treiber unterstützt die Abtastrate %1 nicht</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not be set to %1</source>
+        <translation>der ASIO®-Treiber ließ sich nicht auf %1 stellen</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver does not say what its outputs take</source>
+        <translation>Der ASIO®-Treiber meldet keine Sample-Formate für seine Ausgänge</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver takes samples of a kind Arietta does not write (ASIO&apos;s type %1)</source>
+        <translation>Der ASIO®-Treiber erwartet ein Sample-Format, das Arietta nicht ausgeben kann (ASIO-Typ %1)</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver&apos;s DSD mode takes %1</source>
+        <translation>Im DSD-Modus erwartet der ASIO®-Treiber das Format %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver takes DSD in its PCM mode</source>
+        <translation>Der ASIO®-Treiber erwartet im PCM-Modus DSD</translation>
+    </message>
+    <message>
+        <source>DSD over PCM needs 24 bits or more in whole numbers, and the ASIO® driver takes %1</source>
+        <translation>DSD über PCM erfordert ganzzahlige Samples mit mindestens 24 Bit. Der ASIO®-Treiber akzeptiert %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver names no buffer size</source>
+        <translation>der ASIO®-Treiber nennt keine Puffergröße</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver&apos;s buffer is no whole number of bytes of DSD</source>
+        <translation>Die Puffergröße des ASIO®-Treibers lässt sich nicht in ganzen DSD-Bytes angeben</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not make its buffers: %1</source>
+        <translation>der ASIO®-Treiber legte seine Puffer nicht an: %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not make its buffers</source>
+        <translation>der ASIO®-Treiber legte seine Puffer nicht an</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver made no buffers</source>
+        <translation>Der ASIO®-Treiber hat die benötigten Puffer nicht bereitgestellt</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not start: %1</source>
+        <translation>der ASIO®-Treiber startete nicht: %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not start</source>
+        <translation>der ASIO®-Treiber startete nicht</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver asked to be opened again (its settings were changed?)</source>
+        <translation>Der ASIO®-Treiber hat eine erneute Initialisierung angefordert. Wurden seine Einstellungen geändert?</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver lost its clock</source>
+        <translation>der ASIO®-Treiber hat seinen Takt verloren</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver now runs at %1, set from outside Arietta</source>
+        <translation>Die Abtastrate des ASIO®-Treibers wurde außerhalb von Arietta auf %1 geändert</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver stopped asking for audio (was the device unplugged or switched off?)</source>
+        <translation>Der ASIO®-Treiber fordert keine Audiodaten mehr an. Wurde das Gerät getrennt oder ausgeschaltet?</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not start again after the pause</source>
+        <translation>der ASIO®-Treiber startete nach der Pause nicht wieder</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver stopped taking audio (was the device unplugged or switched off?)</source>
+        <translation>Der ASIO®-Treiber nimmt keine Audiodaten mehr an. Wurde das Gerät getrennt oder ausgeschaltet?</translation>
+    </message>
+    <message>
+        <source>%1. It played none of what it was sent (%2). It may show the reason on its own screen; what it is sent at the most is a choice under Settings, Output (&quot;Sent at most&quot;)</source>
+        <translation>%1. Der Player hat keines der gesendeten Formate wiedergegeben (%2). Auf dem Display steht möglicherweise der Grund. Die Obergrenze können Sie unter „Einstellungen“ → „Ausgabe“ → „Maximales Sendeformat“ wählen</translation>
+    </message>
+    <message>
+        <source>DSD is not sent as DSD to this network player</source>
+        <translation>An diesen Netzwerkplayer wird DSD nicht im ursprünglichen Format übertragen</translation>
+    </message>
+    <message>
+        <source>%1 is above what is sent to this network player as DSD</source>
+        <translation>%1 überschreitet die für diesen Netzwerkplayer eingestellte maximale DSD-Abtastrate</translation>
+    </message>
+    <message>
+        <source>%1 does not say that it takes DSD</source>
+        <translation>%1 meldet keine Unterstützung für DSD</translation>
+    </message>
+    <message>
+        <source>%1 says it takes DSD and did not play %2 when it was sent it</source>
+        <translation>Das Gerät „%1“ meldet Unterstützung für DSD, hat die gesendeten Daten im Format %2 aber nicht wiedergegeben</translation>
+    </message>
+    <message>
+        <source>%1 did not play %2 when it was sent it</source>
+        <translation>%1 hat die gesendeten Daten im Format %2 nicht wiedergegeben</translation>
+    </message>
+    <message>
+        <source>a network player</source>
+        <translation>ein Netzwerkplayer</translation>
+    </message>
+    <message>
+        <source>The network player</source>
+        <translation>Der Netzwerkplayer</translation>
+    </message>
+    <message>
+        <source>%1 is sent two channels over the network (network players take no more)</source>
+        <translation>%1 empfängt über das Netzwerk zwei Kanäle. Mehr Kanäle unterstützen Netzwerkplayer nicht</translation>
+    </message>
+    <message>
+        <source>a coded stream is not sent to a player on the network</source>
+        <translation>ein codierter Datenstrom wird nicht an einen Player im Netzwerk gesendet</translation>
+    </message>
+    <message>
+        <source>no network player is chosen</source>
+        <translation>es ist kein Netzwerkplayer gewählt</translation>
+    </message>
+    <message>
+        <source>%1 cannot be reached: %2</source>
+        <translation>%1 ist nicht erreichbar: %2</translation>
+    </message>
+    <message>
+        <source>a network player is sent DSD in two channels</source>
+        <translation>An Netzwerkplayer wird nur zweikanaliges DSD gesendet</translation>
+    </message>
+    <message>
+        <source>a network player is sent two channels</source>
+        <translation>An Netzwerkplayer werden höchstens zwei Kanäle gesendet</translation>
+    </message>
+    <message>
+        <source>the rate is above what is sent to this network player</source>
+        <translation>Die Abtastrate überschreitet den für diesen Netzwerkplayer eingestellten Höchstwert</translation>
+    </message>
+    <message>
+        <source>%1; at the next try it is sent nothing above %2</source>
+        <translation>%1; beim nächsten Versuch wird höchstens %2 gesendet</translation>
+    </message>
+    <message>
+        <source>48 kHz and 16 bits</source>
+        <translation>48 kHz und 16 Bit</translation>
+    </message>
+    <message>
+        <source>%1. It has not looked at it either: it may be busy, or still be starting its program for this. &quot;Play&quot; tries again</source>
+        <translation>%1. Der Player hat die Daten auch nicht angefordert. Vielleicht ist er beschäftigt oder startet noch die Wiedergabeanwendung. Wählen Sie „Wiedergabe“, um es erneut zu versuchen</translation>
+    </message>
+    <message>
+        <source>%1 went to the next track before this one was over; from now on it is told of each when its time has come</source>
+        <translation>%1 hat vor dem Ende des aktuellen Titels zum nächsten gewechselt. Arietta kündigt künftig jeden Titel erst zu Beginn seiner Wiedergabe an</translation>
+    </message>
+    <message>
+        <source>%1 cannot be reached (%2). If it stays that way, switch it off and on: its network part may have stopped</source>
+        <translation>Das Gerät „%1“ ist nicht erreichbar (%2). Falls das Problem anhält, schalten Sie das Gerät aus und wieder ein. Möglicherweise reagiert das Netzwerkmodul nicht mehr</translation>
+    </message>
+    <message>
+        <source>it answers nothing that makes sense</source>
+        <translation>unverständliche Antwort des Geräts</translation>
+    </message>
+    <message>
+        <source>%1 did not take what it was sent (%2)</source>
+        <translation>%1 hat die gesendeten Daten abgelehnt (%2)</translation>
+    </message>
+    <message>
+        <source>%1 does not answer any more. If it does not come back by itself, switch it off and on: its network part may have stopped</source>
+        <translation>%1 antwortet nicht mehr. Falls das Gerät weiterhin nicht reagiert, schalten Sie es aus und wieder ein. Möglicherweise reagiert das Netzwerkmodul nicht mehr</translation>
+    </message>
+    <message>
+        <source>%1 did not come for what it was told to fetch (%2)</source>
+        <translation>%1 hat die angeforderten Audiodaten nicht abgerufen (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it cannot play what it was sent (%2)</source>
+        <translation>Das Gerät „%1“ meldet, dass es die gesendeten Daten nicht wiedergeben kann (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it plays, and has not fetched what it would need for that (%2)</source>
+        <translation>%1 meldet eine laufende Wiedergabe, hat aber die dafür nötigen Daten nicht abgerufen (%2)</translation>
+    </message>
+    <message>
+        <source>%1 was told to fetch the music from this computer and has not come for it. A firewall on this computer is the usual reason: it must let the player in at port %2 (with ufw: %3)</source>
+        <translation>%1 hat die Musik trotz Aufforderung nicht von diesem Computer abgerufen. Meist blockiert die Firewall dieses Computers die Verbindung. Lassen Sie eingehende Verbindungen vom Player an Port %2 zu (mit ufw: %3)</translation>
+    </message>
+    <message>
+        <source>%1 took the beginning of what it was sent and paused by itself (%2)</source>
+        <translation>%1 hat den Anfang des Datenstroms abgerufen und die Wiedergabe von sich aus angehalten (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it plays, and has got no further for a while (%2)</source>
+        <translation>%1 meldet eine laufende Wiedergabe, aber die Wiedergabeposition ändert sich seit einiger Zeit nicht mehr (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it plays, and has got no further for a while (%2). It was given the same once more, and stood still again: it may be showing something else</source>
+        <translation>%1 meldet eine laufende Wiedergabe, aber die Wiedergabeposition ändert sich seit einiger Zeit nicht mehr (%2). Auch nach erneutem Senden derselben Daten stockte die Wiedergabe wieder. Vielleicht zeigt das Gerät gerade etwas anderes an</translation>
+    </message>
+    <message>
+        <source>%1 has let go of what it was sent after its beginning (%2)</source>
+        <translation>%1 hat den Empfang des Datenstroms kurz nach Beginn abgebrochen (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it plays, and has only taken the beginning of what it was sent (%2)</source>
+        <translation>%1 meldet eine laufende Wiedergabe, hat aber nur den Anfang des Datenstroms abgerufen (%2)</translation>
+    </message>
+    <message>
+        <source>%1 played something else when it last said what it plays (another program plays to it), and has got no further with the music from here</source>
+        <translation>Laut letzter Meldung gab %1 etwas anderes wieder, das von einem anderen Programm kam. Die Wiedergabe der Musik aus Arietta kommt nicht voran</translation>
+    </message>
+    <message>
+        <source>%1 has got no further for %2 seconds (%3)</source>
+        <translation>Bei %1 stockt die Wiedergabe seit %2 s (%3)</translation>
+    </message>
+    <message>
+        <source>%1 has been filling up for %2 seconds and does not begin to play what it was sent (%3)</source>
+        <translation>%1 füllt seit %2 s den Puffer, ohne die Wiedergabe der gesendeten Daten zu starten (%3)</translation>
+    </message>
+    <message>
+        <source>%1 plays something else now (another program plays to it)</source>
+        <translation>%1 gibt jetzt andere Inhalte aus einem anderen Programm wieder</translation>
+    </message>
+    <message>
+        <source>%1 stopped playing what it was sent (%2)</source>
+        <translation>%1 hat die Wiedergabe der gesendeten Daten beendet (%2)</translation>
+    </message>
+    <message>
+        <source>%1 was stopped at its own controls, or something else plays on it now: paused here, and &quot;play&quot; goes on from this place</source>
+        <translation>Die Wiedergabe wurde direkt am Gerät „%1“ gestoppt oder dort läuft jetzt etwas anderes. Arietta hat pausiert. Wählen Sie „Wiedergabe“, um an dieser Stelle fortzufahren</translation>
+    </message>
+    <message>
+        <source>%1 stopped after %2 seconds (%3): at its own controls, or because it cannot play that. Paused here, and &quot;play&quot; goes on from this place%4</source>
+        <translation>Die Wiedergabe auf dem Gerät „%1“ endete nach %2 s (%3). Entweder wurde sie dort gestoppt oder das Gerät unterstützt das Format nicht. Arietta hat pausiert. Mit „Wiedergabe“ fahren Sie an dieser Stelle fort%4</translation>
+    </message>
+    <message>
+        <source>%1 stopped after %2 seconds (%3): at its own controls, or because it cannot play that. Paused here, and &quot;play&quot; goes on from this place</source>
+        <translation>Die Wiedergabe auf dem Gerät „%1“ endete nach %2 s (%3). Entweder wurde sie dort gestoppt oder das Gerät unterstützt das Format nicht. Arietta hat pausiert. Mit „Wiedergabe“ fahren Sie an dieser Stelle fort</translation>
+    </message>
+    <message>
+        <source>, with something else than this</source>
+        <translation>, diesmal in einem anderen Format</translation>
+    </message>
+    <message>
+        <source>, with nothing above %1</source>
+        <translation>, mit höchstens %1</translation>
+    </message>
+    <message>
+        <source>, sent in another form</source>
+        <translation>. Arietta sendet die Daten dann in anderer Form</translation>
+    </message>
+    <message>
+        <source>. If it shows an error, it can be sent less (Settings, Output)</source>
+        <translation>. Falls das Gerät einen Fehler anzeigt, können Sie unter „Einstellungen“ → „Ausgabe“ die Obergrenze für die Übertragung senken</translation>
+    </message>
+    <message>
+        <source>%1 let go of the stream during the pause; it is sent the music anew from the same place</source>
+        <translation>%1 hat während der Pause die Verbindung zum Datenstrom getrennt. Arietta sendet die Musik ab derselben Stelle erneut</translation>
+    </message>
+    <message>
+        <source>%1 did not go on after the jump; it is sent the music anew from the same place</source>
+        <translation>%1 hat nach dem Sprung nicht weitergespielt. Arietta sendet die Musik ab derselben Stelle erneut</translation>
+    </message>
+    <message>
+        <source>DSD as it is to %1 over the network</source>
+        <translation>DSD unverändert über das Netzwerk an %1</translation>
+    </message>
+    <message>
+        <source>it answered, but not as a Cast device does</source>
+        <translation>Die Antwort entspricht nicht der eines Cast-Geräts</translation>
+    </message>
+    <message>
+        <source>no address was given</source>
+        <translation>es wurde keine Adresse angegeben</translation>
+    </message>
+    <message>
+        <source>its media player could not be started</source>
+        <translation>Die Medienanwendung auf dem Gerät ließ sich nicht starten</translation>
+    </message>
+    <message>
+        <source>it did not load it (%1)</source>
+        <translation>Das Gerät hat den Inhalt nicht geladen (%1)</translation>
+    </message>
+    <message>
+        <source>the endpoint &quot;%1&quot;: %2</source>
+        <translation>der Endpunkt „%1“: %2</translation>
+    </message>
+    <message>
+        <source>the endpoint at %1: %2</source>
+        <translation>der Endpunkt unter %1: %2</translation>
+    </message>
+    <message>
+        <source>this Arietta&apos;s keys are in %1, which cannot be read</source>
+        <translation>Die Datei „%1“ mit den Schlüsseln dieser Arietta-Installation lässt sich nicht lesen</translation>
+    </message>
+    <message>
+        <source>this Arietta&apos;s keys cannot be kept in %1</source>
+        <translation>Die Schlüssel dieser Arietta-Installation lassen sich nicht in der Datei „%1“ speichern</translation>
+    </message>
+    <message>
+        <source>it cannot be reached (%1)</source>
+        <translation>er ist nicht erreichbar (%1)</translation>
+    </message>
+    <message>
+        <source>it stopped answering</source>
+        <translation>er antwortet nicht mehr</translation>
+    </message>
+    <message>
+        <source>it has not been paired with this Arietta yet: type the six figures it shows</source>
+        <translation>Der Endpunkt ist noch nicht mit dieser Arietta-Installation gekoppelt. Geben Sie die sechs am Endpunkt angezeigten Ziffern ein</translation>
+    </message>
+    <message>
+        <source>it did not answer</source>
+        <translation>er hat nicht geantwortet</translation>
+    </message>
+    <message>
+        <source>it does not answer as an endpoint of Arietta does</source>
+        <translation>Die Antwort entspricht nicht der eines Arietta-Endpunkts</translation>
+    </message>
+    <message>
+        <source>this Arietta&apos;s keys, in %1, became others meanwhile, and its key is not kept: type the figures it shows now</source>
+        <translation>Die Schlüssel dieser Arietta-Installation in „%1“ haben sich inzwischen geändert. Der Schlüssel des Endpunkts wurde nicht gespeichert. Geben Sie die jetzt am Endpunkt angezeigten Ziffern ein</translation>
+    </message>
+    <message>
+        <source>its key cannot be kept in %1</source>
+        <translation>Der Schlüssel des Endpunkts lässt sich nicht in der Datei „%1“ speichern</translation>
+    </message>
+    <message>
+        <source>another endpoint answered at its address</source>
+        <translation>an seiner Adresse hat ein anderer Endpunkt geantwortet</translation>
+    </message>
+    <message>
+        <source>it did not say whether it could play %1</source>
+        <translation>Der Endpunkt hat nicht gemeldet, ob er %1 wiedergeben kann</translation>
+    </message>
+    <message>
+        <source>&quot;%1&quot; is no address</source>
+        <translation>„%1“ ist keine Adresse</translation>
+    </message>
+    <message>
+        <source>nothing answers at port %1 (%2)</source>
+        <translation>an Port %1 antwortet nichts (%2)</translation>
+    </message>
+    <message>
+        <source>This endpoint is of a newer release of Arietta than the one that plays to it: put the newer one there too.</source>
+        <translation>Auf diesem Endpunkt läuft eine neuere Version von Arietta als auf dem sendenden Computer. Installieren Sie die neuere Version auch auf dem sendenden Computer.</translation>
+    </message>
+    <message>
+        <source>This endpoint is of an older release of Arietta than the one that plays to it: put the newer one here too.</source>
+        <translation>Auf diesem Endpunkt läuft eine ältere Version von Arietta als auf dem sendenden Computer. Installieren Sie die neuere Version auch auf diesem Endpunkt.</translation>
+    </message>
+    <message>
+        <source>This endpoint has no such session.</source>
+        <translation>Dieser Endpunkt hat keine solche Sitzung.</translation>
+    </message>
+    <message>
+        <source>Pairing with this endpoint is shut after too many wrong figures: start the endpoint again for new ones.</source>
+        <translation>Nach zu vielen Fehlversuchen ist die Kopplung mit diesem Endpunkt gesperrt. Starten Sie den Endpunkt neu, um einen neuen Code zu erhalten.</translation>
+    </message>
+    <message>
+        <source>Pairing with this endpoint is shut for a minute after five wrong figures.</source>
+        <translation>Das Koppeln mit diesem Endpunkt ist nach fünf falschen Versuchen eine Minute lang gesperrt.</translation>
+    </message>
+    <message>
+        <source>Those are not the figures this endpoint shows.</source>
+        <translation>Das sind nicht die Ziffern, die dieser Endpunkt zeigt.</translation>
+    </message>
+    <message>
+        <source>This endpoint does not know this Arietta: pair it with the figures the endpoint shows.</source>
+        <translation>Dieser Endpunkt kennt diese Arietta-Installation nicht. Geben Sie zum Koppeln den am Endpunkt angezeigten Code ein.</translation>
+    </message>
+    <message>
+        <source>this endpoint has no output to play to</source>
+        <translation>An diesem Endpunkt steht kein Audioausgang für die Wiedergabe zur Verfügung</translation>
+    </message>
+    <message>
+        <source>it answered nothing</source>
+        <translation>keine Antwort vom Gerät</translation>
+    </message>
+    <message>
+        <source>it answered, but not as an AirPlay receiver does</source>
+        <translation>Die Antwort entspricht nicht der eines AirPlay-Receivers</translation>
+    </message>
+    <message>
+        <source>%1 did not answer (%2)</source>
+        <translation>%1 hat nicht geantwortet (%2)</translation>
+    </message>
+    <message>
+        <source>%1 asks for a password, which Arietta cannot give it yet</source>
+        <translation>%1 verlangt ein Passwort. Arietta kann noch keine Passwörter übermitteln</translation>
+    </message>
+    <message>
+        <source>%1 is playing from another device now</source>
+        <translation>%1 gibt gerade Audio von einem anderen Gerät wieder</translation>
+    </message>
+    <message>
+        <source>%1 said no to %2 (%3)</source>
+        <translation>Ablehnung durch „%1“ (%3). Vorgang: %2</translation>
+    </message>
+    <message>
+        <source>being asked what it does</source>
+        <translation>Abfrage der unterstützten Funktionen</translation>
+    </message>
+    <message>
+        <source>being introduced (auth-setup)</source>
+        <translation>Einrichtung der Authentifizierung (auth-setup)</translation>
+    </message>
+    <message>
+        <source>no port of this computer could be had for AirPlay&apos;s packets</source>
+        <translation>Auf diesem Computer ließ sich kein Port für AirPlay-Pakete reservieren</translation>
+    </message>
+    <message>
+        <source>a stream of Apple Lossless (44.1 kHz, 16 bits)</source>
+        <translation>Datenstrom im Format Apple Lossless (44,1 kHz, 16 Bit)</translation>
+    </message>
+    <message>
+        <source>%1 did not answer (where the stream is to go). Such a receiver asks this computer the time first, at port %2 (UDP), and nothing came: if a firewall runs here, it must let that port in from the local network</source>
+        <translation>Das Gerät „%1“ hat auf die Frage nach dem Ziel des Datenstroms nicht geantwortet. Ein solcher Receiver fragt zuerst über UDP-Port %2 die Uhrzeit dieses Computers ab. Hier kam keine Anfrage an. Falls eine Firewall aktiv ist, lassen Sie an diesem Port UDP-Anfragen aus dem lokalen Netzwerk zu</translation>
+    </message>
+    <message>
+        <source>where the stream is to go</source>
+        <translation>Abfrage des Ziels für den Datenstrom</translation>
+    </message>
+    <message>
+        <source>%1 did not say where the stream is to go</source>
+        <translation>%1 hat kein Ziel für den Datenstrom angegeben</translation>
+    </message>
+    <message>
+        <source>being told to play</source>
+        <translation>Aufforderung zum Start der Wiedergabe</translation>
+    </message>
+    <message>
+        <source>%1 is sent PCM by AirPlay</source>
+        <translation>%1 bekommt über AirPlay PCM</translation>
+    </message>
+    <message>
+        <source>AirPlay carries 44.1 kHz in two channels</source>
+        <translation>AirPlay überträgt zwei Kanäle mit einer Abtastrate von 44,1 kHz</translation>
+    </message>
+    <message>
+        <source>%1 takes AirPlay 2&apos;s encrypted streams only, which Arietta does not send</source>
+        <translation>%1 unterstützt nur verschlüsselte AirPlay-2-Datenströme. Arietta sendet solche Datenströme nicht</translation>
+    </message>
+    <message>
+        <source>%1 ended the connection (switched off, or playing from another device now?)</source>
+        <translation>Das Gerät „%1“ hat die Verbindung beendet. Ist es ausgeschaltet oder gibt es jetzt Audio von einem anderen Gerät wieder?</translation>
+    </message>
+    <message>
+        <source>%1 no longer answers (switched off, or taken by another device?)</source>
+        <translation>%1 antwortet nicht mehr (ausgeschaltet oder von einem anderen Gerät belegt?)</translation>
+    </message>
+    <message>
+        <source>an AirPlay receiver</source>
+        <translation>ein AirPlay-Receiver</translation>
+    </message>
+    <message>
+        <source>%1 is sent two channels by AirPlay (it carries no more)</source>
+        <translation>%1 empfängt über AirPlay zwei Kanäle. Mehr Kanäle unterstützt AirPlay nicht</translation>
+    </message>
+    <message>
+        <source>this file is named %1, but what is in it could not be told for certain (at a guess %2); it is damaged or wrongly named</source>
+        <translation>Die Datei hat die Endung %1. Das Format ließ sich nicht sicher bestimmen (vermutlich %2). Die Datei ist beschädigt oder falsch benannt</translation>
+    </message>
+    <message>
+        <source>this file holds no audio that can be told for certain (at a guess %1, which is what damaged data often looks like)</source>
+        <translation>In dieser Datei ließen sich keine Audiodaten sicher erkennen. Das vermutete Format ist %1, aber auch beschädigte Daten sehen oft so aus</translation>
+    </message>
+    <message>
+        <source>this FFmpeg cannot read DVD program streams</source>
+        <translation>Diese Version von FFmpeg kann keine MPEG-Programmdatenströme von DVDs lesen</translation>
+    </message>
+    <message>
+        <source>cannot read stream info (%1): %2</source>
+        <translation>die Angaben zum Datenstrom lassen sich nicht lesen (%1): %2</translation>
+    </message>
+    <message>
+        <source>cannot read stream info (%1)</source>
+        <translation>die Angaben zum Datenstrom lassen sich nicht lesen (%1)</translation>
+    </message>
+    <message>
+        <source>no playable audio stream: %1</source>
+        <translation>kein abspielbarer Audiodatenstrom: %1</translation>
+    </message>
+    <message>
+        <source>no playable audio stream</source>
+        <translation>kein abspielbarer Audiodatenstrom</translation>
+    </message>
+    <message>
+        <source>no audio stream</source>
+        <translation>kein Audiodatenstrom vorhanden</translation>
+    </message>
+    <message>
+        <source>this FFmpeg cannot read the LPCM of a DVD-Audio disc (FFmpeg 9 or later can)</source>
+        <translation>Diese Version von FFmpeg kann LPCM von DVD-Audio-Discs nicht lesen. Dafür ist FFmpeg 9 oder neuer erforderlich</translation>
+    </message>
+    <message>
+        <source>decoder setup failed</source>
+        <translation>der Decoder ließ sich nicht einrichten</translation>
+    </message>
+    <message>
+        <source>cannot open decoder (%1)</source>
+        <translation>der Decoder lässt sich nicht öffnen (%1)</translation>
+    </message>
+    <message>
+        <source>unsupported channel count or rate</source>
+        <translation>diese Kanalzahl oder Abtastrate wird nicht unterstützt</translation>
+    </message>
+    <message>
+        <source>no audio could be decoded</source>
+        <translation>Es konnten keine Audiodaten decodiert werden</translation>
+    </message>
+    <message>
+        <source>decoder produced no usable audio</source>
+        <translation>Der Decoder hat keine verwertbaren Audiodaten geliefert</translation>
+    </message>
+    <message>
+        <source>it says that it has %1 samples a second, which is no rate of music</source>
+        <translation>Die angegebene Abtastrate von %1 Samples pro Sekunde ist für Musik zu hoch</translation>
+    </message>
+    <message>
+        <source>unsupported sample format</source>
+        <translation>dieses Sample-Format wird nicht unterstützt</translation>
+    </message>
+    <message>
+        <source>stream changed format mid-track, at a place it does not say</source>
+        <translation>Das Format des Datenstroms hat sich während des Titels an einer unbekannten Stelle geändert</translation>
+    </message>
+    <message>
+        <source>decoding failed: %1</source>
+        <translation>Decodieren fehlgeschlagen: %1</translation>
+    </message>
+    <message>
+        <source>it can no longer be read (%1)</source>
+        <translation>es lässt sich nicht mehr lesen (%1)</translation>
+    </message>
+    <message>
+        <source>it comes as %1, which is not played from the network</source>
+        <translation>Die Daten liegen im Format %1 vor. Dieses Format lässt sich nicht über das Netzwerk wiedergeben</translation>
+    </message>
+    <message>
+        <source>the server did not take a jump</source>
+        <translation>Der Server hat den Wechsel zur gewünschten Wiedergabeposition abgelehnt</translation>
+    </message>
+    <message>
+        <source>the file ended early</source>
+        <translation>die Datei war zu früh zu Ende</translation>
+    </message>
+    <message>
+        <source>it ended its stream</source>
+        <translation>er hat seinen Datenstrom beendet</translation>
+    </message>
+    <message>
+        <source>the station stopped sending audio (%1)</source>
+        <translation>Der Sender überträgt keine Audiodaten mehr (%1)</translation>
+    </message>
+    <message>
+        <source>the station could not be reached (%1)</source>
+        <translation>der Sender war nicht erreichbar (%1)</translation>
+    </message>
+    <message>
+        <source>not an address of a station: %1</source>
+        <translation>keine Adresse eines Senders: %1</translation>
+    </message>
+    <message>
+        <source>the drive %1 could not be opened (is a disc in it?)</source>
+        <translation>das Laufwerk %1 ließ sich nicht öffnen (ist eine CD darin?)</translation>
+    </message>
+    <message>
+        <source>the disc in %1 could not be read</source>
+        <translation>die CD in %1 ließ sich nicht lesen</translation>
+    </message>
+    <message>
+        <source>the disc in %1 holds no music</source>
+        <translation>auf der CD in %1 ist keine Musik</translation>
+    </message>
+    <message>
+        <source>another disc is in the drive now</source>
+        <translation>im Laufwerk ist jetzt eine andere CD</translation>
+    </message>
+    <message>
+        <source>the disc can no longer be read</source>
+        <translation>die CD lässt sich nicht mehr lesen</translation>
+    </message>
+    <message>
+        <source>not a track of a disc: %1</source>
+        <translation>kein Titel einer CD: %1</translation>
+    </message>
+    <message>
+        <source>the disc has no track %1</source>
+        <translation>die CD hat keinen Titel %1</translation>
+    </message>
+    <message>
+        <source>its samples change their kind in the middle (another rate or other channels), and what they carry ends there</source>
+        <translation>Das Sample-Format ändert sich während der Wiedergabe (andere Abtastrate oder andere Kanäle). Der eingebettete Datenstrom endet an dieser Stelle</translation>
+    </message>
+    <message>
+        <source>this file carries %1 in its samples, which cannot be decoded here</source>
+        <translation>Die Samples dieser Datei enthalten %1. Arietta kann diesen Datenstrom hier nicht decodieren</translation>
+    </message>
+    <message>
+        <source>this file carries %1 in its samples, and no frame of it could be decoded</source>
+        <translation>Die Samples dieser Datei enthalten %1. Kein einziger Frame ließ sich decodieren</translation>
+    </message>
+    <message>
+        <source>the beginning of the track cannot be reached</source>
+        <translation>der Anfang des Titels ist nicht erreichbar</translation>
+    </message>
+    <message>
+        <source>the file could not be read on</source>
+        <translation>die Datei ließ sich nicht weiterlesen</translation>
+    </message>
+    <message>
+        <source>this file carries no stream in its samples</source>
+        <translation>Die Samples dieser Datei enthalten keinen eingebetteten Datenstrom</translation>
+    </message>
+    <message>
+        <source>not a readable SACD image: %1</source>
+        <translation>kein lesbares SACD-Abbild: %1</translation>
+    </message>
+    <message>
+        <source>not a readable DSDIFF file: %1</source>
+        <translation>keine lesbare DSDIFF-Datei: %1</translation>
+    </message>
+    <message>
+        <source>no such track on the disc: %1</source>
+        <translation>diesen Titel gibt es auf der Disc nicht: %1</translation>
+    </message>
+    <message>
+        <source>cannot select track %1</source>
+        <translation>dieser Titel lässt sich nicht auswählen: %1</translation>
+    </message>
+    <message>
+        <source>the image file is cut short and ends before this track: %1</source>
+        <translation>Das Disc-Abbild ist unvollständig und endet vor diesem Titel: %1</translation>
+    </message>
+    <message>
+        <source>cannot read DSDIFF track: %1</source>
+        <translation>dieser DSDIFF-Titel lässt sich nicht lesen: %1</translation>
+    </message>
+    <message>
+        <source>unsupported SACD stream parameters in %1</source>
+        <translation>nicht unterstützte Parameter des SACD-Datenstroms in %1</translation>
+    </message>
+    <message>
+        <source>not a valid DSF file (%1): %2</source>
+        <translation>keine gültige DSF-Datei (%1): %2</translation>
+    </message>
+    <message>
+        <source>not a kind of game music Game Music Emu knows</source>
+        <translation>Game Music Emu erkennt dieses Format für Videospielmusik nicht</translation>
+    </message>
+    <message>
+        <source>the emulator stopped: %1</source>
+        <translation>der Emulator hat angehalten: %1</translation>
+    </message>
+    <message>
+        <source>Game Music Emu failed on this file (its helper process ended)</source>
+        <translation>Game Music Emu konnte diese Datei nicht verarbeiten. Der Hilfsprozess wurde beendet</translation>
+    </message>
+    <message>
+        <source>Game Music Emu took longer than %1 s on this file and was stopped</source>
+        <translation>Game Music Emu brauchte für diese Datei länger als %1 s und wurde angehalten</translation>
+    </message>
+    <message>
+        <source>a file of game music without songs</source>
+        <translation>Die Datei mit Videospielmusik enthält keine Musiktitel</translation>
+    </message>
+    <message>
+        <source>this Arietta is built without Game Music Emu</source>
+        <translation>Diese Version von Arietta enthält keine Unterstützung für Game Music Emu</translation>
+    </message>
+    <message>
+        <source>the server this track is on is not known here (any more)</source>
+        <translation>der Server, auf dem dieser Titel liegt, ist hier nicht (mehr) bekannt</translation>
+    </message>
+    <message>
+        <source>cannot go to the start of this part of the file</source>
+        <translation>der Anfang dieses Teils der Datei ist nicht erreichbar</translation>
+    </message>
+    <message>
+        <source>no such DVD track</source>
+        <translation>diesen DVD-Titel gibt es nicht</translation>
+    </message>
+    <message>
+        <source>the encrypted connection failed</source>
+        <translation>die verschlüsselte Verbindung ist gescheitert</translation>
+    </message>
+    <message>
+        <source>No such file or directory</source>
+        <translation>die Datei oder der Ordner fehlt</translation>
+    </message>
+    <message>
+        <source>Permission denied</source>
+        <translation>keine Berechtigung</translation>
+    </message>
+    <message>
+        <source>Input/output error</source>
+        <translation>Ein-/Ausgabefehler</translation>
+    </message>
+    <message>
+        <source>Invalid data found when processing input</source>
+        <translation>Beim Verarbeiten der Eingabe wurden ungültige Daten gefunden</translation>
+    </message>
+    <message>
+        <source>End of file</source>
+        <translation>Ende der Datei</translation>
+    </message>
+    <message>
+        <source>Connection refused</source>
+        <translation>Verbindung abgelehnt</translation>
+    </message>
+    <message>
+        <source>Connection reset by peer</source>
+        <translation>Die Gegenstelle hat die Verbindung zurückgesetzt</translation>
+    </message>
+    <message>
+        <source>Connection timed out</source>
+        <translation>Zeitüberschreitung bei der Verbindung</translation>
+    </message>
+    <message>
+        <source>No route to host</source>
+        <translation>keine Netzwerkroute zum Zielrechner</translation>
+    </message>
+    <message>
+        <source>Network is unreachable</source>
+        <translation>Netzwerk nicht erreichbar</translation>
+    </message>
+    <message>
+        <source>No such device</source>
+        <translation>Gerät nicht vorhanden</translation>
+    </message>
+    <message>
+        <source>Device or resource busy</source>
+        <translation>Gerät oder Ressource belegt</translation>
+    </message>
+    <message>
+        <source>Invalid argument</source>
+        <translation>ungültiges Argument</translation>
+    </message>
+    <message>
+        <source>Server returned 404 Not Found</source>
+        <translation>Der Server hat die angeforderte Ressource nicht gefunden (404)</translation>
+    </message>
+    <message>
+        <source>Server returned 403 Forbidden (access denied)</source>
+        <translation>der Server verweigert den Zugriff (403)</translation>
+    </message>
+    <message>
+        <source>Server returned 401 Unauthorized (authorization failed)</source>
+        <translation>Der Server hat die Anfrage mangels gültiger Anmeldung abgelehnt (401)</translation>
+    </message>
+    <message>
+        <source>Server returned 5XX Server Error reply</source>
+        <translation>Fehler auf dem Server (5XX)</translation>
+    </message>
+    <message>
+        <source>cannot open decoder (%1): %2</source>
+        <translation>der Decoder lässt sich nicht öffnen (%1): %2</translation>
+    </message>
+    <message>
+        <source>%1 is not audio a filter can be read from</source>
+        <translation>%1 ist keine Audiodatei, aus der sich ein Filter lesen lässt</translation>
+    </message>
+    <message>
+        <source>%1 is longer than thirty seconds: that is not a filter</source>
+        <translation>%1 ist länger als dreißig Sekunden: Das ist kein Filter</translation>
+    </message>
+    <message>
+        <source>%1 changes its kind of audio in the middle: that is not a filter</source>
+        <translation>In „%1“ wechselt das Audioformat innerhalb der Datei. Das ist kein Filter</translation>
+    </message>
+    <message>
+        <source>%1 holds no audio</source>
+        <translation>%1 enthält keine Audiodaten</translation>
+    </message>
+    <message>
+        <source>no file was named</source>
+        <translation>es wurde keine Datei angegeben</translation>
+    </message>
+    <message>
+        <source>several of the files are for %1 and %2 holds more than one channel: it cannot be told which filter is for which channel</source>
+        <translation>mehrere der Dateien sind für %1, und %2 enthält mehr als einen Kanal: So lässt sich nicht erkennen, welcher Filter zu welchem Kanal gehört</translation>
+    </message>
+    <message>
+        <source>the files for %1 hold only silence</source>
+        <translation>die Dateien für %1 enthalten nur Stille</translation>
+    </message>
+    <message>
+        <source>the files for %1 hold filters for %2 channel(s), those for %3 for %4: they do not belong together</source>
+        <translation>Die Filter haben unterschiedliche Kanalzahlen (%1: %2, %3: %4). Die Dateien lassen sich nicht gemeinsam verwenden</translation>
+    </message>
+    <message>
+        <source>no description of a player is at that address (the device said %1)</source>
+        <translation>Unter dieser Adresse ist keine Playerbeschreibung verfügbar (Geräteantwort: %1)</translation>
+    </message>
+    <message>
+        <source>the device at that address describes itself at a length no player does</source>
+        <translation>Die Gerätebeschreibung unter dieser Adresse ist für eine Playerbeschreibung zu lang</translation>
+    </message>
+    <message>
+        <source>the device at that address is no player (it has no part that plays what it is told to)</source>
+        <translation>Das Gerät unter dieser Adresse ist kein Netzwerkplayer. Es bietet keinen Dienst zur ferngesteuerten Wiedergabe an</translation>
+    </message>
+    <message>
+        <source>the player at that address does not say where it takes orders</source>
+        <translation>Der Player unter dieser Adresse gibt keine Adresse für Steuerbefehle an</translation>
+    </message>
+    <message>
+        <source>&quot;%1&quot; is no address of a device on the network (it would look like 192.168.1.20)</source>
+        <translation>„%1“ ist keine gültige Netzwerkadresse eines Geräts. Beispiel für eine gültige Adresse: 192.168.1.20</translation>
+    </message>
+    <message>
+        <source>nothing answered at %1 (is the player switched on, and is that its address?)</source>
+        <translation>unter %1 antwortete nichts (ist der Player eingeschaltet, und ist das seine Adresse?)</translation>
+    </message>
+    <message>
+        <source>there is a device at %1, but no description of a player was found at the usual places; if you know the address of its description, give that</source>
+        <translation>Unter %1 wurde ein Gerät gefunden. An den üblichen Stellen war keine Playerbeschreibung verfügbar. Falls Sie die Adresse der Beschreibung kennen, geben Sie sie ein</translation>
+    </message>
+    <message>
+        <source>the drive could not be opened</source>
+        <translation>das Laufwerk ließ sich nicht öffnen</translation>
+    </message>
+    <message>
+        <source>an image of a disc has no tray</source>
+        <translation>ein CD-Abbild hat keine Schublade</translation>
+    </message>
+    <message>
+        <source>the system does not allow it</source>
+        <translation>das System erlaubt es nicht</translation>
+    </message>
+    <message>
+        <source>the drive cannot open its tray by itself</source>
+        <translation>das Laufwerk kann seine Schublade nicht selbst öffnen</translation>
+    </message>
+    <message>
+        <source>the drive did not open (a program may be using it)</source>
+        <translation>Das Laufwerk ließ sich nicht öffnen. Möglicherweise wird es von einem Programm verwendet</translation>
+    </message>
+    <message>
+        <source>the playlist could not be read</source>
+        <translation>die Wiedergabeliste ließ sich nicht lesen</translation>
+    </message>
+    <message>
+        <source>names nothing Arietta plays</source>
+        <translation>enthält keine Einträge, die Arietta wiedergeben kann</translation>
+    </message>
+    <message>
+        <source>is not there</source>
+        <translation>nicht vorhanden</translation>
+    </message>
+    <message>
+        <source>the cue sheet could not be read</source>
+        <translation>das Cue-Sheet ließ sich nicht lesen</translation>
+    </message>
+    <message>
+        <source>nothing could be read from it</source>
+        <translation>daraus ließ sich nichts lesen</translation>
+    </message>
+    <message>
+        <source>cannot read %1</source>
+        <translation>%1 lässt sich nicht lesen</translation>
+    </message>
+    <message>
+        <source>%1 is longer than any equaliser profile</source>
+        <translation>Die Datei „%1“ ist für ein Equalizer-Profil zu groß</translation>
+    </message>
+    <message>
+        <source>%1 could not be read</source>
+        <translation>%1 ließ sich nicht lesen</translation>
+    </message>
+    <message>
+        <source>no filters in %1 (the text files of Equalizer APO and AutoEq are what is read: lines like &quot;Filter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4&quot;)</source>
+        <translation>keine Filter in %1 (gelesen werden die Textdateien von Equalizer APO und AutoEq: Zeilen wie „Filter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4“)</translation>
+    </message>
+    <message>
+        <source>not a track of a server: %1</source>
+        <translation>kein Titel eines Servers: %1</translation>
+    </message>
+    <message>
+        <source>%1; DSD over PCM is not possible either: %2</source>
+        <translation>%1; auch DSD über PCM ist nicht möglich: %2</translation>
+    </message>
+    <message>
+        <source>%1; and DSD over PCM: %2</source>
+        <translation>%1; und DSD über PCM: %2</translation>
+    </message>
+    <message>
+        <source>%1 did not take what it was sent (%2): %3</source>
+        <translation>%1 hat die gesendeten Daten nicht angenommen (%2): %3</translation>
+    </message>
+    <message>
+        <source>it did not start its media player in time</source>
+        <translation>Der Medienplayer des Geräts ist nicht rechtzeitig gestartet</translation>
+    </message>
+    <message>
+        <source>bare samples</source>
+        <translation>bloße Samples</translation>
+    </message>
+    <message>
+        <source>WAV without a length</source>
+        <translation>WAV ohne Länge</translation>
+    </message>
+    <message>
+        <source>WAV as %1</source>
+        <translation>WAV als %1</translation>
+    </message>
+    <message>
+        <source>%1 as a DSF stream</source>
+        <translation>%1 als DSF-Datenstrom</translation>
+    </message>
+    <message>
+        <source>%1 as a DSDIFF stream</source>
+        <translation>%1 als DSDIFF-Datenstrom</translation>
+    </message>
+    <message>
+        <source>%1 bits</source>
+        <translation>%1 Bit</translation>
+    </message>
+    <message>
+        <source>the audio has %1 channels</source>
+        <translation>Kanalzahl der Aufnahme nicht unterstützt: %1</translation>
+    </message>
+    <message>
+        <source>the device takes no sample format that carries %1 bits</source>
+        <translation>Das Gerät unterstützt kein Sample-Format mit %1 Bit</translation>
+    </message>
+    <message>
+        <source>the device does not take %1 channels</source>
+        <translation>Das Gerät unterstützt diese Kanalzahl nicht: %1</translation>
+    </message>
+    <message>
+        <source>the device does not take DSD%1</source>
+        <translation>Das Gerät unterstützt DSD%1 nicht</translation>
+    </message>
+    <message>
+        <source>the device does not run at %1</source>
+        <translation>Das Gerät unterstützt die Abtastrate %1 nicht</translation>
+    </message>
+    <message>
+        <source>the device does not take %1 bits in %2 channels at %3</source>
+        <translation>Das Gerät unterstützt diese Kombination nicht: %1 Bit, Kanäle: %2, %3</translation>
+    </message>
+    <message>
+        <source>the device lists %1 and refuses it when it is set (%2)</source>
+        <translation>Das Gerät meldet Unterstützung für %1, lehnt diese Abtastrate beim Einstellen aber ab (%2)</translation>
+    </message>
+    <message>
+        <source>the device does not take %1 with %2 channels and %3 bits or more</source>
+        <translation>Das Gerät unterstützt diese Kombination nicht: %1, Kanäle: %2, mindestens %3 Bit</translation>
+    </message>
+    <message>
+        <source>the device would not start</source>
+        <translation>Das Gerät ließ sich nicht starten</translation>
+    </message>
+    <message>
+        <source>Windows reported error %1</source>
+        <translation>Windows meldete den Fehler %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver &quot;%1&quot; could not be loaded (%2)</source>
+        <translation>Der ASIO®-Treiber „%1“ ließ sich nicht laden (%2)</translation>
+    </message>
+    <message>
+        <source>the device has %1 outputs</source>
+        <translation>Zahl der Ausgangskanäle am Gerät reicht nicht aus: %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” asked to be opened again (its settings were changed?)</source>
+        <translation>Der ASIO®-Treiber „%1“ verlangte, neu geöffnet zu werden. Wurden seine Einstellungen geändert?</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” lost its clock</source>
+        <translation>Der ASIO®-Treiber „%1“ hat sein Taktsignal verloren</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” now runs at %2, set from outside Arietta</source>
+        <translation>Der ASIO®-Treiber „%1“ arbeitet jetzt mit %2. Die Abtastrate wurde außerhalb von Arietta geändert</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” stopped asking for audio (was the device unplugged or switched off?)</source>
+        <translation>Der ASIO®-Treiber „%1“ fordert keine Audiodaten mehr an. Wurde das Gerät getrennt oder ausgeschaltet?</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” would not start again after the pause</source>
+        <translation>Der ASIO®-Treiber „%1“ ließ sich nach der Pause nicht wieder starten</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” stopped taking audio (was the device unplugged or switched off?)</source>
+        <translation>Der ASIO®-Treiber „%1“ nimmt keine Audiodaten mehr an. Wurde das Gerät getrennt oder ausgeschaltet?</translation>
+    </message>
+    <message>
+        <source>cannot create a PipeWire stream</source>
+        <translation>PipeWire-Datenstrom ließ sich nicht erstellen</translation>
+    </message>
+    <message>
+        <source>stream error</source>
+        <translation>Fehler im Datenstrom</translation>
+    </message>
+    <message>
+        <source>%1 does not take DSD%2 as DSD</source>
+        <translation>%1 unterstützt keine direkte Wiedergabe von DSD%2</translation>
+    </message>
+    <message>
+        <source>native DSD needs %1 to itself, and %2 has a stream open on it</source>
+        <translation>Natives DSD erfordert alleinigen Zugriff auf %1. Zurzeit greift %2 darauf zu</translation>
+    </message>
+    <message>
+        <source>native DSD needs %1 to itself, and %2 have a stream open on it</source>
+        <translation>Natives DSD erfordert alleinigen Zugriff auf %1. Zurzeit greifen folgende Programme darauf zu: %2</translation>
+    </message>
+    <message>
+        <source>%1 — the chosen output (%2) cannot take native DSD right now</source>
+        <translation>%1. Der gewählte Ausgang (%2) kann derzeit kein natives DSD wiedergeben</translation>
+    </message>
+    <message>
+        <source>%1 — no free native-DSD output. Something else is connected to the DAC (another app playing or holding a stream open, an EQ filter), or the output does not support DSD</source>
+        <translation>%1. Kein Ausgang für natives DSD ist frei. Entweder nutzt ein anderes Programm oder ein Equalizer den DAC oder der Ausgang unterstützt kein DSD</translation>
+    </message>
+    <message>
+        <source>a coded stream is handed to a receiver only directly, not through the sound system</source>
+        <translation>Datenströme für den Receiver lassen sich nur direkt übertragen, nicht über das Audiosystem</translation>
+    </message>
+    <message>
+        <source>the endpoint &quot;%1&quot; stopped answering (was it switched off, or the network lost?)</source>
+        <translation>Der Endpunkt „%1“ antwortet nicht mehr. Wurde er ausgeschaltet oder die Netzwerkverbindung unterbrochen?</translation>
+    </message>
+    <message>
+        <source>the endpoint at %1 stopped answering (was it switched off, or the network lost?)</source>
+        <translation>Der Endpunkt unter %1 antwortet nicht mehr. Wurde er ausgeschaltet oder die Netzwerkverbindung unterbrochen?</translation>
+    </message>
+    <message>
+        <source>the endpoint &quot;%1&quot; is there, and the audio does not come through to it any more</source>
+        <translation>Der Endpunkt „%1“ ist erreichbar, erhält aber keine Audiodaten mehr</translation>
+    </message>
+    <message>
+        <source>the endpoint at %1 is there, and the audio does not come through to it any more</source>
+        <translation>Der Endpunkt unter %1 ist erreichbar, erhält aber keine Audiodaten mehr</translation>
+    </message>
+    <message>
+        <source>the endpoint &quot;%1&quot; stopped taking the audio (was it switched off, or the network lost?)</source>
+        <translation>Der Endpunkt „%1“ nimmt keine Audiodaten mehr an. Wurde er ausgeschaltet oder die Netzwerkverbindung unterbrochen?</translation>
+    </message>
+    <message>
+        <source>the endpoint at %1 stopped taking the audio (was it switched off, or the network lost?)</source>
+        <translation>Der Endpunkt unter %1 nimmt keine Audiodaten mehr an. Wurde er ausgeschaltet oder die Netzwerkverbindung unterbrochen?</translation>
+    </message>
+    <message>
+        <source>it is an endpoint of an older release than this Arietta, and the two do not play together: put this release on its computer too</source>
+        <translation>Dort läuft eine ältere Version, die mit dieser Arietta-Version nicht zusammenarbeitet. Installieren Sie auf jenem Computer dieselbe Version</translation>
+    </message>
+    <message>
+        <source>it is an endpoint of a newer release than this Arietta, and the two do not play together: put that release here too</source>
+        <translation>Dort läuft eine neuere Version, die mit dieser Arietta-Version nicht zusammenarbeitet. Installieren Sie hier dieselbe Version</translation>
+    </message>
+    <message>
+        <source>it could not prove that it is the endpoint this Arietta was paired with</source>
+        <translation>Der Endpunkt konnte nicht nachweisen, dass er mit dieser Arietta gekoppelt wurde</translation>
+    </message>
+    <message>
+        <source>it refused</source>
+        <translation>Verbindung abgelehnt</translation>
+    </message>
+    <message>
+        <source>it let go of this Arietta</source>
+        <translation>Die Verbindung zu dieser Arietta wurde vom Endpunkt beendet</translation>
+    </message>
+    <message>
+        <source>Another Arietta, &quot;%1&quot;, plays to this endpoint now.</source>
+        <translation>Eine andere Arietta („%1“) nutzt jetzt diesen Endpunkt.</translation>
+    </message>
+    <message>
+        <source>the connection to it was lost</source>
+        <translation>Verbindung unterbrochen</translation>
+    </message>
+    <message>
+        <source>it did not answer in time</source>
+        <translation>keine rechtzeitige Antwort</translation>
+    </message>
+    <message>
+        <source>it did not start its media player (%1)</source>
+        <translation>Der Medienplayer des Geräts wurde nicht gestartet (%1)</translation>
+    </message>
+    <message>
+        <source>its audio changes its kind here (another rate or other channels), and from the network it is played up to here</source>
+        <translation>Das Audioformat wechselt hier (andere Abtastrate oder Kanalzahl). Bei Musik aus dem Netzwerk endet die Wiedergabe an dieser Stelle</translation>
+    </message>
+    <message>
+        <source>this file is named %1, but holds no audio that can be told for certain (at a guess %2, which is what damaged data often looks like)</source>
+        <translation>Die Endung dieser Datei lautet %1, ihr Audioinhalt lässt sich aber nicht sicher erkennen (vermutlich %2, wie oft bei beschädigten Daten)</translation>
+    </message>
+    <message>
+        <source>LSB first</source>
+        <translation>LSB zuerst</translation>
+    </message>
+    <message>
+        <source>No such device or address</source>
+        <translation>Gerät oder Adresse nicht vorhanden</translation>
+    </message>
+    <message>
+        <source>target not found</source>
+        <translation>Ziel nicht gefunden</translation>
+    </message>
+    <message>
+        <source>%1 and %2</source>
+        <comment>names</comment>
+        <translation>%1 und %2</translation>
+    </message>
+</context>
+<context>
     <name>EqCurve</name>
     <message>
         <source>The curve of &quot;%1&quot;</source>
@@ -1343,6 +3087,38 @@
     <message>
         <source>The equaliser “%1” was changed.</source>
         <translation>Der Equalizer „%1“ wurde geändert.</translation>
+    </message>
+    <message>
+        <source>bell</source>
+        <translation>Glocke</translation>
+    </message>
+    <message>
+        <source>low shelf</source>
+        <translation>Tiefen-Shelf</translation>
+    </message>
+    <message>
+        <source>high shelf</source>
+        <translation>Höhen-Shelf</translation>
+    </message>
+    <message>
+        <source>high-pass</source>
+        <translation>Hochpass</translation>
+    </message>
+    <message>
+        <source>low-pass</source>
+        <translation>Tiefpass</translation>
+    </message>
+    <message>
+        <source>notch</source>
+        <translation>Kerbe</translation>
+    </message>
+    <message>
+        <source>band-pass</source>
+        <translation>Bandpass</translation>
+    </message>
+    <message>
+        <source>all-pass</source>
+        <translation>Allpass</translation>
     </message>
     <message>
         <source>An equaliser&apos;s profile</source>
@@ -1401,12 +3177,32 @@
         <translation>Wie vorher</translation>
     </message>
     <message>
+        <source>Filter %1: %2</source>
+        <translation>Filter %1: %2</translation>
+    </message>
+    <message>
+        <source>Filter %1, frequency in Hz</source>
+        <translation>Filter %1, Frequenz in Hz</translation>
+    </message>
+    <message>
+        <source>Filter %1, level in dB</source>
+        <translation>Filter %1, Pegel in dB</translation>
+    </message>
+    <message>
+        <source>Filter %1, Q</source>
+        <translation>Filter %1, Güte Q</translation>
+    </message>
+    <message>
         <source>Q (higher: narrower)</source>
         <translation>Q (höher: schmaler)</translation>
     </message>
     <message>
         <source>Take out</source>
         <translation>Entfernen</translation>
+    </message>
+    <message>
+        <source>Take out filter %1</source>
+        <translation>Filter %1 entfernen</translation>
     </message>
     <message>
         <source>Add a filter</source>
@@ -1436,6 +3232,10 @@
         <translation>Hinauf zu %1</translation>
     </message>
     <message>
+        <source>Filter this folder</source>
+        <translation>Diesen Ordner filtern</translation>
+    </message>
+    <message>
         <source>Play all in it</source>
         <translation>Alles darin abspielen</translation>
     </message>
@@ -1452,6 +3252,10 @@
         <translation>Hier ist nichts</translation>
     </message>
     <message>
+        <source>Nothing here has these words</source>
+        <translation>Hier kommt keines dieser Wörter vor</translation>
+    </message>
+    <message>
         <source>Open</source>
         <translation>Öffnen</translation>
     </message>
@@ -1462,6 +3266,10 @@
     <message>
         <source>Add to the queue</source>
         <translation>An die Warteschlange anhängen</translation>
+    </message>
+    <message>
+        <source>Add to a playlist…</source>
+        <translation>Zu einer Wiedergabeliste hinzufügen…</translation>
     </message>
     <message>
         <source>Folder %1</source>
@@ -1555,6 +3363,13 @@
     <message>
         <source>What you add and play is here to go back to: the albums played and added lately, and long tracks left in the middle, to go on where you were.</source>
         <translation>Was Sie hinzufügen und spielen, finden Sie hier wieder: die zuletzt gespielten und hinzugefügten Alben und lange Titel, die Sie in der Mitte verlassen haben, um dort weiterzuhören.</translation>
+    </message>
+</context>
+<context>
+    <name>InUse</name>
+    <message>
+        <source>In use</source>
+        <translation>In Gebrauch</translation>
     </message>
 </context>
 <context>
@@ -1686,6 +3501,13 @@
         <source>The library could not note what was sent (%1); sending goes on later.</source>
         <translation>Die Bibliothek konnte nicht festhalten, was gesendet wurde (%1); das Senden geht später weiter.</translation>
     </message>
+    <message numerus="yes">
+        <source>Last.fm takes no more scrobbles today: %n wait(s) and will be sent later.</source>
+        <translation>
+            <numerusform>Last.fm nimmt heute keine Scrobbles mehr an: %n wartet und wird später gesendet.</numerusform>
+            <numerusform>Last.fm nimmt heute keine Scrobbles mehr an: %n warten und werden später gesendet.</numerusform>
+        </translation>
+    </message>
     <message>
         <source>Everything heard is scrobbled.</source>
         <translation>Alles Gehörte ist gescrobbelt.</translation>
@@ -1695,6 +3517,13 @@
         <translation>
             <numerusform>Wird gesendet: %n gehörter Titel wartet noch.</numerusform>
             <numerusform>Wird gesendet: %n gehörte Titel warten noch.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Last.fm did not take %n scrobble(s): heard more than two weeks before, or without a name it knows.</source>
+        <translation>
+            <numerusform>Last.fm hat %n Scrobble nicht angenommen: vor mehr als zwei Wochen gehört, oder ohne einen Namen, den es kennt.</numerusform>
+            <numerusform>Last.fm hat %n Scrobbles nicht angenommen: vor mehr als zwei Wochen gehört, oder ohne einen Namen, den es kennt.</numerusform>
         </translation>
     </message>
     <message>
@@ -1906,6 +3735,10 @@
         <translation>dieser Ordner konnte nicht gelesen werden; die Musik, die die Bibliothek darin kennt, bleibt, wie sie war</translation>
     </message>
     <message>
+        <source>%1: this file could not be looked at, so what the library knows of it is left as it was</source>
+        <translation>%1: Diese Datei konnte nicht angesehen werden; was die Bibliothek von ihr weiß, bleibt, wie es war</translation>
+    </message>
+    <message>
         <source>%1: left out, because part of its name is not a letter. Give it another name to have it in the library.</source>
         <translation>%1: weggelassen, weil ein Teil des Namens kein Schriftzeichen ist. Mit einem anderen Namen kommt es in die Bibliothek.</translation>
     </message>
@@ -1952,6 +3785,10 @@
     <message>
         <source>%1 becomes %2</source>
         <translation>%1 wird zu %2</translation>
+    </message>
+    <message>
+        <source>Nothing would be made or removed: Arietta keeps a record in this folder of what it made there (%1), and what lies under that name is not one it can read.</source>
+        <translation>Es würde nichts erzeugt oder entfernt: Arietta hält in diesem Ordner fest, was es dort erzeugt hat (%1), und was unter diesem Namen liegt, kann es nicht lesen.</translation>
     </message>
     <message numerus="yes">
         <source>%n file(s) to make.</source>
@@ -2111,6 +3948,10 @@
         <source>gone since %1</source>
         <comment>a file not found any more</comment>
         <translation>fort seit %1</translation>
+    </message>
+    <message>
+        <source>this file could not be looked at, so what the library knows of it is left as it was</source>
+        <translation>diese Datei konnte nicht angesehen werden; was die Bibliothek von ihr weiß, bleibt, wie es war</translation>
     </message>
     <message>
         <source>%1 by %2</source>
@@ -2562,6 +4403,10 @@
         <translation>Die Aufzeichnung liegt in Ariettas Bibliothek auf diesem Computer und geht nirgendwo anders hin.</translation>
     </message>
     <message>
+        <source>Whatever is kept here, what you listen to is also sent to the service you connected: %1.</source>
+        <translation>Unabhängig davon, was hier festgehalten wird, geht das Gehörte auch an den Dienst, mit dem Sie verbunden sind: %1.</translation>
+    </message>
+    <message>
         <source>Keep no record</source>
         <translation>Nichts festhalten</translation>
     </message>
@@ -2598,7 +4443,7 @@
     </message>
     <message>
         <source>MusicBrainz is temporarily unavailable (HTTP %1). Please try again later.</source>
-        <translation>MusicBrainz ist vorübergehend nicht erreichbar (HTTP %1). Bitte versuche es später erneut.</translation>
+        <translation>MusicBrainz ist vorübergehend nicht erreichbar (HTTP %1). Bitte versuchen Sie es später erneut.</translation>
     </message>
     <message>
         <source>The catalogue could not be reached (%1). Is this computer on the internet?</source>
@@ -2627,6 +4472,38 @@
     <message>
         <source>MusicBrainz did not answer the question (it said %1).</source>
         <translation>MusicBrainz hat die Frage nicht beantwortet (Antwort %1).</translation>
+    </message>
+    <message>
+        <source>this very disc, by its table of contents</source>
+        <translation>genau diese CD, nach ihrem Inhaltsverzeichnis</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s), as yours</source>
+        <translation>
+            <numerusform>%n Titel, wie bei Ihnen</numerusform>
+            <numerusform>%n Titel, wie bei Ihnen</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) (yours has %1)</source>
+        <translation>
+            <numerusform>%n Titel (bei Ihnen %1)</numerusform>
+            <numerusform>%n Titel (bei Ihnen %1)</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>lengths within %n second(s)</source>
+        <translation>
+            <numerusform>Längen auf %n Sekunde gleich</numerusform>
+            <numerusform>Längen auf %n Sekunden gleich</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>lengths differ by up to %n second(s)</source>
+        <translation>
+            <numerusform>Längen weichen um bis zu %n Sekunde ab</numerusform>
+            <numerusform>Längen weichen um bis zu %n Sekunden ab</numerusform>
+        </translation>
     </message>
     <message>
         <source>MusicBrainz knows no album of that title by that artist. Other words for it, typed above, may find it.</source>
@@ -2829,6 +4706,10 @@
         <translation>Gerade werden Dateien geschrieben: Beenden bricht das Schreiben dort ab, wo es steht; die fertigen Dateien bleiben.</translation>
     </message>
     <message>
+        <source>Arietta, to the home page</source>
+        <translation>Arietta, zur Startseite</translation>
+    </message>
+    <message>
         <source>Now playing</source>
         <translation>Jetzt läuft</translation>
     </message>
@@ -2903,6 +4784,26 @@
     <message>
         <source>Hide navigation (F11)</source>
         <translation>Navigation ausblenden (F11)</translation>
+    </message>
+    <message>
+        <source>Calm</source>
+        <translation>Ruhig</translation>
+    </message>
+    <message>
+        <source>Lively (may flash)</source>
+        <translation>Lebhaft (kann flackern)</translation>
+    </message>
+    <message>
+        <source>Lively</source>
+        <translation>Lebhaft</translation>
+    </message>
+    <message>
+        <source>Holds the pictures back wherever they would flash too often.</source>
+        <translation>Hält die Bilder zurück, wo sie zu oft flackern würden.</translation>
+    </message>
+    <message>
+        <source>Quicker and brighter. With some music it flashes many times a second, which can trigger seizures in people with photosensitive epilepsy, even in some who never had one before.</source>
+        <translation>Schneller und heller. Bei mancher Musik flackert es viele Male in der Sekunde. Das kann bei Menschen mit fotosensibler Epilepsie Anfälle auslösen, auch bei manchen, die noch nie einen hatten.</translation>
     </message>
     <message>
         <source>Search</source>
@@ -2986,6 +4887,14 @@
     <message>
         <source>Open the album</source>
         <translation>Album öffnen</translation>
+    </message>
+    <message>
+        <source>Open the CD</source>
+        <translation>CD öffnen</translation>
+    </message>
+    <message>
+        <source>Now playing</source>
+        <translation>Jetzt läuft</translation>
     </message>
     <message>
         <source>Nothing is playing</source>
@@ -3304,6 +5213,18 @@
         <translation>Alben zufällig</translation>
     </message>
     <message>
+        <source>Open the CD</source>
+        <translation>CD öffnen</translation>
+    </message>
+    <message>
+        <source>Now playing</source>
+        <translation>Jetzt läuft</translation>
+    </message>
+    <message>
+        <source>Open the CD %1</source>
+        <translation>CD %1 öffnen</translation>
+    </message>
+    <message>
         <source>shuffle tracks</source>
         <translation>Titel zufällig</translation>
     </message>
@@ -3467,6 +5388,10 @@
         <translation>Warteschlange · %1</translation>
     </message>
     <message>
+        <source>no answer</source>
+        <translation>keine Antwort</translation>
+    </message>
+    <message>
         <source>Mini player</source>
         <translation>Miniplayer</translation>
     </message>
@@ -3530,12 +5455,32 @@
         <translation>Als Nächstes (nach einem Halt: Dieser Titel ist vorerst der letzte)</translation>
     </message>
     <message>
+        <source>Open the CD</source>
+        <translation>CD öffnen</translation>
+    </message>
+    <message>
+        <source>Open the CD %1</source>
+        <translation>CD %1 öffnen</translation>
+    </message>
+    <message>
         <source>Next</source>
         <translation>Als Nächstes</translation>
     </message>
     <message>
         <source>Play %1</source>
         <translation>%1 abspielen</translation>
+    </message>
+    <message>
+        <source>Play straight to it</source>
+        <translation>Direkt ausgeben</translation>
+    </message>
+    <message>
+        <source>%1 then gets exactly what is in the file, and other programs cannot use it meanwhile. It will be louder, since your system turns it down now: playback pauses first.</source>
+        <translation>%1 bekommt dann genau das, was in der Datei steht, und andere Programme können es solange nicht nutzen. Es wird lauter, denn zurzeit senkt Ihr System den Pegel: Die Wiedergabe hält zuerst an.</translation>
+    </message>
+    <message>
+        <source>%1 then gets exactly what is in the file. Other programs cannot use it meanwhile.</source>
+        <translation>%1 bekommt dann genau das, was in der Datei steht. Andere Programme können es solange nicht nutzen.</translation>
     </message>
     <message>
         <source>This song&apos;s files have no words.</source>
@@ -3638,12 +5583,718 @@
         <translation>Öffnet den Equalizer</translation>
     </message>
     <message>
+        <source>Opens the CD</source>
+        <translation>Öffnet die CD</translation>
+    </message>
+    <message>
         <source>Opens Settings, Sound</source>
         <translation>Öffnet Einstellungen, Klang</translation>
     </message>
     <message>
         <source>Opens Settings, Output</source>
         <translation>Öffnet Einstellungen, Ausgabe</translation>
+    </message>
+</context>
+<context>
+    <name>PathWords</name>
+    <message>
+        <source>&quot;%1&quot;</source>
+        <comment>a name</comment>
+        <translation>„%1“</translation>
+    </message>
+    <message>
+        <source>%1 and %2</source>
+        <comment>names</comment>
+        <translation>%1 und %2</translation>
+    </message>
+    <message>
+        <source>mono</source>
+        <translation>Mono</translation>
+    </message>
+    <message>
+        <source>stereo</source>
+        <translation>Stereo</translation>
+    </message>
+    <message>
+        <source>quad</source>
+        <translation>Quadro</translation>
+    </message>
+    <message>
+        <source>silent</source>
+        <translation>stumm</translation>
+    </message>
+    <message>
+        <source>just below full</source>
+        <translation>knapp unter voll</translation>
+    </message>
+    <message>
+        <source>just above full</source>
+        <translation>knapp über voll</translation>
+    </message>
+    <message>
+        <source>at full</source>
+        <translation>voll</translation>
+    </message>
+    <message>
+        <source>%1 dB</source>
+        <translation>%1 dB</translation>
+    </message>
+    <message>
+        <source>%1 to %2</source>
+        <comment>from the lowest channel to the highest</comment>
+        <translation>%1 bis %2</translation>
+    </message>
+    <message>
+        <source>%1 to %2</source>
+        <comment>what goes to which device</comment>
+        <translation>%1 an %2</translation>
+    </message>
+    <message>
+        <source>DSD converted to PCM by FFmpeg</source>
+        <translation>DSD von FFmpeg in PCM umgewandelt</translation>
+    </message>
+    <message>
+        <source>flat to %1 kHz</source>
+        <translation>linear bis %1 kHz</translation>
+    </message>
+    <message>
+        <source>nothing above %1 kHz</source>
+        <translation>nichts über %1 kHz</translation>
+    </message>
+    <message>
+        <source>6 dB up: the reference level at full scale</source>
+        <translation>6 dB lauter: der Referenzpegel bei Vollaussteuerung</translation>
+    </message>
+    <message>
+        <source>DSD%1 converted to %2 kHz PCM by Arietta (%3)</source>
+        <translation>DSD%1 von Arietta in PCM mit %2 kHz umgewandelt (%3)</translation>
+    </message>
+    <message>
+        <source>float audio reduced to %1 bits with noise-shaped dither by Arietta</source>
+        <translation>Gleitkomma-Audio von Arietta auf %1 Bit gebracht, mit rauschgeformtem Dither</translation>
+    </message>
+    <message>
+        <source>float audio reduced to %1 bits with dither by Arietta</source>
+        <translation>Gleitkomma-Audio von Arietta auf %1 Bit gebracht, mit Dither</translation>
+    </message>
+    <message>
+        <source>%1-bit audio reduced to %2 bits with noise-shaped dither by Arietta</source>
+        <translation>%1 Bit von Arietta auf %2 Bit gebracht, mit rauschgeformtem Dither</translation>
+    </message>
+    <message>
+        <source>%1-bit audio reduced to %2 bits with dither by Arietta</source>
+        <translation>%1 Bit von Arietta auf %2 Bit gebracht, mit Dither</translation>
+    </message>
+    <message>
+        <source>little ringing before a sound</source>
+        <translation>wenig Vorschwingen</translation>
+    </message>
+    <message>
+        <source>no ringing before a sound</source>
+        <translation>kein Vorschwingen</translation>
+    </message>
+    <message>
+        <source>%1 kHz resampled to %2 kHz by Arietta (%3)</source>
+        <translation>%1 kHz von Arietta auf %2 kHz umgerechnet (%3)</translation>
+    </message>
+    <message>
+        <source>one channel, sent to the left and the right loudspeaker alike</source>
+        <translation>ein Kanal, gleich an den linken und den rechten Lautsprecher</translation>
+    </message>
+    <message>
+        <source>%1 placed among the device&apos;s %2 channels (the others stay silent)</source>
+        <translation>%1 auf die passenden der %2 Kanäle des Geräts gelegt (die anderen bleiben stumm)</translation>
+    </message>
+    <message>
+        <source>channels put in the device&apos;s order</source>
+        <translation>Kanäle in die Reihenfolge des Geräts gebracht</translation>
+    </message>
+    <message>
+        <source>without the bass effects channel</source>
+        <translation>ohne den Basskanal</translation>
+    </message>
+    <message>
+        <source>with the bass effects channel</source>
+        <translation>mit dem Basskanal</translation>
+    </message>
+    <message>
+        <source>the centre at %1 dB</source>
+        <translation>der Center-Kanal mit %1 dB</translation>
+    </message>
+    <message>
+        <source>the surrounds left out</source>
+        <translation>ohne die Surround-Kanäle</translation>
+    </message>
+    <message>
+        <source>the surrounds at %1 dB</source>
+        <translation>die Surround-Kanäle mit %1 dB</translation>
+    </message>
+    <message>
+        <source>%1 dB lower so that it cannot clip</source>
+        <translation>%1 dB leiser, damit nichts übersteuert</translation>
+    </message>
+    <message>
+        <source>%1 mixed down to %2 by Arietta</source>
+        <translation>%1 von Arietta auf %2 heruntergemischt</translation>
+    </message>
+    <message>
+        <source>%1 mixed down to %2 by Arietta (%3)</source>
+        <translation>%1 von Arietta auf %2 heruntergemischt (%3)</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n filter(s)</source>
+        <translation>
+            <numerusform>%n Filter</numerusform>
+            <numerusform>%n Filter</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>%1 dB lower so that what it raises cannot clip</source>
+        <translation>%1 dB leiser, damit nichts übersteuert, was angehoben wird</translation>
+    </message>
+    <message>
+        <source>equalised by Arietta (%1)</source>
+        <translation>Ariettas Equalizer (%1)</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n point(s)</source>
+        <comment>of a filter</comment>
+        <translation>
+            <numerusform>%n Punkt</numerusform>
+            <numerusform>%n Punkte</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>made for %1 kHz and brought to %2 kHz so that nothing above %3 kHz comes through</source>
+        <translation>für %1 kHz gemacht und auf %2 kHz gebracht, sodass nichts über %3 kHz durchkommt</translation>
+    </message>
+    <message>
+        <source>made for %1 kHz and brought to %2 kHz</source>
+        <translation>für %1 kHz gemacht und auf %2 kHz gebracht</translation>
+    </message>
+    <message>
+        <source>which lowers what lies above %1 kHz</source>
+        <translation>was alles über %1 kHz abschwächt</translation>
+    </message>
+    <message>
+        <source>correction filter applied by Arietta (%1)</source>
+        <translation>Ariettas Korrekturfilter (%1)</translation>
+    </message>
+    <message>
+        <source>stereo mixed to mono by Arietta</source>
+        <translation>Stereo von Arietta zu Mono gemischt</translation>
+    </message>
+    <message>
+        <source>%1 Hz, %2 dB; played %3 dB lower to make room for it</source>
+        <translation>%1 Hz, %2 dB; dafür %3 dB leiser gespielt</translation>
+    </message>
+    <message>
+        <source>crossfeed by Arietta (%1)</source>
+        <translation>Ariettas Crossfeed (%1)</translation>
+    </message>
+    <message>
+        <source>light: %1</source>
+        <comment>crossfeed</comment>
+        <translation>leicht: %1</translation>
+    </message>
+    <message>
+        <source>medium: %1</source>
+        <comment>crossfeed</comment>
+        <translation>mittel: %1</translation>
+    </message>
+    <message>
+        <source>strong: %1</source>
+        <comment>crossfeed</comment>
+        <translation>stark: %1</translation>
+    </message>
+    <message>
+        <source>full scale at the DSD reference level</source>
+        <translation>Vollaussteuerung auf dem DSD-Referenzpegel</translation>
+    </message>
+    <message>
+        <source>flat to %1 kHz with little ringing before a sound</source>
+        <translation>linear bis %1 kHz mit wenig Vorschwingen</translation>
+    </message>
+    <message>
+        <source>flat to %1 kHz with no ringing before a sound</source>
+        <translation>linear bis %1 kHz ohne Vorschwingen</translation>
+    </message>
+    <message>
+        <source>a modulator of order %1 that looks 64 samples ahead and keeps its noise out of the band below %2 kHz</source>
+        <translation>ein Modulator der Ordnung %1, der 64 Samples vorausschaut und sein Rauschen aus dem Bereich unter %2 kHz heraushält</translation>
+    </message>
+    <message>
+        <source>a modulator of order %1 that keeps its noise out of the band below %2 kHz</source>
+        <translation>ein Modulator der Ordnung %1, der sein Rauschen aus dem Bereich unter %2 kHz heraushält</translation>
+    </message>
+    <message>
+        <source>%1 kHz PCM made into DSD%2 by Arietta (%3)</source>
+        <translation>PCM mit %1 kHz von Arietta zu DSD%2 gemacht (%3)</translation>
+    </message>
+    <message>
+        <source>the volume at %1 dB by Arietta, before the DSD is made anew (a change is heard as late as what is queued)</source>
+        <translation>Ariettas Lautstärke bei %1 dB, bevor das DSD neu entsteht (eine Änderung ist erst nach dem schon Vorbereiteten zu hören)</translation>
+    </message>
+    <message>
+        <source>silenced by Arietta&apos;s volume, before the DSD is made anew</source>
+        <translation>von Ariettas Lautstärke stummgeschaltet, bevor das DSD neu entsteht</translation>
+    </message>
+    <message>
+        <source>de-emphasis by Arietta (the disc was mastered with pre-emphasis, a treble boost)</source>
+        <translation>De-Emphasis von Arietta (die CD wurde mit Pre-Emphasis gemastert, einer Höhenanhebung)</translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 semitone(s) higher</source>
+        <translation>
+            <numerusform>%1 Halbton höher</numerusform>
+            <numerusform>%1 Halbtöne höher</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 semitone(s) lower</source>
+        <translation>
+            <numerusform>%1 Halbton tiefer</numerusform>
+            <numerusform>%1 Halbtöne tiefer</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>%1, at its own speed (Rubber Band)</source>
+        <comment>semitones higher or lower</comment>
+        <translation>%1, in eigener Geschwindigkeit (Rubber Band)</translation>
+    </message>
+    <message>
+        <source>played at %1 times its speed, at its own pitch (Rubber Band)</source>
+        <translation>mit %1-facher Geschwindigkeit gespielt, in eigener Tonhöhe (Rubber Band)</translation>
+    </message>
+    <message>
+        <source>played at %1 times its speed, %2 (Rubber Band)</source>
+        <translation>mit %1-facher Geschwindigkeit gespielt, %2 (Rubber Band)</translation>
+    </message>
+    <message>
+        <source>laid over the end of the track before (a crossfade of %1 s)</source>
+        <translation>über das Ende des vorigen Titels gelegt (Überblenden über %1 s)</translation>
+    </message>
+    <message>
+        <source>the album&apos;s loudness; %1 dB would clip</source>
+        <translation>nach der Lautheit des Albums; %1 dB würden übersteuern</translation>
+    </message>
+    <message>
+        <source>the track&apos;s loudness; %1 dB would clip</source>
+        <translation>nach der Lautheit des Titels; %1 dB würden übersteuern</translation>
+    </message>
+    <message>
+        <source>the album&apos;s loudness</source>
+        <translation>nach der Lautheit des Albums</translation>
+    </message>
+    <message>
+        <source>the track&apos;s loudness</source>
+        <translation>nach der Lautheit des Titels</translation>
+    </message>
+    <message>
+        <source>%1 dB lower by Arietta (%2)</source>
+        <translation>von Arietta %1 dB leiser gespielt (%2)</translation>
+    </message>
+    <message>
+        <source>%1 dB higher by Arietta (%2)</source>
+        <translation>von Arietta %1 dB lauter gespielt (%2)</translation>
+    </message>
+    <message>
+        <source>room for the album&apos;s peaks, which go above full scale in or between the samples of its lossy files</source>
+        <translation>Platz für die Spitzen des Albums, die in den Samples seiner verlustbehafteten Dateien oder dazwischen über die Vollaussteuerung gehen</translation>
+    </message>
+    <message>
+        <source>room for its peaks, which go above full scale in or between the samples of this lossy file</source>
+        <translation>Platz für die Spitzen, die in den Samples dieser verlustbehafteten Datei oder dazwischen über die Vollaussteuerung gehen</translation>
+    </message>
+    <message>
+        <source>room for the album&apos;s peaks between samples at the new rate</source>
+        <translation>Platz für die Spitzen des Albums zwischen den Samples bei der neuen Rate</translation>
+    </message>
+    <message>
+        <source>room for the peaks between its samples, which its new rate brings out</source>
+        <translation>Platz für die Spitzen zwischen den Samples, die bei der neuen Rate hervortreten</translation>
+    </message>
+    <message>
+        <source>a disc in the drive is not measured</source>
+        <translation>eine CD im Laufwerk wird nicht gemessen</translation>
+    </message>
+    <message>
+        <source>its loudness is not known</source>
+        <translation>seine Lautheit ist nicht bekannt</translation>
+    </message>
+    <message>
+        <source>DSD goes out as DSD</source>
+        <translation>DSD geht als DSD hinaus</translation>
+    </message>
+    <message>
+        <source>no sound: playing into nothing</source>
+        <translation>kein Ton: spielt ins Leere</translation>
+    </message>
+    <message>
+        <source>native DSD</source>
+        <translation>natives DSD</translation>
+    </message>
+    <message>
+        <source>native DSD (%1)</source>
+        <translation>natives DSD (%1)</translation>
+    </message>
+    <message>
+        <source>DSD over PCM (DoP, %1 kHz)</source>
+        <translation>DSD über PCM (DoP, %1 kHz)</translation>
+    </message>
+    <message>
+        <source>%1 stream</source>
+        <comment>Dolby Digital</comment>
+        <translation>%1-Datenstrom</translation>
+    </message>
+    <message>
+        <source>%1 stream with %2</source>
+        <comment>Dolby Digital Plus, Atmos</comment>
+        <translation>%1-Datenstrom mit %2</translation>
+    </message>
+    <message>
+        <source>%1, as the file has it, for the receiver to decode</source>
+        <comment>a stream</comment>
+        <translation>%1, wie in der Datei, zum Decodieren im Receiver</translation>
+    </message>
+    <message>
+        <source>bit-perfect</source>
+        <translation>bitgenau</translation>
+    </message>
+    <message>
+        <source>unprocessed</source>
+        <translation>unbearbeitet</translation>
+    </message>
+    <message>
+        <source>%1 (%2 kHz)</source>
+        <comment>bit-perfect to a device</comment>
+        <translation>%1 (%2 kHz)</translation>
+    </message>
+    <message>
+        <source>%1 (%2 kHz, %3)</source>
+        <comment>bit-perfect to a device</comment>
+        <translation>%1 (%2 kHz, %3)</translation>
+    </message>
+    <message>
+        <source>%1 kHz</source>
+        <translation>%1 kHz</translation>
+    </message>
+    <message>
+        <source>it goes out over Bluetooth, which compresses it</source>
+        <translation>es geht über Bluetooth hinaus, das es komprimiert</translation>
+    </message>
+    <message>
+        <source>%1 is not a sound device but a filter or virtual output</source>
+        <translation>%1 ist kein Audiogerät, sondern ein Filter oder eine virtuelle Ausgabe</translation>
+    </message>
+    <message>
+        <source>encoded to %1 by ALSA, which leaves things out</source>
+        <translation>von ALSA in %1 codiert, wobei etwas verloren geht</translation>
+    </message>
+    <message>
+        <source>the device was not opened for DSD</source>
+        <translation>das Gerät wurde nicht für DSD geöffnet</translation>
+    </message>
+    <message>
+        <source>it is allowed for another output, not for %1</source>
+        <comment>DSD over PCM</comment>
+        <translation>es ist für eine andere Ausgabe erlaubt, nicht für %1</translation>
+    </message>
+    <message>
+        <source>it goes to %1 as well</source>
+        <translation>es geht auch an %1</translation>
+    </message>
+    <message>
+        <source>its channels are not linked one to one</source>
+        <translation>seine Kanäle sind nicht eins zu eins verbunden</translation>
+    </message>
+    <message>
+        <source>resampled by the sound system, %1 kHz to %2 kHz</source>
+        <translation>vom Audiosystem umgerechnet, von %1 kHz auf %2 kHz</translation>
+    </message>
+    <message>
+        <source>resampled by the sound system to follow the clock of %1</source>
+        <translation>vom Audiosystem umgerechnet, um dem Takt von %1 zu folgen</translation>
+    </message>
+    <message>
+        <source>the device is open for DSD, not for PCM</source>
+        <translation>das Gerät ist für DSD geöffnet, nicht für PCM</translation>
+    </message>
+    <message>
+        <source>the device runs at %1 kHz, so its driver resamples</source>
+        <translation>das Gerät läuft mit %1 kHz, also rechnet sein Treiber um</translation>
+    </message>
+    <message>
+        <source>the device format %1 carries %2 of the %3 bits</source>
+        <translation>das Geräteformat %1 fasst %2 der %3 Bit</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n channel(s) sent to a %1-channel output</source>
+        <translation>
+            <numerusform>%n Kanal geht an eine Ausgabe mit %1 Kanälen</numerusform>
+            <numerusform>%n Kanäle gehen an eine Ausgabe mit %1 Kanälen</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>%1 channels are mixed to %2</source>
+        <translation>%1 Kanäle werden auf %2 gemischt</translation>
+    </message>
+    <message>
+        <source>the audio is for %1, the device has %2: the sound system mixes the channels</source>
+        <translation>das Audio ist für %1, das Gerät hat %2: Das Audiosystem mischt die Kanäle</translation>
+    </message>
+    <message>
+        <source>the sound system keeps 24 of the 32 bits</source>
+        <translation>das Audiosystem behält 24 der 32 Bit</translation>
+    </message>
+    <message>
+        <source>muted by Arietta</source>
+        <translation>von Arietta stummgeschaltet</translation>
+    </message>
+    <message>
+        <source>volume %1 by Arietta</source>
+        <translation>Ariettas Lautstärke %1</translation>
+    </message>
+    <message>
+        <source>volume %1 by Arietta, with noise-shaped dither to %2 bits</source>
+        <translation>Ariettas Lautstärke %1, mit rauschgeformtem Dither auf %2 Bit</translation>
+    </message>
+    <message>
+        <source>volume %1 by Arietta, with dither to %2 bits</source>
+        <translation>Ariettas Lautstärke %1, mit Dither auf %2 Bit</translation>
+    </message>
+    <message>
+        <source>reduced to %1 bits with noise-shaped dither by Arietta</source>
+        <translation>von Arietta auf %1 Bit gebracht, mit rauschgeformtem Dither</translation>
+    </message>
+    <message>
+        <source>reduced to %1 bits with dither by Arietta</source>
+        <translation>von Arietta auf %1 Bit gebracht, mit Dither</translation>
+    </message>
+    <message>
+        <source>volume gliding back to full</source>
+        <translation>die Lautstärke gleitet zurück auf voll</translation>
+    </message>
+    <message>
+        <source>the stream is muted</source>
+        <comment>Arietta&apos;s, in the sound system&apos;s mixer</comment>
+        <translation>Arietta ist im Audiosystem stummgeschaltet</translation>
+    </message>
+    <message>
+        <source>stream volume %1</source>
+        <comment>Arietta&apos;s, in the sound system&apos;s mixer</comment>
+        <translation>Ariettas Lautstärke im Audiosystem %1</translation>
+    </message>
+    <message>
+        <source>the device is muted in software</source>
+        <translation>das Gerät ist per Software stummgeschaltet</translation>
+    </message>
+    <message>
+        <source>device volume %1 applied in software</source>
+        <translation>Gerätelautstärke %1, per Software</translation>
+    </message>
+    <message>
+        <source>the sound system adds noise to the lowest bits (its setting %1)</source>
+        <translation>das Audiosystem fügt den untersten Bits Rauschen hinzu (seine Einstellung %1)</translation>
+    </message>
+    <message>
+        <source>the sound system has a filter of its own in the way (its setting %1)</source>
+        <translation>das Audiosystem hat einen eigenen Filter im Weg (seine Einstellung %1)</translation>
+    </message>
+    <message>
+        <source>the sound system dithers it (its setting %1)</source>
+        <translation>das Audiosystem wendet Dither an (seine Einstellung %1)</translation>
+    </message>
+    <message>
+        <source>Windows&apos; own sounds</source>
+        <translation>Systemklänge von Windows</translation>
+    </message>
+    <message>
+        <source>another program</source>
+        <translation>ein anderes Programm</translation>
+    </message>
+    <message>
+        <source>shared with %1</source>
+        <comment>other programs</comment>
+        <translation>geteilt mit %1</translation>
+    </message>
+    <message>
+        <source>%1 is given what %2 is given</source>
+        <comment>outputs</comment>
+        <translation>%1 bekommt, was %2 bekommt</translation>
+    </message>
+    <message>
+        <source>%1 are given what %2 is given</source>
+        <comment>outputs</comment>
+        <translation>%1 bekommen, was %2 bekommt</translation>
+    </message>
+    <message>
+        <source>the output device</source>
+        <translation>das Ausgabegerät</translation>
+    </message>
+    <message>
+        <source>the device format</source>
+        <translation>das Geräteformat</translation>
+    </message>
+    <message numerus="yes">
+        <source>the links of all %1 channels (there are %n)</source>
+        <translation>
+            <numerusform>die Verbindungen aller %1 Kanäle (es gibt %n)</numerusform>
+            <numerusform>die Verbindungen aller %1 Kanäle (es gibt %n)</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>the rate of the sound system</source>
+        <translation>die Rate des Audiosystems</translation>
+    </message>
+    <message>
+        <source>whose clock the device follows</source>
+        <translation>wessen Takt das Gerät folgt</translation>
+    </message>
+    <message>
+        <source>the rate of the device</source>
+        <translation>die Rate des Geräts</translation>
+    </message>
+    <message>
+        <source>the stream volume</source>
+        <comment>Arietta&apos;s, in the sound system&apos;s mixer</comment>
+        <translation>Ariettas Lautstärke im Audiosystem</translation>
+    </message>
+    <message>
+        <source>the device volume</source>
+        <translation>die Gerätelautstärke</translation>
+    </message>
+    <message>
+        <source>Windows&apos; sound effects for %1</source>
+        <translation>die Klangeffekte von Windows für %1</translation>
+    </message>
+    <message>
+        <source>what Windows&apos; audio engine does to the loudest samples (its limiter)</source>
+        <translation>was die Audio-Engine von Windows mit den lautesten Samples macht (ihr Limiter)</translation>
+    </message>
+    <message>
+        <source>the volume of ALSA&apos;s softvol plugin</source>
+        <translation>die Lautstärke des ALSA-Plugins softvol</translation>
+    </message>
+    <message>
+        <source>what ALSA&apos;s plugin “%1” does with the samples</source>
+        <translation>was das ALSA-Plugin „%1“ mit den Samples macht</translation>
+    </message>
+    <message>
+        <source>what %1 does with the samples (it may mix in other programs&apos; sound and change the rate and the volume)</source>
+        <translation>was %1 mit den Samples macht (vielleicht den Ton anderer Programme dazumischen, Rate und Lautstärke ändern)</translation>
+    </message>
+    <message>
+        <source>other programs&apos; sound that ALSA&apos;s mixer (dmix) may add</source>
+        <translation>Ton anderer Programme, den der Mischer von ALSA (dmix) vielleicht dazumischt</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (it hands it on to Windows&apos; own sound system)</source>
+        <translation>was %1 mit dem Klang macht (er reicht ihn an das Audiosystem von Windows weiter)</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (it hands it on to Windows&apos; audio engine)</source>
+        <translation>was %1 mit dem Klang macht (er reicht ihn an die Audio-Engine von Windows weiter)</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (no driver of the device&apos;s maker: it reaches the device through Windows&apos; kernel streaming)</source>
+        <translation>was %1 mit dem Klang macht (kein Treiber des Geräteherstellers: Er erreicht das Gerät über das Kernel-Streaming von Windows)</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (it hands it on to JACK)</source>
+        <translation>was %1 mit dem Klang macht (er reicht ihn an JACK weiter)</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (a mixer)</source>
+        <translation>was %1 mit dem Klang macht (ein Mischer)</translation>
+    </message>
+    <message>
+        <source>direct and exclusive, no sound system in between</source>
+        <translation>direkt und exklusiv, kein Audiosystem dazwischen</translation>
+    </message>
+    <message>
+        <source>through its ASIO® driver: nothing of Windows&apos; in between</source>
+        <translation>über seinen ASIO®-Treiber: nichts von Windows dazwischen</translation>
+    </message>
+    <message>
+        <source>through the ASIO® driver %1</source>
+        <translation>über den ASIO®-Treiber %1</translation>
+    </message>
+    <message>
+        <source>exclusive: nothing of Windows&apos; in between</source>
+        <translation>exklusiv: nichts von Windows dazwischen</translation>
+    </message>
+    <message>
+        <source>through Windows&apos; audio engine, shared</source>
+        <translation>über die Audio-Engine von Windows, geteilt</translation>
+    </message>
+    <message>
+        <source>the device&apos;s own volume control is muted</source>
+        <translation>der eigene Lautstärkeregler des Geräts ist stumm</translation>
+    </message>
+    <message>
+        <source>the device&apos;s own volume control at %1 dB</source>
+        <translation>der eigene Lautstärkeregler des Geräts bei %1 dB</translation>
+    </message>
+    <message>
+        <source>the device&apos;s own volume control at %1 to %2 dB</source>
+        <translation>der eigene Lautstärkeregler des Geräts bei %1 bis %2 dB</translation>
+    </message>
+    <message>
+        <source>%1, set there by Arietta for DSD</source>
+        <comment>the device&apos;s own volume control</comment>
+        <translation>%1, von Arietta für DSD so eingestellt</translation>
+    </message>
+    <message>
+        <source>%1; not bit-perfect: %2</source>
+        <comment>the way to the device</comment>
+        <translation>%1; nicht bitgenau: %2</translation>
+    </message>
+    <message>
+        <source>%1; not checked yet: %2</source>
+        <comment>the way to the device</comment>
+        <translation>%1; noch nicht geprüft: %2</translation>
+    </message>
+    <message>
+        <source>%1; then %2</source>
+        <comment>the way to the device</comment>
+        <translation>%1; danach %2</translation>
+    </message>
+    <message>
+        <source>to Arietta&apos;s endpoint %1 over the network, every byte checked on arrival</source>
+        <translation>über das Netzwerk an Ariettas Endpunkt %1, jedes Byte bei der Ankunft geprüft</translation>
+    </message>
+    <message>
+        <source>%1; on Arietta&apos;s endpoint %2 over the network, every byte checked on arrival</source>
+        <comment>the way to the device</comment>
+        <translation>%1; an Ariettas Endpunkt %2 über das Netzwerk, jedes Byte bei der Ankunft geprüft</translation>
+    </message>
+    <message>
+        <source>%1 · %2 kHz · %3 ch</source>
+        <comment>a coded stream, its rate, its channels</comment>
+        <translation>%1 · %2 kHz · %3 Kan.</translation>
+    </message>
+    <message>
+        <source>%1, with %2</source>
+        <comment>a coded stream, Atmos</comment>
+        <translation>%1, mit %2</translation>
+    </message>
+    <message>
+        <source>DSD%1 · %2 MHz · %3 ch</source>
+        <translation>DSD%1 · %2 MHz · %3 Kan.</translation>
+    </message>
+    <message>
+        <source>%1-bit float / %2 kHz · %3 ch</source>
+        <translation>%1 Bit Gleitkomma / %2 kHz · %3 Kan.</translation>
+    </message>
+    <message>
+        <source>%1-bit / %2 kHz · %3 ch</source>
+        <translation>%1 Bit / %2 kHz · %3 Kan.</translation>
+    </message>
+    <message>
+        <source>taken as %1</source>
+        <comment>loudspeakers the file does not name</comment>
+        <translation>als %1 genommen</translation>
     </message>
 </context>
 <context>
@@ -3763,6 +6414,18 @@
     <message>
         <source>Which device is the system&apos;s default output cannot be told now, so DSD over PCM cannot be switched on for it.</source>
         <translation>Welches Gerät die Standardausgabe des Systems ist, lässt sich gerade nicht feststellen; DSD über PCM kann dafür nicht eingeschaltet werden.</translation>
+    </message>
+    <message>
+        <source>At an earlier try this player did not play more than 96 kHz, so it is sent no more. Choose again to try anew.</source>
+        <translation>Bei einem früheren Versuch hat dieser Player nicht mehr als 96 kHz abgespielt, darum bekommt er nicht mehr. Wählen Sie erneut, um es noch einmal zu versuchen.</translation>
+    </message>
+    <message>
+        <source>At an earlier try this player did not play more than 48 kHz and 16 bits, so it is sent no more. Choose again to try anew.</source>
+        <translation>Bei einem früheren Versuch hat dieser Player nicht mehr als 48 kHz und 16 Bit abgespielt, darum bekommt er nicht mehr. Wählen Sie erneut, um es noch einmal zu versuchen.</translation>
+    </message>
+    <message>
+        <source>At an earlier try this player did not play the DSD it says it takes, so it is sent PCM. Choose again to try anew.</source>
+        <translation>Bei einem früheren Versuch hat dieser Player das DSD, das er angeblich annimmt, nicht abgespielt, darum bekommt er PCM. Wählen Sie erneut, um es noch einmal zu versuchen.</translation>
     </message>
     <message>
         <source>The system&apos;s default output</source>
@@ -4020,6 +6683,65 @@
         <translation>Lautstärke %1 dB</translation>
     </message>
     <message>
+        <source>WAV, %1 kHz, %2 bits</source>
+        <translation>WAV, %1 kHz, %2 Bit</translation>
+    </message>
+    <message>
+        <source>WAV without a length, %1 kHz, %2 bits</source>
+        <translation>WAV ohne Längenangabe, %1 kHz, %2 Bit</translation>
+    </message>
+    <message>
+        <source>bare samples, %1 kHz, %2 bits</source>
+        <translation>reine Samples, %1 kHz, %2 Bit</translation>
+    </message>
+    <message>
+        <source>Apple Lossless, %1 kHz, %2 bits</source>
+        <translation>Apple Lossless, %1 kHz, %2 Bit</translation>
+    </message>
+    <message>
+        <source>DSD%1 as a stream of the kind %2</source>
+        <translation>DSD%1 als %2-Strom</translation>
+    </message>
+    <message>
+        <source>the DSD unchanged to %1 over the network (%2); its own program plays it from there, and may make it into PCM, which cannot be seen from here</source>
+        <translation>das DSD unverändert über das Netzwerk an %1 (%2); dort spielt es dessen eigenes Programm ab und macht vielleicht PCM daraus, was von hier aus nicht zu sehen ist</translation>
+    </message>
+    <message>
+        <source>every sample unchanged to %1 over the network (%2); its own program plays it from there, and may change the rate or the level, which cannot be seen from here</source>
+        <translation>jedes Sample unverändert über das Netzwerk an %1 (%2); dort spielt es dessen eigenes Programm ab und kann dabei Abtastrate oder Pegel ändern, was von hier aus nicht zu sehen ist</translation>
+    </message>
+    <message>
+        <source>as it comes from here to %1 over the network (%2); its own program plays it from there, and may change the rate or the level, which cannot be seen from here</source>
+        <translation>so, wie es hier herauskommt, über das Netzwerk an %1 (%2); dort spielt es dessen eigenes Programm ab und kann dabei Abtastrate oder Pegel ändern, was von hier aus nicht zu sehen ist</translation>
+    </message>
+    <message>
+        <source>to %1 over the network (%2, with dither); its own program plays it from there, and may change the rate or the level, which cannot be seen from here</source>
+        <translation>über das Netzwerk an %1 (%2, mit Dither); dort spielt es dessen eigenes Programm ab und kann dabei Abtastrate oder Pegel ändern, was von hier aus nicht zu sehen ist</translation>
+    </message>
+    <message>
+        <source>not levelled: %1</source>
+        <translation>nicht angeglichen: %1</translation>
+    </message>
+    <message>
+        <source>bit-perfect</source>
+        <translation>bitgenau</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s)</source>
+        <translation>
+            <numerusform>%n Änderung</numerusform>
+            <numerusform>%n Änderungen</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>unprocessed</source>
+        <translation>unbearbeitet</translation>
+    </message>
+    <message>
+        <source>sent unchanged</source>
+        <translation>unverändert gesendet</translation>
+    </message>
+    <message>
         <source>“Everything equally loud” leaves this track at its own level: %1.</source>
         <translation>„Alles gleich laut“ lässt diesen Titel auf seinem eigenen Pegel: %1.</translation>
     </message>
@@ -4062,6 +6784,14 @@
     <message>
         <source>A file like this one has no such samples: they are worked out while it plays (as for every MP3, AAC or Opus file) and rounded for the device. Nothing else is done to them.</source>
         <translation>Eine Datei wie diese hat keine solchen Samples: Sie werden beim Abspielen errechnet (wie bei jeder MP3-, AAC- oder Opus-Datei) und für das Gerät gerundet. Sonst wird nichts mit ihnen gemacht.</translation>
+    </message>
+    <message>
+        <source>The player is sent exactly that. What it hands to its loudspeakers only the player knows, so they are not lit.</source>
+        <translation>Der Player bekommt genau das. Was er an seine Lautsprecher weitergibt, weiß nur er selbst, darum leuchten sie nicht.</translation>
+    </message>
+    <message>
+        <source>Not here: the last step says what Arietta does to the sound for this player.</source>
+        <translation>Hier nicht: Der letzte Schritt sagt, was Arietta für diesen Player am Ton ändert.</translation>
     </message>
     <message>
         <source>Not here, because of what happens behind Arietta: %1.</source>
@@ -4490,6 +7220,14 @@
         <source>Since %1 (%2), on this output</source>
         <translation>Seit %1 (vor %2), auf dieser Ausgabe</translation>
     </message>
+    <message>
+        <source>Paused, because it will be louder now: your system had turned %1 down, and nothing does that on the straight way. Turn down your amplifier or headphones, then press play.</source>
+        <translation>Angehalten, denn jetzt wird es lauter: Ihr System hatte %1 leiser gestellt, und auf dem direkten Weg tut das nichts mehr. Stellen Sie Verstärker oder Kopfhörer leiser und drücken Sie dann auf Wiedergabe.</translation>
+    </message>
+    <message>
+        <source>Playing straight to %1. Other programs cannot use it meanwhile. To go back, choose another output beside the volume.</source>
+        <translation>Wiedergabe direkt an %1. Andere Programme können es solange nicht nutzen. Zurück geht es über die Ausgaben neben der Lautstärke.</translation>
+    </message>
 </context>
 <context>
     <name>PlaylistChooser</name>
@@ -4628,6 +7366,10 @@
     <message>
         <source>Another name</source>
         <translation>Neuer Name</translation>
+    </message>
+    <message>
+        <source>Another playlist has that name</source>
+        <translation>Eine andere Wiedergabeliste heißt schon so</translation>
     </message>
     <message>
         <source>Write as a file</source>
@@ -4949,11 +7691,11 @@ Wiedergabelisten-Dateien in den Musikordnern erscheinen hier von selbst.</transl
         <source>No stations yet.
 Give a station&apos;s name and the address of its stream (stations show it as a link to listen with, or hand it out as a .pls or .m3u file),
 or take in such a file, or find one in the directory.
-Arietta goes on the network only while a station plays, and when you search the directory.</source>
+For radio, Arietta goes on the network only while a station plays, and when you search the directory.</source>
         <translation>Noch keine Sender.
 Geben Sie den Namen eines Senders und die Adresse seines Streams an (Sender zeigen sie als Link zum Anhören oder bieten sie als .pls- oder .m3u-Datei an),
 oder lesen Sie eine solche Datei ein, oder suchen Sie einen im Verzeichnis.
-Arietta geht nur ins Netz, während ein Sender läuft und wenn Sie das Verzeichnis durchsuchen.</translation>
+Für Radio geht Arietta nur ins Netz, während ein Sender läuft und wenn Sie das Verzeichnis durchsuchen.</translation>
     </message>
     <message>
         <source>Stations</source>
@@ -5357,12 +8099,32 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
         </translation>
     </message>
     <message>
+        <source>Read twice, alike; no database was asked</source>
+        <translation>Zweimal gleich gelesen; keine Datenbank wurde gefragt</translation>
+    </message>
+    <message>
+        <source>Read twice, alike; no database could be reached</source>
+        <translation>Zweimal gleich gelesen; keine Datenbank war erreichbar</translation>
+    </message>
+    <message>
         <source>Read twice, alike; no database knows it</source>
         <translation>Zweimal gleich gelesen; keine Datenbank kennt ihn</translation>
     </message>
     <message>
+        <source>Proved by the databases, but for sectors at the end of the disc that were read once for certain</source>
+        <translation>Durch die Datenbanken bestätigt, bis auf Sektoren am Rand der Disc, die nur einmal sicher gelesen wurden</translation>
+    </message>
+    <message>
+        <source>Read once, every doubt settled; no database was asked</source>
+        <translation>Einmal gelesen, jeder Zweifel ausgeräumt; keine Datenbank wurde gefragt</translation>
+    </message>
+    <message>
         <source>Read once, every doubt settled; no database knows it</source>
         <translation>Einmal gelesen, jeder Zweifel geklärt; keine Datenbank kennt ihn</translation>
+    </message>
+    <message>
+        <source>Read once, every doubt settled; no database could be reached</source>
+        <translation>Einmal gelesen, jeder Zweifel ausgeräumt; keine Datenbank war erreichbar</translation>
     </message>
     <message numerus="yes">
         <source>Mended with the CUETools database (%n sample(s) put right) as far as its parity reaches, but not proven: the log says where</source>
@@ -5477,6 +8239,10 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     <message>
         <source>They are asked by the disc&apos;s table of contents, which is the same for every copy of the pressing; nothing else is sent.</source>
         <translation>Sie werden anhand des Inhaltsverzeichnisses der CD gefragt, das für jedes Exemplar der Pressung gleich ist; sonst wird nichts gesendet.</translation>
+    </message>
+    <message>
+        <source>Without them nothing proves a track; the rip cannot be compared with anybody else&apos;s.</source>
+        <translation>Ohne sie belegt nichts einen Titel; der Rip lässt sich mit keinem anderen vergleichen.</translation>
     </message>
     <message>
         <source>Without them nothing proves a track, so every track is read twice; the rip cannot be compared with anybody else&apos;s.</source>
@@ -5710,6 +8476,17 @@ Was Sie hier eingeben, wird beim Suchen dorthin gesendet, und sonst nichts; wenn
     </message>
 </context>
 <context>
+    <name>ScopeLines</name>
+    <message>
+        <source>R</source>
+        <translation>R</translation>
+    </message>
+    <message>
+        <source>L</source>
+        <translation>L</translation>
+    </message>
+</context>
+<context>
     <name>SearchPage</name>
     <message>
         <source>Search</source>
@@ -5884,6 +8661,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>The server said: %1</source>
         <translation>Der Server sagt: %1</translation>
+    </message>
+    <message>
+        <source>What it answered was far too long for a music server.</source>
+        <translation>Die Antwort war für einen Musikserver viel zu lang.</translation>
     </message>
     <message>
         <source>The server could not be reached (%1).</source>
@@ -6666,10 +9447,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Kompakt</translation>
     </message>
     <message>
-        <source>Now playing background</source>
-        <translation>Hintergrund bei der Wiedergabe</translation>
-    </message>
-    <message>
         <source>Plain</source>
         <translation>Einfarbig</translation>
     </message>
@@ -6950,6 +9727,30 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Laden stoppen</translation>
     </message>
     <message>
+        <source>Colour of the window</source>
+        <translation>Farbe des Fensters</translation>
+    </message>
+    <message>
+        <source>The computer while music plays</source>
+        <translation>Der Computer, während Musik läuft</translation>
+    </message>
+    <message>
+        <source>May go to sleep</source>
+        <translation>Darf in den Ruhezustand</translation>
+    </message>
+    <message>
+        <source>Stays awake</source>
+        <translation>Bleibt wach</translation>
+    </message>
+    <message>
+        <source>The computer does not go to sleep by itself in the middle of an album. The screen still turns off as you have set it, and you can put the computer to sleep yourself at any time. Paused or at the end of the queue, it goes to sleep as usual.</source>
+        <translation>Der Computer geht nicht mitten in einem Album von selbst in den Ruhezustand. Der Bildschirm schaltet sich weiterhin so ab, wie Sie es eingestellt haben, und Sie können den Computer jederzeit selbst in den Ruhezustand versetzen. Bei einer Pause oder am Ende der Warteschlange geht er wie gewohnt in den Ruhezustand.</translation>
+    </message>
+    <message>
+        <source>The computer goes to sleep when your system says so, also while music plays.</source>
+        <translation>Der Computer geht in den Ruhezustand, wann Ihr System es vorsieht, auch während Musik läuft.</translation>
+    </message>
+    <message>
         <source>This Arietta comes from the Microsoft Store, which brings newer ones by itself.</source>
         <translation>Dieses Arietta kommt aus dem Microsoft Store, der neuere Versionen von selbst bringt.</translation>
     </message>
@@ -6996,12 +9797,28 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <source>Disconnect from Last.fm</source>
         <translation>Verbindung zu Last.fm trennen</translation>
     </message>
+    <message>
+        <source>K</source>
+        <translation>K</translation>
+    </message>
+    <message>
+        <source>in Visuals: calm pictures, or lively ones that may flash</source>
+        <translation>in den Visualisierungen: ruhige Bilder oder lebhafte, die flackern können</translation>
+    </message>
     <message numerus="yes">
         <source>%n file(s) were not found at the last scan. Each is forgotten with its ratings and plays 30 days after it went, unless it is found again or its folder is still there and empty, as that of a disk that is not mounted.</source>
         <translation>
             <numerusform>Eine Datei wurde beim letzten Durchsuchen nicht gefunden. Sie wird mit ihren Bewertungen und Wiedergaben 30 Tage danach vergessen, außer sie taucht wieder auf oder ihr Ordner ist noch da und leer, wie der eines Laufwerks, das nicht eingehängt ist.</numerusform>
             <numerusform>%n Dateien wurden beim letzten Durchsuchen nicht gefunden. Jede wird mit ihren Bewertungen und Wiedergaben 30 Tage danach vergessen, außer sie taucht wieder auf oder ihr Ordner ist noch da und leer, wie der eines Laufwerks, das nicht eingehängt ist.</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>Your first library…</source>
+        <translation>Ihre erste Bibliothek…</translation>
+    </message>
+    <message>
+        <source>Restart with the library you had before any backup was restored? The current profile will stay on disk.</source>
+        <translation>Mit der Bibliothek neu starten, die Sie vor dem ersten Wiederherstellen hatten? Das jetzige Profil bleibt auf der Festplatte.</translation>
     </message>
     <message>
         <source>Servers of your own</source>
@@ -7044,8 +9861,8 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>Den Server hinzufügen</translation>
     </message>
     <message>
-        <source>ASIO compatible</source>
-        <translation>ASIO-kompatibel</translation>
+        <source>no answer</source>
+        <translation>keine Antwort</translation>
     </message>
     <message>
         <source>An ASIO® driver in the list is the device maker&apos;s own way to the device alone, with nothing of Windows&apos; in between. Arietta plays two channels through it, on its first two outputs, and native DSD where the driver takes it. ASIO is a registered trademark of Steinberg Media Technologies GmbH.</source>
@@ -7194,6 +10011,54 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>The receiver plays the music this long after it is sent, so a jump, a resume or the first track take this long to be heard. Shorter needs a network that delays and loses less: if the sound drops out, choose more. Where the receiver says it needs more, it gets more.</source>
         <translation>Der Empfänger spielt die Musik so lange, nachdem sie gesendet wurde; so lange dauert es auch, bis ein Sprung, das Fortsetzen oder der erste Titel zu hören ist. Kürzer braucht ein Netzwerk, das weniger verzögert und verliert: Setzt der Ton aus, wählen Sie mehr. Wo der Empfänger sagt, dass er mehr braucht, bekommt er mehr.</translation>
+    </message>
+    <message>
+        <source>Network player: sent at most</source>
+        <translation>Player im Netzwerk: höchstens gesendet</translation>
+    </message>
+    <message>
+        <source>As the music has it</source>
+        <translation>Wie die Musik sie hat</translation>
+    </message>
+    <message>
+        <source>96 kHz, 24 bits</source>
+        <translation>96 kHz, 24 Bit</translation>
+    </message>
+    <message>
+        <source>48 kHz, 16 bits</source>
+        <translation>48 kHz, 16 Bit</translation>
+    </message>
+    <message>
+        <source>Choose less if the player shows an error or stays silent: not every one says what it cannot play. PCM goes out as the file has it, as far as the player is known to take it, and DSD as DSD where the player says it takes that, else as PCM at 88.2 or 96 kHz.</source>
+        <translation>Wählen Sie weniger, wenn der Player einen Fehler zeigt oder stumm bleibt: Nicht jeder sagt, was er nicht abspielen kann. PCM geht so hinaus, wie die Datei es hat, soweit der Player es bekanntermaßen annimmt, und DSD als DSD, wenn der Player sagt, dass er das annimmt, sonst als PCM mit 88,2 oder 96 kHz.</translation>
+    </message>
+    <message>
+        <source>What is above this is resampled by Arietta, and DSD goes out as PCM. Choose more if the player plays everything it is sent.</source>
+        <translation>Was darüber liegt, rechnet Arietta um, und DSD geht als PCM hinaus. Wählen Sie mehr, wenn der Player alles abspielt, was er bekommt.</translation>
+    </message>
+    <message>
+        <source>Network player: tracks</source>
+        <translation>Player im Netzwerk: Titel</translation>
+    </message>
+    <message>
+        <source>Each by itself</source>
+        <translation>Jeder für sich</translation>
+    </message>
+    <message>
+        <source>All in one stream</source>
+        <translation>Alle in einem Strom</translation>
+    </message>
+    <message>
+        <source>Joined where the music runs on</source>
+        <translation>Zusammen, wo die Musik weiterläuft</translation>
+    </message>
+    <message>
+        <source>The player gets one stream without an end: never a gap, but it shows neither the title nor the time of what plays.</source>
+        <translation>Der Player bekommt einen Strom ohne Ende: nie eine Lücke, aber er zeigt weder den Titel noch die Zeit dessen, was gespielt wird.</translation>
+    </message>
+    <message>
+        <source>The player shows each track with its title, cover and time. Between tracks that run on into each other there is a short gap where the player does not fetch the next one ahead.</source>
+        <translation>Der Player zeigt jeden Titel mit Name, Cover und Zeit. Zwischen Titeln, die ineinander übergehen, entsteht eine kurze Lücke, wenn der Player den nächsten nicht im Voraus holt.</translation>
     </message>
     <message>
         <source>DoP: DSD over PCM</source>
@@ -7377,7 +10242,7 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     </message>
     <message>
         <source>This preset leaves ReplayGain unchanged. Update it to save the current mode and target.</source>
-        <translation>Diese Voreinstellung lässt ReplayGain unverändert. Aktualisiere sie, um den aktuellen Modus und Zielpegel zu speichern.</translation>
+        <translation>Diese Voreinstellung lässt ReplayGain unverändert. Aktualisieren Sie sie, um den aktuellen Modus und Zielpegel zu speichern.</translation>
     </message>
     <message>
         <source>A name for what is set now</source>
@@ -7679,6 +10544,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation> Er wird überall verwendet, wo Arietta die Abtastrate ändert: hier, wenn eine Ausgabe nicht mit der Rate einer Datei laufen kann, und als erster Schritt von „Alles als DSD“.</translation>
     </message>
     <message>
+        <source>Tracks that run on into each other are sent as one piece, without a gap: the player shows their titles together and the time of all of them. Once it has shown that it goes from one track to the next without a gap, each goes by itself.</source>
+        <translation>Titel, die ineinander übergehen, werden als ein Stück gesendet, ohne Lücke: Das Gerät zeigt ihre Titel zusammen und die Dauer von allen. Sobald sich gezeigt hat, dass es ohne Lücke von einem Titel zum nächsten geht, kommt jeder einzeln.</translation>
+    </message>
+    <message>
         <source>Presets save ReplayGain and its target, EQ, crossfeed, correction, downmix, upsampling, resampling and DSD processing. Device permissions, volume, mono and passthrough stay as they are.</source>
         <translation>Voreinstellungen speichern ReplayGain und den Zielpegel, Equalizer, Crossfeed, Korrektur, Downmix, Upsampling, Resampling und DSD-Verarbeitung. Gerätefreigaben, Lautstärke, Mono und Passthrough bleiben unverändert.</translation>
     </message>
@@ -7880,6 +10749,13 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
             <numerusform>%n Sender mit „%1“ im Namen.</numerusform>
             <numerusform>%n Sender mit „%1“ im Namen.</numerusform>
         </translation>
+    </message>
+</context>
+<context>
+    <name>StayAwake</name>
+    <message>
+        <source>Music is playing</source>
+        <translation>Musik läuft</translation>
     </message>
 </context>
 <context>
@@ -8153,14 +11029,17 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     </message>
 </context>
 <context>
+    <name>TubeBars</name>
+    <message>
+        <source>%1k</source>
+        <translation>%1k</translation>
+    </message>
+</context>
+<context>
     <name>VisualsPage</name>
     <message>
         <source>Album</source>
         <translation>Album</translation>
-    </message>
-    <message>
-        <source>Magnetic field</source>
-        <translation>Magnetfeld</translation>
     </message>
     <message>
         <source>Neon Harbour</source>
@@ -8173,6 +11052,10 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>Vectorscope</source>
         <translation>Vektorskop</translation>
+    </message>
+    <message>
+        <source>It can be changed at any time, with the button above the picture or the K key.</source>
+        <translation>Das lässt sich jederzeit ändern: mit der Schaltfläche über dem Bild oder der Taste K.</translation>
     </message>
     <message>
         <source>Mid</source>
@@ -8239,14 +11122,6 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <translation>%1k</translation>
     </message>
     <message>
-        <source>+%1</source>
-        <translation>+%1</translation>
-    </message>
-    <message>
-        <source>VU</source>
-        <translation>VU</translation>
-    </message>
-    <message>
         <source>A picture of what is heard. Use the arrow keys to change it.</source>
         <translation>Ein Bild dessen, was zu hören ist. Mit den Pfeiltasten wechseln.</translation>
     </message>
@@ -8261,6 +11136,58 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
     <message>
         <source>R</source>
         <translation>R</translation>
+    </message>
+    <message>
+        <source>Calm</source>
+        <translation>Ruhig</translation>
+    </message>
+    <message>
+        <source>Neon Boulevard</source>
+        <translation>Neonboulevard</translation>
+    </message>
+    <message>
+        <source>This picture needs a graphics card that Arietta can draw with, and there is none here.</source>
+        <translation>Dieses Bild braucht eine Grafikkarte, mit der Arietta zeichnen kann, und hier ist keine.</translation>
+    </message>
+    <message>
+        <source>Lively (may flash)</source>
+        <translation>Lebhaft (kann flackern)</translation>
+    </message>
+    <message>
+        <source>Holds the pictures back wherever they would flash too often.</source>
+        <translation>Hält die Bilder zurück, wo sie zu oft flackern würden.</translation>
+    </message>
+    <message>
+        <source>May the pictures flash?</source>
+        <translation>Dürfen die Bilder flackern?</translation>
+    </message>
+    <message>
+        <source>They follow the music closely, and with some music they then flash many times a second. That can trigger seizures in people with photosensitive epilepsy, even in some who never had one before.</source>
+        <translation>Sie folgen der Musik genau, und bei mancher Musik flackern sie dann viele Male in der Sekunde. Das kann bei Menschen mit fotosensibler Epilepsie Anfälle auslösen, auch bei manchen, die noch nie einen hatten.</translation>
+    </message>
+    <message>
+        <source>Peak, left: %1 dB</source>
+        <translation>Spitze links: %1 dB</translation>
+    </message>
+    <message>
+        <source>Peak, right: %1 dB</source>
+        <translation>Spitze rechts: %1 dB</translation>
+    </message>
+    <message>
+        <source>Loudness, the last 3 seconds: %1 LUFS</source>
+        <translation>Lautheit, die letzten 3 Sekunden: %1 LUFS</translation>
+    </message>
+    <message>
+        <source>peak, dB</source>
+        <translation>Spitze, dB</translation>
+    </message>
+    <message>
+        <source>Loudness, the last 3 seconds</source>
+        <translation>Lautheit, die letzten 3 Sekunden</translation>
+    </message>
+    <message>
+        <source>a minute ago</source>
+        <translation>vor einer Minute</translation>
     </message>
     <message>
         <source>C</source>
@@ -8290,6 +11217,81 @@ Ein eigener Server, Jellyfin oder einer, der die Subsonic-Schnittstelle spricht 
         <source>B</source>
         <comment>the note</comment>
         <translation>H</translation>
+    </message>
+    <message>
+        <source>C♯</source>
+        <translation>Cis</translation>
+    </message>
+    <message>
+        <source>E♭</source>
+        <translation>Es</translation>
+    </message>
+    <message>
+        <source>F♯</source>
+        <translation>Fis</translation>
+    </message>
+    <message>
+        <source>A♭</source>
+        <translation>As</translation>
+    </message>
+    <message>
+        <source>B♭</source>
+        <comment>the note</comment>
+        <translation>B</translation>
+    </message>
+    <message>
+        <source>%1 major</source>
+        <translation>%1-Dur</translation>
+    </message>
+    <message>
+        <source>%1 minor</source>
+        <translation>%1-Moll</translation>
+    </message>
+    <message>
+        <source>%1 seventh</source>
+        <translation>%1-Septakkord</translation>
+    </message>
+    <message>
+        <source>%1 major seventh</source>
+        <translation>%1-Dur mit großer Septime</translation>
+    </message>
+    <message>
+        <source>%1 minor seventh</source>
+        <translation>%1-Moll-Septakkord</translation>
+    </message>
+    <message>
+        <source>%1 diminished</source>
+        <translation>%1 vermindert</translation>
+    </message>
+</context>
+<context>
+    <name>VuDial</name>
+    <message>
+        <source>+%1</source>
+        <translation>+%1</translation>
+    </message>
+    <message>
+        <source>Peak</source>
+        <translation>Spitze</translation>
+    </message>
+</context>
+<context>
+    <name>VuMeters</name>
+    <message>
+        <source>+%1</source>
+        <translation>+%1</translation>
+    </message>
+    <message>
+        <source>R</source>
+        <translation>R</translation>
+    </message>
+    <message>
+        <source>L</source>
+        <translation>L</translation>
+    </message>
+    <message>
+        <source>Peak</source>
+        <translation>Spitze</translation>
     </message>
 </context>
 </TS>

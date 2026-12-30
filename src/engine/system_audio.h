@@ -45,12 +45,22 @@ std::string route_option(Route route);
 // there are none or the layer cannot be asked.
 std::vector<DeviceCaps> list_outputs(Route route, std::string* why = nullptr);
 
-// The system's default output as it is now; without an id where there is none, or it cannot be told.
+// The system's default output as it is now; without an id where there is none, or it cannot be told
+// ("default" is no device: it is whichever the system says at the moment).
 inline DeviceCaps default_output_now() {
 	for (DeviceCaps& o : list_outputs(Route::Shared))
-		if (o.is_default) return std::move(o);
+		if (o.is_default) {
+			if (!o.device_id.empty() || o.id == "default") o.id = o.device_id;
+			return std::move(o);
+		}
 	return {};
 }
+
+// The direct way to the device behind an output of the shared way (empty: the system's default): that
+// output of Route::Direct, with what is known of the device (rates it takes itself, not only those the
+// sound system switches to). Without an id where there is none: a filter, a virtual or Bluetooth output,
+// outputs of a card that the direct way does not play on, or a system that names no device.
+DeviceCaps direct_way(const std::string& shared_id);
 
 // The id under which an output is known now that was kept under `id` with the name it had
 // then. Most are known as ever. Not so the outputs of a graphics card on Linux: they were

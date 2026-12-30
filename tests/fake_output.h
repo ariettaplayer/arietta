@@ -21,6 +21,7 @@ struct State {
 	struct Stream {
 		arietta::AudioFormat format;
 		std::vector<uint8_t> heard;    // what was played, in order
+		double gain = 1.0;             // the volume it was opened at
 	};
 	mutable std::mutex mutex;
 	std::vector<Stream> streams;
@@ -32,8 +33,18 @@ struct State {
 	int refuse_dsd_first = 0;          // open() fails for DSD so many times, and takes it from then on
 	bool dsd_again = false;            // what takes_dsd_again() says
 	uint32_t refuse_dsd_above = 0;     // if set: open() fails for DSD of a higher rate
+	std::atomic<int> opening_takes{0};   // open() takes this long (ms), as a player on the network or a receiver does
+	uint32_t refuse_rate_slowly = 0;   // open() of this rate fails after 0.3 s
+	std::atomic<int> refusing{0};      // how often it has begun to
 	bool refuse_all = false;           // open() fails for everything (a device busy, a receiver that says no)
 	std::vector<arietta::Output::Heard> shown;   // what the player said is heard now, in order
+	arietta::Output::Tracks tracks = arietta::Output::Tracks::InOneStream;       // how it wants the tracks
+	struct Next {
+		uint64_t at;
+		arietta::Output::Coming what;
+		int stream;                    // the streams there had been
+	};
+	std::vector<Next> coming;          // what it was told comes next, in order
 	// What it plays to is off, or takes the connection and says nothing: open() and capabilities()
 	// wait for an answer this long (ms) and get none, unless whoever asks gives up (net::GiveUp).
 	std::atomic<int> unanswered{0};
@@ -53,8 +64,9 @@ struct State {
 	// What happened.
 	bool open = false, paused = false, finishing = false, failed = false, retry = false;
 	std::string moved;                 // what moved() says after move_to()
-	double steady = 10;                // seconds after which its next failure is a new one (Output::steady_after)
+	double steady = 10;                // seconds of sound after which its next failure is a new one (Output::steady_after)
 	uint64_t written = 0, played = 0;
+	unsigned counts_dsd = 1;           // counts so many bytes for each of DSD (2: DSD over PCM, which goes out in 32-bit words)
 	int opens = 0, dsd_open_attempts = 0, discards = 0;
 	bool refuse_coded = false;         // open() turns a coded stream away though capabilities() offered it
 	double gain = 1.0;                 // what set_gain() was last given
@@ -62,6 +74,8 @@ struct State {
 	// set_gain refuse all the same (the control gone).
 	bool dsd_volume = false, dsd_gain_fails = false;
 	int soft_starts = 0;               // how often begin_softly() was called
+	// Takes nothing of what is left at a stream's end, and says so in finished(), as PipeWire's output does.
+	bool stuck_at_the_end = false;
 
 	// Test side: play up to `bytes` of what is queued. Returns how much was played.
 	size_t play(size_t bytes) {
@@ -76,6 +90,10 @@ struct State {
 	size_t queued_bytes() const {
 		std::lock_guard lock(mutex);
 		return queued.size();
+	}
+	uint64_t played_bytes() const {
+		std::lock_guard lock(mutex);
+		return played;
 	}
 	bool is_finishing() const {        // the player has said the stream ends here (and waits for it to play out)
 		std::lock_guard lock(mutex);
@@ -145,10 +163,18 @@ public:
 
 	bool open(const arietta::AudioFormat& fmt, std::string* error) override {
 		const bool answered = s_->answered();
-		std::lock_guard lock(s_->mutex);
+		if (s_->opening_takes > 0) std::this_thread::sleep_for(std::chrono::milliseconds(s_->opening_takes));
+		std::unique_lock lock(s_->mutex);
 		++s_->opens;
 		if (!answered) {
 			if (error) *error = "the test output did not answer";
+			return false;
+		}
+		if (s_->refuse_rate_slowly != 0 && fmt.rate == s_->refuse_rate_slowly) {
+			lock.unlock();                     // (whoever asks for something meanwhile is not held up)
+			++s_->refusing;
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			if (error) *error = "the test output says no, after a while";
 			return false;
 		}
 		if (s_->refuse_all) {
@@ -175,7 +201,7 @@ public:
 			return false;
 		}
 		fmt_ = fmt;
-		s_->streams.push_back({fmt, {}});
+		s_->streams.push_back({fmt, {}, s_->gain});
 		s_->queued.clear();
 		s_->open = true;
 		s_->paused = false;                // a new stream plays, as every output's does (the player pauses it where it is paused)
@@ -232,6 +258,7 @@ public:
 	// even when it is empty. The player must not depend on that (a real output once did not either).
 	bool finished() const override {
 		std::lock_guard lock(s_->mutex);
+		if (s_->finishing && s_->stuck_at_the_end && !s_->queued.empty()) s_->failed = true;
 		return s_->failed || !s_->open || (s_->finishing && s_->queued.empty() && !s_->paused);
 	}
 	void discard() override {
@@ -245,6 +272,14 @@ public:
 		s_->paused = paused;
 	}
 	// Like a real output: DSD that goes out as DSD has no volume.
+	Tracks tracks() const override {
+		std::lock_guard lock(s_->mutex);
+		return s_->tracks;
+	}
+	void comes_next(uint64_t at, const Coming& c) override {
+		std::lock_guard lock(s_->mutex);
+		s_->coming.push_back({at, c, s_->opens});
+	}
 	void now_heard(const Heard& h) override {
 		std::lock_guard lock(s_->mutex);
 		s_->shown.push_back(h);
@@ -259,16 +294,17 @@ public:
 		std::lock_guard lock(s_->mutex);
 		++s_->soft_starts;
 	}
+	unsigned counts() const { return fmt_.kind == arietta::SampleKind::DSD ? s_->counts_dsd : 1; }
 	double bytes_per_second() const override {
-		return fmt_.kind == arietta::SampleKind::DSD ? fmt_.rate / 8.0 * fmt_.channels : (double)fmt_.rate * (double)fmt_.frame_bytes();
+		return fmt_.kind == arietta::SampleKind::DSD ? fmt_.rate / 8.0 * fmt_.channels * s_->counts_dsd : (double)fmt_.rate * (double)fmt_.frame_bytes();
 	}
 	uint64_t written_bytes() const override {
 		std::lock_guard lock(s_->mutex);
-		return s_->written;
+		return s_->written * counts();
 	}
 	uint64_t played_bytes() const override {
 		std::lock_guard lock(s_->mutex);
-		return s_->played;
+		return s_->played * counts();
 	}
 	bool failed() const override {
 		std::lock_guard lock(s_->mutex);
@@ -307,6 +343,7 @@ public:
 	arietta::OutputPath path() const override {
 		arietta::OutputPath p;
 		p.text = "test output";
+		p.device = "Test DAC";
 		std::lock_guard lock(s_->mutex);
 		p.device_bits = s_->device_bits;
 		p.exact = p.verified = p.unchanged = s_->exact;
@@ -316,6 +353,7 @@ public:
 			p.system_rate = s_->system_rate;
 			p.resampled = s_->streams.back().format.rate != s_->system_rate;
 			if (p.resampled) p.text += ", resampled by the sound system";
+			p.changes = p.resampled ? 1 : 0;
 		}
 		return p;
 	}

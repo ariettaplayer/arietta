@@ -25,9 +25,11 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "engine/graph_routes.h"
 #include "engine/signal_path.h"
 
 struct pw_core;
@@ -52,6 +54,18 @@ struct VolumeProps {
 };
 bool read_volume_props(const spa_pod* param, VolumeProps& out);
 
+// What a node's converter is set to do to the samples beyond bringing them to the device's format (its Props' own
+// parameters: a person sets them, for a sound of their own). False where the object says nothing of it.
+struct ConverterProps {
+	int noise_bits = 0;                 // noise added to so many of the lowest bits ("dither.noise")
+	std::string dither;                 // the kind of dither for devices of few bits ("dither.method"), "" for none
+	bool filters = false;               // a filter graph is loaded ("audioconvert.filter-graph")
+};
+bool read_converter_props(const spa_pod* param, ConverterProps& out);
+
+// "Dolby Digital" or "DTS" where the ALSA device of that name encodes what it is given ("a52:0,3", "dca:..."); else "".
+std::string alsa_encoder(const std::string& path);
+
 class PwGraphWatch {
 public:
 	// on_change is called on the loop thread whenever a fact may have changed.
@@ -67,6 +81,8 @@ public:
 	void set_leader(uint32_t id, std::string clock);
 	// On the PipeWire loop only. Zero while unlinked or linked to several targets.
 	uint64_t sink_serial() const;
+	// Whether our stream leads anywhere at all.
+	bool linked() const { return target_id_ != 0xffffffffu; }
 	// The name of that sink ("" as above).
 	std::string sink_name() const;
 	std::string sink_description() const;
@@ -92,16 +108,15 @@ private:
 	struct NodeGlobal {
 		std::string name, description, application, media_class;
 		uint64_t serial = 0;
-	};
-	struct LinkGlobal {
-		uint32_t out_node, in_node;
+		uint32_t client = 0;
 	};
 
 	std::function<void()> on_change_;
 	pw_registry* registry_ = nullptr;
 	spa_hook* registry_listener_ = nullptr;
 	std::map<uint32_t, NodeGlobal> nodes_;
-	std::map<uint32_t, LinkGlobal> links_;
+	std::map<uint32_t, GraphPort> ports_;
+	std::map<uint32_t, GraphLink> links_;
 	uint32_t own_id_, target_id_;
 	std::unique_ptr<Bound> own_, target_;
 	// Where the target is one part of a device: the stream that relays it, and the device's own node.
@@ -109,7 +124,8 @@ private:
 	std::unique_ptr<Bound> relay_, device_;
 
 	mutable std::mutex mutex_;          // guards what fill() reads: the Bound data and what follows here
-	std::vector<std::string> others_;
+	std::vector<std::string> others_, also_to_, passed_on_to_;
+	std::optional<Wiring> wiring_;      // of our stream's channels to the target's, and on to the device's; none: linked to nothing
 	// The node that leads the graph, as our stream was last told while it ran, the name of its clock
 	// and its own for words ("" until the registry has announced it). It says something of the card
 	// it was told for: a stream that is switched off for a pause is told of nobody, keeps what it

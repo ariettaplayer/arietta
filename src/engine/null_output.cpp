@@ -112,7 +112,8 @@ uint64_t NullOutput::played_bytes() const {
 
 OutputPath NullOutput::path() const {
 	OutputPath p;
-	p.text = "no sound: playing into nothing";
+	p.way.head = fact(Phrase::NoSound);
+	p.text = p.way.head.words;
 	p.device = "nothing";
 	return p;
 }

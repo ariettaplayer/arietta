@@ -13,10 +13,12 @@ import QtQuick.Layouts
 Item {
     id: page
     readonly property string heading: qsTr("Rip the CD")
+    readonly property bool ofDisc: true          // in the colour of the disc's picture (Main.qml)
     readonly property var kinds: library.convertKinds()
     property var chosen: Object.assign({ kind: "flac", kbps: 0, folder: "", oneFile: false, testAll: false, once: false, hiddenTrack: true, check: true }, playback.setting("rip", {}))
     readonly property var kind: kinds.find(k => k.id === chosen.kind) ?? kinds[0]
-    readonly property var job: ripper.state
+    // What came of the last rip is shown for its disc alone (or with none in the drive).
+    readonly property var job: ripper.state.state === "working" || !discs.present || (ripper.state.disc ?? discs.discId) === discs.discId ? ripper.state : ({})
     readonly property bool working: job.state === "working"
     readonly property string folder: (chosen.folder ?? "") !== "" ? chosen.folder : ripper.usualFolder()
     // Read once: as chosen, or while a rip runs as switched for it (which is not kept for the next).
@@ -33,7 +35,10 @@ Item {
     }
     function folderText(url) {
         const s = String(url)
-        return s.startsWith("file://") ? decodeURIComponent(s.slice(7)) : s
+        if (!s.startsWith("file://")) return s
+        // (On Windows "file:///C:/Music" is C:/Music, and "file://nas/music" is //nas/music.)
+        const place = decodeURIComponent(s.slice(7))
+        return /^\/[A-Za-z]:/.test(place) ? place.slice(1) : place.startsWith("/") ? place : "//" + place
     }
     function chooseReading(how) {
         if (working) {
@@ -73,8 +78,12 @@ Item {
             return qsTr("Accurate") + (proof.length ? " (" + proof.join(", ") + ")" : "")
         }
         if (r.verdict === "repaired") return qsTr("Repaired with the CUETools database (%n sample(s) put right), and then accurate", "", r.repaired)
-        if (r.verdict === "agreed") return qsTr("Read twice, alike; no database knows it")
-        if (r.verdict === "once") return qsTr("Read once, every doubt settled; no database knows it")
+        const asked = page.job.databases ?? "asked"
+        if (r.verdict === "agreed") return asked === "off" ? qsTr("Read twice, alike; no database was asked") : asked === "unreached" ? qsTr("Read twice, alike; no database could be reached")
+                                                                                                             : qsTr("Read twice, alike; no database knows it")
+        if (r.verdict === "once" && (r.ar > 0 || r.ctdb > 0)) return qsTr("Proved by the databases, but for sectors at the end of the disc that were read once for certain")
+        if (r.verdict === "once") return asked === "off" ? qsTr("Read once, every doubt settled; no database was asked")
+                                       : asked === "unreached" ? qsTr("Read once, every doubt settled; no database could be reached") : qsTr("Read once, every doubt settled; no database knows it")
         if (r.verdict === "unproven") return qsTr("Mended with the CUETools database (%n sample(s) put right) as far as its parity reaches, but not proven: the log says where", "", r.repaired)
         if (r.verdict === "doubtful") return qsTr("Doubtful: the log says where")
         return qsTr("Not finished")
@@ -89,7 +98,7 @@ Item {
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: Theme.edge
         anchors.topMargin: 16
         contentHeight: all.implicitHeight + 24
         clip: true
@@ -205,6 +214,7 @@ Item {
                 wrapMode: Text.WordWrap
                 color: Theme.dim
                 text: page.chosen.check !== false ? qsTr("They are asked by the disc's table of contents, which is the same for every copy of the pressing; nothing else is sent.")
+                         : page.once ? qsTr("Without them nothing proves a track; the rip cannot be compared with anybody else's.")
                                                   : qsTr("Without them nothing proves a track, so every track is read twice; the rip cannot be compared with anybody else's.")
             }
 

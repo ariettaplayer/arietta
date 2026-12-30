@@ -41,6 +41,9 @@ ListView {
 
     function offer(actions, over) { menu.offer(actions, over) }
     function keyAt(index) { return index >= 0 && index < count ? model.value(index, keyRole) : undefined }
+    // Where the row of that key is now, that was at `index` when its menu opened: the rows may have moved since (a filter
+    // that had not come to bear yet, a scan). -1: it is gone.
+    function placeOf(key, index) { return keyAt(index) === key ? index : model.values(keyRole).indexOf(key) }
     function isChosen(key) { return chosenVersion >= 0 && chosenKeys[key] === true }
     function isChosenAt(index) { return keyRole.length > 0 && isChosen(keyAt(index)) }
     function setChosen(keys, many) {
@@ -153,8 +156,18 @@ ListView {
     onCountChanged: Qt.callLater(prune)
     Keys.onShortcutOverride: event => { if (ViewKeys.overrides(view, event)) event.accepted = true }
     Keys.onPressed: event => {
+        Qt.callLater(view.clearOfBars)
         if (ViewKeys.choose(view, event) || ViewKeys.press(view, event)) event.accepted = true
         else view.otherKey(event)
+    }
+    // Headings and the bar for the rows chosen lie over the rows: the row the keys are on is moved out from under them.
+    function clearOfBars() {
+        const row = currentItem
+        if (!row || !activeFocus) return
+        const over = headerItem && headerPositioning === ListView.OverlayHeader ? headerItem.height : 0
+        const under = footerItem && footerItem.visible && footerPositioning === ListView.OverlayFooter ? footerItem.height : 0
+        if (row.y < contentY + over) contentY = row.y - over
+        else if (row.y + row.height > contentY + height - under) contentY = row.y + row.height - height + under
     }
     Connections {
         target: view.keyRole.length > 0 ? view.model : null

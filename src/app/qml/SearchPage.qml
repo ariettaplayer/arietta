@@ -24,7 +24,7 @@ BrowsePage {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 16
+        anchors.margins: Theme.edge
         spacing: 10
         visible: !page.pending && !page.nothing
 
@@ -83,6 +83,10 @@ BrowsePage {
             id: tiles
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(cellHeight * Math.ceil(count / columns), cellHeight)
+            // (Its covers stand on the line of the page: half a gutter lies beside each.)
+            Layout.leftMargin: -gutter / 2
+            Layout.rightMargin: -gutter / 2
+            gutter: 14
             visible: count > 0
             model: library.foundAlbums
             onOpened: albumId => page.albumOpened(albumId)
@@ -93,6 +97,8 @@ BrowsePage {
             id: tracks
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.leftMargin: -12
+            Layout.rightMargin: -12
             withAlbum: true
             model: library.foundTracks
             // A track that is found plays with the others that were found behind it.

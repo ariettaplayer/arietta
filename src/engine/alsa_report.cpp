@@ -301,7 +301,7 @@ std::string alsa_report(const std::string& id) {
 				out += "  The way through ALSA's plugins:";
 				for (size_t i = 0; i < way.chain.size(); ++i) out += (i ? " -> " : " ") + way.chain[i];
 				out += way.chain.empty() ? " nothing it says\n" : "\n";
-				for (const std::string& u : way.unchecked) out += "    not seen from here: " + u + "\n";
+				for (const Fact& u : way.unchecked) out += "    not seen from here: " + u.words + "\n";
 				if (way.card >= 0) {
 					card = way.card;
 					number = (int)way.device;

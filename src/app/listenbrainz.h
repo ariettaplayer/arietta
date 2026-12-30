@@ -33,6 +33,7 @@ struct Listened;
 class LibraryStore;
 class Playback;
 class QNetworkReply;
+struct WebBody;
 
 class ListenBrainz : public QObject {
 	Q_OBJECT
@@ -85,7 +86,7 @@ private:
 	void pump();                       // sends what waits, if it may now
 	int letGoOfWhatWaits();           // the account it was heard for is gone: how many listens that were
 	bool forgetWhatWaited();          // what a disconnected account left waiting; false: not yet
-	void tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids);
+	void tookBatch(QNetworkReply* reply, const WebBody& body, const std::vector<int64_t>& ids);
 	void later(int ms);                // pump again after so long
 	void countWaiting();
 	void trackChanged();

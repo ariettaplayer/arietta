@@ -213,6 +213,40 @@ TEST(Dsdiff, DstSeekCloseToTheEndStillPlaysToTheEnd) {
 	}
 }
 
+// A file cut short (a copy broken off) plays to the cut, whatever its head says was to come behind.
+TEST(Dsdiff, AFileCutShortPlaysToTheCut) {
+	const unsigned ch = 2, count = 40;
+	const size_t frame = (size_t)kFrame * ch;
+	const DstFile d = make_dst(ch, count, 23);
+	const Bytes indexed = test_files::dsdiff_dst(ch, d.frames, true);
+	for (const double part : {0.5, 0.9}) {
+		SCOPED_TRACE(part);
+		auto src = open_source({test_files::write_file("cut-dst.dff", Bytes(indexed.begin(), indexed.begin() + (long)((double)indexed.size() * part)))});
+		const Bytes got = test_files::read_all(*src);
+		const size_t whole = got.size() / frame;
+		EXPECT_NEAR((double)whole, count * part, 4);
+		EXPECT_NEAR(src->duration(), (double)whole / 75, 4.0 / 75);
+		const size_t sure = (whole - 1) * frame;                          // (the frame the cut lies in may be silence)
+		ASSERT_LE(sure, d.dsd.size());
+		EXPECT_TRUE(std::equal(got.begin(), got.begin() + (long)sure, d.dsd.begin()));
+	}
+	// Plain DSD with something behind it, cut in the middle.
+	const Bytes dsd = pattern(frame * count, 24);
+	Bytes plain = test_files::dsdiff_plain(ch, dsd);
+	const size_t size = plain.size();
+	const Bytes tail = {'C', 'O', 'M', 'T', 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0};
+	plain.insert(plain.end(), tail.begin(), tail.end());
+	uint64_t form = 0;
+	for (int i = 0; i < 8; ++i) form = form << 8 | plain[4 + (size_t)i];
+	form += tail.size();
+	for (int i = 0; i < 8; ++i) plain[4 + (size_t)i] = (uint8_t)(form >> (56 - 8 * i));
+	plain.resize(size / 2);
+	auto src = open_source({test_files::write_file("cut-plain.dff", plain)});
+	const Bytes got = test_files::read_all(*src);
+	EXPECT_NEAR((double)got.size(), (double)dsd.size() / 2, (double)frame);
+	EXPECT_TRUE(std::equal(got.begin(), got.end(), dsd.begin()));
+}
+
 TEST(Dsdiff, DstWithoutIndexSeeksAndPlaysToTheEnd) {
 	const unsigned ch = 2, count = 40;
 	const size_t frame = (size_t)kFrame * ch;

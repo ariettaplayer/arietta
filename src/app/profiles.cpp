@@ -125,7 +125,12 @@ void Profiles::finish(const QString& action, const QVariantMap& summary, const Q
 bool Profiles::switchProfile(bool undo) {
 	if (state_.isEmpty() || busy_) return false;
 	if (undo ? !canUndo() : status_.value("stage") != "restored") return false;
-	const QString id = undo ? previous_ : candidate_;
+	return choose(undo ? previous_ : candidate_);
+}
+
+bool Profiles::switchToFirst() { return !state_.isEmpty() && !busy_ && canGoToFirst() && choose(QString()); }
+
+bool Profiles::choose(const QString& id) {
 	if (!available(id)) {
 		fail(tr("This profile is no longer available."));
 		return false;

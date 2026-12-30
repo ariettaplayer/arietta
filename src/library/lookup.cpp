@@ -128,6 +128,8 @@ LookupFit lookup_fit(const LookupAlbum& mine, const LookupRelease& theirs) {
 	const int listed = !theirs.tracklist.empty() ? (int)theirs.tracklist.size() : theirs.tracks;
 	if (listed > 0 && have > 0) {
 		score += listed == have ? 25 : std::max(0, 25 - 6 * std::abs(listed - have));
+		fit.listed = listed;
+		fit.have = have;
 		fit.words = std::to_string(listed) + (listed == 1 ? " track" : " tracks") + (listed == have ? ", as yours" : " (yours has " + std::to_string(have) + ")");
 	}
 	if (!theirs.tracklist.empty() && have > 0) {
@@ -151,6 +153,8 @@ LookupFit lookup_fit(const LookupAlbum& mine, const LookupRelease& theirs) {
 			else if (sum / compared <= 8) score += 8;
 			else if (sum / compared > 20) score -= 10;
 			const int shown = (int)std::ceil(worst);
+			fit.seconds = std::max(1, shown);
+			fit.close = worst <= 8;
 			fit.words += std::string(fit.words.empty() ? "" : "; ") + (worst <= 8 ? "lengths within " : "lengths differ by up to ") + std::to_string(std::max(1, shown)) + (shown <= 1 ? " second" : " seconds");
 		}
 	} else {

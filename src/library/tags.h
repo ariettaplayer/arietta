@@ -20,6 +20,10 @@
 #include <utility>
 #include <vector>
 
+namespace TagLib {
+class IOStream;
+}
+
 namespace arietta {
 
 struct Tags {
@@ -98,6 +102,10 @@ int popm_from_rating(int rating);
 // `error` then says which. `pictures`: the images in the file, if asked for. `has_picture`: only
 // whether there is one, which costs nothing.
 bool read_tags(const std::string& path, Tags& tags, FileAudio* audio = nullptr, std::vector<Picture>* pictures = nullptr, std::string* error = nullptr,
+               bool* has_picture = nullptr);
+// The same of a file that is open already, by the ending of its name (one that is still open for writing cannot be opened
+// by its name on Windows, but by a program that says it does not mind).
+bool read_tags(TagLib::IOStream& stream, Tags& tags, FileAudio* audio = nullptr, std::vector<Picture>* pictures = nullptr, std::string* error = nullptr,
                bool* has_picture = nullptr);
 
 }  // namespace arietta

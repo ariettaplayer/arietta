@@ -59,7 +59,16 @@ bool names_this_computer(const std::map<std::string, std::string>& headers) {
 	if (std::sscanf(name.toLatin1().constData(), "%u.%u.%u.%u%c", &a, &b, &c, &d, &rest) == 4 && a < 256 && b < 256 && c < 256 && d < 256) return true;
 	if (name == QLatin1String("localhost") || name.endsWith(QLatin1String(".local"))) return true;
 	const QString mine = QHostInfo::localHostName().toLower();
-	return !mine.isEmpty() && (name == mine || name.startsWith(mine + QLatin1Char('.')));
+	const QString domain = QHostInfo::localDomainName().toLower();
+	return !mine.isEmpty() && (name == mine || (!domain.isEmpty() && name == mine + QLatin1Char('.') + domain));
+}
+
+// Whether what a browser says of the page that asks is this one's own: a page from anywhere can post
+// here, though it cannot read the answer, and wrong figures shut the door for everybody.
+bool from_this_page(const std::map<std::string, std::string>& headers) {
+	const auto origin = headers.find("origin"), host = headers.find("host");
+	if (origin == headers.end()) return true;                      // no browser, or nothing it need say it of
+	return host != headers.end() && QString::fromStdString(origin->second).compare(QStringLiteral("http://") + QString::fromStdString(host->second), Qt::CaseInsensitive) == 0;
 }
 
 QByteArray json(const QJsonObject& o) { return QJsonDocument(o).toJson(QJsonDocument::Compact); }
@@ -140,9 +149,14 @@ QStringList Remote::addresses() const {
 	QStringList out;
 	if (!door_) return out;
 	if (only_here_) return {QStringLiteral("http://127.0.0.1:%1").arg(door_->port())};
-	for (const std::string& mine : net::own_addresses())
+	for (const std::string& mine : in_order(net::own_addresses(), net::outward_address()))
 		if (is_local(mine)) out.push_back(QStringLiteral("http://%1:%2").arg(QString::fromStdString(mine)).arg(door_->port()));
 	return out;
+}
+
+std::vector<std::string> Remote::in_order(std::vector<std::string> addresses, const std::string& outward) {
+	std::stable_partition(addresses.begin(), addresses.end(), [&](const std::string& a) { return a == outward; });
+	return addresses;
 }
 
 QString Remote::code() const { return code_.left(3) + QLatin1Char(' ') + code_.mid(3); }
@@ -255,6 +269,8 @@ void Remote::take(net::Stream& connection, const HttpRequest& request) {
 	if (!is_local(connection.peer_address())) return send(connection, 403, "text/plain; charset=utf-8", "Arietta answers on its own network only.\n");
 	if (!names_this_computer(request.headers))
 		return send(connection, 403, "text/plain; charset=utf-8", "Arietta answers at the addresses it shows under Settings only.\n");
+	if (request.method != "GET" && request.method != "HEAD" && !from_this_page(request.headers))
+		return send(connection, 403, "text/plain; charset=utf-8", "Arietta takes this from its own page only.\n");
 	const QUrl asked = QUrl::fromEncoded(QByteArray::fromStdString(request.target));
 	const QString path = asked.path();
 	const QUrlQuery query(asked);
@@ -345,6 +361,7 @@ Remote::Reply Remote::pair(const QJsonObject& asked, const QString& from) {
 
 Remote::Reply Remote::state() const {
 	QJsonObject output{{"kind", playback_->outputKind()}, {"id", playback_->outputId()}, {"name", QStringLiteral("The system's default output")}};
+	if (playback_->outputKind() != QLatin1String("default") && !playback_->outputName().isEmpty()) output["name"] = playback_->outputName();       // (nobody has listed them yet)
 	RowModel* outputs = playback_->outputs();
 	for (int i = 0; i < outputs->count(); ++i)
 		if (outputs->value(i, "chosen").toBool()) output["name"] = outputs->value(i, "name").toString();
@@ -354,6 +371,7 @@ Remote::Reply Remote::state() const {
 	const int rating = track > 0 ? library_->ratingOf(track) : -1;
 	return {200, json({{"playing", playback_->playing()},
 	                   {"rating", rating},
+	                   {"track", track},
 	                   {"lyrics", playback_->lyrics().isEmpty() ? 0 : lyrics_changes_ + 1},
 	                   {"paused", playback_->paused()},
 	                   {"title", playback_->title()},
@@ -426,11 +444,16 @@ Remote::Reply Remote::act(const QJsonObject& a) {
 	else if (what == QLatin1String("outputs")) playback_->listOutputs();
 	else if (what == QLatin1String("rate")) {
 		if (playback_->trackId() <= 0) return {400, json({{"error", "only a track of the library can be rated"}})};
-		playback_->rateWhatPlays(std::clamp(a.value("marks").toInt(), 0, 5));
+		// The track its marks stood beside: what plays may be the next one by now.
+		const qint64 seen = (qint64)a.value("track").toDouble();
+		const int marks = std::clamp(a.value("marks").toInt(), 0, 5);
+		if (seen <= 0 || seen == playback_->trackId()) playback_->rateWhatPlays(marks);
+		else if (library_->holds(seen)) library_->rate(seen, marks * 2);
+		else return {400, json({{"error", "that track is not in the library"}})};
 	}
 	else if (what == QLatin1String("playlist") || what == QLatin1String("queue-playlist")) {
 		if (!library_->hasPlaylist(id)) return {400, json({{"error", "there is no such playlist"}})};
-		if (what == QLatin1String("playlist")) playback_->playPlaylist(id, std::max(0, a.value("index").toInt()));
+		if (what == QLatin1String("playlist")) playback_->playPlaylist(id, std::max(0, a.value("index").toInt()), (qint64)a.value("entry").toDouble());
 		else playback_->queuePlaylist(id, a.value("next").toBool());
 	}
 	else if (what == QLatin1String("dismiss")) playback_->dismissMessage();

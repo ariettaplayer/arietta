@@ -45,6 +45,8 @@ enum : int {
 	kKeySuspended = 26,
 	kRateLimit = 29,
 };
+// Why a scrobble was ignored ("ignoredMessage"): so many a day, and no more until the next.
+constexpr int kDailyLimit = 5;
 
 int error_of(const QJsonObject& answer) { return answer.value(QStringLiteral("error")).toInt(0); }
 
@@ -119,8 +121,7 @@ QNetworkReply* LastFm::call(Params params, bool with_session) {
 		if (!body.isEmpty()) body += '&';
 		body += QUrl::toPercentEncoding(name) + '=' + QUrl::toPercentEncoding(value);
 	}
-	QNetworkRequest r{QUrl(api_)};
-	r.setHeader(QNetworkRequest::UserAgentHeader, web_agent());
+	QNetworkRequest r = web_request(QUrl(api_));
 	r.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/x-www-form-urlencoded"));
 	r.setTransferTimeout(30000);
 	return net_.post(r, body);
@@ -148,11 +149,11 @@ void LastFm::connectAccount() {
 	if (!available() || asking_ || waitingForYou()) return;
 	asking_ = call({{QStringLiteral("method"), QStringLiteral("auth.getToken")}}, false);
 	say(tr("Asking Last.fm."), false);
-	connect(asking_, &QNetworkReply::finished, this, [this, reply = asking_] {
+	connect(asking_, &QNetworkReply::finished, this, [this, reply = asking_, body = web_read(asking_, kLongestWord)] {
 		reply->deleteLater();
 		if (reply != asking_) return;
 		asking_ = nullptr;
-		const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+		const QJsonObject answer = QJsonDocument::fromJson(body->bytes).object();
 		const QString token = answer.value(QStringLiteral("token")).toString();
 		static const QRegularExpression form(QStringLiteral("^[0-9A-Za-z_-]{1,100}$"));
 		if (!form.match(token).hasMatch()) {
@@ -199,11 +200,11 @@ void LastFm::askSession() {
 		return;
 	}
 	asking_ = call({{QStringLiteral("method"), QStringLiteral("auth.getSession")}, {QStringLiteral("token"), token_}}, false);
-	connect(asking_, &QNetworkReply::finished, this, [this, reply = asking_] {
+	connect(asking_, &QNetworkReply::finished, this, [this, reply = asking_, body = web_read(asking_, kLongestWord)] {
 		reply->deleteLater();
 		if (reply != asking_) return;
 		asking_ = nullptr;
-		const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+		const QJsonObject answer = QJsonDocument::fromJson(body->bytes).object();
 		const QJsonObject s = answer.value(QStringLiteral("session")).toObject();
 		const QString key = s.value(QStringLiteral("key")).toString();
 		if (!key.isEmpty() && key.size() <= 200) {
@@ -296,6 +297,8 @@ void LastFm::listened(const Listened& what) {
 	pump();
 }
 
+void LastFm::later_today() { again_.start((int)std::min<qint64>((qint64)retry_ms_ * 180, 6 * 3600 * 1000)); }      // three hours
+
 void LastFm::later(int ms) { again_.start(std::clamp(ms, 0, kLongestWait)); }
 
 bool LastFm::noteSent(const std::vector<int64_t>& ids) {
@@ -314,6 +317,7 @@ bool LastFm::noteSent(const std::vector<int64_t>& ids) {
 // later is never sent another's listens.
 int LastFm::letGoOfWhatWaits() {
 	const int dropped = waiting_;
+	left_out_ = 0;
 	playback_->setSetting(QStringLiteral("lastfmForgetUntil"), (qint64)QDateTime::currentSecsSinceEpoch());
 	forgetWhatWaited();
 	countWaiting();
@@ -370,22 +374,63 @@ void LastFm::pump() {
 		return;
 	}
 	sending_ = call(std::move(params), true);
-	connect(sending_, &QNetworkReply::finished, this, [this, reply = sending_, ids] { tookBatch(reply, ids); });
+	connect(sending_, &QNetworkReply::finished, this, [this, reply = sending_, body = web_read(sending_, kLongestWord), ids] { tookBatch(reply, *body, ids); });
 }
 
-void LastFm::tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids) {
+void LastFm::tookBatch(QNetworkReply* reply, const WebBody& body, const std::vector<int64_t>& ids) {
 	reply->deleteLater();
 	if (reply != sending_) return;
 	sending_ = nullptr;
-	const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+	const QJsonObject answer = QJsonDocument::fromJson(body.bytes).object();
 	const int error = error_of(answer);
-	if (error == 0 && answer.contains(QStringLiteral("scrobbles"))) {
-		// Taken (what Last.fm ignores, too old or a duplicate, it ignores for good).
+	// What became of each: a list as long as what was sent, or the one by itself. Where that is not there only a count of
+	// them all as taken tells; anything else tells nothing of any, and none is counted as sent.
+	const QJsonObject word = answer.value(QStringLiteral("scrobbles")).toObject(), counts = word.value(QStringLiteral("@attr")).toObject();
+	const QJsonValue each = word.value(QStringLiteral("scrobble"));
+	const QJsonArray said = each.isArray() ? each.toArray() : each.isObject() ? QJsonArray{each} : QJsonArray{};
+	// (A number as it writes them, "0" or 0; -1 for anything else, and for nothing at all.)
+	const auto number = [](const QJsonValue& v) {
+		bool read = v.isDouble();
+		const qint64 n = v.isString() ? v.toString().toLongLong(&read) : v.toInteger(-1);
+		return read && n >= 0 ? n : qint64(-1);
+	};
+	const qint64 taken = number(counts.value(QStringLiteral("accepted"))), passed = number(counts.value(QStringLiteral("ignored")));
+	// Why it ignored a listen, 0 where it took it, -1 where it does not say. Every one has to be said, and as its count says.
+	std::vector<qint64> codes;
+	for (const QJsonValue& one : said) codes.push_back(number(one.toObject().value(QStringLiteral("ignoredMessage")).toObject().value(QStringLiteral("code"))));
+	const qint64 zeros = std::count(codes.begin(), codes.end(), 0);
+	const bool told = codes.size() == ids.size() && std::count(codes.begin(), codes.end(), -1) == 0 && (counts.isEmpty() || (taken == zeros && passed == (qint64)codes.size() - zeros));
+	const bool all_taken = each.isUndefined() && taken == (qint64)ids.size() && passed == 0;
+	if (error == 0 && !told && !all_taken && answer.contains(QStringLiteral("scrobbles")) && ids.size() > 1) {
+		// One by one, so that each answer is about one. (Those it did take it knows by their times.)
+		singles_ = ids.size();
+		pump();
+		return;
+	}
+	if (error == 0 && (told || all_taken)) {
+		// Taken, or ignored: for good what is too old or not known to it, for today what is beyond a day's
+		// number of them.
 		failures_ = 0;
 		if (singles_ > 0) --singles_;
-		if (!noteSent(ids)) return;
+		std::vector<int64_t> done;
+		for (size_t i = 0; i < ids.size(); ++i) {
+			const qint64 ignored = told ? codes[i] : 0;
+			if (ignored == kDailyLimit) continue;
+			if (ignored != 0) ++left_out_;
+			done.push_back(ids[i]);
+		}
+		if (!done.empty() && !noteSent(done)) return;
 		countWaiting();
-		say(waiting_ == 0 ? tr("Everything heard is scrobbled.") : tr("Sending: %n scrobble(s) still wait.", "", waiting_), false);
+		const bool enough = done.size() < ids.size();
+		QString words = enough          ? tr("Last.fm takes no more scrobbles today: %n wait(s) and will be sent later.", "", waiting_)
+		                : waiting_ == 0 ? tr("Everything heard is scrobbled.")
+		                                : tr("Sending: %n scrobble(s) still wait.", "", waiting_);
+		if (left_out_ > 0) words += QLatin1Char(' ') + tr("Last.fm did not take %n scrobble(s): heard more than two weeks before, or without a name it knows.", "", left_out_);
+		say(words, enough || left_out_ > 0);
+		if (enough) {
+			later_today();
+			return;
+		}
 		pump();
 		return;
 	}
@@ -413,9 +458,10 @@ void LastFm::tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids) {
 	}
 	// Offline, busy, a limit, or not reached: again later, waiting longer each time.
 	++failures_;
-	const int wait = (int)std::min<qint64>((qint64)retry_ms_ << std::min(failures_ - 1, 20), kLongestWait);
+	int wait = (int)std::min<qint64>((qint64)retry_ms_ << std::min(failures_ - 1, 20), kLongestWait);
+	if (error == kRateLimit) wait = std::max(wait, 5 * 60 * 1000);
 	say(tr("%n scrobble(s) wait: Last.fm cannot be reached (%1). Trying again in %2.", "", waiting_).arg(reason_of(reply, answer)).arg(minutes(wait)), true);
-	later(error == kRateLimit ? std::max(wait, 5 * 60 * 1000) : wait);
+	later(wait);
 }
 
 QString LastFm::refusedWords() const {
@@ -455,5 +501,6 @@ void LastFm::sayPlayingNow() {
 	if (playback_->duration() > 0) params[QStringLiteral("duration")] = QString::number((qint64)(playback_->duration() + 0.5));
 	// Nothing is done with the answer: "now playing" is worth nothing later.
 	QNetworkReply* reply = call(std::move(params), true);
+	web_read(reply, kLongestWord);
 	connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
 }

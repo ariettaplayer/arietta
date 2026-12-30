@@ -246,7 +246,7 @@ bool SacdSource::seek(double seconds) {
 		frames_read_ = (uint64_t)frames;
 	} else if (frame_limit_ && duration_ > 0) {
 		const double at = std::clamp(seconds, 0.0, duration_);
-		frames_read_ = (uint64_t)(at / duration_ * (double)(frame_limit_));
+		frames_read_ = (uint64_t)(at / duration_ * (double)(frame_limit_) + 1e-6);
 	}
 	return true;
 }

@@ -35,6 +35,8 @@ std::vector<DeviceCaps> list_outputs(Route, std::string* why) {
 	return {};
 }
 
+DeviceCaps direct_way(const std::string&) { return {}; }
+
 std::string output_id_now(Route, const std::string& id, const std::string&) { return id; }
 
 std::unique_ptr<Output> open_output(Route, const std::string&, const OutputOptions&, std::string* why) {

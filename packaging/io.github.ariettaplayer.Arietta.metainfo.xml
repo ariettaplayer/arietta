@@ -41,15 +41,31 @@
   <screenshots>
     <screenshot type="default">
       <caption>An album playing bit-perfect, with the way from the file to the device</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.5/docs/screenshots/now.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v1.0.0/docs/screenshots/now.png</image>
     </screenshot>
     <screenshot>
       <caption>The albums of a library</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.5/docs/screenshots/albums.png</image>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v1.0.0/docs/screenshots/albums.png</image>
     </screenshot>
     <screenshot>
-      <caption>Tracks narrowed by kind of file and sorted</caption>
-      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v0.6.5/docs/screenshots/tracks.png</image>
+      <caption>Every track as a table</caption>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v1.0.0/docs/screenshots/tracks.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Neon Boulevard, one of 15 pictures of the music as it plays</caption>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v1.0.0/docs/screenshots/boulevard.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>VU meters</caption>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v1.0.0/docs/screenshots/meters.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The notes being played, and their chord</caption>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v1.0.0/docs/screenshots/constellation.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The light look</caption>
+      <image>https://raw.githubusercontent.com/ariettaplayer/arietta/v1.0.0/docs/screenshots/light.png</image>
     </screenshot>
   </screenshots>
   <categories>
@@ -79,6 +95,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.0" date="2026-12-30" type="stable">
+      <description>
+        <p>A new look, visuals drawn anew that begin calm, one button that plays straight to your DAC, players on the network get each song with its title, cover and length, the computer stays awake while music plays, more careful CD ripping, and many fixes.</p>
+      </description>
+    </release>
     <release version="0.6.5" date="2026-12-25" type="stable">
       <description>
         <p>Words are shown whole in German, in Croatian and in small windows, where buttons and explanations were cut off, "Settings" is always in reach, and Speex files play in the Flatpak and on Windows too.</p>

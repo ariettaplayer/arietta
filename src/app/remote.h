@@ -60,6 +60,8 @@ public:
 	bool on() const { return on_; }
 	void setOn(bool on);
 	QStringList addresses() const;
+	// The address a phone reaches first, those of virtual networks behind it.
+	static std::vector<std::string> in_order(std::vector<std::string> addresses, const std::string& outward);
 	QString code() const;
 	int phones() const;
 	QString problem() const { return problem_; }

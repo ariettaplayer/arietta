@@ -25,6 +25,7 @@
 #include <thread>
 
 #include "engine/endpoint_protocol.h"
+#include "engine/stall_watch.h"
 
 namespace arietta {
 
@@ -39,6 +40,9 @@ public:
 		double queue_seconds = 0.5;
 		double in_flight_seconds = 1.0;
 		int answer_ms = 5000;
+		// The endpoint is there and says that nothing of the audio comes through to it, for so long
+		// while nothing is paused: the stream is lost. (Longer than its own output waits for its device.)
+		int stalled_ms = 12000;
 	};
 	explicit EndpointOutput(Options options);
 	~EndpointOutput() override;
@@ -54,6 +58,7 @@ public:
 	bool is_open() const override { return open_.load(); }
 	const AudioFormat& format() const override { return format_; }
 	bool write(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) override;
+	void asked(bool waiting) override;
 	void finish() override;
 	bool finished() const override;
 	void discard() override;
@@ -81,11 +86,22 @@ private:
 		AudioFormat format;
 	};
 	bool connect(std::string* error);
+	// `anew`: paired by the figures though a key is there. `forgotten`: the endpoint has not got it.
+	bool connect_once(std::string* error, bool anew, bool& forgotten);
+	bool send_patiently(const wire::Writer& samples);
 	void drop_connection();
 	void lose(const std::string& words, bool retry);
 	void read_loop();
 	void send_loop();
-	bool tell(endpoint::Kind kind, const wire::Writer& w) const;
+	// On the control connection: whole, or the session is over (what of it arrived cannot be known).
+	bool tell(endpoint::Kind kind, const wire::Writer& w);
+	// The session is over, here and at the endpoint, which lets go of its device: both connections end now,
+	// and the next stream begins with others. From any thread, with neither mutex_ nor sending_ held.
+	void let_go();
+	// With mutex_ held: whether what is to come through to the endpoint and be played there has come no
+	// further for so long. The whole session's: a jump, a close or another stream changes nothing of it.
+	bool stalled_for(int ms, int64_t now);
+	bool finished_held() const;                // finished(), with mutex_ held
 	std::string named() const;
 	std::string named_held() const;            // the same, with mutex_ held
 
@@ -95,7 +111,7 @@ private:
 	mutable std::mutex mutex_;                 // everything below that is not atomic
 	mutable std::condition_variable changed_;
 	net::Stream control_, audio_;
-	double gain_ = 1.0;                        // the volume, told to every session as it begins (with sending_)
+	std::atomic<bool> asked_{false};           // something the listener asked waits for the thread that writes
 	std::thread reading_, sending_thread_;
 	std::atomic<bool> connected_{false}, quit_{false}, open_{false};
 	endpoint::Id own_{}, endpoint_id_{}, session_{};
@@ -103,12 +119,18 @@ private:
 	std::string endpoint_name_;
 	DeviceCaps caps_;
 	int64_t caps_at_ms_ = 0;
-	uint32_t caps_seq_ = 0;
+	uint32_t caps_asked_ = 0, caps_answered_ = 0;      // the numbers of those questions
+	double gain_ = 1.0;                        // the volume, which every stream is opened with, and its number
+	uint32_t gain_n_ = 1;
 	AudioFormat format_;
 	uint32_t stream_ = 0, generation_ = 0, finish_n_ = 0;
 	uint64_t written_ = 0, base_ = 0, sent_ = 0;
 	size_t queued_bytes_ = 0;
 	bool written_since_finish_ = false;
+	bool paused_ = false, opening_ = false;
+	uint32_t went_out_ = 0, taken_ = 0;        // messages of the audio connection in this session: sent, and taken there
+	uint64_t came_on_ = 0;                     // messages taken and bytes played there, all of this session's
+	StallWatch coming_;
 	std::deque<Item> items_;
 	endpoint::Status status_;
 	bool opened_said_ = false, opened_ok_ = false, opened_retry_ = false;
@@ -124,6 +146,7 @@ struct EndpointPlace {
 	uint16_t port = endpoint::kPort;
 	std::string name;        // what it calls itself (endpoint_at)
 	bool paired = false;     // this Arietta has its key (endpoint_at)
+	bool other_release = false;      // one is there, of a release that does not play with this one (endpoint_at, which then says false)
 	std::string where() const;
 };
 bool parse_endpoint_where(const std::string& where, EndpointPlace& place);

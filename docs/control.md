@@ -64,8 +64,11 @@ Each Arietta listens on a local socket that only its own user can reach:
 
 `HASH` is the first 16 hexadecimal digits (small letters) of the SHA-1 of the full path of the
 state file in UTF-8. The usual state file is `$XDG_STATE_HOME/arietta/session.json`, that is
-`~/.local/state/arietta/session.json` where `XDG_STATE_HOME` is not set, on Windows too (with
-forward slashes: `C:/Users/NAME/.local/state/arietta/session.json`). In a shell:
+`~/.local/state/arietta/session.json` where `XDG_STATE_HOME` is not set; on Windows
+`C:/Users/NAME/AppData/Local/Arietta/session.json` (with forward slashes). Where the listener has
+switched to a restored profile it is that profile's own, `profiles/ID/session.json` in the folder
+of the library; the ID is `active` in the file `session.json.profile` beside the usual one. In a
+shell, for the usual one:
 
 ```sh
 state="${XDG_STATE_HOME:-$HOME/.local/state}/arietta/session.json"

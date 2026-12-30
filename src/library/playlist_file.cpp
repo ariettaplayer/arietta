@@ -4,6 +4,7 @@
 #include "library/walk.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <set>
 #include <unordered_set>
@@ -140,7 +141,51 @@ bool import_playlist(Library& library, const std::string& file, const std::strin
 	return true;
 }
 
+namespace {
+
+// Whether what lies there can be a playlist (or nothing yet): text, and under a name that is no playlist's only what
+// begins as one.
+bool is_a_list(const fs::path& path) {
+	std::string start(4096, '\0');
+	{
+		std::FILE* f = std::fopen(path.generic_string().c_str(), "rb");
+		if (!f) return false;
+		start.resize(std::fread(start.data(), 1, start.size(), f));
+		const bool failed = std::ferror(f);
+		std::fclose(f);
+		if (failed) return false;
+	}
+	if (start.empty()) return true;
+	const bool wide = start.starts_with("\xff\xfe") || start.starts_with("\xfe\xff");
+	if (!wide && start.find('\0') != std::string::npos) return false;
+	if (is_playlist_file(path.filename().generic_string())) return true;
+	const std::string_view text = std::string_view(start).substr(start.starts_with("\xef\xbb\xbf") ? 3 : 0);
+	return text.starts_with("#EXTM3U") || text.starts_with("[playlist]") || (text.starts_with("<?xml") && text.find("xspf") != std::string_view::npos);
+}
+
+// Why no playlist may be written there; empty where one may. A playlist is written over a playlist and over nothing else, and
+// never gets the name of music, of a picture or of a sheet, which the scan would take it for.
+std::string why_no_list_at(const std::string& file) {
+	std::string name = fs::path(file).filename().generic_string();
+	while (!name.empty() && (name.back() == '.' || name.back() == ' ')) name.pop_back();       // (Windows leaves those away)
+	if (is_audio_file(name) || is_video_file(name) || is_cue_file(name) || is_image_file(name))
+		return "a playlist cannot be called " + name + ": its name ends in .m3u8, .m3u, .pls or .xspf";
+	std::error_code ec;
+	const fs::file_status there = fs::symlink_status(file, ec);
+	if (there.type() == fs::file_type::not_found) return {};
+	if (ec || !fs::is_regular_file(file, ec) || !is_a_list(file)) return "there is something of that name that is no playlist, and it is left as it is: " + file;
+	return {};
+}
+
+}  // namespace
+
 bool export_playlist(Library& library, int64_t playlist, const std::string& file, std::string* error) {
+	if (const std::string why = why_no_list_at(file); !why.empty()) {
+		if (error) *error = why;
+		return false;
+	}
+	std::error_code ec;
+	const bool free = fs::symlink_status(file, ec).type() == fs::file_type::not_found;
 	PlaylistRow row;
 	if (!library.playlist(playlist, row)) {
 		if (error) *error = "there is no such playlist";
@@ -148,7 +193,11 @@ bool export_playlist(Library& library, int64_t playlist, const std::string& file
 	}
 	PlaylistFile list;
 	list.name = row.name;
+	int left_out = 0;
 	for (const PlaylistEntry& e : library.playlist_entries(playlist)) {
+		// (Another player would play what lies there now, by this one's name.)
+		left_out += e.taken;
+		if (e.taken) continue;
 		PlaylistFileEntry out;
 		out.ref = e.track.ref();
 		out.artist = !e.track.artist.empty() ? e.track.artist : e.track.album_artist;
@@ -157,7 +206,10 @@ bool export_playlist(Library& library, int64_t playlist, const std::string& file
 		out.seconds = e.track.seconds;
 		list.entries.push_back(std::move(out));
 	}
-	return write_playlist(file, list, error);   // M3U, PLS or XSPF by the file's ending
+	if (!write_playlist(file, list, error, free)) return false;      // M3U, PLS or XSPF by the file's ending
+	if (left_out > 0 && error)
+		*error = (left_out == 1 ? "one entry was" : std::to_string(left_out) + " entries were") + " left out: another song lies where the file was";
+	return true;
 }
 
 namespace {
@@ -203,8 +255,9 @@ std::string keep_found_playlists(Library& library, int64_t root, const std::stri
 				int passed_over = 0;
 				// One that cannot be read just now (another program writes it, a share that stumbled) stays
 				// what it was, and is looked at again by the next scan.
-				if (!read_playlist(full, list)) return;
-				entries = additions_of(library, list, full, true, passed_over);
+				if (!read_playlist(full, list) && !list.too_long) return;
+				// (One longer than any list of music is none: passed over, and not read again until it changes.)
+				if (!list.too_long) entries = additions_of(library, list, full, true, passed_over);
 				// Only what names music: a list of anything else is no playlist (an import keeps a line
 				// for a file that is not there; here it must at least be a kind Arietta plays).
 				std::erase_if(entries, [](const PlaylistAddition& a) {

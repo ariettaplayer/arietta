@@ -29,7 +29,7 @@ struct Heard {
 
 // The stretch read one way, given up at the first read that fails or takes seconds, and once it
 // has taken `most` seconds.
-Heard hear(RipDrive& drive, const ReadWay& way, int32_t from, bool with_q, double most, const std::function<bool()>& stop) {
+Heard hear(RipDrive& drive, const ReadWay& way, int32_t from, bool with_q, double most, const std::function<bool()>& stop, std::map<int32_t, bool>& slow) {
 	Heard h;
 	drive.set_way(way);
 	const int piece = std::clamp(way.sectors, 1, std::max(1, drive.largest_read()));
@@ -48,6 +48,7 @@ Heard hear(RipDrive& drive, const ReadWay& way, int32_t from, bool with_q, doubl
 		const bool came = drive.read_audio(from + at, n, h.audio.data() + (size_t)at * kCdSectorBytes, way.c2 ? c2.data() : nullptr,
 		                                   with_q ? h.q.data() + (size_t)at * 12 : nullptr, nullptr);
 		if (drive.clock() - asked >= kReadStalls) {
+			if (came) note_slow(slow, from + at, n, h.audio.data() + (size_t)at * kCdSectorBytes);
 			h.why = "stalled";
 			return h;
 		}
@@ -147,10 +148,14 @@ Audition audition(RipDrive& drive, const std::function<bool()>& stop) {
 				continue;
 			}
 			const double asked = drive.clock();
-			if (drive.read_audio(at, piece, audio.data(), nullptr, nullptr, nullptr) && drive.clock() - asked < kReadStalls) {
+			const bool came = drive.read_audio(at, piece, audio.data(), nullptr, nullptr, nullptr);
+			if (came && drive.clock() - asked < kReadStalls) {
 				got += piece;
 				at += piece;
-			} else trouble.insert(at / 100);
+				continue;
+			}
+			if (came) note_slow(a.slow, at, piece, audio.data());
+			trouble.insert(at / 100);
 		}
 	};
 	// The stretch read past the drive's memory. No disc turns fast enough for what comes at a hundred times the music's
@@ -158,7 +163,7 @@ Audition audition(RipDrive& drive, const std::function<bool()>& stop) {
 	const auto fresh = [&](const ReadWay& way, int32_t from, bool with_q, double most, const ReadWay& plain) {
 		for (;;) {
 			elsewhere(from, plain);
-			Heard h = hear(drive, way, from, with_q, most, stop);
+			Heard h = hear(drive, way, from, with_q, most, stop, a.slow);
 			if (pace_of(h) < 100) return h;
 			if (most_kept > 5000) {                    // (a disc that fits into it whole)
 				h.whole = false;
@@ -182,7 +187,7 @@ Audition audition(RipDrive& drive, const std::function<bool()>& stop) {
 		for (const int part : {8, 4, 12, 2, 14, 6, 10, 3, 13, 5, 11, 7, 9, 1, 15}) {
 			const int32_t at = std::clamp<int32_t>(first + (int32_t)((int64_t)(end - first) * part / 16), first, end - kStretch);
 			if ((stop && stop()) || drive.clock() - began > kMostInAll) return give_up();
-			const Heard once = hear(drive, way, at, false, kMostOnce, stop);
+			const Heard once = hear(drive, way, at, false, kMostOnce, stop, a.slow);
 			if (!once.whole) continue;
 			reads = true;
 			if (silent_sectors(once.audio) > kStretch * 3 / 4) continue;

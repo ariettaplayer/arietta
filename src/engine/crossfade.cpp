@@ -42,7 +42,7 @@ void read_samples(const AudioFormat& f, const uint8_t* p, size_t count, double* 
 void Crossfader::reset() {
 	held_.clear();
 	mixing_ = false;
-	extra_ = done_ = length_ = 0;
+	plain_ = extra_ = done_ = length_ = 0;
 	dither_.reset();
 }
 
@@ -55,8 +55,9 @@ void Crossfader::give_up_front(size_t bytes, size_t frame, std::vector<uint8_t>&
 	held_.erase(held_.begin(), held_.begin() + (ptrdiff_t)bytes);
 }
 
-size_t Crossfader::begin(const AudioFormat& stream, size_t extra) {
+size_t Crossfader::begin(const AudioFormat& stream, size_t extra, size_t plain) {
 	format_ = stream;
+	plain_ = plain;
 	extra_ = extra;
 	done_ = 0;
 	length_ = held_.size() + extra;
@@ -125,7 +126,15 @@ void Crossfader::mix(const uint8_t* data, size_t bytes, std::vector<uint8_t>& ou
 		out.insert(out.end(), data, data + bytes);
 		return;
 	}
-	// The end of the track before, still coming out of the stages.
+	// The end of the track before, still coming out of the stages: what comes before the fade ...
+	if (plain_ > 0) {
+		const size_t take = std::min(plain_, bytes);
+		out.insert(out.end(), data, data + take);
+		plain_ -= take;
+		data += take;
+		bytes -= take;
+	}
+	// ... and what is part of it.
 	if (extra_ > 0) {
 		const size_t take = std::min(extra_, bytes);
 		held_.insert(held_.end(), data, data + take);

@@ -44,7 +44,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 			endpoint::put(w, p);
 			wire::Reader again(w.data());
 			OutputPath back;
-			if (!endpoint::take(again, back) || back.text != p.text || back.exact != p.exact) __builtin_trap();
+			if (!endpoint::take(again, back) || back.text != p.text || back.exact != p.exact || back.way != p.way) __builtin_trap();
 		}
 		break;
 	}

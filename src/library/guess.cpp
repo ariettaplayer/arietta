@@ -96,7 +96,17 @@ FolderGuess read_folder_name(std::string name) {
 	while (!name.empty() && (name[0] == '[' || name[0] == '{')) {
 		const size_t close = name.find(name[0] == '[' ? ']' : '}');
 		if (close == std::string::npos) break;
+		if (is_year(trim(name.substr(1, close - 1))) && !trim(name.substr(close + 1)).empty()) {
+			g.year = std::atoi(trim(name.substr(1, close - 1)).c_str());       // "[1997] The Album"
+			g.telling = true;
+		}
 		name = trim(name.substr(close + 1));
+	}
+	if (name.size() > 7 && name[0] == '(' && name[5] == ')' && is_year(name.substr(1, 4))) {
+		g.year = std::atoi(name.substr(1, 4).c_str());
+		g.telling = true;
+		name = trim(name.substr(6));
+		if (!name.empty() && name[0] == '-') name = trim(name.substr(1));
 	}
 	// ... and behind: square and curly ones always, round ones if they hold a number or a format
 	// ("(1967)", "(FLAC)", "(CBS, CDCBS 69003)"); "(The Best Of ...)" belongs to the name.
@@ -192,12 +202,18 @@ int disc_of_folder(const std::string& folder, const std::string& of_album) {
 	return at == std::string::npos ? 0 : std::atoi(lower.substr(at, 2).c_str());
 }
 
-// "2-03 Title", "11-03 Title": disc and track. Returns how long the two are together, 0 for any other name.
+// "2-03 Title", "11-03 Title", "1.03 Title", "1-3 Title": disc and track. (Not "10.15 Saturday Night".) Returns how long the two are together, 0 for any other name.
 size_t disc_and_track(const std::string& stem, int& disc, int& track) {
 	size_t dash = 0;
 	while (dash < 2 && dash < stem.size() && is_digit(stem[dash])) ++dash;
 	const size_t end = dash + 3;
-	if (dash == 0 || stem.size() <= end || stem[dash] != '-' || !is_digit(stem[dash + 1]) || !is_digit(stem[dash + 2]) || is_digit(stem[end])) return 0;
+	if (dash == 1 && stem.size() > 4 && stem[1] == '-' && is_digit(stem[2]) && (stem[3] == ' ' || stem[3] == '.' || stem[3] == '_') && stem[0] != '0' && stem[2] != '0') {
+		disc = stem[0] - '0';
+		track = stem[2] - '0';
+		return 3;
+	}
+	const bool dotted = dash == 1 && stem.size() > end && stem[dash] == '.';
+	if (dash == 0 || stem.size() <= end || (stem[dash] != '-' && !dotted) || !is_digit(stem[dash + 1]) || !is_digit(stem[dash + 2]) || is_digit(stem[end])) return 0;
 	disc = std::atoi(stem.substr(0, dash).c_str());
 	track = std::atoi(stem.substr(dash + 1, 2).c_str());
 	return disc > 0 ? end : 0;
@@ -240,6 +256,20 @@ PathGuess guess_from_path(const std::string& path_in_root, bool file_is_album) {
 	// The file's name: a number in front, then "Title" or "Artist - Title".
 	if (stem.find(' ') == std::string::npos) std::replace(stem.begin(), stem.end(), '_', ' ');
 	stem = trim(plain_dashes(stem));
+	// "Artist - Album - 01 Title" (Bandcamp's files) in that album's folder: what the folder says already goes.
+	bool shops = false;
+	if (!from_folder.album.empty()) {
+		const std::vector<std::string> said = dash_parts(stem);
+		std::string album;
+		for (size_t i = 1; i + 1 < said.size(); ++i) {
+			album += (i > 1 ? " - " : "") + said[i];
+			if (fold(album) != fold(from_folder.album) || (!from_folder.artist.empty() && fold(said[0]) != fold(from_folder.artist)) || !is_digit(said[i + 1][0])) continue;
+			shops = true;
+			stem = said[i + 1];
+			for (size_t k = i + 2; k < said.size(); ++k) stem += " - " + said[k];
+			break;
+		}
+	}
 	size_t digits = 0;
 	while (digits < stem.size() && is_digit(stem[digits])) ++digits;
 	bool numbered = false;
@@ -260,7 +290,7 @@ PathGuess guess_from_path(const std::string& path_in_root, bool file_is_album) {
 		const char after = stem[rest];
 		bool set_off = after == '.' || after == ')' || after == '-' || after == '_';
 		if (after == ' ' && stem.compare(rest, 3, " - ") == 0) set_off = true;
-		const bool written_as_number = digits >= 2 && stem[0] == '0';
+		const bool written_as_number = digits >= 2 && (stem[0] == '0' || shops);
 		if ((set_off || (written_as_number && after == ' '))) {
 			while (rest < stem.size() && (stem[rest] == ' ' || stem[rest] == '.' || stem[rest] == ')' || stem[rest] == '-' || stem[rest] == '_')) ++rest;
 			if (rest < stem.size()) {

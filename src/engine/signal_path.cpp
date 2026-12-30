@@ -2,45 +2,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/signal_path.h"
 
+#include <algorithm>
 #include <cmath>
-#include <cstdio>
 
 namespace arietta {
 
 namespace {
 
-std::string khz(uint32_t rate) {
-	char buf[32];
-	std::snprintf(buf, sizeof buf, "%.1f kHz", rate / 1000.0);
-	return buf;
-}
-
-// "-12.0 dB" for a linear volume factor.
-std::string decibels(double factor) {
-	if (!(factor > 0)) return "silent";
-	char buf[32];
-	std::snprintf(buf, sizeof buf, "%+.1f dB", 20.0 * std::log10(factor));
-	return buf;
-}
-
-bool is_unity(double v) { return std::fabs(v - 1.0) < 1e-4; }
-
-std::string volume_text(double lowest, double highest) {
-	if (is_unity(lowest) && !is_unity(highest)) return decibels(highest);
-	if (std::fabs(lowest - highest) < 1e-4 || is_unity(highest)) return decibels(lowest);
-	return decibels(lowest) + " to " + decibels(highest);
-}
-
-std::string join(const std::vector<std::string>& parts, const char* separator) {
-	std::string out;
-	for (const std::string& p : parts) {
-		if (!out.empty()) out += separator;
-		out += p;
-	}
-	return out;
-}
+// Exactly one, and nothing near it: a factor of 0.99999 changes the samples too, and takes the
+// marker off a word of DSD over PCM.
+bool is_unity(double v) { return v == 1.0; }
 
 }  // namespace
+
+void volume_of_channels(const std::vector<double>& levels_db, PathFacts& f) {
+	if (levels_db.empty()) return;
+	const auto [low, high] = std::minmax_element(levels_db.begin(), levels_db.end());
+	f.device_volume_min = std::pow(10.0, *low / 20.0);
+	f.device_volume_max = std::pow(10.0, *high / 20.0);
+}
 
 PathFindings examine_path(const PathFacts& f) {
 	PathFindings r;
@@ -48,55 +28,61 @@ PathFindings examine_path(const PathFacts& f) {
 
 	// Which node the stream ends up in.
 	if (!f.have_target) {
-		r.unknown.push_back("the output device");
+		r.unknown.push_back(fact(Phrase::WhichDevice));
 	} else if (f.bluetooth) {
-		r.changes.push_back("it goes out over Bluetooth, which compresses it");
+		r.changes.push_back(fact(Phrase::OverBluetooth));
 	} else if (!f.hardware) {
-		r.changes.push_back("\"" + f.target + "\" is not a sound device but a filter or virtual output");
+		r.changes.push_back(fact(Phrase::NoSoundDevice, {}, {f.target}));
 	}
+
+	if (!f.encoded_to.empty()) r.changes.push_back(fact(Phrase::EncodedByAlsa, {}, {f.encoded_to}));
 
 	if (native_dsd) {
 		// The sound system links DSD exclusively and passes it through: no rate, volume or mixing to
 		// check. Only the device's own format can confirm it.
-		if (f.have_device_format && !f.device_is_dsd) r.changes.push_back("the device was not opened for DSD");
-		if (f.have_target && !f.have_device_format) r.unknown.push_back("the device format");
+		if (f.have_device_format && !f.device_is_dsd) r.changes.push_back(fact(Phrase::NotOpenForDsd));
+		if (f.have_target && !f.have_device_format) r.unknown.push_back(fact(Phrase::DeviceFormat));
+		r.unknown.insert(r.unknown.end(), f.unchecked.begin(), f.unchecked.end());
 		return r;
 	}
 
-	if (dop_for_another(f)) r.changes.push_back("it is allowed for another output, not for \"" + f.target + "\"");
+	if (dop_for_another(f)) r.changes.push_back(fact(Phrase::OtherOutputsDsd, {}, {f.target}));
+	if (!f.also_to.empty()) r.changes.push_back(fact(Phrase::GoesAlsoTo, {}, f.also_to));
+	// Every channel by a link of its own to its own place: while the links are being made, and where one is missing, not all are there.
+	if (f.crossed_channels) r.changes.push_back(fact(Phrase::ChannelsCrossed));
+	else if (const uint32_t all = f.device_channels != 0 ? std::min(f.device_channels, f.stream.channels) : f.stream.channels; f.linked_channels >= 0 && (uint32_t)f.linked_channels < all)
+		r.unknown.push_back(fact(Phrase::ChannelLinks, {(double)all, (double)f.linked_channels}));
 
 	// The rate of the sound system and of the device.
 	if (f.graph_rate == 0) {
-		r.unknown.push_back("the rate of the sound system");
+		r.unknown.push_back(fact(Phrase::SystemRate));
 	} else if (f.graph_rate != f.stream.rate) {
-		r.changes.push_back("resampled by the sound system, " + khz(f.stream.rate) + " to " + khz(f.graph_rate));
+		r.changes.push_back(fact(Phrase::SystemResamples, {(double)f.stream.rate, (double)f.graph_rate}));
 		r.resampled = true;
 	}
 	// Two clocks of one rate are never quite of one rate: no other rate to ask for helps here.
-	if (!f.clock_of.empty()) r.changes.push_back("resampled by the sound system to follow the clock of \"" + f.clock_of + "\"");
-	else if (f.clock_open) r.unknown.push_back("whose clock the device follows");
+	if (!f.clock_of.empty()) r.changes.push_back(fact(Phrase::FollowsClock, {}, {f.clock_of}));
+	else if (f.clock_open) r.unknown.push_back(fact(Phrase::WhoseClock));
 	if (f.have_target) {
 		if (!f.have_device_format) {
-			r.unknown.push_back("the device format");
+			r.unknown.push_back(fact(Phrase::DeviceFormat));
 		} else if (f.device_is_dsd) {
-			r.changes.push_back("the device is open for DSD, not for PCM");
+			r.changes.push_back(fact(Phrase::OpenForDsd));
 		} else {
 			if (f.device_rate == 0) {
 				// It says a format without a rate (a filter or a relay in front of a device does):
 				// nothing follows from that. For a sound device the rate is then still to be known.
-				if (f.hardware) r.unknown.push_back("the rate of the device");
+				if (f.hardware) r.unknown.push_back(fact(Phrase::DeviceRate));
 			} else if (f.device_rate != f.stream.rate && !r.resampled) {
-				r.changes.push_back("the device runs at " + khz(f.device_rate) + ", so its driver resamples");
+				r.changes.push_back(fact(Phrase::DriverResamples, {(double)f.device_rate}));
 				r.resampled = true;
 			}
 			if (!floating_pcm(f.stream.pcm) && f.device_bits < f.stream.bits)
-				r.changes.push_back("the device format " + f.device_format + " carries " + std::to_string(f.device_bits) + " of the " +
-				                    std::to_string(f.stream.bits) + " bits");
+				r.changes.push_back(fact(Phrase::FewerBits, {(double)f.device_bits, (double)f.stream.bits}, {f.device_format}));
 			if (f.device_channels > f.stream.channels) {
-				// Extra speakers may simply be silent after a move. The counts alone cannot prove mixing.
-				r.changes.push_back(std::to_string(f.stream.channels) + " channels sent to a " + std::to_string(f.device_channels) + "-channel output");
+				r.changes.push_back(fact(Phrase::ToMoreChannels, {(double)f.stream.channels, (double)f.device_channels}));
 			} else if (f.device_channels != 0 && f.device_channels < f.stream.channels) {
-				r.changes.push_back(std::to_string(f.stream.channels) + " channels are mixed to " + std::to_string(f.device_channels));
+				r.changes.push_back(fact(Phrase::SystemMixesDown, {(double)f.stream.channels, (double)f.device_channels}));
 			} else if (f.device_channels != 0 && f.device_channels <= kMaxChannels) {
 				// The same number of channels, but for other loudspeakers: the sound system has to
 				// mix. (A device that names none of its channels takes them one by one.)
@@ -117,69 +103,72 @@ PathFindings examine_path(const PathFacts& f) {
 					elsewhere = elsewhere || !there;
 				}
 				if (named && (silent_ones ? elsewhere : !same_speakers(ours, f.device_layout, f.device_channels)))
-					r.changes.push_back("the audio is for " + layout_name(f.stream.speakers(), f.stream.channels) + ", the device has " +
-					                    layout_name(f.device_layout, f.device_channels) + ": the sound system mixes the channels");
+					r.changes.push_back(fact(Phrase::OtherSpeakers, {}, {layout_name(f.stream.speakers(), f.stream.channels), layout_name(f.device_layout, f.device_channels)}));
 			}
 		}
 	}
 	// The sound system mixes in 32-bit float, which holds 24 bits exactly.
-	if (!f.no_mixer && f.stream.pcm == PcmFormat::S32 && f.stream.bits > 24) r.changes.push_back("the sound system keeps 24 of the 32 bits");
+	if (!f.no_mixer && f.stream.pcm == PcmFormat::S32 && f.stream.bits > 24) r.changes.push_back(fact(Phrase::FloatMixer));
 
 	// Our own volume stage: wanted by the listener, but it does change the samples.
 	if (f.own_gain <= 0.0) {
-		r.changes.push_back("muted by Arietta");
+		r.changes.push_back(fact(Phrase::MutedHere));
 	} else if (!is_unity(f.own_gain)) {
-		r.changes.push_back("volume " + decibels(f.own_gain) + " by Arietta" +
-		                    (f.own_bits != 0 && f.own_bits <= 24 ? (f.own_shaped ? ", with noise-shaped dither to " : ", with dither to ") + std::to_string(f.own_bits) + " bits" : ""));
+		r.changes.push_back(fact(Phrase::VolumeHere, {f.own_gain, f.own_bits <= 24 ? (double)f.own_bits : 0.0, f.own_shaped ? 1.0 : 0.0}));
 	} else if (f.own_bits != 0 && f.own_reduces) {
-		r.changes.push_back("reduced to " + std::to_string(f.own_bits) + (f.own_shaped ? " bits with noise-shaped dither by Arietta" : " bits with dither by Arietta"));
+		r.changes.push_back(fact(Phrase::ReducedHere, {(double)f.own_bits, f.own_shaped ? 1.0 : 0.0}));
 	} else if (f.own_bits != 0) {
-		r.changes.push_back("volume gliding back to full");      // for a few milliseconds after it was set to full
+		r.changes.push_back(fact(Phrase::VolumeGliding));      // for a few milliseconds after it was set to full
 	}
 
 	// Volume on our stream, and volume the sound system applies for the device.
 	if (!f.have_stream_volume) {
-		r.unknown.push_back("the stream volume");
+		r.unknown.push_back(fact(Phrase::StreamVolumeUnknown));
 	} else {
-		if (f.stream_muted) r.changes.push_back("the stream is muted");
+		if (f.stream_muted) r.changes.push_back(fact(Phrase::StreamMuted));
 		if (!is_unity(f.stream_volume_min) || !is_unity(f.stream_volume_max))
-			r.changes.push_back("stream volume " + volume_text(f.stream_volume_min, f.stream_volume_max));
+			r.changes.push_back(fact(Phrase::StreamVolume, {f.stream_volume_min, f.stream_volume_max}));
 	}
 	if (f.have_device_volume) {
-		if (f.device_muted) r.changes.push_back("the device is muted in software");
+		if (f.device_muted) r.changes.push_back(fact(Phrase::DeviceMuted));
 		if (!is_unity(f.device_volume_min) || !is_unity(f.device_volume_max))
-			r.changes.push_back("device volume " + volume_text(f.device_volume_min, f.device_volume_max) + " applied in software");
+			r.changes.push_back(fact(Phrase::DeviceVolume, {f.device_volume_min, f.device_volume_max}));
 	} else if (f.have_target && f.hardware) {
-		r.unknown.push_back("the device volume");
+		r.unknown.push_back(fact(Phrase::DeviceVolumeUnknown));
 	}
 
+	r.changes.insert(r.changes.end(), f.converter.begin(), f.converter.end());
+
 	// Anything else playing into the same device is mixed with our audio.
-	if (!f.others.empty()) r.changes.push_back("shared with " + join(f.others, ", "));
+	if (!f.others.empty()) r.changes.push_back(fact(Phrase::SharedWith, {}, f.others));
+	// (What another output is given of PCM changes nothing of what this one is given. DSD over PCM is noise there.)
+	if (f.transport == PathFacts::Transport::Dop && !f.passed_on_to.empty()) {
+		std::vector<std::string> names{f.target};
+		names.insert(names.end(), f.passed_on_to.begin(), f.passed_on_to.end());
+		r.changes.push_back(fact(Phrase::PassedOn, {}, std::move(names)));
+	}
 	r.unknown.insert(r.unknown.end(), f.unchecked.begin(), f.unchecked.end());
 	return r;
 }
 
-std::vector<std::string> windows_engine_unchecked(bool effects_off, const std::string& device) {
-	std::vector<std::string> all;
-	if (!effects_off) all.push_back("Windows' sound effects for " + device);
-	all.push_back("what Windows' audio engine does to the loudest samples (its limiter)");
+std::vector<Fact> windows_engine_unchecked(bool effects_off, const std::string& device) {
+	std::vector<Fact> all;
+	if (!effects_off) all.push_back(fact(Phrase::WindowsEffects, {}, {device}));
+	all.push_back(fact(Phrase::WindowsLimiter));
 	return all;
 }
 
-std::string hardware_volume_words(const PathFacts& f) {
+Fact hardware_volume_said(const PathFacts& f) {
 	if (!f.have_hardware_volume || f.transport == PathFacts::Transport::Coded) return {};
-	if (f.hardware_muted) return "the device's own volume control is muted";
+	if (f.hardware_muted) return fact(Phrase::OwnControlMuted);
 	const auto db = [](double g) { return g > 0 ? 20.0 * std::log10(g) : -200.0; };
 	const double low = db(f.hardware_volume_min), high = db(f.hardware_volume_max);
 	if (high > -0.05 && low > -0.05) return {};
-	char said[96];
-	if (high - low < 0.05) std::snprintf(said, sizeof said, "the device's own volume control at %.1f dB", high);
-	else std::snprintf(said, sizeof said, "the device's own volume control at %.1f to %.1f dB", low, high);
-	return f.hardware_volume_ours ? std::string(said) + ", set there by Arietta for DSD" : std::string(said);
+	return fact(Phrase::OwnControl, {low, high, f.hardware_volume_ours ? 1.0 : 0.0});
 }
 
-OutputPath describe_path(const PathFacts& f, const std::string& way) {
-	const PathFindings r = examine_path(f);
+OutputPath describe_path(const PathFacts& f, const Fact& how) {
+	PathFindings r = examine_path(f);
 	OutputPath p;
 	p.device = f.have_target ? f.target : std::string();
 	p.resampled = r.resampled;
@@ -189,45 +178,31 @@ OutputPath describe_path(const PathFacts& f, const std::string& way) {
 	const bool takes_float = f.device_format.starts_with("F");
 	p.device_bits = f.transport == PathFacts::Transport::Pcm && f.have_device_format && !f.device_is_dsd && !takes_float ? f.device_bits : 0;
 	p.unchanged = r.changes.empty();
+	p.changes = (unsigned)r.changes.size();
 	p.verified = r.changes.empty() && r.unknown.empty();
 	p.exact = p.verified && !(f.transport == PathFacts::Transport::Pcm && floating_pcm(f.stream.pcm));
 	p.own_gain = f.own_gain;
+	p.system_gain = (f.have_stream_volume ? f.stream_muted ? 0.0 : f.stream_volume_min : 1.0) * (f.have_device_volume ? f.device_muted ? 0.0 : f.device_volume_min : 1.0);
 	p.shaped = f.own_shaped && f.own_bits != 0 && f.own_gain > 0.0 && (!is_unity(f.own_gain) || f.own_reduces);
 
-	const std::string to = f.have_target ? " to " + f.target : std::string();
-	std::string what;
 	switch (f.transport) {
-	case PathFacts::Transport::NativeDsd:
-		what = "native DSD" + (f.dsd_layout.empty() ? std::string() : " (" + f.dsd_layout + ")") + to;
-		break;
-	case PathFacts::Transport::Dop:
-		what = "DSD over PCM (DoP, " + khz(f.stream.rate) + ")" + to;
-		break;
+	case PathFacts::Transport::NativeDsd: p.way.head = fact(Phrase::NativeDsd, {}, {p.device, f.dsd_layout}); break;
+	case PathFacts::Transport::Dop: p.way.head = fact(Phrase::Dop, {(double)f.stream.rate}, {p.device}); break;
 	case PathFacts::Transport::Coded:
 		// Nothing is decoded here: what the receiver makes of it is the receiver's.
-		what = std::string(coding_name(f.stream.coding)) + " stream" + (f.stream.objects ? std::string(" with ") + objects_name(f.stream.coding) : "") + to +
-		       (p.verified ? ", as the file has it, for the receiver to decode" : "");
+		p.way.head = fact(Phrase::CodedStream, {p.verified ? 1.0 : 0.0}, {p.device, coding_name(f.stream.coding), f.stream.objects ? objects_name(f.stream.coding) : ""});
 		break;
 	case PathFacts::Transport::Pcm:
-		if (p.verified) {
-			// Decoded lossy audio is float and has no "bits of the file" to preserve; say what holds.
-			what = (floating_pcm(f.stream.pcm) ? "unprocessed" : "bit-perfect") + to + " (" + khz(f.stream.rate) +
-			       (f.device_format.empty() ? std::string() : ", " + f.device_format) + ")";
-		} else {
-			what = khz(f.stream.rate) + to;
-		}
+		// Decoded lossy audio is float and has no "bits of the file" to preserve; say what holds.
+		p.way.head = !p.verified ? fact(Phrase::PcmTo, {(double)f.stream.rate}, {p.device})
+		                         : fact(floating_pcm(f.stream.pcm) ? Phrase::Unprocessed : Phrase::BitPerfect, {(double)f.stream.rate}, {p.device, f.device_format});
 		break;
 	}
-	if (!r.changes.empty()) {
-		p.text = what + "; not bit-perfect: " + join(r.changes, "; ");
-		if (!r.unknown.empty()) p.text += "; not checked yet: " + join(r.unknown, ", ");
-	} else if (!r.unknown.empty()) {
-		p.text = what + "; not checked yet: " + join(r.unknown, ", ");
-	} else {
-		p.text = what;
-	}
-	if (!way.empty()) p.text += " (" + way + ")";
-	if (const std::string hw = hardware_volume_words(f); !hw.empty()) p.text += "; then " + hw;
+	p.way.changes = std::move(r.changes);
+	p.way.unknown = std::move(r.unknown);
+	p.way.how = how;
+	p.way.then = hardware_volume_said(f);
+	p.text = in_english(p.way);
 	return p;
 }
 
@@ -235,22 +210,23 @@ bool dop_for_another(const PathFacts& f) { return !f.dop_for.empty() && f.have_t
 
 std::string dop_blocker(const PathFacts& f, bool trust_virtual, bool* final_answer) {
 	if (final_answer) *final_answer = false;
-	PathFacts pcm = f;
-	pcm.transport = PathFacts::Transport::Pcm;
-	if (trust_virtual && pcm.have_target && !pcm.bluetooth) {
-		pcm.hardware = true;
-		if (!pcm.have_device_volume) {   // a virtual sink has no device volume to speak of
-			pcm.have_device_volume = true;
-			pcm.device_volume_min = pcm.device_volume_max = 1.0;
-			pcm.device_muted = false;
+	PathFacts dop = f;
+	dop.transport = PathFacts::Transport::Dop;
+	if (trust_virtual && dop.have_target && !dop.bluetooth) {
+		dop.hardware = true;
+		if (!dop.have_device_volume) {   // a virtual sink has no device volume to speak of
+			dop.have_device_volume = true;
+			dop.device_volume_min = dop.device_volume_max = 1.0;
+			dop.device_muted = false;
 		}
 	}
-	const PathFindings r = examine_path(pcm);
+	PathFindings r = examine_path(dop);
+	if (f.dop_tied && f.dop_for.empty()) r.unknown.push_back("which output it is allowed for");
 	// With everything checked the answer stands. While checks are still open, a change seen now may
 	// belong to the sound system settling (the rate of a device that is just being reopened).
 	if (final_answer) *final_answer = r.unknown.empty();
-	if (!r.changes.empty()) return join(r.changes, "; ");
-	if (!r.unknown.empty()) return "could not check " + join(r.unknown, ", ");
+	if (!r.changes.empty()) return joined(r.changes, "; ");
+	if (!r.unknown.empty()) return "could not check " + joined(r.unknown, ", ");
 	return {};
 }
 

@@ -46,6 +46,23 @@
     </message>
 </context>
 <context>
+    <name>ArtistPage</name>
+    <message numerus="yes">
+        <source>%n album(s)</source>
+        <translation>
+            <numerusform>%n album</numerusform>
+            <numerusform>%n albums</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n track</numerusform>
+            <numerusform>%n tracks</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>ArtistsPage</name>
     <message numerus="yes">
         <source>%n album(s)</source>
@@ -191,10 +208,24 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>Last.fm takes no more scrobbles today: %n wait(s) and will be sent later.</source>
+        <translation>
+            <numerusform>Last.fm takes no more scrobbles today: %n waits and will be sent later.</numerusform>
+            <numerusform>Last.fm takes no more scrobbles today: %n wait and will be sent later.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Sending: %n scrobble(s) still wait.</source>
         <translation>
             <numerusform>Sending: %n scrobble still waits.</numerusform>
             <numerusform>Sending: %n scrobbles still wait.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Last.fm did not take %n scrobble(s): heard more than two weeks before, or without a name it knows.</source>
+        <translation>
+            <numerusform>Last.fm did not take %n scrobble: heard more than two weeks before, or without a name it knows.</numerusform>
+            <numerusform>Last.fm did not take %n scrobbles: heard more than two weeks before, or without a name it knows.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -574,6 +605,34 @@
 <context>
     <name>Lookup</name>
     <message numerus="yes">
+        <source>%n track(s), as yours</source>
+        <translation>
+            <numerusform>%n track, as yours</numerusform>
+            <numerusform>%n tracks, as yours</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) (yours has %1)</source>
+        <translation>
+            <numerusform>%n track (yours has %1)</numerusform>
+            <numerusform>%n tracks (yours has %1)</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>lengths within %n second(s)</source>
+        <translation>
+            <numerusform>lengths within %n second</numerusform>
+            <numerusform>lengths within %n seconds</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>lengths differ by up to %n second(s)</source>
+        <translation>
+            <numerusform>lengths differ by up to %n second</numerusform>
+            <numerusform>lengths differ by up to %n seconds</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>MusicBrainz does not know this disc. It has %n album(s) with as many tracks of about the same lengths: if one of them is this disc, choose it.</source>
         <translation>
             <numerusform>MusicBrainz does not know this disc. It has an album with as many tracks of about the same lengths: if it is this disc, choose it.</numerusform>
@@ -668,6 +727,52 @@
     </message>
 </context>
 <context>
+    <name>PathWords</name>
+    <message numerus="yes">
+        <source>%n filter(s)</source>
+        <translation>
+            <numerusform>%n filter</numerusform>
+            <numerusform>%n filters</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n point(s)</source>
+        <comment>of a filter</comment>
+        <translation>
+            <numerusform>%n point</numerusform>
+            <numerusform>%n points</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 semitone(s) higher</source>
+        <translation>
+            <numerusform>%1 semitone higher</numerusform>
+            <numerusform>%1 semitones higher</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 semitone(s) lower</source>
+        <translation>
+            <numerusform>%1 semitone lower</numerusform>
+            <numerusform>%1 semitones lower</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n channel(s) sent to a %1-channel output</source>
+        <translation>
+            <numerusform>%n channel sent to a %1-channel output</numerusform>
+            <numerusform>%n channels sent to a %1-channel output</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>the links of all %1 channels (there are %n)</source>
+        <translation>
+            <numerusform>the links of all %1 channels (there is one)</numerusform>
+            <numerusform>the links of all %1 channels (there are %n)</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>Playback</name>
     <message numerus="yes">
         <source>%n album(s)</source>
@@ -758,6 +863,13 @@
         <translation>
             <numerusform>One line of the profile could not be read as a filter and is left out.</numerusform>
             <numerusform>%n lines of the profile could not be read as filters and are left out.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s)</source>
+        <translation>
+            <numerusform>%n change</numerusform>
+            <numerusform>%n changes</numerusform>
         </translation>
     </message>
     <message numerus="yes">

@@ -71,7 +71,76 @@ std::vector<uint8_t> details() {
 
 const spa_pod* pod(const std::vector<uint8_t>& bytes) { return reinterpret_cast<const spa_pod*>(bytes.data()); }
 
+// The parameters of a node's converter as PipeWire 1.6 lists them.
+std::vector<uint8_t> converter(int noise, const char* method, const char* graph, const char* graph_key = "audioconvert.filter-graph") {
+	std::vector<uint8_t> buffer(4096);
+	spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer.data(), (uint32_t)buffer.size());
+	spa_pod_frame f, params;
+	spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props);
+	spa_pod_builder_prop(&b, SPA_PROP_params, 0);
+	spa_pod_builder_push_struct(&b, &params);
+	spa_pod_builder_string(&b, "channelmix.normalize");
+	spa_pod_builder_bool(&b, false);
+	spa_pod_builder_string(&b, "dither.noise");
+	spa_pod_builder_int(&b, noise);
+	spa_pod_builder_string(&b, "dither.method");
+	spa_pod_builder_string(&b, method);
+	spa_pod_builder_string(&b, "audioconvert.filter-graph.disable");
+	spa_pod_builder_bool(&b, false);
+	spa_pod_builder_string(&b, graph_key);
+	spa_pod_builder_string(&b, graph);
+	spa_pod_builder_pop(&b, &params);
+	spa_pod_builder_pop(&b, &f);
+	buffer.resize(b.state.offset);
+	return buffer;
+}
+
 }  // namespace
+
+TEST(PwProps, WhatAConverterIsSetToDo) {
+	ConverterProps c;
+	EXPECT_FALSE(read_converter_props(pod(volumes(1.0f, {1.0f}, {1.0f})), c));
+	EXPECT_FALSE(read_converter_props(pod(details()), c));
+	ASSERT_TRUE(read_converter_props(pod(converter(0, "none", "")), c));
+	EXPECT_EQ(c.noise_bits, 0);
+	EXPECT_EQ(c.dither, "");
+	EXPECT_FALSE(c.filters);
+	ASSERT_TRUE(read_converter_props(pod(converter(2, "none", "")), c));
+	EXPECT_EQ(c.noise_bits, 2);
+	ASSERT_TRUE(read_converter_props(pod(converter(0, "shaped5", "")), c));
+	EXPECT_EQ(c.noise_bits, 0);
+	EXPECT_EQ(c.dither, "shaped5");
+	ASSERT_TRUE(read_converter_props(pod(converter(0, "none", "{ nodes = [] }")), c));
+	EXPECT_TRUE(c.filters);
+	ASSERT_TRUE(read_converter_props(pod(converter(0, "none", "{ nodes = [] }", "audioconvert.filter-graph.0")), c));
+	EXPECT_TRUE(c.filters);
+}
+
+TEST(PwProps, AnAlsaDeviceThatEncodes) {
+	EXPECT_EQ(alsa_encoder("a52:0,3"), "Dolby Digital");
+	EXPECT_EQ(alsa_encoder("plug:'a52:CARD=PCH'"), "Dolby Digital");
+	EXPECT_EQ(alsa_encoder("a52"), "Dolby Digital");
+	EXPECT_EQ(alsa_encoder("dca:CARD=PCH,DEV=0"), "DTS");
+	EXPECT_EQ(alsa_encoder("dcahdmi:0"), "DTS");
+	EXPECT_EQ(alsa_encoder("hw:2"), "");
+	EXPECT_EQ(alsa_encoder("front:CARD=ba52,DEV=0"), "");
+	EXPECT_EQ(alsa_encoder("hw:CARD=a52x"), "");
+}
+
+// Native DSD to the default output, whose link has gone: given up after half a second of playing without one, and
+// not for a move from one DAC to another nor for a pause, however long.
+TEST(PwOutput, DsdThatLeadsNowhereIsGivenUp) {
+	LostLink link;
+	EXPECT_FALSE(link.given_up(true, true, 1000));
+	EXPECT_FALSE(link.given_up(false, true, 1200));
+	EXPECT_FALSE(link.given_up(false, true, 1600));
+	EXPECT_FALSE(link.given_up(true, true, 1650));        // linked again: another DAC
+	EXPECT_FALSE(link.given_up(false, true, 1700));
+	EXPECT_FALSE(link.given_up(false, false, 2100));      // paused
+	EXPECT_FALSE(link.given_up(false, false, 90000));
+	EXPECT_FALSE(link.given_up(false, true, 90100));
+	EXPECT_TRUE(link.given_up(false, true, 90600));
+}
 
 TEST(PwProps, AnObjectThatNamesNoVolumeSaysNothingOfIt) {
 	// A USB DAC whose volume PipeWire applies in software (no control of the card it can use):
@@ -279,6 +348,33 @@ TEST(PwOutput, MoreAudioAfterFinish) {
 
 // "Three seconds at most" for the monitor to begin recording was thirty: the loop's wait counts
 // whole seconds, and it waited thirty times. A loop of its own, no server needed.
+// Run by pw_integration.py, with a second silent sink there. The stream is linked to that one too
+// between the look at the path and the first word: the look is made again where nothing can change
+// any more, and no DSD over PCM goes out.
+TEST(PwOutput, DopIsLookedAtAgainAsItBegins) {
+	if (!std::getenv("ARIETTA_PRIVATE_PW_TEST")) GTEST_SKIP() << "needs the private server of pw_integration.py";
+	PwOutput out("arietta-test-sink");
+	out.set_dop_only(true);
+	out.set_dop_trust_virtual(true);
+	int looks = 0;
+	out.set_before_dop([&] {
+		if (++looks > 1) return;
+		for (const char* side : {"FL", "FR"})
+			ASSERT_EQ(std::system((std::string("pw-link arietta:output_") + side + " arietta-test-other:playback_" + side).c_str()), 0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));   // (and this program has been told)
+	});
+	AudioFormat f;
+	f.kind = SampleKind::DSD;
+	f.bits = 1;
+	f.channels = 2;
+	f.rate = 2822400;
+	std::string why;
+	const bool opened = out.open(f, &why);
+	EXPECT_EQ(looks, 1);
+	EXPECT_FALSE(opened) << "DSD over PCM began though the stream leads to a second output by then";
+	EXPECT_NE(why.find("a second one"), std::string::npos) << why;
+}
+
 TEST(PwCapture, WaitsAsLongAsItSaysAndNoLonger) {
 	pw_init(nullptr, nullptr);
 	pw_thread_loop* loop = pw_thread_loop_new("arietta-test-wait", nullptr);

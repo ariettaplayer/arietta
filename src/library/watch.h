@@ -22,6 +22,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,9 @@ public:
 	void set_roots(std::vector<std::string> roots);
 	// Returns when the folders given last are being watched: what changes after that is reported.
 	void wait_until_watching();
+	// Ends the watching, and what waits for it: a large library on a slow share takes minutes to go
+	// through, and quitting must not. Nothing is reported from then on.
+	void stop();
 	State state() const;
 
 private:
@@ -70,6 +74,13 @@ private:
 // drive the system says is remote, or a path that begins with two slashes. Elsewhere: never.
 // ARIETTA_TEST_NETWORK_SHARES ("|" between them) names folders to be taken for shares, for tests.
 bool on_network_share(const std::string& folder);
+// The places inside a folder where another disk is mounted now (Linux; elsewhere none is said), by their paths in it.
+// ARIETTA_TEST_DISKS: more of them, whole paths with "|" between (tests).
+std::set<std::string> disks_mounted_in(const std::string& folder);
+
+// Which mounts a list of folders lies on and which lie in them, from the text of a mountinfo file: a disk
+// mounted over a library folder changes nothing the watches see.
+std::string mounts_about(const std::vector<std::string>& folders, const std::string& mountinfo);
 
 // The pure parts of that, for tests: the mount point and file system type of the mount a path
 // lies on, from the text of a mountinfo file; and whether a file system type is a network's.

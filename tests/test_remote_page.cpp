@@ -80,6 +80,9 @@ class Item {
   replaceChildren(...all) { this.said = ""; this.children = all; }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(what, act) { (this.does[what] = this.does[what] || []).push(act); }
+  happens(what) { for (const act of this.does[what] || []) act(); }
+  querySelector(selector) { return this.all().find(c => c.classList.contains(selector.slice(1))) || null; }
+  scrollIntoView() {}
   click() { for (const act of this.does.click || []) act(); }
   focus() {}
   select() {}
@@ -111,15 +114,19 @@ function a_second() { for (const act of often.slice()) act(); }
 // Arietta: what plays, and the words of it. The next `lose` answers with words never come; the next
 // `late` wait until come() (each request has a connection of its own, so one can overtake another).
 const song = { playing: true, paused: false, title: "First", artist: "A", album: "B", albumId: 0, rating: -1, lyrics: 2, position: 1, duration: 300, live: false, rate: 1,
-  volumeDb: 0, repeat: 0, shuffle: 0, path: "", exact: false, message: "", queueChanges: 1, output: { kind: "none", id: "", name: "Nowhere" } };
+  volumeDb: 0, repeat: 0, shuffle: 0, path: "", exact: false, message: "", queueChanges: 1, index: 0, output: { kind: "none", id: "", name: "Nowhere" } };
 // `meanwhile` happens once, between a look at what plays and the question for its words.
-var words_asked = 0, lose = 0, late = 0, meanwhile = null;   // (var: the test asks and sets them)
+var queue_asked = 0, words_asked = 0, lose = 0, late = 0, meanwhile = null;   // (var: the test asks and sets them)
 const waiting = [];
 function come(n = waiting.length) { for (const go of waiting.splice(0, n)) go(); }
 function fetch(path) {
   const answer = o => Promise.resolve({ status: 200, ok: true, json: () => Promise.resolve(JSON.parse(JSON.stringify(o))) });
   if (path === "/api/state") return answer(song);
-  if (path === "/api/queue") return answer({ from: 0, total: 1, entries: [{ id: 1, title: song.title, artist: "A", seconds: 300, current: true }] });
+  if (path === "/api/queue") {
+    ++queue_asked;
+    return answer({ from: 0, total: 3, entries: [0, 1, 2].map(i => ({ id: i + 1, title: "Entry " + i, artist: "A", seconds: 300, current: i === song.index })) });
+  }
+  if (path === "/api/do") return answer({});
   if (path === "/api/lyrics") {
     ++words_asked;
     if (meanwhile) { meanwhile(); meanwhile = null; }
@@ -130,6 +137,9 @@ function fetch(path) {
   }
   return Promise.reject(new Error("not known: " + path));
 }
+function set_song(more) { Object.assign(song, more); }
+function sliders() { return by_id.main.all().filter(x => x.type === "range"); }
+function marked() { return by_id.main.all().filter(x => x.classList.contains("current")).length; }
 function next_song(title, lyrics) { song.title = title; song.lyrics = lyrics; }
 function tab(name) { by_id.tabs.children.find(b => b.dataset.view === name).click(); }
 function shown(c) { return by_id.main.all().find(x => x.classList.contains(c)); }
@@ -137,6 +147,7 @@ function key(text) { by_id.main.querySelectorAll("button").find(b => b.textConte
 // "title: words" as they stand on the page, "(hidden)" where its picture is shown instead.
 function page() {
   const title = shown("title"), words = shown("words");
+  if (!title && shown("current")) return "queue: " + shown("current").textContent;
   return !title ? "(another page)" : title.textContent + ": " + (words.hidden ? "(hidden)" : words.textContent);
 }
 )JS";
@@ -167,7 +178,7 @@ TEST(RemotePage, TheWordsAreThoseOfTheSongThatPlays) {
 
 	EXPECT_EQ(shown(), "First: Words of First");
 	run(QStringLiteral("tab('queue')"));
-	EXPECT_EQ(shown(), "(another page)");
+	EXPECT_EQ(shown(), "queue: 1Entry 0A5:00");
 	run(QStringLiteral("tab('now')"));
 	run(QStringLiteral("a_second()"));
 	EXPECT_EQ(shown(), "First: Words of First") << "after a look at the queue";
@@ -208,4 +219,39 @@ TEST(RemotePage, TheWordsAreThoseOfTheSongThatPlays) {
 	EXPECT_EQ(shown(), "Ninth: ");
 	run(QStringLiteral("a_second()"));
 	EXPECT_EQ(shown(), "Tenth: Words of Tenth");
+}
+
+// The mark on the queue's page goes on with the music; and a slider brought back to where it was holds the
+// page up no longer (a browser says nothing of a change then).
+TEST(RemotePage, TheQueueFollowsTheMusicAndASliderIsLetGoOf) {
+	QFile file(QStringLiteral(ARIETTA_SOURCE_DIR "/src/app/web/remote.js"));
+	if (!file.open(QIODevice::ReadOnly)) GTEST_SKIP() << "the sources are not here";
+	QJSEngine engine;
+	const auto run = [&](const QString& script) {
+		const QJSValue v = engine.evaluate(script);
+		EXPECT_FALSE(v.isError()) << v.toString().toStdString() << " (line " << v.property(QStringLiteral("lineNumber")).toInt() << ")";
+		for (int i = 0; i < 50; ++i) QCoreApplication::processEvents();
+		return v.toString().toStdString();
+	};
+	run(QString::fromUtf8(kBrowser));
+	run(without_async(QString::fromUtf8(file.readAll())));
+	run(QStringLiteral("tab('queue')"));
+	EXPECT_EQ(run(QStringLiteral("page()")), "queue: 1Entry 0A5:00");
+	run(QStringLiteral("set_song({ index: 1 }); a_second()"));
+	EXPECT_EQ(run(QStringLiteral("page()")), "queue: 2Entry 1A5:00");
+	EXPECT_EQ(run(QStringLiteral("marked()")), "1");
+	EXPECT_EQ(run(QStringLiteral("queue_asked")), "1") << "the list itself stands";
+
+	run(QStringLiteral("tab('now'); a_second()"));
+	const auto sliders = QStringLiteral("sliders()");
+	EXPECT_EQ(run(sliders + QStringLiteral(".length")), "2");
+	for (const char* which : {"0", "1"}) {
+		SCOPED_TRACE(which);
+		const QString slider = sliders + QStringLiteral("[") + QLatin1String(which) + QStringLiteral("]");
+		run(QStringLiteral("set_song({ volumeDb: -20 }); a_second()"));
+		run(slider + QStringLiteral(".happens('input'); set_song({ volumeDb: -10 }); a_second()"));
+		EXPECT_EQ(run(sliders + QStringLiteral("[1].value")), "-20") << "held";
+		run(slider + QStringLiteral(".happens('pointerup'); a_second()"));
+		EXPECT_EQ(run(sliders + QStringLiteral("[1].value")), "-10") << "let go of";
+	}
 }

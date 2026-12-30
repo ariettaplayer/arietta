@@ -74,7 +74,7 @@ class Upgrade(unittest.TestCase):
         picture.write_bytes(self.picture)
         with closing(sqlite3.connect(self.db)) as db:
             self.old_schema = db.execute("PRAGMA user_version").fetchone()[0]
-            self.assertIn(self.old_schema, (17, 19, 20))
+            self.assertIn(self.old_schema, (17, 19, 20, 21))
             self.copy = self.home / f"library.db.before-v{self.old_schema}"
             db.execute("UPDATE tracks SET rating=9, play_count=1 WHERE id=1")
             db.execute("INSERT INTO listens(at,track,seconds,counted) VALUES(1,1,30,1)")
@@ -123,12 +123,15 @@ class Upgrade(unittest.TestCase):
     def test_release_to_current(self):
         self.window(NEW)
         self.check_profile(self.home)
-        self.check_db(self.copy, self.old_schema)
+        if self.old_schema < 21:
+            self.check_db(self.copy, self.old_schema)
         self.command(*self.create)
         self.command(*self.restore)
         self.check_profile(self.restored)
 
     def test_full_during_upgrade(self):
+        if self.old_schema == 21:
+            self.skipTest("that release has the library of now")
         previous = self.home / "library.db.before-v16"
         previous.write_bytes(b"previous")
         with self.low_space(152 * 1024):
@@ -142,6 +145,8 @@ class Upgrade(unittest.TestCase):
         self.check_profile(self.home)
 
     def test_full_after_copy_before_commit(self):
+        if self.old_schema == 21:
+            self.skipTest("that release has the library of now")
         # Size the snapshot using the host's SQLite page size. Allow 32 KiB
         # for shared memory but too little for the changes in the WAL.
         probe = self.work / "size.db"

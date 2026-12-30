@@ -6,28 +6,53 @@ import QtQuick.Layouts
 import QtQuick.Shapes
 
 // Pictures of what is heard. Each uses the audio at the output (playback.sound,
-// sound_pictures.h), at the moment being heard. Each moves calmly on
-// purpose: nothing flashes, nothing jumps. The picture is on a dark ground in both looks, as a
+// sound_pictures.h), at the moment being heard. Whether they may flash with it is the
+// listener's to say, once for all of them. The picture is on a dark ground in both looks, as a
 // screen is; the choices above it follow the look. The arrows choose, F (or the
 // button) fills the screen with it and Escape comes back.
 Item {
     id: page
     readonly property string heading: qsTr("Visuals")
+    readonly property bool keepsItsSize: true               // whatever is said below it (Main.qml)
+    property real covered: 0                                // how much of its foot that lies over
+    // In the order of the buttons, each with the ID it is saved, and known on this page, by.
     readonly property var names: [qsTr("Oscilloscope"), qsTr("Spectral landscape"), qsTr("Spectrum bars"),
-                                  qsTr("VU meters"), qsTr("Levels"), qsTr("Arietta"), qsTr("Album"),
-                                  qsTr("Spectrogram"), qsTr("Vectorscope"), qsTr("Magnetic field"), qsTr("Neon Harbour"),
-                                  qsTr("Soundstage"), qsTr("Resonance"),
-                                  qsTr("Constellation"), qsTr("Vinyl")]
+                                  qsTr("VU meters"), qsTr("Levels"), qsTr("Spectrogram"), qsTr("Resonance"),
+                                  qsTr("Arietta"), qsTr("Album"), qsTr("Vinyl"),
+                                  qsTr("Vectorscope"), qsTr("Soundstage"),
+                                  qsTr("Constellation"), qsTr("Neon Harbour"), qsTr("Neon Boulevard")]
     // Persist the original IDs even when the buttons move. Retired views open Landscape.
-    readonly property var ids: [0, 11, 2, 3, 4, 5, 6, 7, 8, 13, 22, 16, 17, 19, 20]
+    readonly property var ids: [0, 11, 2, 3, 4, 7, 17, 5, 6, 20, 8, 16, 19, 22, 32]
     property int mode: {
-        const saved = ids.indexOf(playback.setting("visual", 0))
+        const id = playback.setting("visual", 0)
+        const saved = ids.indexOf(id === 31 ? 8 : id)            // (31: the vectorscope in a ball, which there was for a while)
         return saved < 0 ? 1 : saved
     }
     onModeChanged: playback.setSetting("visual", ids[mode])
+    // Music that goes off and on several times a second makes a picture that follows it closely flash more than people
+    // with photosensitive epilepsy can be expected to bear (measured: tests/flash_check.h). So it is asked, before
+    // anything moves, whether the pictures may: "fast" (lively, nothing held back) or "calm" (within the limit of
+    // WCAG 2.2). It holds for all of them, here and in the window of their own. The button for it is above the picture (Main.qml), where
+    // it covers nothing; K does the same on the whole screen and in the window of their own, and asks first where they may flash then.
+    readonly property bool lively: sound.pace === "fast"
+    readonly property bool asks: sound.pace === ""
+    Component.onCompleted: {
+        const kept = playback.setting("flicker", "")
+        if (kept === "fast" || kept === "calm") sound.pace = kept
+    }
+    function setPace(how) {
+        sound.pace = how
+        playback.setSetting("flicker", how)
+    }
+    function switchPace() {
+        if (lively) setPace("calm")
+        else sound.pace = ""                  // (what is kept stays until it is answered)
+    }
     readonly property var sound: playback.sound
     // Glow needs the graphics card: with Qt's software renderer the lines are drawn as they are.
     readonly property bool glows: !compact && GraphicsInfo.api !== GraphicsInfo.Software
+    // Where there is one, some pictures are drawn by it altogether.
+    readonly property bool card: GraphicsInfo.api !== GraphicsInfo.Software
     // Whole screen: asked of the window, which hides its rail and header and fills the screen.
     signal wholeScreenAsked()
     property bool wholeScreen: false
@@ -42,7 +67,7 @@ Item {
     // A stacked page or a minimised window stays alive. Analyse audio only
     // while a picture can be seen, including the independent pop-out.
     Loader {
-        active: page.visible && page.Window.window?.visible === true && page.Window.visibility !== Window.Minimized
+        active: page.visible && !page.asks && page.Window.window?.visible === true && page.Window.visibility !== Window.Minimized
         sourceComponent: QtObject {
             Component.onCompleted: page.sound.look(true, page.compact)
             Component.onDestruction: page.sound.look(false, page.compact)
@@ -50,7 +75,9 @@ Item {
     }
 
     function choose(m) { mode = (m + names.length) % names.length }
+    function open(id) { mode = ids.indexOf(id) }
     component PictureKey: Shortcut { enabled: page.visible && (!page.compact || page.Window.contentItem?.activeFocus === true) }
+    // The figures in the order of the buttons.
     PictureKey { sequence: "1"; onActivated: page.choose(0) }
     PictureKey { sequence: "2"; onActivated: page.choose(1) }
     PictureKey { sequence: "3"; onActivated: page.choose(2) }
@@ -60,20 +87,33 @@ Item {
     PictureKey { sequence: "7"; onActivated: page.choose(6) }
     PictureKey { sequence: "8"; onActivated: page.choose(7) }
     PictureKey { sequence: "9"; onActivated: page.choose(8) }
-    PictureKey { sequence: "L"; onActivated: page.choose(1) }
-    PictureKey { sequence: "G"; onActivated: page.choose(9) }
-    PictureKey { sequence: "N"; onActivated: page.choose(10) }
-    PictureKey { sequence: "S"; onActivated: page.choose(11) }
-    PictureKey { sequence: "R"; onActivated: page.choose(12) }
-    PictureKey { sequence: "C"; onActivated: page.choose(13) }
-    PictureKey { sequence: "V"; onActivated: page.choose(14) }
+    PictureKey { sequence: "L"; onActivated: page.open(11) }
+    PictureKey { sequence: "X"; onActivated: page.open(8) }
+    PictureKey { sequence: "N"; onActivated: page.open(22) }
+    PictureKey { sequence: "B"; onActivated: page.open(32) }
+    PictureKey { sequence: "S"; onActivated: page.open(16) }
+    PictureKey { sequence: "R"; onActivated: page.open(17) }
+    PictureKey { sequence: "C"; onActivated: page.open(19) }
+    PictureKey { sequence: "V"; onActivated: page.open(20) }
     PictureKey { sequence: "Left"; onActivated: page.choose(page.mode - 1) }
     PictureKey { sequence: "Right"; onActivated: page.choose(page.mode + 1) }
     PictureKey { sequence: "F"; onActivated: page.wholeScreenAsked() }
+    PictureKey { sequence: "K"; onActivated: page.switchPace() }
 
     // Where a frequency lies across (or up) a length: 20 Hz to 20 kHz.
     function at(hz, length) { return Math.log(hz / 20) / Math.log(1000) * length }
-    readonly property var marks: [50, 100, 200, 500, 1000, 2000, 5000, 10000]
+    // The same in the pictures that go as high as the file does (sound_pictures.h: `top`).
+    function high(hz, length) { return Math.log(hz / 20) / Math.log(sound.top / 20) * length }
+    readonly property var marks: [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 30000, 40000].filter(hz => hz <= sound.top)
+    // Hearing ends about there: that line is a little clearer than the others.
+    readonly property int heard: 20000
+    // Those of them whose numbers have room, each `room` from the next, on a scale of that length.
+    function numbered(length, room) {
+        const chosen = []
+        for (const hz of [1000, 100, 10000, 20000, 40000, 50, 200, 500, 2000, 5000, 30000])
+            if (hz <= sound.top && chosen.every(other => Math.abs(high(hz, length) - high(other, length)) >= room)) chosen.push(hz)
+        return chosen
+    }
     function hzText(hz) { return hz >= 1000 ? qsTr("%1k").arg(hz / 1000) : String(hz) }
 
     component Glow: MultiEffect {
@@ -87,12 +127,41 @@ Item {
         blurMax: 48
         autoPaddingEnabled: true
     }
+    component NoCard: Small {
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 24, 480)
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        Accessible.ignored: false
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
+        text: qsTr("This picture needs a graphics card that Arietta can draw with, and there is none here.")
+    }
     component Picture: Item {
-        property int index
+        property int saved       // its ID
         anchors.fill: parent
-        opacity: page.mode === index ? 1 : 0
-        visible: opacity > 0
+        opacity: page.ids[page.mode] === saved ? 1 : 0
+        visible: opacity > 0 && !page.asks
         Behavior on opacity { NumberAnimation { duration: 350; easing.type: Easing.InOutQuad } }
+    }
+    // One drawn on the graphics card (light_view.h), made only while it is in view.
+    component Light: Loader {
+        id: light
+        required property int kind
+        property bool seen: true
+        property var art: null
+        readonly property bool works: item?.works !== false
+        anchors.fill: parent
+        active: seen && GraphicsInfo.api !== GraphicsInfo.Software
+        visible: works
+        sourceComponent: LightView {
+            id: shining
+            picture: light.kind
+            sound: page.sound
+            art: light.art
+            Component.onCompleted: capture()
+            Connections { target: page.sound; enabled: light.works; function onChanged() { shining.capture() } }
+        }
     }
     component Experiment: Picture {
         id: experiment
@@ -118,6 +187,10 @@ Item {
         id: stereo
         required property int kind
         readonly property alias art: frame
+        readonly property var drawn: picture.item
+        property int light: -1              // as the graphics card draws it, by what is worked out for the painted one (light_view.h)
+        readonly property bool lit: light >= 0 && GraphicsInfo.api !== GraphicsInfo.Software && lamp.works
+        Light { id: lamp; kind: stereo.light; seen: stereo.visible && stereo.light >= 0; art: picture.item }
         Item {
             id: frame
             anchors.centerIn: parent
@@ -125,8 +198,10 @@ Item {
             width: Math.min(parent.width, parent.height * (disc ? 1 : 16 / 9))
             height: disc ? width : width * 9 / 16
             Loader {
+                id: picture
                 anchors.fill: parent
                 active: stereo.visible
+                visible: !stereo.lit
                 sourceComponent: StereoArt { sound: page.sound; picture: stereo.kind }
             }
         }
@@ -157,101 +232,23 @@ Item {
     }
     // Frequency lines and their numbers, across.
     component FrequencyGrid: Item {
+        id: grid
         anchors.fill: parent
+        readonly property var numbers: page.numbered(width, 32)
         Repeater {
             model: page.marks
             Item {
                 required property var modelData
-                x: page.at(modelData, parent.width)
+                x: page.high(modelData, grid.width)
                 height: parent.height
-                Rectangle { width: 1; height: parent.height - 28; color: page.trace; opacity: 0.06 }
+                Rectangle { width: 1; height: parent.height - 28; color: page.trace; opacity: modelData === page.heard ? 0.18 : 0.06 }
                 Small {
+                    visible: grid.numbers.includes(parent.modelData)
                     y: parent.height - 22
                     anchors.horizontalCenter: parent.left
                     text: page.hzText(parent.modelData)
                 }
             }
-        }
-    }
-
-    // 4: two VU meters, as on an amplifier: a needle on a scale from -20 to +3 VU (0 VU at
-    // -6 dBFS, so that a loud master of today swings about the top of the scale).
-    component VuMeter: Item {
-        id: m
-        property real value: -20
-        property string label
-        width: 440
-        height: 290
-        readonly property real cx: width / 2
-        readonly property real cy: height - 30
-        required property real magnification
-        readonly property real radius: 250
-        readonly property real span: 50          // degrees each side of upright
-        // Where a reading lies: a VU meter is linear in voltage, so the decibels crowd to the
-        // left; a needle stops at a pin just past either end, as on a real meter.
-        function angle(db) {
-            const lo = Math.pow(10, -20 / 20), hi = Math.pow(10, 3 / 20)
-            const v = (Math.pow(10, Math.max(-22, Math.min(5, db)) / 20) - lo) / (hi - lo)
-            return Math.max(-span - 2, Math.min(span + 2, -span + v * 2 * span))
-        }
-        Canvas {
-            // Draw the scale at its displayed resolution, including on a large TV.
-            width: m.width * m.magnification
-            height: m.height * m.magnification
-            transformOrigin: Item.TopLeft
-            scale: 1 / m.magnification
-            onPaint: {
-                const g = getContext("2d")
-                g.reset()
-                g.scale(m.magnification, m.magnification)
-                const marks = [-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3]
-                const toRad = d => (d - 90) * Math.PI / 180
-                g.lineWidth = 2
-                g.strokeStyle = page.trace
-                g.globalAlpha = 0.5
-                g.beginPath(); g.arc(m.cx, m.cy, m.radius - 40, toRad(m.angle(-20)), toRad(m.angle(0))); g.stroke()
-                g.strokeStyle = page.halo
-                g.globalAlpha = 0.9
-                g.lineWidth = 4
-                g.beginPath(); g.arc(m.cx, m.cy, m.radius - 40, toRad(m.angle(0)), toRad(m.angle(3))); g.stroke()
-                g.font = "15px sans-serif"
-                g.textAlign = "center"
-                for (const db of marks) {
-                    const a = toRad(m.angle(db))
-                    const r1 = m.radius - 40, r2 = m.radius - (db % 5 === 0 || db === -7 || db === -3 ? 54 : 48)
-                    g.strokeStyle = db > 0 ? page.halo : page.trace
-                    g.globalAlpha = db > 0 ? 0.9 : 0.6
-                    g.lineWidth = 1.5
-                    g.beginPath(); g.moveTo(m.cx + r1 * Math.cos(a), m.cy + r1 * Math.sin(a))
-                    g.lineTo(m.cx + r2 * Math.cos(a), m.cy + r2 * Math.sin(a)); g.stroke()
-                    const rt = m.radius - 22
-                    g.fillStyle = db > 0 ? page.halo : "#BDB9B6"
-                    g.globalAlpha = 1
-                    g.fillText(db > 0 ? qsTr("+%1").arg(db) : String(db), m.cx + rt * Math.cos(a), m.cy + rt * Math.sin(a) + 4)
-                }
-            }
-        }
-        Small { x: m.cx - width / 2; y: m.cy - 80; text: qsTr("VU"); font.pixelSize: 16 }
-        Small { x: 18; y: m.height - 26; text: m.label; font.pixelSize: 14 }
-        // Draw the moving primitives directly. A hidden source behind a
-        // MultiEffect can stay cached until an unrelated item repaints.
-        Item {
-            anchors.fill: parent
-            Rectangle {
-                x: m.cx - 1.2
-                y: m.cy - (m.radius - 34)
-                width: 2.4
-                height: m.radius - 34
-                radius: 1.2
-                antialiasing: true
-                color: page.trace
-                transform: Rotation { origin.x: 1.2; origin.y: m.radius - 34; angle: m.angle(m.value) }
-                Rectangle {
-                    anchors.fill: parent; anchors.margins: -2
-                    radius: width / 2; color: page.halo; opacity: 0.18; z: -1
-                }
-            }
-            Rectangle { x: m.cx - 6; y: m.cy - 6; width: 12; height: 12; radius: 6; color: page.trace }
         }
     }
 
@@ -286,10 +283,11 @@ Item {
             id: screen
             objectName: "visualScreen"
             TapHandler {
+                enabled: !page.asks
                 onDoubleTapped: page.wholeScreenAsked()
             }
             HoverHandler {
-                enabled: page.wholeScreen
+                enabled: page.wholeScreen && !page.asks
                 cursorShape: Qt.BlankCursor
             }
             Layout.fillWidth: true
@@ -300,21 +298,97 @@ Item {
             Accessible.name: page.names[page.mode]
             Accessible.description: qsTr("A picture of what is heard. Use the arrow keys to change it.")
 
-            // Nothing is heard: say so, quietly.
+            Binding { target: page.sound; property: "screen"; value: Qt.size(screen.width, screen.height); when: screen.visible && screen.width > 0 }
+            Binding { target: page.sound; property: "card"; value: page.card; when: screen.visible }
+
+            // Nothing is heard: say so, quietly. (Not over the words that say why there is no picture at all.)
             Small {
                 anchors.centerIn: parent
-                visible: page.sound.silent
+                visible: page.sound.silent && !page.asks && !noAvenue.visible
                 text: qsTr("Nothing is playing")
                 font.pixelSize: 14
                 z: 2
             }
 
-            // 1: both channels at the same instant, on the same scale.
+            // Asked once, before anything moves.
+            Rectangle {
+                objectName: "paceQuestion"
+                anchors.fill: parent
+                anchors.bottomMargin: page.covered
+                z: 3
+                visible: page.asks
+                color: page.ground
+                Column {
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width - 32, 620)
+                    spacing: page.compact ? 10 : 18
+                    Small {
+                        visible: !page.compact
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        color: page.trace
+                        font.pixelSize: 22
+                        text: qsTr("May the pictures flash?")
+                        Accessible.ignored: false
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: text
+                    }
+                    Small {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        lineHeight: page.compact ? 1 : 1.2
+                        color: "#D9D4CC"
+                        font.pixelSize: page.compact ? 12 : 15
+                        text: qsTr("They follow the music closely, and with some music they then flash many times a second. That can trigger seizures in people with photosensitive epilepsy, even in some who never had one before.")
+                        Accessible.ignored: false
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                    Flow {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        readonly property real both: livelyAnswer.width + calmAnswer.width + spacing
+                        width: both <= parent.width ? both : Math.max(livelyAnswer.width, calmAnswer.width)
+                        spacing: 10
+                        TextButton {
+                            id: livelyAnswer
+                            objectName: "livelyAnswer"
+                            text: qsTr("Lively (may flash)")
+                            onClicked: page.setPace("fast")
+                        }
+                        TextButton {
+                            id: calmAnswer
+                            objectName: "calmAnswer"
+                            text: qsTr("Calm")
+                            tip: qsTr("Holds the pictures back wherever they would flash too often.")
+                            onClicked: page.setPace("calm")
+                        }
+                    }
+                    Small {
+                        visible: !page.compact
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: qsTr("It can be changed at any time, with the button above the picture or the K key.")
+                        Accessible.ignored: false
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                }
+            }
+
+            // Both channels at the same instant, on the same scale.
             Picture {
-                index: 0
+                saved: 0
                 id: scopePicture
+                Loader {
+                    anchors.fill: parent
+                    active: scopePicture.visible && page.card
+                    sourceComponent: ScopeLines { sound: page.sound }
+                }
                 Repeater {
-                    model: 2
+                    model: page.card ? 0 : 2
                     Item {
                         id: lane
                         required property int index
@@ -372,22 +446,57 @@ Item {
                 }
             }
 
-            Experiment { index: 1; kind: SoundArt.Landscape }
+            // The last seconds as a land of light, what is heard now in front. As SoundArt paints it where there is no graphics
+            // card. (The scale of the frontmost line is a tenth above the foot, as wide as landscape_light.h says, or sound_art.cpp.)
+            Picture {
+                id: land
+                saved: 11
+                readonly property bool possible: GraphicsInfo.api !== GraphicsInfo.Software && plain.works
+                readonly property real wide: possible ? 0.84 : 0.94
+                readonly property real foot: possible ? 0.5 + 0.4 * Math.min(1, width / Math.max(1, height)) : 0.90
+                readonly property var numbers: visible ? page.numbered(width * wide, 32) : []
+                Light { id: plain; kind: LightView.Landscape; seen: land.visible }
+                Experiment { saved: 11; kind: SoundArt.Landscape; visible: opacity > 0 && !page.asks && !land.possible }
+                Repeater {
+                    model: land.visible ? page.marks : []
+                    Item {
+                        required property int modelData
+                        x: land.width * (0.5 - land.wide / 2) + page.high(modelData, land.width * land.wide)
+                        y: land.height * land.foot
+                        // (In the smallest window there is no room for the number under its line: it takes the line's place.)
+                        readonly property real under: Math.min(14, land.height - y - number.height - 1)
+                        Rectangle { visible: parent.under >= 9; x: -0.5; y: 3; width: 1; height: parent.modelData === page.heard ? 9 : 5; color: page.trace; opacity: parent.modelData === page.heard ? 0.6 : 0.25 }
+                        Small {
+                            id: number
+                            visible: land.numbers.includes(parent.modelData)
+                            y: parent.under
+                            anchors.horizontalCenter: parent.left
+                            text: page.hzText(parent.modelData)
+                        }
+                    }
+                }
+            }
 
-            // 3: bars, with caps that wait and fall. Their frequency grid
+            // Bars, with caps that wait and fall. Their frequency grid
             // has the same inset as the corresponding bars.
             Picture {
-                index: 2
+                saved: 2
                 id: barPicture
-                FrequencyGrid { anchors.leftMargin: 40; anchors.rightMargin: 40 }
+                Loader {
+                    anchors.fill: parent
+                    active: barPicture.visible && page.card
+                    sourceComponent: TubeBars { sound: page.sound; marks: page.marks; heard: page.heard }
+                }
+                FrequencyGrid { visible: !page.card; anchors.leftMargin: 40; anchors.rightMargin: 40 }
                 Item {
                     id: bars
+                    visible: !page.card
                     anchors.fill: parent
                     anchors.margins: 40
                     anchors.bottomMargin: 34
                     readonly property real slot: width / 48
-                    readonly property var values: barPicture.visible ? page.sound.bars : []
-                    readonly property var peaks: barPicture.visible ? page.sound.barPeaks : []
+                    readonly property var values: barPicture.visible && visible ? page.sound.bars : []
+                    readonly property var peaks: barPicture.visible && visible ? page.sound.barPeaks : []
                     Repeater {
                         model: 48
                         Item {
@@ -423,96 +532,311 @@ Item {
             }
 
             Picture {
-                index: 3
+                saved: 3
                 id: vuPicture
                 readonly property var readings: visible ? page.sound.vu : []
-                Row {
+                readonly property var peaks: visible ? page.sound.meters : []
+                Loader {
+                    anchors.fill: parent
+                    active: vuPicture.visible && page.card
+                    sourceComponent: VuMeters { values: vuPicture.readings; peaks: vuPicture.peaks }
+                }
+                Loader {
                     anchors.centerIn: parent
-                    spacing: 60
-                    id: dials
-                    scale: Math.max(0.01, Math.min(parent.width / 1020, parent.height / 350))
-                    VuMeter { magnification: dials.scale; label: qsTr("L"); value: vuPicture.readings.length ? vuPicture.readings[0] : -20 }
-                    VuMeter { magnification: dials.scale; label: qsTr("R"); value: vuPicture.readings.length ? vuPicture.readings[1] : -20 }
+                    active: vuPicture.visible && !page.card
+                    scale: Math.max(0.01, Math.min(parent.width / 990, parent.height / 370))
+                    sourceComponent: Row {
+                        id: dials
+                        readonly property real magnification: parent.scale
+                        VuDial { magnification: dials.magnification; label: qsTr("L"); value: vuPicture.readings.length ? vuPicture.readings[0] : -20; peak: vuPicture.peaks.length ? vuPicture.peaks[0] : -120 }
+                        VuDial { magnification: dials.magnification; label: qsTr("R"); value: vuPicture.readings.length ? vuPicture.readings[1] : -20; peak: vuPicture.peaks.length ? vuPicture.peaks[1] : -120 }
+                    }
                 }
             }
 
-            // 5: levels, left above right: RMS solid, the peak lighter beyond it, the highest held
-            // as a red line with its number.
+            // Levels, left above right: RMS solid, the peak lighter beyond it, the highest held as a red
+            // line with its number. Below, how loud it is to the ear, and how that went in the last minute.
             Picture {
-                index: 4
+                saved: 4
                 id: levelPicture
                 readonly property var readings: visible ? page.sound.meters : []
+                readonly property real lufs: visible ? page.sound.lufs : -120
+                readonly property color sea: "#62DFCE"
+                readonly property var minute: visible ? page.sound.minute : []          // a reading each quarter of a second
+                // What a screen reader reads: once a second, not at every step of the bars.
+                Item {
+                    id: said
+                    objectName: "levelsSaid"
+                    anchors.fill: parent
+                    property string words
+                    function value(v, least) { return v > least ? v.toLocaleString(Qt.locale(), "f", 1) : "–" }
+                    function say() {
+                        const r = levelPicture.readings
+                        words = [qsTr("Peak, left: %1 dB").arg(value(r.length ? r[4] : -120, -119)), qsTr("Peak, right: %1 dB").arg(value(r.length ? r[5] : -120, -119)),
+                                 qsTr("Loudness, the last 3 seconds: %1 LUFS").arg(value(levelPicture.lufs, -70))].join("; ")
+                    }
+                    Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: levelPicture.visible; onTriggered: said.say() }
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: words
+                }
                 Item {
                     id: meters
                     anchors.centerIn: parent
-                    width: parent.width * 0.8
-                    height: 190
+                    readonly property real unit: Math.max(11, Math.min(40, parent.height / 17.5, parent.width / 36))
+                    width: Math.min(parent.width - unit * 9, unit * 44)
+                    height: unit * 14.6
                     readonly property real low: -60
                     function pos(db) { return Math.max(0, Math.min(1, (db - low) / -low)) * width }
+                    // The scale stands between the two channels.
                     Repeater {
-                        model: [-48, -36, -24, -18, -12, -6, -3, 0]
-                        Item {
-                            required property var modelData
-                            x: meters.pos(modelData)
-                            height: meters.height
-                            Rectangle { width: 1; height: 150; color: page.trace; opacity: 0.08 }
-                            Small { y: 160; anchors.horizontalCenter: parent.left; text: String(parent.modelData) }
-                        }
-                    }
-                    Item {
-                        id: meterBars
-                        width: meters.width
-                        height: 150
-                        Repeater {
-                            model: 2
-                            Item {
-                                required property int index
-                                y: 20 + index * 70
-                                width: meterBars.width
-                                height: 40
-                                readonly property real peak: levelPicture.readings.length ? levelPicture.readings[index] : -120
-                                readonly property real rms: levelPicture.readings.length ? levelPicture.readings[2 + index] : -120
-                                readonly property real hold: levelPicture.readings.length ? levelPicture.readings[4 + index] : -120
-                                Rectangle { width: parent.width; height: parent.height; radius: 3; color: page.trace; opacity: 0.04 }
-                                Rectangle { width: meters.pos(parent.peak); height: parent.height; radius: 3; color: page.trace; opacity: 0.35 }
-                                Rectangle { width: meters.pos(parent.rms); height: parent.height; radius: 3; color: page.trace }
-                                Rectangle { x: meters.pos(parent.hold) - 1; width: 2; height: parent.height + 8; y: -4; color: page.halo }
+                        model: 61
+                        Rectangle {
+                            required property int index
+                            readonly property int db: index - 60
+                            readonly property bool named: db % 12 === 0 || db === -6 || db === -3 || db === -18
+                            visible: named || db % 3 === 0 || db > -12
+                            x: meters.pos(db) - width / 2
+                            y: meters.unit * 3.05
+                            width: named ? 1.5 : 1
+                            height: meters.unit * (named ? 0.34 : 0.2)
+                            color: db > -3 ? page.halo : page.trace
+                            opacity: named ? 0.55 : 0.25
+                            Small {
+                                visible: parent.named
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: meters.unit * 0.42
+                                text: String(parent.db)
+                                color: parent.db > -3 ? page.halo : page.trace
+                                font.pixelSize: Math.max(11, meters.unit * 0.55)
                             }
                         }
                     }
                     Repeater {
                         model: 2
                         Item {
+                            id: bar
                             required property int index
-                            y: 20 + index * 70
+                            y: meters.unit * (0.2 + index * 4.2)
+                            width: meters.width
+                            height: meters.unit * 2.5
+                            readonly property real peak: levelPicture.readings.length ? levelPicture.readings[index] : -120
+                            readonly property real rms: levelPicture.readings.length ? levelPicture.readings[2 + index] : -120
                             readonly property real hold: levelPicture.readings.length ? levelPicture.readings[4 + index] : -120
-                            Small { x: -36; height: 40; verticalAlignment: Text.AlignVCenter; text: parent.index === 0 ? qsTr("L") : qsTr("R"); font.pixelSize: 16 }
+                            readonly property real corner: 5
+                            // Of glass where there is a graphics card, else drawn.
+                            Loader {
+                                active: levelPicture.visible && page.card
+                                sourceComponent: GlassTube {
+                                    wide: meters.width; high: bar.height
+                                    lit: meters.pos(bar.rms); peak: meters.pos(bar.peak); hold: bar.hold > -60 ? meters.pos(bar.hold) : -1
+                                    glow: bar.index ? "#B2EDEA" : "#FDEED7"; tinge: bar.index ? "#9BE8F2" : "#FFE2C6"
+                                }
+                            }
+                            Rectangle { visible: !page.card; anchors.fill: parent; radius: bar.corner; color: "#0C0C0F"; border.width: 1; border.color: Qt.alpha(page.trace, 0.10) }
+                            // Paper, warmer towards full scale: the peak faint, the RMS over it.
+                            Repeater {
+                                model: page.card ? 0 : 2
+                                Item {
+                                    id: fill
+                                    required property int index
+                                    width: meters.pos(index ? bar.rms : bar.peak); height: bar.height; clip: true
+                                    Rectangle {
+                                        width: meters.width; height: parent.height; radius: bar.corner
+                                        opacity: fill.index ? 1 : 0.26
+                                        gradient: Gradient {
+                                            orientation: Gradient.Horizontal
+                                            GradientStop { position: 0; color: "#5E5A58" }
+                                            GradientStop { position: 0.45; color: "#C9C3BA" }
+                                            GradientStop { position: 0.70; color: "#F3EFE7" }
+                                            GradientStop { position: 0.88; color: "#FFB294" }
+                                            GradientStop { position: 0.97; color: "#FF6A45" }
+                                            GradientStop { position: 1; color: "#FF4A28" }
+                                        }
+                                    }
+                                }
+                            }
+                            // Rounded like a tube: light above, shade below.
+                            Rectangle {
+                                visible: !page.card
+                                width: meters.pos(bar.peak); height: parent.height; radius: bar.corner
+                                gradient: Gradient {
+                                    GradientStop { position: 0; color: "#30FFFFFF" }
+                                    GradientStop { position: 0.35; color: "#00FFFFFF" }
+                                    GradientStop { position: 0.6; color: "#00000000" }
+                                    GradientStop { position: 1; color: "#60000000" }
+                                }
+                            }
+                            // The light at the peak's end, and the highest of the last seconds.
+                            Rectangle { x: meters.pos(bar.peak) - width; width: 2; height: parent.height; color: page.trace; opacity: 0.75; visible: !page.card && x > 2 }
+                            Rectangle { x: meters.pos(bar.hold) - 5; width: 10; height: parent.height + 12; y: -6; radius: 5; color: page.halo; opacity: 0.18; visible: !page.card && bar.hold > -60 }
+                            Rectangle { x: meters.pos(bar.hold) - 1.25; width: 2.5; height: parent.height + 8; y: -4; radius: 1.2; color: page.halo; visible: !page.card && bar.hold > -60 }
                             Small {
-                                x: meters.width + 18
-                                height: 40
-                                verticalAlignment: Text.AlignVCenter
-                                text: parent.hold <= -119 ? "–" : parent.hold.toLocaleString(Qt.locale(), "f", 1)
-                                color: parent.hold > -0.05 ? page.halo : page.trace
-                                font.pixelSize: 18
+                                anchors.right: parent.left; anchors.rightMargin: meters.unit * 0.7
+                                height: parent.height; verticalAlignment: Text.AlignVCenter
+                                text: bar.index === 0 ? qsTr("L") : qsTr("R"); color: bar.index === 0 ? "#FF815C" : levelPicture.sea
+                                font.pixelSize: meters.unit * 1.05
+                            }
+                            Column {
+                                x: meters.width + meters.unit * 0.8
+                                anchors.verticalCenter: parent.verticalCenter
+                                Small {
+                                    text: bar.hold <= -119 ? "–" : bar.hold.toLocaleString(Qt.locale(), "f", 1)
+                                    color: bar.hold > -0.05 ? page.halo : page.trace
+                                    font.pixelSize: meters.unit * 1.15
+                                }
+                                Small {
+                                    // (As wide as what is free beside the bars, on two lines where that is too little. In the smallest
+                                    // window the number stands alone.)
+                                    visible: lineCount < 3
+                                    width: (levelPicture.width - meters.width) / 2 - meters.unit * 1.1; wrapMode: Text.Wrap
+                                    text: qsTr("peak, dB"); font.pixelSize: Math.max(10, meters.unit * 0.5)
+                                }
                             }
                         }
+                    }
+                    // How loud it is to the ear.
+                    Item {
+                        id: ear
+                        y: meters.unit * 8.7
+                        width: meters.width + meters.unit * 3.2
+                        height: meters.unit * 5.4
+                        readonly property bool heard: levelPicture.lufs > -70
+                        Column {
+                            id: number
+                            width: meters.unit * 9
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: meters.unit * 0.1
+                            Row {
+                                spacing: meters.unit * 0.4
+                                Small {
+                                    id: figure
+                                    text: ear.heard ? levelPicture.lufs.toLocaleString(Qt.locale(), "f", 1) : "–"
+                                    color: page.card ? "#8DF3EE" : levelPicture.sea
+                                    font.pixelSize: meters.unit * 2.7
+                                    layer.enabled: page.card         // (its light)
+                                    layer.effect: MultiEffect {
+                                        shadowEnabled: true; shadowColor: levelPicture.sea; shadowOpacity: 0.62; shadowBlur: 1
+                                        blurMax: 32; shadowHorizontalOffset: 0; shadowVerticalOffset: 0
+                                    }
+                                }
+                                Small { anchors.baseline: figure.baseline; text: "LUFS"; color: levelPicture.sea; opacity: 0.75; font.pixelSize: meters.unit * 0.85 }
+                            }
+                            Small {
+                                width: parent.width; wrapMode: Text.WordWrap
+                                text: qsTr("Loudness, the last 3 seconds")
+                                font.pixelSize: Math.max(11, meters.unit * 0.55)
+                            }
+                        }
+                        // The last minute lies behind a pane of glass.
+                        component Pane: Loader {
+                            property bool over: false
+                            active: levelPicture.visible && page.card
+                            readonly property real before: Math.max(meters.unit * 1.45, 36)      // (room for the figures)
+                            x: past.x - before
+                            y: -meters.unit * 0.40
+                            width: past.width + before + meters.unit * 0.8
+                            height: Math.max(meters.unit * 6.2, meters.unit * 0.4 + past.height + 10 + 1.5 * Math.max(10, meters.unit * 0.48))
+                            sourceComponent: GlassPane { corner: meters.unit * 0.35; over: parent.over ? 1 : 0 }
+                        }
+                        Pane { }
+                        Item {
+                            id: past
+                            x: meters.unit * 11.4
+                            width: parent.width - x
+                            height: parent.height - meters.unit * 0.8
+                            readonly property real loudest: -4
+                            readonly property real softest: -40
+                            function high(v) { return Math.max(0, Math.min(1, (loudest - v) / (loudest - softest))) * height }
+                            // In pieces, where part of the minute was not looked at.
+                            readonly property var lines: {
+                                const m = levelPicture.minute, pieces = []
+                                let piece = []
+                                for (let i = 0; i <= m.length; ++i) {
+                                    if (i < m.length && !isNaN(m[i])) piece.push(Qt.point(width * (1 - (m.length - 1 - i) / 240), high(m[i])))
+                                    else {
+                                        if (piece.length > 1) pieces.push(piece)
+                                        piece = []
+                                    }
+                                }
+                                return pieces
+                            }
+                            readonly property real last: levelPicture.minute.length ? levelPicture.minute[levelPicture.minute.length - 1] : NaN
+                            Repeater {
+                                model: [-9, -14, -23, -32]
+                                Item {
+                                    required property int modelData
+                                    y: past.high(modelData)
+                                    width: past.width
+                                    Rectangle { width: parent.width; height: 1; color: page.trace; opacity: 0.09 }
+                                    // (The first two lie close together: in the smallest window the second is named alone.)
+                                    Small { visible: parent.modelData !== -9 || past.high(-14) - past.high(-9) > height * 0.7; anchors.right: parent.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.top; text: String(parent.modelData); font.pixelSize: Math.max(10, meters.unit * 0.48) }
+                                }
+                            }
+                            Shape {
+                                anchors.fill: parent
+                                visible: past.lines.length > 0
+                                preferredRendererType: Shape.CurveRenderer
+                                ShapePath {
+                                    strokeColor: "transparent"
+                                    fillGradient: LinearGradient {
+                                        y1: 0; y2: past.height
+                                        GradientStop { position: 0; color: Qt.alpha(levelPicture.sea, 0.42) }
+                                        GradientStop { position: 1; color: Qt.alpha(levelPicture.sea, 0.02) }
+                                    }
+                                    PathMultiline {
+                                        paths: past.lines.map(l => [Qt.point(l[0].x, past.height + 2)].concat(l, [Qt.point(l[l.length - 1].x, past.height + 2)]))
+                                    }
+                                }
+                                ShapePath {
+                                    strokeColor: levelPicture.sea
+                                    strokeWidth: 2
+                                    fillColor: "transparent"
+                                    joinStyle: ShapePath.RoundJoin
+                                    PathMultiline { paths: past.lines }
+                                }
+                            }
+                            Rectangle {
+                                visible: past.lines.length > 0 && !isNaN(past.last) && ear.heard
+                                width: 9; height: 9; radius: 4.5; color: levelPicture.sea
+                                x: past.width - 4.5; y: isNaN(past.last) ? 0 : past.high(past.last) - 4.5
+                            }
+                            Small { y: past.height + 6; text: qsTr("a minute ago"); font.pixelSize: Math.max(10, meters.unit * 0.48) }
+                            Small { y: past.height + 6; anchors.right: parent.right; text: qsTr("Now"); font.pixelSize: Math.max(10, meters.unit * 0.48) }
+                        }
+                        Pane { over: true }
                     }
                 }
             }
 
-            // 6: a neon outline with fixed feet and crown. Each leg carries its own channel,
+            // A neon outline with fixed feet and crown. Each leg carries its own channel,
             // from bass at the foot through the midrange to a shared crown.
             Picture {
-                index: 5
+                saved: 5
                 id: markPicture
-                readonly property var energy: visible ? page.sound.lights : [0, 0, 0, 0, 0, 0]
+                // The mark as a lamp of glass; as a drawn outline where there is no graphics card.
+                readonly property bool possible: GraphicsInfo.api !== GraphicsInfo.Software && glassLamp.item?.works !== false
+                Loader {
+                    id: glassLamp
+                    anchors.fill: parent
+                    active: markPicture.visible && GraphicsInfo.api !== GraphicsInfo.Software
+                    visible: markPicture.possible
+                    sourceComponent: CityView {
+                        id: lampView
+                        place: 2
+                        sound: page.sound
+                        Component.onCompleted: capture()
+                        Connections { target: page.sound; function onChanged() { lampView.capture() } }
+                    }
+                }
+                readonly property var energy: visible && !possible ? page.sound.lights : [0, 0, 0, 0, 0, 0]
                 readonly property real high: Math.max(energy[2], energy[5])
                 // 0.6 of the beat: the whole of it moved the outline too much.
-                readonly property real kick: visible ? 0.6 * page.sound.beat : 0
+                readonly property real kick: visible && !possible ? 0.6 * page.sound.beat : 0
                 readonly property color crown: Qt.tint(page.trace, Qt.alpha("#AD94FF",
                     high * Math.max(0, Math.min(1, (page.sound.tone - 0.32) * 2.5))))
                 Item {
                     id: mark
+                    visible: !markPicture.possible
                     anchors.centerIn: parent
                     readonly property real k: Math.min(parent.width / 380, parent.height / 300) * 0.72
                     width: 380 * k
@@ -655,21 +979,99 @@ Item {
                 }
             }
 
-            // 7: an album sleeve and the two channels, sharing one frequency axis.
+            // An album sleeve and the two channels, sharing one frequency axis.
             // Every line stays on its side of the centre, even for mono recordings.
             Picture {
-                index: 6
+                saved: 6
                 id: sleeve
+                objectName: "sleeve"
+                // The jacket is a large bright square: with songs of a few tenths of a second it went on and off with them, as often as
+                // that. Calm, it changes once a second at most, whatever plays.
+                property string cover
+                property bool there: false
+                property real since: 0
+                readonly property var wanted: [playback.cover, page.sound.silent, page.lively]
+                onWantedChanged: change()
+                Component.onCompleted: change()
+                function change() {
+                    const is = !page.sound.silent
+                    if (cover === playback.cover && there === is) return
+                    const wait = page.lively ? 0 : since + 1000 - Date.now()
+                    if (wait > 0) {
+                        later.interval = Math.min(wait, 1000)
+                        later.restart()
+                        return
+                    }
+                    since = Date.now()
+                    cover = playback.cover
+                    there = is
+                }
+                Timer { id: later; onTriggered: sleeve.change() }
+                // The cover itself, far out of focus and dark, is the ground.
                 Item {
-                    visible: sleeve.visible && !page.sound.silent
+                    anchors.fill: parent
+                    visible: page.glows && sleeve.cover.length > 0 && sleeve.there
+                    Image {
+                        id: cloth
+                        anchors.fill: parent
+                        visible: false
+                        source: sleeve.visible ? sleeve.cover : ""
+                        sourceSize: Qt.size(160, 160)
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                    }
+                    ShaderEffectSource { id: small; visible: false; sourceItem: cloth; textureSize: Qt.size(160, 90); smooth: true }
+                    MultiEffect {
+                        anchors.fill: parent
+                        source: small
+                        autoPaddingEnabled: false
+                        blurEnabled: true; blur: 1; blurMax: 64; blurMultiplier: 1.5
+                        saturation: 0.1
+                        opacity: cloth.status === Image.Ready ? page.card ? 0.27 : 0.36 : 0
+                        Behavior on opacity { NumberAnimation { duration: 600 } }
+                    }
+                    Rectangle {                             // (darker where the words and the spectrum are)
+                        anchors.fill: parent
+                        visible: page.card
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0.30; color: "#00000000" }
+                            GradientStop { position: 0.62; color: "#70060709" }
+                            GradientStop { position: 1; color: "#A0060709" }
+                        }
+                    }
+                }
+                Item {
+                    visible: sleeve.visible && sleeve.there
                     anchors.centerIn: parent
                     width: Math.min(parent.width * 0.88, parent.height * 2.7)
-                    height: Math.min(parent.height * 0.82, width * 0.45)
+                    height: Math.min(parent.height * 0.82, parent.height - (page.compact ? 0 : 88), width * 0.45)       // (room at the foot for what is said there)
+                    readonly property bool shines: page.card && sleeve.cover.length > 0
+                    Loader {                                // the light it throws
+                        anchors.fill: jacket
+                        active: sleeve.visible && parent.shines
+                        sourceComponent: CoverHalo {
+                            source: sleeve.cover
+                            bright: 0.72 + 0.28 * page.sound.loud
+                            Behavior on bright { SmoothedAnimation { velocity: 0.4 } }      // (never a flicker)
+                        }
+                    }
+                    Repeater {                              // the shadow, where there is no light
+                        model: parent.shines ? 0 : 12
+                        Rectangle {
+                            required property int index
+                            anchors.fill: jacket
+                            anchors.margins: -(12 - index) * jacket.height * 0.007
+                            anchors.topMargin: jacket.height * 0.02
+                            radius: (12 - index) * jacket.height * 0.007
+                            color: "black"; opacity: 0.045
+                        }
+                    }
                     Cover {
                         id: jacket
                         width: parent.height
                         height: width
-                        source: sleeve.visible ? playback.cover : ""
+                        source: sleeve.visible ? sleeve.cover : ""
                         name: playback.albumTitle || playback.title
                     }
                     Column {
@@ -683,7 +1085,12 @@ Item {
                             width: parent.width
                             textFormat: Text.PlainText
                             text: playback.title
-                            color: page.trace
+                            color: page.card ? "#FBFAF6" : page.trace
+                            layer.enabled: page.card         // (its light)
+                            layer.effect: MultiEffect {
+                                shadowEnabled: true; shadowColor: "#DDF0EE"; shadowOpacity: 0.42; shadowBlur: 1
+                                blurMax: 28; shadowHorizontalOffset: 0; shadowVerticalOffset: 0
+                            }
                             font.pixelSize: Math.max(16, Math.floor(jacket.height * 0.093))
                             font.weight: Font.Medium
                             maximumLineCount: 2
@@ -713,8 +1120,34 @@ Item {
                         anchors.left: song.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
-                        height: parent.height * 0.48
-                        Rectangle { width: parent.width; height: 1; y: parent.height / 2; color: "#333237" }
+                        // (Under the names. The numbers of the pitches have a row below it, and what says where in the song it is one below that.)
+                        readonly property real tall: Math.max(10, jacket.height * 0.020)
+                        readonly property real least: Math.max(parent.height * 0.48, song.y + song.height + 6)
+                        readonly property bool numbered: !page.compact && parent.height - least - way.room > 60
+                        anchors.bottomMargin: Math.max(parent.height * 0.10, way.room + (numbered ? tall * 1.5 : 0))
+                        height: Math.max(0, parent.height - least - anchors.bottomMargin)
+                        visible: height >= 20
+                        id: spread
+                        Loader {
+                            anchors.fill: parent
+                            active: sleeve.visible && page.card && spread.visible
+                            sourceComponent: SpectrumContours {
+                                sound: page.sound
+                                named: spread.numbered ? [50, 200, 1000, 5000, 20000].map(hz => page.at(hz, spread.width - 24)) : []
+                            }
+                        }
+                        Rectangle { visible: !page.card; x: 24; width: parent.width - 24; height: 1; y: parent.height / 2; color: page.trace; opacity: 0.22 }
+                        Repeater {                          // the pitches, low to high
+                            model: parent.numbered ? [50, 200, 1000, 5000, 20000] : []
+                            Small {
+                                required property var modelData
+                                x: Math.min(24 + page.at(modelData, parent.width - 24) - width / 2, parent.width - width)
+                                y: parent.height
+                                text: page.hzText(modelData)
+                                color: page.card ? "#A3A3A6" : "#8A878E"
+                                font.pixelSize: parent.tall
+                            }
+                        }
                         Repeater {
                             model: 2
                             Item {
@@ -722,94 +1155,156 @@ Item {
                                 required property int index
                                 anchors.fill: parent
                                 readonly property color ink: index ? "#62DFCE" : "#FF815C"
-                                readonly property var points: !sleeve.visible ? [] : index ? page.sound.rightCurve : page.sound.leftCurve
+                                readonly property var points: !sleeve.visible || page.card ? [] : index ? page.sound.rightCurve : page.sound.leftCurve
                                 Small {
                                     text: channel.index ? qsTr("R") : qsTr("L")
-                                    color: channel.ink
+                                    color: page.card ? "#9A9A9E" : channel.ink
+                                    font.pixelSize: page.card ? Math.max(12, spread.tall * 1.1) : 12
                                     y: channel.height * (channel.index ? 0.76 : 0.24) - height / 2
                                 }
                                 Item {
+                                    visible: !page.card
                                     anchors.fill: parent
                                     anchors.leftMargin: 24
-                                    // Narrow halos on both renderers, with the beat in the
-                                    // halo only. The core stays legible at a constant width.
+                                    // Filled to the middle, fading towards it.
+                                    Shape {
+                                        id: body
+                                        anchors.fill: parent
+                                        preferredRendererType: Shape.CurveRenderer
+                                        transform: Scale { xScale: body.width / 1000; yScale: body.height / 500 }
+                                        ShapePath {
+                                            id: filled
+                                            strokeColor: "transparent"
+                                            fillGradient: LinearGradient {
+                                                x1: 0; x2: 0; y1: channel.index ? 480 : 20; y2: 250
+                                                GradientStop { position: 0; color: Qt.alpha(channel.ink, 0.62) }
+                                                GradientStop { position: 1; color: Qt.alpha(channel.ink, 0.10) }
+                                            }
+                                            // (Closed a hair beyond the middle: where the curve lay on the line it was closed with, in
+                                            // silence, Qt filled nothing at all.)
+                                            readonly property real beyond: channel.index ? 248 : 252
+                                            PathPolyline { path: channel.points.length ? [Qt.point(channel.points[0].x, filled.beyond), ...channel.points, Qt.point(channel.points[channel.points.length - 1].x, filled.beyond)] : [] }
+                                        }
+                                    }
+                                    // A narrow halo, with the beat in it only. The core stays
+                                    // legible at a constant width.
                                     Trace {
                                         anchors.fill: parent
                                         points: channel.points
                                         ink: channel.ink
-                                        lineWidth: 22
+                                        lineWidth: 14
                                         opacity: 0.08 + page.sound.beat * 0.08
                                     }
                                     Trace {
                                         anchors.fill: parent
                                         points: channel.points
                                         ink: channel.ink
-                                        lineWidth: 9
-                                        opacity: 0.24
+                                        lineWidth: 6
+                                        opacity: 0.20
                                     }
                                     Trace {
                                         anchors.fill: parent
                                         points: channel.points
                                         ink: Qt.lighter(channel.ink, 1.24)
-                                        lineWidth: 4.2
+                                        lineWidth: 2.4
                                     }
                                 }
                             }
                         }
                     }
+                    // Where in the song.
+                    Item {
+                        id: way
+                        anchors.left: song.left
+                        anchors.leftMargin: 24
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: page.card ? Math.max(2, Math.round(jacket.height * 0.0045)) : 2
+                        visible: playback.duration > 0
+                        readonly property real room: visible ? elapsed.height + 14 : 0
+                        readonly property real part: playback.duration > 0 ? Math.max(0, Math.min(1, playback.position / playback.duration)) : 0
+                        Rectangle { width: parent.width; height: parent.height; radius: height / 2; color: page.trace; opacity: 0.20 }
+                        Rectangle { width: parent.width * way.part; height: parent.height; radius: height / 2; color: page.trace; opacity: 0.9 }
+                        Rectangle { x: parent.width * way.part - width / 2; y: (parent.height - height) / 2; width: parent.height * 1.5 + 5; height: width; radius: width / 2; color: page.trace }
+                        Small { id: elapsed; anchors.bottom: parent.top; anchors.bottomMargin: 6; color: "#ADA9AC"; text: library.timeText(playback.position); font.pixelSize: Math.max(11, jacket.height * 0.034) }
+                        Small { anchors.bottom: parent.top; anchors.bottomMargin: 6; anchors.right: parent.right; color: "#ADA9AC"; text: library.timeText(playback.duration); font.pixelSize: Math.max(11, jacket.height * 0.034) }
+                    }
                 }
             }
 
-            // 8: the last eight seconds. Colour is strength at a given frequency.
+            // The last eight seconds of each channel, the left one above. Colour is strength at a given frequency.
             Picture {
-                index: 7
+                saved: 7
                 SpectralHistory {
                     id: plot
+                    calm: !page.lively
+                    screen: parent.width
+                    gap: 14
+                    readonly property real half: (height - gap) / 2
+                    readonly property var numbers: page.numbered(half, 16)
                     anchors.fill: parent
                     anchors.margins: 24
-                    anchors.leftMargin: 68
+                    anchors.leftMargin: 76
                     anchors.bottomMargin: 42
                     Connections {
                         target: page.sound
                         // Keep the last eight seconds across picture changes. The
                         // hidden plot stores columns but needs no repaint until shown.
                         enabled: page.visible
-                        function onSpectrumFrame(stretch, seconds, bands) {
-                            plot.append(stretch, seconds, bands)
+                        function onSpectrumFrame(stretch, seconds, left, right, top, now) {
+                            plot.append(stretch, seconds, left, right, top, now)
                         }
                     }
                     Repeater {
-                        model: page.marks
+                        model: 2
                         Item {
-                            required property var modelData
+                            id: channel
+                            required property int index
+                            y: index * (plot.half + plot.gap)
                             width: plot.width
-                            y: plot.height - page.at(modelData, plot.height)
+                            height: plot.half
                             Small {
-                                anchors.right: parent.left
-                                anchors.rightMargin: 14
-                                y: -height / 2
-                                text: page.hzText(parent.modelData)
+                                x: -62
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: channel.index ? qsTr("R") : qsTr("L")
+                                color: channel.index ? "#62DFCE" : "#FF815C"
                             }
-                            Rectangle { width: parent.width; height: 1; color: page.trace; opacity: 0.06 }
+                            Repeater {
+                                model: page.marks
+                                Item {
+                                    required property int modelData
+                                    width: plot.width
+                                    y: channel.height - page.high(modelData, channel.height)
+                                    Small {
+                                        visible: plot.numbers.includes(parent.modelData)
+                                        anchors.right: parent.left
+                                        anchors.rightMargin: 14
+                                        y: -height / 2
+                                        text: page.hzText(parent.modelData)
+                                    }
+                                    Rectangle { width: parent.width; height: 1; color: page.trace; opacity: parent.modelData === page.heard ? 0.22 : 0.06 }
+                                }
+                            }
                         }
                     }
                     Repeater {
                         model: 4
-                        Small {
+                        Item {
                             required property int index
                             x: index * plot.width / 4
-                            y: plot.height + 12
-                            text: qsTr("−%1 s").arg(8 - index * 2)
+                            // (Through both halves, so that a moment is found in the one as in the other.)
+                            Rectangle { visible: parent.index > 0; width: 1; height: plot.height; color: page.trace; opacity: 0.07 }
+                            Small { y: plot.height + 12; text: qsTr("−%1 s").arg(8 - parent.index * 2) }
                         }
                     }
                     Small { anchors.right: parent.right; y: plot.height + 12; text: qsTr("Now") }
                 }
             }
 
-            // 9: stereo phase. Centre information is upright, differences horizontal.
+            // Stereo phase. Centre information is upright, differences horizontal.
             Picture {
                 id: phase
-                index: 8
+                saved: 8
                 Item {
                     id: dial
                     anchors.centerIn: parent
@@ -876,61 +1371,126 @@ Item {
                         text: qsTr("R"); color: "#62DFCE"
                     }
                     Vectorscope {
+                        calm: !page.lively
                         anchors.fill: parent
                         sound: phase.visible ? page.sound : null
                     }
                 }
             }
 
-            Experiment { index: 9; kind: SoundArt.MagneticField }
-            Experiment { index: 10; kind: SoundArt.NeonHarbour }
-
-            // 12: each band where its balance puts it: bass low, treble high, left to right.
-            Stereo {
-                id: stage
-                index: 11
-                kind: StereoArt.Soundstage
-                Repeater {
-                    model: page.marks
-                    Small {
-                        required property var modelData
-                        x: stage.art.x + stage.art.width * 0.06 - width
-                        y: stage.art.y + stage.art.height * (0.95 - 0.9 * page.at(modelData, 1)) - height / 2
-                        text: page.hzText(modelData)
+            // The harbour, the music in its towers, its signs, its rails and the rain; as Arietta drew it before where
+            // there is no graphics card.
+            Picture {
+                id: harbour
+                saved: 22
+                readonly property bool possible: GraphicsInfo.api !== GraphicsInfo.Software && quay.item?.works !== false
+                Loader {
+                    id: quay
+                    anchors.fill: parent
+                    active: harbour.visible && GraphicsInfo.api !== GraphicsInfo.Software
+                    visible: harbour.possible
+                    sourceComponent: CityView {
+                        id: port
+                        place: 1
+                        sound: page.sound
+                        Component.onCompleted: capture()
+                        Connections { target: page.sound; enabled: harbour.possible; function onChanged() { port.capture() } }
                     }
                 }
-                Repeater {
-                    model: [qsTr("L"), "−50", "0", "+50", qsTr("R")]
-                    Small {
-                        required property int index
-                        required property string modelData
-                        x: stage.art.x + stage.art.width * (0.08 + index * 0.21) - width / 2
-                        y: stage.art.y + stage.art.height * 0.975 - height / 2
-                        color: index === 0 ? "#FF815C" : index === 4 ? "#62DFCE" : page.faint
-                        text: modelData
+                Experiment { saved: 22; kind: SoundArt.NeonHarbour; visible: opacity > 0 && !harbour.possible }
+            }
+            Picture {
+                id: avenue
+                saved: 32
+                readonly property bool possible: GraphicsInfo.api !== GraphicsInfo.Software && drive.item?.works !== false
+                NoCard { id: noAvenue; visible: !avenue.possible }
+                Loader {
+                    id: drive
+                    anchors.fill: parent
+                    active: avenue.visible && GraphicsInfo.api !== GraphicsInfo.Software
+                    visible: avenue.possible
+                    sourceComponent: CityView {
+                        id: city
+                        sound: page.sound
+                        Component.onCompleted: capture()
+                        Connections { target: page.sound; enabled: avenue.possible; function onChanged() { city.capture() } }
                     }
                 }
             }
-            // 13: a string for each band, low at the left; an attack sets it ringing.
+
+            // Each band a line where its balance puts it: bass low, treble high, left to right, as long as it is wide in stereo.
+            // As StereoArt paints it where there is no graphics card.
+            Picture {
+                id: stage
+                saved: 16
+                readonly property bool possible: GraphicsInfo.api !== GraphicsInfo.Software && hall.item?.works !== false
+                Loader {
+                    id: hall
+                    anchors.fill: parent
+                    active: stage.visible && GraphicsInfo.api !== GraphicsInfo.Software
+                    visible: stage.possible
+                    sourceComponent: CityView {
+                        id: lights
+                        place: 3
+                        sound: page.sound
+                        Component.onCompleted: capture()
+                        Connections { target: page.sound; enabled: stage.possible; function onChanged() { lights.capture() } }
+                    }
+                }
+                Stereo { id: painted; saved: 16; kind: StereoArt.Soundstage; visible: opacity > 0 && !stage.possible }
+                // (The scale: where the card draws the bands, or the painter.)
+                Item {
+                    id: scale16
+                    readonly property rect plot: stage.possible && hall.item ? hall.item.plot(stage.width, stage.height)
+                                                 : Qt.rect(painted.art.x + painted.art.width * 0.08, painted.art.y + painted.art.height * 0.05, painted.art.width * 0.84, painted.art.height * 0.90)
+                    readonly property real letters: stage.possible ? Math.max(11, 14 * Math.min(stage.width / 1600, stage.height / 900)) : 12
+                    anchors.fill: parent
+                    Repeater {
+                        model: page.numbered(scale16.plot.height, scale16.letters * 1.4)
+                        Small {
+                            required property var modelData
+                            x: Math.max(2, scale16.plot.x - scale16.letters * 1.6 - width)
+                            y: scale16.plot.y + scale16.plot.height - page.high(modelData, scale16.plot.height) - height / 2
+                            font.pixelSize: scale16.letters
+                            text: page.hzText(modelData)
+                        }
+                    }
+                    Repeater {
+                        model: [qsTr("L"), "−50", "0", "+50", qsTr("R")]
+                        Small {
+                            required property int index
+                            required property string modelData
+                            x: scale16.plot.x + index * scale16.plot.width / 4 - width / 2
+                            y: scale16.plot.y + scale16.plot.height + (stage.height - scale16.plot.y - scale16.plot.height) * 0.56 - height / 2
+                            color: index === 0 || index === 4 ? "#A5A2AB" : page.faint
+                            font.pixelSize: scale16.letters
+                            text: modelData
+                        }
+                    }
+                }
+            }
+            // A string for each band, low at the left; an attack sets it ringing.
             Stereo {
                 id: strings
-                index: 12
+                saved: 17
                 kind: StereoArt.Resonance
+                light: LightView.Strings
                 Repeater {
-                    model: [50, 200, 1000, 5000]
+                    model: [50, 200, 1000, 5000, 20000]
                     Small {
                         required property var modelData
-                        x: strings.art.x + page.at(modelData, strings.art.width) - width / 2
-                        y: strings.art.y + strings.art.height * 0.93
+                        x: Math.min(strings.art.x + page.at(modelData, strings.art.width) - width / 2, strings.width - width - 4)
+                        y: strings.art.y + strings.art.height * (strings.lit ? 0.945 : 0.93)
                         text: page.hzText(modelData)
                     }
                 }
             }
-            // 14: every note in its place, C at the top, an octave a turn; held chords as shapes.
+            // Every note in its place, C at the top, an octave a turn; held chords as shapes.
             Stereo {
                 id: stars
-                index: 13
+                saved: 19
                 kind: StereoArt.Constellation
+                light: LightView.Stars
                 Repeater {
                     // The white keys' names, outside the spiral at their places round it.
                     model: [[0, qsTr("C")], [2, qsTr("D")], [4, qsTr("E")], [5, qsTr("F")], [7, qsTr("G")],
@@ -942,13 +1502,88 @@ Item {
                         y: stars.art.y + stars.art.height / 2 - Math.cos(angle) * stars.art.height * 0.48 - height / 2
                         text: modelData[1]
                         color: "#D0D6E4"
-                        font.pixelSize: Math.max(12, Math.min(20, stars.art.height * 0.026))
+                        font.pixelSize: Math.max(12, Math.min(26, stars.art.height * 0.034))
+                    }
+                }
+                // The chord, where the notes held are plainly one: its sign as musicians write it, and its
+                // notes. Beside the chart, or in the corner where there is no room beside it.
+                Column {
+                    id: chordName
+                    readonly property var picture: stars.drawn
+                    readonly property int root: picture ? picture.chordRoot : -1
+                    readonly property var letters: [qsTr("C"), qsTr("C♯"), qsTr("D"), qsTr("E♭"), qsTr("E"), qsTr("F"), qsTr("F♯"), qsTr("G"), qsTr("A♭"), qsTr("A"), qsTr("B♭", "the note"), qsTr("B", "the note")]
+                    readonly property var kinds: [qsTr("%1 major"), qsTr("%1 minor"), qsTr("%1 seventh"), qsTr("%1 major seventh"), qsTr("%1 minor seventh"), qsTr("%1 diminished")]
+                    readonly property var signs: ["", "m", "7", "maj7", "m7", "dim"]
+                    readonly property var steps: [[0, 4, 7], [0, 3, 7], [0, 4, 7, 10], [0, 4, 7, 11], [0, 3, 7, 10], [0, 3, 6]]
+                    property string shown: ""
+                    property string letter: ""
+                    property string sign: ""
+                    property string notes: ""
+                    // A note by its letter (0 C ... 6 B) and its place in the octave.
+                    function spelt(which, note) {
+                        const plain = [0, 2, 4, 5, 7, 9, 11][which % 7]
+                        const off = (note - plain + 18) % 12 - 6
+                        if (which % 7 === 6 && off === -1) return letters[10]
+                        return letters[plain] + (off > 0 ? "♯".repeat(off) : "♭".repeat(-off))
+                    }
+                    function name() {
+                        if (root < 0) return
+                        const kind = picture.chordKind, dark = kind === 1 || kind === 4 || kind === 5
+                        // The spelling with the fewer signs: C♯ minor, but D♭ major.
+                        const from = [0, dark ? 0 : 1, 1, kind === 5 ? 1 : 2, 2, 3, 3, 4, dark ? 4 : 5, 5, kind === 5 ? 5 : 6, 6][root]
+                        letter = spelt(from, root)
+                        sign = signs[kind]
+                        shown = kinds[kind].arg(letter)
+                        notes = steps[kind].map((step, i) => spelt(from + 2 * i, (root + step) % 12)).join(" · ")
+                    }
+                    onRootChanged: name()
+                    Connections { target: chordName.picture; function onChordChanged() { chordName.name() } }
+                    readonly property real beside: stars.width - stars.art.x - stars.art.width
+                    readonly property bool room: beside > stars.height * 0.30
+                    readonly property real size: Math.max(20, stars.height * (room ? 0.125 : 0.06))
+                    x: room ? stars.art.x + stars.art.width + Math.min(beside * 0.14, stars.height * 0.08) : 16
+                    y: room ? stars.art.y + stars.art.height / 2 - height / 2 : stars.height - height - 12
+                    spacing: size * 0.05
+                    transformOrigin: Item.Left
+                    scale: Math.min(1, (stars.width - x - 12) / Math.max(1, width))          // (a long sign goes in whole)
+                    opacity: root >= 0 ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 250 } }
+                    visible: !page.compact
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: shown
+                    Row {
+                        Text {
+                            id: chordRoot
+                            textFormat: Text.PlainText
+                            text: chordName.letter
+                            color: "#F3EFE7"
+                            font.family: Theme.face
+                            font.pixelSize: chordName.size
+                            Accessible.ignored: true
+                        }
+                        Text {
+                            anchors.baseline: chordRoot.baseline
+                            textFormat: Text.PlainText
+                            text: chordName.sign
+                            color: "#D9D4CC"
+                            font.family: Theme.face
+                            font.weight: Font.Light
+                            font.pixelSize: chordName.size * 0.66
+                            Accessible.ignored: true
+                        }
+                    }
+                    Small {
+                        text: chordName.notes
+                        color: "#A5A2AB"
+                        readonly property real tall: Math.max(12, chordName.size * 0.24)
+                        font.pixelSize: tall
+                        font.letterSpacing: tall * 0.12
                     }
                 }
             }
-            // 15: the stereo spectrum in the grooves of a stationary record.
+            // The stereo spectrum in the grooves of a stationary record.
             Stereo {
-                index: 14
+                saved: 20
                 kind: StereoArt.Vinyl
             }
         }

@@ -14,6 +14,7 @@ Item {
     readonly property var here: library.folder
     Component.onCompleted: library.openFolder(here.key ?? "")
 
+    readonly property bool narrow: width < 760         // the buttons in a line of their own, under the way
     readonly property bool canGoUp: (here.crumbs ?? []).length > 1
     function goUp(keyboard) { goToCrumb(here.crumbs.length - 2, keyboard) }
     function goToCrumb(index, keyboard) {
@@ -51,9 +52,9 @@ Item {
     // The way down to this folder; every part of it is a way back up.
     Flow {
         id: way
-        x: 24
+        x: Theme.edge
         y: 16
-        width: parent.width - 48 - tools.width - 16
+        width: parent.width - 2 * Theme.edge - (page.narrow ? 0 : tools.width + 16)
         spacing: 6
         Repeater {
             model: page.here.crumbs ?? []
@@ -88,27 +89,47 @@ Item {
         id: tools
         anchors.right: parent.right
         anchors.rightMargin: 24
-        y: 10
+        y: page.narrow ? way.y + way.height + 10 : 10
         spacing: 8
         visible: !library.empty
+        Field {
+            id: words
+            least: 156
+            hint: qsTr("Filter this folder")
+            clearable: true
+            onTextChanged: soon.restart()
+            Timer { id: soon; interval: 250; onTriggered: library.filterFolder(words.text) }
+            // (Another folder begins without.)
+            Connections {
+                target: library
+                property string of: page.here.key ?? ""
+                function onFolderChanged() {
+                    const now = library.folder.key ?? "", another = now !== of
+                    of = now
+                    if (!another) return
+                    words.text = ""
+                    soon.stop()                        // (what was typed for the one before does not follow into this one)
+                }
+            }
+        }
         TextButton { text: qsTr("Play all in it"); onClicked: playback.playFolder(page.here.key, 0, true) }
         TextButton { text: qsTr("Queue"); onClicked: { playback.queueFolder(page.here.key, false, true); said(qsTr("added")) } }
     }
     Label2 {
         anchors.centerIn: parent
         visible: library.folderFolders.count === 0 && library.folderTracks.count === 0
-        text: qsTr("Nothing here")
+        text: (page.here.words ?? "") !== "" ? qsTr("Nothing here has these words") : qsTr("Nothing here")
         font.pixelSize: Theme.large
         font.weight: Font.Light
     }
     TrackList {
         id: tracks
         anchors.fill: parent
-        anchors.margins: 12
-        anchors.topMargin: Math.max(60, way.y + way.height + 14)
+        anchors.margins: Theme.edge - 12
+        anchors.topMargin: Math.max(60, (page.narrow ? tools.y + tools.height : way.y + way.height) + 14)
         model: library.folderTracks
-        above: page.folderRows && page.folderRows.count > 0 && page.folderRows.itemAt(page.folderRows.count - 1) ? page.folderRows.itemAt(page.folderRows.count - 1).press : null
-        onPlayed: row => playback.playFolder(page.here.key, row, false)
+        above: () => page.folderRows?.itemAt(page.folderRows.count - 1)?.press ?? null
+        onPlayed: row => playback.playFolder(page.here.key, library.folderPlace(row), false)
         onQueued: (trackId, next) => playback.queueTrack(trackId, next)
         onListed: trackId => ApplicationWindow.window.choosePlaylist([trackId], 0, false)
         // The folders inside come first, then the tracks that lie here themselves.
@@ -129,17 +150,18 @@ Item {
                         menu.offer([{ text: qsTr("Open"), act: () => page.visit(key, true) },
                                     { text: qsTr("Play all in it"), act: () => playback.playFolder(key, 0, true) },
                                     { text: qsTr("Play next"), act: () => playback.queueFolder(key, true, true) },
-                                    { text: qsTr("Add to the queue"), act: () => playback.queueFolder(key, false, true) }], row)
+                                    { text: qsTr("Add to the queue"), act: () => playback.queueFolder(key, false, true) },
+                                    { text: qsTr("Add to a playlist…"), act: () => ApplicationWindow.window.choosePlaylist(library.folderTrackIds(key), 0, false) }], row)
                     }
                     width: tracks.width
                     height: 38
                     color: over.hovered ? Theme.raised : "transparent"
                     // A folder's mark: the tab of a folder, drawn with two bars.
-                    Rectangle { x: 18; y: 13; width: 8; height: 2; color: Theme.dim }
-                    Rectangle { x: 18; y: 17; width: 18; height: 9; color: "transparent"; border.color: Theme.dim; border.width: 1 }
+                    Rectangle { x: 12; y: 13; width: 8; height: 2; color: Theme.dim }
+                    Rectangle { x: 12; y: 17; width: 18; height: 9; color: "transparent"; border.color: Theme.dim; border.width: 1 }
                     Text {
                         textFormat: Text.PlainText
-                        x: 58
+                        x: 52
                         width: parent.width - 260
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.name
@@ -159,7 +181,22 @@ Item {
                         Keys.onUpPressed: if (row.index > 0) folderRows.itemAt(row.index - 1).press.forceActiveFocus(Qt.BacktabFocusReason)
                         Keys.onDownPressed: {
                             if (row.index + 1 < folderRows.count) folderRows.itemAt(row.index + 1).press.forceActiveFocus(Qt.TabFocusReason)
-                            else if (tracks.count > 0) tracks.forceActiveFocus(Qt.TabFocusReason)
+                            else if (tracks.count > 0) {
+                                // (The list is a scope: while a folder in it has its keys, the list's own rows never get them.)
+                                press.focus = false
+                                tracks.currentIndex = 0
+                                tracks.forceActiveFocus(Qt.TabFocusReason)
+                            }
+                        }
+                        // Left with Tab: coming round, the keys are the list's, not this folder's again.
+                        Keys.onTabPressed: event => {
+                            event.accepted = false
+                            Qt.callLater(() => {
+                                if (press.activeFocus || tracks.count === 0) return
+                                press.focus = false
+                                if (tracks.currentIndex < 0) tracks.currentIndex = 0
+                                if (tracks.currentItem) tracks.currentItem.focus = true
+                            })
                         }
                     }
                     Row {

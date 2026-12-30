@@ -32,6 +32,15 @@ public:
 		return dop_for_;
 	}
 
+	// Whether DSD over PCM may go to this device: the one it is allowed for (this one, from now on, where none
+	// had been named). Says nothing of where a stream leads: this may be asked before there is one.
+	bool dop_may_go_to(const Device& device) {
+		std::lock_guard lock(mutex_);
+		if (device.id.empty()) return false;
+		if (dop_for_.id.empty()) dop_for_ = device;
+		return dop_for_.id == device.id;
+	}
+
 	// For the output: its stream leads there; it has none any more.
 	void leads_to(Device device, bool dop_allowed) {
 		std::lock_guard lock(mutex_);

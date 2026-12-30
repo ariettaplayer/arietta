@@ -52,17 +52,16 @@ constexpr size_t kShortestTail = 2;    // "Album/01 Song.flac": a file's name al
 
 struct KnownTrack {
 	int64_t id = 0;
-	std::string title;                 // folded
-	std::string artist;                // folded
+	Library::FileSaid said;            // title and artist, folded
 	int rating = 0;
 	int64_t plays = 0, skips = 0, last_played = 0;
 };
 
-// Every file of the library, found by its path in the three ways above.
+// Every file of the library, found by its path in three ways: as it is, folded, and by its end.
 class Shelves {
 public:
 	explicit Shelves(Db& db) {
-		Statement s = db.prepare("SELECT f.id, r.path, f.path, t.id, t.title, COALESCE(t.rating, 0), t.play_count, t.skip_count, COALESCE(t.last_played, 0), t.artist"
+		Statement s = db.prepare("SELECT f.id, r.path, f.path, t.id, t.title, COALESCE(t.rating, 0), t.play_count, t.skip_count, COALESCE(t.last_played, 0), t.artist, f.missing_since IS NOT NULL"
 		                         " FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root WHERE t.aside = 0 OR f.problem IS NOT NULL ORDER BY f.id, t.id");
 		int64_t last_file = 0;
 		while (s.step()) {
@@ -71,69 +70,99 @@ public:
 				last_file = file;
 				std::string root = s.text(1);
 				if (!root.empty() && root.back() == '/') root.pop_back();
-				const std::string path = root + "/" + s.text(2);
-				exact_[path] = file;
-				note(folded_[folded_path(path)], file);
-				const std::string folded = folded_path(s.text(2));
+				// (What is gone counts where nothing that is there fits: an album that was moved is not two.)
+				Shelf& shelf = s.integer(10) != 0 ? gone_ : there_;
+				const std::string inside = Library::place_before(s.text(2)), path = root + "/" + inside;
+				shelf.exact[path].push_back(file);
+				std::string all = folded_path(path);
+				shelf.folded[all].push_back(file);
+				paths_[file] = std::move(all);
+				const std::string folded = folded_path(inside);
 				const std::vector<std::string_view> parts = parts_of(folded);
-				for (size_t n = kShortestTail; n <= kLongestTail && n <= parts.size(); ++n) note(tails_[tail(parts, n)], file);
+				for (size_t n = kShortestTail; n <= kLongestTail && n <= parts.size(); ++n) shelf.tails[tail(parts, n)].push_back(file);
 			}
 			KnownTrack t;
 			t.id = s.integer(3);
-			t.title = fold(s.text(4));
+			t.said.title = fold(s.text(4));
 			t.rating = (int)s.integer(5);
 			t.plays = s.integer(6);
 			t.skips = s.integer(7);
 			t.last_played = s.integer(8);
-			t.artist = fold(s.text(9));
+			t.said.artist = fold(s.text(9));
 			tracks_[file].push_back(std::move(t));
 		}
 	}
 
-	// The file the path names; 0 if none, -1 if more than one fit. `by_tail`: found by the end of
-	// its path only (a record from another computer, or of a file the library does not hold).
-	int64_t file(const std::string& path, bool* by_tail = nullptr) const {
-		if (by_tail) *by_tail = false;
-		if (const auto it = exact_.find(path); it != exact_.end()) return it->second;
-		const std::string folded = folded_path(path);
-		if (const auto it = folded_.find(folded); it != folded_.end()) return it->second;
+	// (At the very path first one that is called the same, though it is gone: another song may lie there now.)
+	// The track an entry of the record means; null if none, and then whether there were some that could be it (`unclear`). The very path counts
+	// before one that is spelt alike, and that before one that ends alike (a record from another computer); each among what is there, and then
+	// among what is gone (an album that was moved is not two). One the record calls something else is passed over at each step.
+	KnownTrack* find(const ImportedTrack& t, bool& unclear) {
+		unclear = false;
+		const std::string folded = folded_path(t.path);
 		const std::vector<std::string_view> parts = parts_of(folded);
-		for (size_t n = std::min(kLongestTail, parts.size()); n >= kShortestTail; --n)
-			if (const auto it = tails_.find(tail(parts, n)); it != tails_.end()) {
-				if (by_tail) *by_tail = true;
-				return it->second;
+		std::vector<std::pair<Way, std::string>> ways = {{Way::Named, t.path}, {Way::Exact, t.path}, {Way::Folded, folded}};
+		for (size_t n = std::min(kLongestTail, parts.size()); n >= kShortestTail; --n) ways.emplace_back(Way::Tail, tail(parts, n));
+		for (const auto& [way, key] : ways)
+			for (const Shelf* shelf : {&there_, &gone_}) {
+				const auto& by = way == Way::Named || way == Way::Exact ? shelf->exact : way == Way::Folded ? shelf->folded : shelf->tails;
+				const auto at = by.find(key);
+				if (at == by.end()) continue;
+				KnownTrack* found = nullptr;
+				int fit = 0;
+				for (const int64_t file : at->second)
+					if (KnownTrack* known = track_of(tracks_[file], t.title); known && may_be(way, file, *known, t)) found = known, ++fit;
+				if (fit == 1) return found;
+				unclear = true;
+				if (fit > 1) return nullptr;
 			}
-		return 0;
+		return nullptr;
 	}
 
-	std::vector<KnownTrack>& tracks(int64_t file) { return tracks_[file]; }
-
 private:
-	static void note(int64_t& slot, int64_t file) { slot = slot == 0 || slot == file ? file : -1; }
-	std::unordered_map<std::string, int64_t> exact_, folded_, tails_;
+	enum class Way { Named, Exact, Folded, Tail };
+	// The track of a file that an entry means: its only one, or the one of the same title.
+	static KnownTrack* track_of(std::vector<KnownTrack>& tracks, const std::string& title) {
+		if (tracks.size() == 1) return &tracks[0];
+		if (title.empty()) return nullptr;
+		const std::string folded = fold(title);
+		KnownTrack* found = nullptr;
+		for (KnownTrack& t : tracks)
+			if (t.said.title == folded) {
+				if (found) return nullptr;
+				found = &t;
+			}
+		return found;
+	}
+	bool may_be(Way way, int64_t file, const KnownTrack& known, const ImportedTrack& t) const {
+		Library::FileSaid title, artist, its_title, its_artist;
+		title.title = fold(t.title), its_title.title = known.said.title;
+		artist.artist = fold(t.artist), its_artist.artist = known.said.artist;
+		const bool other_title = title.called_otherwise(its_title), other_artist = artist.called_otherwise(its_artist);
+		// (Names put right since are no other song at the very same path; both of them others are.)
+		if (way == Way::Exact) return !(other_title && other_artist);
+		if (way == Way::Named || way == Way::Folded) return !other_title && !other_artist;
+		// "Greatest Hits/01 Intro.mp3" of an album the library does not hold is not the library's song of that folder and name, if the record calls
+		// it something else. What the record leaves empty says nothing. (One that names neither title nor artist goes by its whole path.)
+		if (t.title.empty() && t.artist.empty()) return one_ends_the_other(file, t.path);
+		return (t.title.empty() || title.title == known.said.title) && (t.artist.empty() || known.said.artist.empty() || artist.artist == known.said.artist);
+	}
+	// Whether one of the two whole paths is the end of the other, as a path inside a player's own folder
+	// is. "Greatest Hits/01 Track.mp3" is the end of many bands' files.
+	bool one_ends_the_other(int64_t file, const std::string& path) const {
+		const auto known = paths_.find(file);
+		if (known == paths_.end()) return false;
+		const std::string a = "/" + known->second, b = "/" + folded_path(path);
+		return a.size() >= b.size() ? a.ends_with(b) : b.ends_with(a);
+	}
+
+	struct Shelf {
+		std::unordered_map<std::string, std::vector<int64_t>> exact, folded, tails;
+	};
+	Shelf there_, gone_;
+	std::unordered_map<int64_t, std::string> paths_;      // folded
 	std::unordered_map<int64_t, std::vector<KnownTrack>> tracks_;
 };
-
-// Whether a track found by the end of its path is the song the record names: "Greatest Hits/01
-// Intro.mp3" of an album the library does not hold is not the library's song of that folder and
-// name, if the record calls it something else. What the record leaves empty says nothing.
-bool same_song(const KnownTrack& known, const ImportedTrack& t) {
-	return (t.title.empty() || fold(t.title) == known.title) && (t.artist.empty() || known.artist.empty() || fold(t.artist) == known.artist);
-}
-
-// The track of a file that the entry means: its only one, or the one of the same title.
-KnownTrack* track_of(std::vector<KnownTrack>& tracks, const std::string& title) {
-	if (tracks.size() == 1) return &tracks[0];
-	if (title.empty()) return nullptr;
-	const std::string folded = fold(title);
-	KnownTrack* found = nullptr;
-	for (KnownTrack& t : tracks)
-		if (t.title == folded) {
-			if (found) return nullptr;
-			found = &t;
-		}
-	return found;
-}
 
 }  // namespace
 
@@ -157,18 +186,11 @@ ImportReport Library::import_player(const PlayerRecord& record, bool write) {
 	Statement noted = db_.prepare("SELECT plays, skips FROM imported WHERE source = ? AND track = ?");
 
 	for (const ImportedTrack& t : record.tracks) {
-		bool by_tail = false;
-		const int64_t file = shelves.file(t.path, &by_tail);
-		if (file == 0 || file == -1) {
-			if (file == -1) ++report.unclear;
-			else ++report.unmatched;
+		bool unclear = false;
+		const KnownTrack* const known = shelves.find(t, unclear);
+		if (!known) {
+			++(unclear ? report.unclear : report.unmatched);
 			if (report.unmatched_examples.size() < 5) report.unmatched_examples.push_back(t.path);
-			continue;
-		}
-		KnownTrack* known = track_of(shelves.tracks(file), t.title);
-		if (!known || (by_tail && !same_song(*known, t))) {
-			++report.unclear;
-			if (known && report.unmatched_examples.size() < 5) report.unmatched_examples.push_back(t.path);
 			continue;
 		}
 		++report.matched;
@@ -219,18 +241,23 @@ ImportReport Library::import_player(const PlayerRecord& record, bool write) {
 		std::vector<PlaylistAddition> entries;
 	};
 	std::vector<NewList> lists;
+	// Its lists may name their songs by their files alone, and what those are called is beside them.
+	std::unordered_map<std::string, const ImportedTrack*> named;
+	for (const ImportedTrack& t : record.tracks)
+		if (!t.title.empty() || !t.artist.empty()) named.emplace(t.path, &t);
 	for (const ImportedPlaylist& p : record.playlists) {
-		if (find_playlist(p.name, true) != 0 || std::any_of(lists.begin(), lists.end(), [&](const NewList& l) { return fold(l.name) == fold(p.name); })) {
+		if (find_playlist(p.name, true) != 0 || std::any_of(lists.begin(), lists.end(), [&](const NewList& l) { return fold_keeping_signs(l.name) == fold_keeping_signs(p.name); })) {
 			report.playlists_there.push_back(p.name);
 			continue;
 		}
 		NewList list;
 		list.name = p.name;
-		for (const ImportedTrack& e : p.entries) {
-			bool by_tail = false;
-			const int64_t file = shelves.file(e.path, &by_tail);
-			KnownTrack* known = file > 0 ? track_of(shelves.tracks(file), e.title) : nullptr;
-			if (!known || (by_tail && !same_song(*known, e))) {
+		for (const ImportedTrack& entry : p.entries) {
+			const auto same = entry.title.empty() && entry.artist.empty() ? named.find(entry.path) : named.end();
+			const ImportedTrack& e = same == named.end() ? entry : *same->second;
+			bool unclear = false;
+			const KnownTrack* const known = shelves.find(e, unclear);
+			if (!known) {
 				++report.entries_left_out;
 				continue;
 			}

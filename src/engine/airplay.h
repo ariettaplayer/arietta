@@ -30,6 +30,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -111,10 +112,13 @@ public:
 		// (the door's, UDP here), since a receiver may ask before anything has gone out to it
 		// (an AV receiver did not answer SETUP until it had been told the time). Where it is
 		// taken, any port.
+		int port_wait_ms = 4000;                   // how long that port is waited for where something else has it
 		uint16_t timing_port = 19870;
 		// Tests only: each run begins as if it had been sent for so many frames already (2^32 of
 		// them is 27 hours at 44.1 kHz).
 		uint64_t run_aged = 0;
+		// Tests only: called when what is heard is about to be told to the receiver, with nothing held.
+		std::function<void()> before_showing;
 	};
 	explicit AirPlayOutput(Options options);
 	~AirPlayOutput() override;
@@ -158,7 +162,9 @@ private:
 		bool audio = true;
 	};
 	RtspAnswer order(const std::string& method, const std::string& uri, std::vector<std::pair<std::string, std::string>> headers, const std::string& body = {},
-	                 const std::string& type = {}, int wait_ms = 0);
+	                 const std::string& type = {}, int wait_ms = 0, uint64_t connection = 0);
+	// The connection is replaced (by none: `{}`) once no order is on its way through it.
+	void change_connection(net::Stream to);
 	// The receiver's questions about the time are answered by a thread of their own, from the
 	// moment the port is open (before SETUP: a receiver may ask while it holds its answer back)
 	// to the end of the session, at once and back to the port each came from.
@@ -171,6 +177,7 @@ private:
 	bool connect_session(std::string* error, bool introduce, bool* forbidden = nullptr);
 	void end_session();
 	void run();                                    // the sending thread
+	void ask();                                    // the one whose orders wait for answers meanwhile
 	void send_packet(const int16_t* samples, size_t music);
 	void send_sync(bool first);
 	void answer_packets();
@@ -185,8 +192,11 @@ private:
 	Options options_;
 	AudioFormat fmt_;
 	// The connection for orders, and what the session is.
+	// These change only with `rtsp_mutex_` held, and only on the thread that opens and closes (which may
+	// read them without it): an order on its way is never left with another connection under it.
 	net::Stream rtsp_;
 	std::mutex rtsp_mutex_;
+	uint64_t connection_ = 0;                      // which one: another number after each change
 	int cseq_ = 0;
 	std::string session_, url_, client_;
 	uint16_t server_port_ = 0, control_port_ = 0, timing_port_ = 0;
@@ -222,8 +232,11 @@ private:
 	double starved_ = 0;
 	std::deque<std::pair<uint16_t, std::vector<uint8_t>>> sent_packets_;      // for packets asked for again
 	Clock::time_point synced_{}, kept_alive_{}, looked_{};
+	std::atomic<bool> leaving_{false};  // the session ends: the answer to such an order is waited for no longer
 	std::atomic<bool> stop_{false};
 	std::thread sender_;
+	std::thread asker_;                 // the orders that wait for an answer while the music goes on
+	uint64_t sessions_ = 0;             // the connection of what is open: an order for it goes through no other, an answer that comes late is about its own
 	std::thread clock_;
 	std::atomic<bool> clock_stop_{false};
 	std::atomic<int> clock_asked_{0};

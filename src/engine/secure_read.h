@@ -39,9 +39,10 @@
 //   or whose Q is unreadable among such, is not counted as a reading of the sector asked for.
 // - **It answers from its memory** (its cache: most drives keep the last megabyte or two of
 //   audio they read and give it again when asked again, errors and all), which would make a
-//   second read agree with the first whatever the disc says. So before every read that must be
-//   fresh, the cache is emptied by reading elsewhere more than it holds (measure_cache() finds
-//   how much that is; the drive's word on it is not believed).
+//   second read agree with the first whatever the disc says. So before a read that must be fresh
+//   more has to be read than it holds, the rest of the track or what lies elsewhere (measure_cache()
+//   finds how much that is; the drive's word on it is not believed), and the drive has to show that
+//   this did it.
 //
 // **What a reading proves.** A reading of a sector is evidence only where all of these hold; any
 // other adds to what the sector's samples may be, and never settles them:
@@ -52,8 +53,14 @@
 // - its Q, where it came with one, names the sector asked for;
 // - it does not come quickly where the sector came after seconds before: that is the drive's memory
 //   (until it was emptied), but for music where there was nothing but silence;
-// - and where it is to confirm an earlier one, the drive's memory was emptied in between: by more than it holds, which a
-//   disc shorter than that has not got; and what then comes sooner than the head could get there shows that it holds more.
+// - and where it is to confirm an earlier one, the drive showed that it had forgotten that one (forgotten()). One sector tells
+//   it for all that were read before it: one of those to be read again, where the readings since may have done it, or the first
+//   read elsewhere for that. It is asked for with the head far away, and at once again (shown()): the second answer comes from
+//   the memory, the first took as much longer as the head needs for the way, or it came from there too. How long an answer takes
+//   by itself says nothing: from the memory it takes a third of a millisecond on one drive, thirty on another. What the
+//   memory was measured to hold says only where to begin (a measurement goes wrong, and an earlier rip's may be of another disc).
+//   A disc hardly longer than the memory has nothing to empty it with: what comes the same way again there is read once
+//   for certain (unconfirmed()), and said to be; it is no fault, and reading on would show no more.
 // Read twice, a sector is sure where both readings are evidence; what may be the memory's is not even counted. A way that was
 // tried is asked for as many sectors as it was tried with, always (or for one, a form of its own), and what is
 // more than wanted is left; a drive whose trial found nothing to measure by is read plainly.
@@ -90,7 +97,18 @@ struct DriveTraits {
 	std::vector<Met> met;             // where not: the last few of those, the newest at the end
 	bool caches = true;               // answers a sector asked for again from its memory
 	bool untimed = false;             // its answers come too quickly to tell its memory's from the disc's
-	bool memory_sure = false;         // in this rip: emptied by that much, it did not give a place just read at once
+	int memory_sure = 0;              // in this rip: emptied by so many sectors, it was seen to have nothing left of what was read before (0: not yet)
+	int memory_holds = 0;             // and after so many it still had what was read before them
+	int64_t held_after = 0, too_little = 0; // after so many asked for it still had one of the disc's own sectors; and so many are all there is to read elsewhere, which did not empty it
+	double from_memory = 1;           // seconds: as quickly as a sector asked for twice in a row came the second time
+	double jump = 0;                  // and how much longer one takes that the head has to go to, as it was seen lately (0: not yet)
+	bool begun = true;                // false until the first reading of a rip, before which its memory is emptied of what came before
+	int64_t elsewhere = 0, emptyings = 0; // sectors read elsewhere in this rip to empty it, and how often that was done
+	bool marks_in_blocks = false;     // it stalls over sectors asked for one by one: what shows that is asked for in blocks
+	int64_t asked = 0;                // sectors asked for in this rip,
+	std::vector<int64_t> asked_at;    // how many had been when a sector was last, from the pause before the disc's program on (-1: never),
+	std::vector<int64_t> read_at;     // and when one of them last was that surely came from the disc then
+	bool failed = false;              // the last read did not come: where the head is then is not known
 	int cache_sectors = 0;            // how much it keeps, measured; 0 where not (kDefaultFlush is read)
 	bool c2 = false;                  // gives error pointers
 	ReadWay way;                      // how it is asked (drive_audition.h; changed where reading shows it is no good)
@@ -106,7 +124,6 @@ struct DriveTraits {
 	int64_t nothing = 0, next_nothing = 640;   // sectors of stretches of which nothing came (or fifths of a second they took), and at how many another way is tried whatever that took
 	int64_t stalls = 0, next_search = 1; // reads that took seconds in this rip, and at which of them another way is looked for next
 	bool stalled = false;             // it gave silence or nothing after seconds: from then on its silence is asked for again, past its memory
-	bool emptied = true;              // its memory was emptied since the rip began (false: before the first reading it is)
 	double vain = 0;                  // seconds of this rip spent on asking again for sectors that did not come
 	std::set<int32_t> shunned;        // stretches of kShunned sectors (by their number) in which reading to empty its memory failed or took seconds: not used for that again
 	std::map<int32_t, bool> slow_gave; // the sectors that came after seconds since its memory was emptied, and whether as more than silence: given again quickly, they come from there
@@ -119,6 +136,7 @@ struct DriveTraits {
 
 // What is read to empty a cache whose size was not measured: more than drives keep of audio.
 constexpr int kDefaultFlush = 2400;
+constexpr int kNoneFlush = 1200;    // where the drive was measured to keep nothing (hardly any does, and few keep more)
 
 // Finds out what the drive does: error pointers, sectors outside the program, and its cache
 // (timed with the drive's clock: a sector asked for again comes back at once from memory, after
@@ -129,7 +147,8 @@ void examine_drive(RipDrive& drive, DriveTraits& traits, const std::function<boo
 // What is refused beside a data track says nothing of the drive, and stays to be asked on another disc.
 void examine_edges(RipDrive& drive, DriveTraits& traits, const std::function<bool()>& stop = {});
 // The cache alone: false where it cannot be told (traits are then left as they were).
-bool measure_cache(RipDrive& drive, bool& caches, int& sectors, const std::function<bool()>& stop = {});
+// `slow`: what came after seconds meanwhile (DriveTraits::slow_gave).
+bool measure_cache(RipDrive& drive, bool& caches, int& sectors, const std::function<bool()>& stop = {}, std::map<int32_t, bool>* slow = nullptr);
 
 // Where the pause before each audio track begins (its INDEX 00), as the disc's sub-channel says:
 // one place for each of cd_audio_tracks(), its start where it has no pause. The first track's is
@@ -140,7 +159,8 @@ bool measure_cache(RipDrive& drive, bool& caches, int& sectors, const std::funct
 // own place on the disc, so a drive that gives the Q of a neighbour is not believed about where.
 // Where a scratch spoils the Q around a track's start, that track's pause is not known (it is
 // taken as none, or as far as it was found) and its number goes into `unknown`.
-std::vector<int32_t> find_pauses(RipDrive& drive, bool* found = nullptr, std::vector<int>* unknown = nullptr);
+// `wanted` is asked before every command: false, and the rest is left as not looked for.
+std::vector<int32_t> find_pauses(RipDrive& drive, bool* found = nullptr, std::vector<int>* unknown = nullptr, const std::function<bool()>& wanted = {});
 
 struct ReadOptions {
 	int most_rereads = 16;            // of a sector that does not come the same way three times
@@ -197,6 +217,9 @@ public:
 	std::vector<Suspect> suspects() const;
 	bool tested() const { return tested_; }
 	int64_t tested_sectors() const { return tested_sectors_; }  // read again by test()
+	// Of those, the sectors that came alike but may have come from the drive's memory the second time, which nothing on a
+	// disc as short as this one empties: read once for certain.
+	std::vector<int32_t> unconfirmed() const;
 	int64_t sectors() const { return (int64_t)sectors_.size(); }
 	int64_t silent_frames() const { return silent_frames_; }  // outside what the drive reads, given as silence
 	// The samples of the stretch that no reading vouches for, as words (disc frame * 2 + channel,
@@ -234,12 +257,12 @@ private:
 		int slow = 0;                 // reads that took seconds, whatever they gave
 		int proofs = 0;               // reads that prove something
 		int settling = 0;             // reads of it in settle()
-		bool emptied = true;              // its memory was emptied since the rip began (false: before the first reading it is)
-	double vain = 0;              // seconds settle() asked for it without a reading that proves anything
+		double vain = 0;              // seconds settle() asked for it without a reading that proves anything
 		bool settled = true;
 		bool again = false;           // read a second time: two readings must count (test)
 		bool dead = false;            // the music broke off into silence in it, as read (doubt_dead_silence)
 		bool proven = false;          // in the stretch test() was told is proved
+		bool unconfirmed = false;     // its second reading may be the first one again (unconfirmed())
 		bool readable = true;         // a place the drive reads at all
 		std::vector<uint8_t> blend;   // put together sample by sample (sectors that came more than one way)
 		std::vector<uint8_t> unsure;  // per sample: 1 where it never settled (empty: all settled)
@@ -286,11 +309,38 @@ private:
 	bool ask(int32_t lsn, int n, uint8_t* audio, uint8_t* c2, uint8_t* q, double* took = nullptr);
 	bool slow_place(int32_t lsn, int n) const;                   // whether any of them came so
 	bool given_again(int32_t lsn, const uint8_t* data) const;    // this may be what came so
-	// Empties the drive's memory by reading elsewhere; `thorough`: more than it was found to keep. False
-	// where that could not be done (the drive stalls there too), so that what is read next may be what it gave before.
-	bool flush(int32_t near, bool thorough = false);
+	int64_t asked_at(int32_t lsn) const;                          // DriveTraits::asked_at of it
+	// Whether the drive has forgotten these sectors (in the order they are to be read in) by the time each is asked for:
+	// because more was read since than it keeps, or else by emptying its memory. False where that could not be done, or was
+	// not seen to be (the drive stalls elsewhere too; or the disc is too short for it: too_short_), so that what is read
+	// next may be what it gave before.
+	bool forgotten(const std::vector<int32_t>& targets, bool thorough);
+	bool gone_meanwhile(const std::vector<int32_t>& targets, bool thorough);
+	int64_t age_of(const std::vector<int32_t>& targets, int64_t enough) const;
+	void read_since(const std::vector<int32_t>& targets, int enough);             // reads elsewhere till so many were asked for since
+	// Empties its memory by reading elsewhere than round `near`, or than round the `targets`; `thorough`: more than it was
+	// found to keep. False as above.
+	bool flush(int32_t near, bool thorough = false, const std::vector<int32_t>* targets = nullptr);
+	enum class Memory { Emptied, Held, Unknown };
+	Memory read_elsewhere(int32_t near, bool thorough, const std::set<int32_t>& avoid, bool targets, int& got);
+	// Whether a sector (or a block, where it gives none alone) comes from the disc, by the drive's clock: the head has to
+	// come from elsewhere (`away`), and at once afterwards it is asked for again (from_the_disc).
+	Memory shown(int32_t lsn, int n, const std::vector<int32_t>& away);
+	struct Turned {
+		double took = 0;              // seconds the head took to go elsewhere (0: it was not seen to go)
+		double quick = 1;             // and what followed there took to come
+	};
+	bool from_the_disc(int32_t lsn, int n, double took, const Turned& turned);
+	Turned turn_away(const std::vector<int32_t>& to, int n);
+	std::vector<int32_t> far_from(int32_t lsn, int n, const std::set<int32_t>& spared, bool all_the_same) const;
+	bool comes(int32_t lsn, int n, double* took = nullptr);       // it does, and not after seconds
+	bool longer(double took, double quick, double turned);
+	// The stretches of kShunned sectors for that, in their order: those that were not asked for of late, as far from
+	// where the next reads go as the disc allows, round the places in which the drive had trouble.
+	std::vector<int32_t> places_elsewhere(int32_t near, int n, const std::set<int32_t>& avoid) const;
 	void choose(Sector& s);
-	// The last frame of the sector before (side -1) or the first of the one after, as it stands.
+	// The frame where the music goes on before the sector (side -1) or behind it, as the sectors there stand; null where
+	// that is further than the drive's silence is ever long.
 	const uint8_t* neighbour(size_t index, int side) const;
 	bool step(int64_t done, int64_t total);
 	bool go_on() { return step(done_, total_); }   // between the reads of one step
@@ -306,8 +356,10 @@ private:
 	bool stopping_ = false;
 	bool slow_ = false;               // the last read took seconds
 	bool stale_ = false;              // the drive's memory could not be emptied before this reading
-	std::vector<std::pair<int32_t, int32_t>> read_since_;  // what was asked for since the memory was last emptied
-	bool due_ = false;                // its memory was emptied, or it is said to have none: the next read must come from the disc
+	std::set<int32_t> late_;          // nor of these sectors, where it could of the others (forgotten())
+	bool too_short_ = false;          // since there is not enough on the disc to read for that
+	bool surely_ = false;              // the last answer told from one of its memory took so much longer that none comes so late from there
+	std::vector<uint8_t> spare_;      // what is read for that alone
 	double usual_ = 0;                // seconds a sector takes, by the last reads (0: not known yet)
 	int form_trials_ = 0;
 	bool settling_ = false;           // settle() goes round by itself and empties the cache each time

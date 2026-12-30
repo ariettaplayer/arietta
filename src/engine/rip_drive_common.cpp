@@ -168,4 +168,11 @@ bool q_skew_of(RipDrive& drive, int& skew) {
 	return ok >= 20 && most * 10 >= ok * 9;
 }
 
+void note_slow(std::map<int32_t, bool>& slow, int32_t lsn, int count, const uint8_t* audio) {
+	for (int i = 0; i < count; ++i) {
+		const uint8_t* const sector = audio + (size_t)i * kCdSectorBytes;
+		slow[lsn + i] |= std::any_of(sector, sector + kCdSectorBytes, [](uint8_t b) { return b != 0; });
+	}
+}
+
 }  // namespace arietta

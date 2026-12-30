@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "engine/cast.h"
+#include "engine/http_lite.h"
 #include "engine/json_lite.h"
 #include "engine/mdns.h"
 #include "engine/net.h"
@@ -64,7 +65,7 @@ bool write_all(UpnpOutput& out, const Bytes& audio, size_t piece = 6000) {
 	return true;
 }
 
-Bytes audio_of(const fake::Renderer::Fetch& fetch) { return fetch.body.size() > 44 ? Bytes(fetch.body.begin() + 44, fetch.body.end()) : Bytes(); }
+Bytes audio_of(const fake::Renderer::Fetch& fetch) { return fake::Renderer::music_of(fetch); }
 
 UpnpOutput::Options to(const fake::Cast& device) {
 	UpnpOutput::Options o = cast_output_options(device.device());
@@ -233,6 +234,12 @@ TEST(Mdns, WhatDevicesSayOfThemselves) {
 	found = answers.services({"_googlecast._tcp"});
 	ASSERT_EQ(found.size(), 1u);
 	EXPECT_EQ(found[0].port, 8009);
+	// A house full of printers and telephones does not use up the room there is for what was asked for.
+	MdnsAnswers busy({"_googlecast._tcp"});
+	for (int i = 0; i < 100; ++i)
+		busy.read(std::string("\0\0\x84\0\0\0\0\x01\0\0\0\0", 12) + record(wire_name({"Printer " + std::to_string(i), "_ipp", "_tcp", "local"}), 33, u16(0) + u16(0) + u16(631) + wire_name({"p", "local"})), "192.168.1.40");
+	busy.read(p, "192.168.1.30");
+	EXPECT_EQ(busy.services({"_googlecast._tcp"}).size(), 1u);
 	// A question is no answer; a pointer forward, round, or out of the packet is nothing.
 	MdnsAnswers none;
 	none.read(q, "192.168.1.31");
@@ -298,7 +305,7 @@ TEST(CastOutput, TheDeviceFetchesWhatIsPlayedSampleForSample) {
 	EXPECT_TRUE(caps.dsd_rates.empty());
 	std::string why;
 	ASSERT_TRUE(out.open(pcm(44100, PcmFormat::S16, 16), &why)) << why;
-	EXPECT_EQ(out.path().text, "as it is to Test Cast over the network by Google Cast (WAV, 44.1 kHz, 16 bits); what the player does with it cannot be seen from here");
+	EXPECT_EQ(out.path().text, "as it is to Test Cast over the network by Google Cast (WAV, 44.1 kHz, 16 bits); its own program plays it from there, and may change the rate or the level, which cannot be seen from here");
 	// Its media player started, connected to, and told what to play: no more than that.
 	const Names orders = device.orders();
 	ASSERT_GE(orders.size(), 5u);
@@ -323,6 +330,54 @@ TEST(CastOutput, TheDeviceFetchesWhatIsPlayedSampleForSample) {
 	EXPECT_TRUE(device.faults().empty()) << device.faults()[0];                      // and its volume never touched
 	EXPECT_EQ(device.connections(), 1);
 	EXPECT_TRUE(device.player().faults().empty()) << device.player().faults()[0];
+}
+
+// Each track by itself, with what the television is to show of it; the next one is loaded when the one before is over.
+TEST(CastOutput, EachTrackIsShownByItsNameAndPicture) {
+	fake::Cast device;
+	UpnpOutput::Options options = to(device);
+	options.picture = [](const Output::Coming& c) { return c.album; };
+	options.picture_bytes = [](const std::string&) { return Bytes{0xFF, 0xD8, 9}; };
+	std::vector<QueueItem> songs;
+	Bytes all;
+	for (int n = 0; n < 2; ++n) {
+		Bytes audio = noise(44100 * 4 * 3, 30 + (unsigned)n);
+		std::fill(audio.end() - 4410 * 4, audio.end(), (uint8_t)0);
+		QueueItem q;
+		q.title = n ? "Two" : "One \"1\"";
+		q.artist = "Somebody";
+		q.album = "Both";
+		q.ref = {test_files::write_file("cast-shown-" + std::to_string(n) + ".wav", test_files::wav(2, 44100, 16, audio))};
+		songs.push_back(q);
+		all.insert(all.end(), audio.begin(), audio.end());
+	}
+	std::mutex mutex;
+	Names said;
+	SessionEvents events;
+	events.on_error = events.on_notice = [&](const std::string& what) {
+		std::lock_guard lock(mutex);
+		said.push_back(what);
+	};
+	Session session(std::make_unique<UpnpOutput>(options), events);
+	session.play(songs);
+	ASSERT_TRUE(wait_for([&] { return session.state().playing; }, 8000));
+	ASSERT_TRUE(wait_for([&] { return !session.state().playing; }, 20000));
+	const std::vector<Json> shown = device.shown();
+	ASSERT_EQ(shown.size(), 2u);
+	EXPECT_EQ(shown[0]["title"].str(), "One \"1\"");
+	EXPECT_EQ(shown[1]["title"].str(), "Two");
+	for (const Json& one : shown) {
+		EXPECT_EQ(one["artist"].str(), "Somebody");
+		EXPECT_EQ(one["albumName"].str(), "Both");
+		HttpAnswer picture;
+		ASSERT_TRUE(http_ask("GET", one["images"].items.at(0)["url"].str(), {}, {}, picture));
+		EXPECT_EQ(picture.body, "\xFF\xD8\x09");
+	}
+	Bytes heard;
+	for (const fake::Renderer::Fetch& f : device.player().fetched()) heard.insert(heard.end(), f.body.begin() + 44, f.body.end());
+	EXPECT_TRUE(heard == all) << heard.size() << " of " << all.size();
+	std::lock_guard lock(mutex);
+	EXPECT_EQ(said, Names{});
 }
 
 TEST(CastOutput, JumpsAndPausesAndTheVolumeInTheSamples) {
@@ -404,7 +459,7 @@ TEST(CastOutput, WhatADeviceDoesNotTakeIsSentPlainerAsFarAsItCanBe) {
 		EXPECT_FALSE(out.open(pcm(48000, PcmFormat::S16, 16), &why));
 		EXPECT_EQ(why.find("bare"), std::string::npos) << why;
 		const Names orders = device.orders();
-		EXPECT_EQ(std::count(orders.begin(), orders.end(), "LOAD audio/wav"), 2);
+		EXPECT_EQ(std::count(orders.begin(), orders.end(), "LOAD audio/wav"), 3);       // the second time without a length too, and never as bare samples
 	}
 }
 
@@ -443,33 +498,37 @@ TEST(CastOutput, ADeviceTakenByAnotherAppIsLeftToIt) {
 // time stood still until the next new stream, "pause" was not sent, a stop there not seen.) Where
 // another sender has started the same media player for itself meanwhile, that is not Arietta's.
 TEST(CastOutput, AConnectionLostAndMadeAgainIsAsBefore) {
-	fake::Cast device;
-	UpnpOutput out(to(device));
-	std::string why;
-	ASSERT_TRUE(out.open(pcm(44100, PcmFormat::S16, 16), &why)) << why;
-	ASSERT_TRUE(write_all(out, Bytes(44100 * 4 * 12, 0)));
-	const auto here = [&] { return (double)out.played_bytes() / (44100 * 4); };
-	ASSERT_TRUE(wait_for([&] { return here() > 1; }));
-	device.drop();
-	ASSERT_TRUE(wait_for([&] { return device.connections() == 2; }));
-	std::this_thread::sleep_for(std::chrono::milliseconds(2000));
-	EXPECT_NEAR(here(), device.player().played_seconds(), 0.6);
-	out.set_paused(true);
-	EXPECT_TRUE(wait_for([&] { return device.player().state() == "PAUSED_PLAYBACK"; }, 1000));
-	EXPECT_TRUE(has(device.orders(), "PAUSE"));
-	out.set_paused(false);
-	EXPECT_TRUE(wait_for([&] { return device.player().state() == "PLAYING"; }, 1000));
-	EXPECT_FALSE(out.failed()) << out.last_error();
+	// (Of little music in hand, what came of it cannot be told by whether it had any left; that it is another's now, the device says.)
+	for (const double holds : {1.5, 0.3}) {
+		SCOPED_TRACE(holds);
+		fake::Cast device({.player = {.holds = holds}});
+		UpnpOutput out(to(device));
+		std::string why;
+		ASSERT_TRUE(out.open(pcm(44100, PcmFormat::S16, 16), &why)) << why;
+		ASSERT_TRUE(write_all(out, Bytes(44100 * 4 * 12, 0)));
+		const auto here = [&] { return (double)out.played_bytes() / (44100 * 4); };
+		ASSERT_TRUE(wait_for([&] { return here() > 1; }));
+		device.drop();
+		ASSERT_TRUE(wait_for([&] { return device.connections() == 2; }));
+		std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+		EXPECT_NEAR(here(), device.player().played_seconds(), 0.6);
+		out.set_paused(true);
+		EXPECT_TRUE(wait_for([&] { return device.player().state() == "PAUSED_PLAYBACK"; }, 1000));
+		EXPECT_TRUE(has(device.orders(), "PAUSE"));
+		out.set_paused(false);
+		EXPECT_TRUE(wait_for([&] { return device.player().state() == "PLAYING"; }, 1000));
+		EXPECT_FALSE(out.failed()) << out.last_error();
 
-	device.drop(true);
-	ASSERT_TRUE(wait_for([&] { return device.connections() == 3; }));
-	EXPECT_TRUE(wait_for([&] { return out.paused_there(nullptr) == true; }, 9000));
-	const Names orders = device.orders();
-	EXPECT_EQ(std::count(orders.begin(), orders.end(), "LAUNCH"), 1);
-	out.set_paused(true);                                       // (nothing of the other sender's is paused, or stopped)
-	out.close();
-	EXPECT_EQ(device.player().state(), "PLAYING");
-	EXPECT_EQ(device.faults(), Names{});
+		device.drop(true);
+		ASSERT_TRUE(wait_for([&] { return device.connections() == 3; }));
+		EXPECT_TRUE(wait_for([&] { return out.paused_there(nullptr) == true; }, 9000));
+		const Names orders = device.orders();
+		EXPECT_EQ(std::count(orders.begin(), orders.end(), "LAUNCH"), 1);
+		out.set_paused(true);                                       // (nothing of the other sender's is paused, or stopped)
+		out.close();
+		EXPECT_EQ(device.player().state(), "PLAYING");
+		EXPECT_EQ(device.faults(), Names{});
+	}
 }
 
 // A device whose media player is taken over by another phone, or whose connection is lost, or

@@ -897,9 +897,7 @@ TEST(Playlists, AnOlderLibraryFileIsBroughtAlong) {
 		std::vector<std::string> again;
 		for (const auto& [path, known] : shelf.lib->known_files(shelf.root))
 			if (known.mtime == -1) again.push_back(path);
-		// ("Two" is there already: its correction waits for the scan.)
-		std::sort(again.begin(), again.end());
-		EXPECT_EQ(again, (std::vector<std::string>{"Ann/First/01 One.flac", "Ann/First/02 Two.flac"}));
+		EXPECT_EQ(again, (std::vector<std::string>{"Ann/First/01 One.flac"}));
 		ASSERT_TRUE(shelf.lib->track(two, row));
 		EXPECT_EQ(row.rating, 9);
 	}
@@ -1170,6 +1168,36 @@ TEST(Notes, OnATrackAndOnAnAlbum) {
 	EXPECT_EQ(lib.album_note(row.album_id), "Bought at the fair, 1994.");
 	EXPECT_EQ(lib.track_note(one), "Changed.");
 
+	// A track filed under another album since brings its old album's note there: the one most tracks carry is
+	// that album's own, though it is the older.
+	const int64_t stray = shelf.track("Three"), other = [&] {
+		TrackRow four;
+		EXPECT_TRUE(lib.track(shelf.track("Four"), four));
+		return four.album_id;
+	}();
+	const size_t own = lib.album_tracks(other).size();
+	lib.set_album_note(other, "The other's own.");
+	lib.set_clock([] { return (int64_t)4000000000; });
+	lib.set_album_note(row.album_id, "Newer.");
+	TrackRow of_other;
+	ASSERT_TRUE(lib.track(shelf.track("Four"), of_other));
+	lib.begin();
+	for (const auto& [path, known] : lib.known_files(shelf.root)) {
+		if (path != "Ann/First/03 Three.flac") continue;
+		const std::string to = "Bob/Second/09 Three.flac";
+		lib.move_file(known.id, shelf.root, to);
+		lib.store(shelf.root, to, song("Three", of_other.album_artist, of_other.album, 9, 120));
+	}
+	lib.finish_changes();
+	lib.commit();
+	TrackRow moved;
+	ASSERT_TRUE(lib.track(stray, moved));
+	ASSERT_EQ(moved.album_id, other);
+	ASSERT_GT(own, 1u);
+	EXPECT_EQ(lib.album_note(other), "The other's own.");
+	EXPECT_EQ(lib.album_note(row.album_id), "Newer.");
+	lib.set_clock([&] { return shelf.clock; });
+
 	// Blank is none.
 	lib.set_album_note(row.album_id, "  \n ");
 	EXPECT_EQ(lib.album_note(row.album_id), "");
@@ -1186,4 +1214,33 @@ TEST(Notes, OnATrackAndOnAnAlbum) {
 	shelf.clock += 40 * 86400;
 	lib.finish_changes();
 	EXPECT_EQ(lib.track_note(two), "");
+}
+
+// Names that differ in signs are two names; one another playlist has is refused, and that is said.
+TEST(Playlists, NamesThatDifferInSignsAreTwo) {
+	Shelf shelf("lists-signs");
+	Library& lib = *shelf.lib;
+	const int64_t c = lib.add_playlist("C"), things = lib.add_playlist("Things"), signs = lib.add_playlist("!!!");
+	EXPECT_FALSE(lib.rename_playlist(things, "c"));
+	EXPECT_FALSE(lib.rename_playlist(things, "  "));
+	EXPECT_TRUE(lib.rename_playlist(things, "C#"));
+	EXPECT_EQ(lib.find_playlist("c#"), things);
+	EXPECT_EQ(lib.find_playlist("c"), c);
+	EXPECT_EQ(lib.find_playlist("C?"), c);                          // nobody's: the nearest
+	EXPECT_EQ(lib.find_playlist("!!!"), signs);
+	EXPECT_NE(lib.add_playlist("???"), signs);
+	PlaylistRow row;
+	ASSERT_TRUE(lib.playlist(lib.add_playlist("c"), row));
+	EXPECT_EQ(row.name, "c 2");
+	ASSERT_TRUE(lib.rename_playlist(c, "c"));                       // its own name, written otherwise
+	// A rule means the one it names.
+	PlaylistAddition one, two;
+	one.track = shelf.track("One");
+	two.track = shelf.track("Two");
+	lib.add_to_playlist(c, {one});
+	lib.add_to_playlist(things, {two});
+	std::vector<TrackRow> found;
+	ASSERT_TRUE(lib.find_by_rule("in \"C#\"", found));
+	ASSERT_EQ(found.size(), 1u);
+	EXPECT_EQ(found[0].title, "Two");
 }

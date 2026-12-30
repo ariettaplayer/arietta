@@ -8,7 +8,16 @@ import QtQuick.Layouts
 // the disc comes in, or from the disc itself), and its tracks.
 Item {
     id: page
-    readonly property string heading: ""
+    readonly property string heading: qsTr("CD")
+    readonly property bool ofDisc: true          // the window takes the colour of the disc's picture (Main.qml)
+    // The picture as large as the page allows, within reason: as an album's (AlbumPage.qml).
+    readonly property int side: Math.round(Math.max(308, Math.min(420, (page.width - 2 * Theme.edge) * 0.3)))
+    // The song of this disc that is heard, or waits to go on, is in view when the page opens, and the keys are on it.
+    Component.onCompleted: if (discs.present && playback.discId === discs.discId && playback.discTrack >= 0) Qt.callLater(() => {
+        list.currentIndex = playback.discTrack
+        list.forceLayout()
+        list.positionViewAtIndex(playback.discTrack, ListView.Contain)
+    })
 
     // No disc: why, in a sentence.
     Column {
@@ -30,7 +39,9 @@ Item {
     RowLayout {
         visible: discs.present
         anchors.fill: parent
-        anchors.margins: page.shortPage ? 14 : 24
+        anchors.margins: Theme.edge
+        anchors.topMargin: page.shortPage ? 14 : Theme.edge
+        anchors.bottomMargin: anchors.topMargin
         spacing: 14                        // (and the room of the scroll bar beside the column)
 
         // The column scrolls where it is higher than the page: what names the disc stands at its
@@ -38,21 +49,21 @@ Item {
         Flickable {
             id: side
             Layout.fillHeight: true
-            Layout.preferredWidth: 314
-            Layout.maximumWidth: 314
+            Layout.preferredWidth: page.side + 14
+            Layout.maximumWidth: page.side + 14
             contentHeight: about.implicitHeight
-            clip: true
+            clip: contentHeight > height     // (or the ring of the keys is cut at its left)
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             ColumnLayout {
                 id: about
-                width: 300
+                width: page.side
                 spacing: page.shortPage ? 5 : 10
                 Cover {
                     // As large as leaves playing and ripping in view, and what names the disc as far as it can.
                     readonly property real room: side.height - about.spacing - deeds.implicitHeight
-                    readonly property int size: Math.max(80, Math.min(300, Math.max(room - about.spacing - named.implicitHeight, Math.min(150, room))))
+                    readonly property int size: Math.max(80, Math.min(page.side, Math.max(room - about.spacing - named.implicitHeight, Math.min(150, room))))
                     Layout.preferredWidth: size
                     Layout.preferredHeight: size
                     source: discs.picture
@@ -68,7 +79,9 @@ Item {
                         Layout.topMargin: 8
                         text: discs.title !== "" ? discs.title : qsTr("Audio CD")
                         color: Theme.paper
-                        font.pixelSize: Theme.large
+                        font.pixelSize: page.shortPage ? Theme.large : text.length > 40 ? Theme.large : 28
+                        font.weight: Font.Bold
+                        lineHeight: 1.05
                         wrapMode: Text.Wrap
                         maximumLineCount: page.shortPage ? 2 : 3
                         elide: Text.ElideRight
@@ -78,8 +91,8 @@ Item {
                         Layout.fillWidth: true
                         visible: discs.artist !== ""
                         text: discs.artist
-                        color: Theme.signal
-                        font.pixelSize: Theme.normal + 1
+                        color: Theme.paper
+                        font.pixelSize: page.shortPage ? Theme.normal + 1 : Theme.normal + 3
                         elide: Text.ElideRight
                     }
                     Label2 {
@@ -190,6 +203,7 @@ Item {
             id: list
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.rightMargin: -12          // (its rows have that much of their own)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -205,8 +219,9 @@ Item {
                 required property int index
                 readonly property bool heard: playback.playing && discs.heard === row.index
                 width: list.width
-                height: 38
+                height: Theme.compact ? 38 : 44
                 color: over.hovered ? Theme.raised : "transparent"
+                Behavior on color { ColorAnimation { duration: 90 } }
                 Accessible.role: Accessible.ListItem
                 Accessible.name: row.modelData.number + ". " + [row.modelData.title].concat(row.modelData.artist !== "" && row.modelData.artist !== discs.artist ? [row.modelData.artist] : [])
                                  .concat([library.timeText(row.modelData.seconds)]).concat(row.heard ? [qsTr("playing")] : []).join(", ")
@@ -233,28 +248,21 @@ Item {
                     horizontalAlignment: Text.AlignRight
                     font.pixelSize: Theme.normal
                 }
-                Column {
+                Text {
                     anchors.left: number.right
                     anchors.leftMargin: 16
                     anchors.right: length.left
                     anchors.rightMargin: 16
                     anchors.verticalCenter: parent.verticalCenter
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: row.modelData.title
-                        color: row.heard ? Theme.signal : Theme.paper
-                        font.pixelSize: Theme.normal
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        visible: row.modelData.artist !== "" && row.modelData.artist !== discs.artist
-                        text: row.modelData.artist
-                        color: Theme.dim
-                        font.pixelSize: Theme.small
-                        elide: Text.ElideRight
+                    textFormat: Text.StyledText
+                    elide: Text.ElideRight
+                    color: row.heard ? Theme.signal : Theme.paper
+                    font.pixelSize: Theme.normal
+                    // The artist only where it is not the album's, as in an album's list.
+                    text: {
+                        const plain = words => words.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+                        const own = row.modelData.artist !== discs.artist ? row.modelData.artist : ""
+                        return plain(row.modelData.title) + (own !== "" ? "  <font color=\"" + Theme.dim + "\">" + plain(own) + "</font>" : "")
                     }
                 }
                 Label2 {

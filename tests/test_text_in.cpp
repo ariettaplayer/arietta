@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 
@@ -271,6 +272,17 @@ TEST(TextIn, WesternTextIsReadAsWesternWhateverADetectorWouldSay) {
 	EXPECT_EQ(western_to_utf8("\xDC" "ber"), "Über");
 }
 
+// UTF-8 with a fault in it stays UTF-8: a name of another code page among many, a text cut in its last
+// letter, a sign written as its two halves.
+TEST(TextIn, AFaultInUtf8IsNotTheWholeText) {
+	std::string list;
+	for (int i = 0; i < 12; ++i) list += "/music/Bj\xC3\xB6rk/J\xC3\xB3ga " + std::to_string(i) + ".mp3\n";
+	EXPECT_EQ(text_to_utf8(list + "/music/Caf\xE9.mp3\n"), list + "/music/Caf\xC3\xA9.mp3\n");
+	EXPECT_EQ(text_to_utf8("\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1"), "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5");
+	EXPECT_EQ(text_to_utf8("Gl\xC3\xBC" "ck \xED\xA0\xBD\xED\xB8\x80!"), "Gl\xC3\xBC" "ck \xF0\x9F\x98\x80!");
+	EXPECT_EQ(text_to_utf8("\xEF\xBB\xBFna\xC3\xAFve caf\xC3"), "na\xC3\xAFve caf");      // its mark says what it is
+}
+
 #if ARIETTA_HAVE_UCHARDET
 TEST(TextIn, OtherScriptsAreFoundOut) {
 	for (const OldText& sample : kOther) EXPECT_EQ(text_to_utf8(sample.bytes), sample.utf8) << sample.what;
@@ -365,6 +377,72 @@ TEST(TextIn, TheFilesATextNamesSayWhatItIsWrittenIn) {
 	ASSERT_EQ(read.entries.size(), 2u);
 	EXPECT_EQ(read.entries[0].ref.path, (dir / "été.flac").generic_string());
 	EXPECT_EQ(read.entries[1].ref.path, (dir / "mañana.flac").generic_string());
+	fs::remove_all(dir);
+}
+
+// Letters of two bytes from the code pages of the East may be UTF-8 by chance, all of them or all but one: where the
+// files are there under another reading, that is the one.
+TEST(TextIn, WhatIsUtf8ByChanceIsSettledByTheFiles) {
+	namespace fs = std::filesystem;
+	const fs::path dir = fs::temp_directory_path() / ("arietta-text-in-" + std::to_string(std::random_device{}()));
+	fs::create_directories(dir);
+	const std::string evening = "\xC9\xBD\xCB\xAE\xD2\xB9\xC9\xAB", sky = "\xCC\xEC";     // "山水夜色" and "天" in GBK
+	std::vector<std::string> names;
+	std::string chance;
+	for (int i = 1; i <= 5; ++i) {
+		names.push_back(std::to_string(i) + " 山水夜色.wav");
+		chance += std::to_string(i) + " " + evening + ".wav\n";
+	}
+	names.push_back("天.wav");
+	for (const std::string& name : names) std::ofstream(dir / fs::path(std::u8string(name.begin(), name.end()))) << "x";
+	const std::string mended = chance + sky + ".wav\n";
+	for (const std::string& list : {chance, mended}) {
+		const PlaylistFile read = parse_m3u(list, dir.generic_string());
+		ASSERT_EQ(read.entries.size(), list == chance ? 5u : 6u);
+		for (size_t i = 0; i < read.entries.size(); ++i) EXPECT_EQ(read.entries[i].ref.path, dir.generic_string() + "/" + names[i]);
+	}
+	// Real UTF-8 stays what it is, its files there or not, and so does UTF-8 with one fault in it.
+	for (const std::string& list : {std::string("Šareni Đaci.wav\nČekam te.wav\n"), std::string("Šareni Đaci.wav\nČekam te, noć i žuta ćuprija šuti, čežnja đačka.wav\ncaf\xE9.wav\n")}) {
+		const PlaylistFile read = parse_m3u(list, dir.generic_string());
+		ASSERT_GE(read.entries.size(), 2u);
+		EXPECT_EQ(read.entries[0].ref.path, dir.generic_string() + "/Šareni Đaci.wav");
+		if (read.entries.size() == 3) EXPECT_EQ(read.entries[2].ref.path, dir.generic_string() + "/café.wav");
+	}
+	fs::remove_all(dir);
+}
+
+// Only the names that can tell are looked for: among thousands in plain letters, in a folder whose own name is not,
+// the few with others. (And of those a bounded number: a list of 190,000 songs of another computer was read in ten
+// seconds, with three million looks for files; over a network that was most of an hour.)
+TEST(TextIn, TheFewNamesThatTellAreFoundInALongList) {
+	namespace fs = std::filesystem;
+	const fs::path dir = fs::temp_directory_path() / ("arietta-text-in-" + std::to_string(std::random_device{}())) / "Čitav album";
+	fs::create_directories(dir);
+	std::string list = "#EXTM3U\n";
+	for (int i = 0; i < 6000; ++i) list += i == 4321 ? "Ku\xE6" "a.flac\n" : "Song " + std::to_string(i) + ".flac\n";
+	std::ofstream(dir / "Kuća.flac") << "x";
+	const PlaylistFile read = parse_m3u(list, dir.generic_string());
+	ASSERT_EQ(read.entries.size(), 6000u);
+	EXPECT_EQ(read.entries[4321].ref.path, (dir / "Kuća.flac").generic_string());
+	fs::remove_all(dir.parent_path());
+}
+
+// The folder that every song of a list lies in may be the one name in it with letters of the old code page: the songs that
+// are there tell it, though the only one with such letters of its own is gone.
+TEST(TextIn, TheFolderOfAllTheSongsTellsTheCodePageToo) {
+	namespace fs = std::filesystem;
+	const fs::path dir = fs::temp_directory_path() / ("arietta-text-in-" + std::to_string(std::random_device{}()));
+	fs::create_directories(dir / "Kuća");
+	std::string list;
+	for (int i = 1; i <= 5; ++i) {
+		std::ofstream(dir / "Kuća" / (std::to_string(i) + ".flac")) << "x";
+		list += "Ku\xE6" "a/" + std::to_string(i) + ".flac\n";
+	}
+	for (const std::string more : {"", "Ku\xE6" "a/Mi\xE6" "o.flac\n", "Ku\xE6" "a/Gone.flac\n"}) {
+		const PlaylistFile read = parse_m3u(list + more, dir.generic_string());
+		ASSERT_EQ(read.entries.size(), more.empty() ? 5u : 6u);
+		EXPECT_EQ(read.entries[0].ref.path, (dir / "Kuća" / "1.flac").generic_string()) << more;
+	}
 	fs::remove_all(dir);
 }
 

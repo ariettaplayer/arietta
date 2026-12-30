@@ -605,6 +605,17 @@ TEST(Asio, ARateTheDriverDoesNotTakeIsResampled) {
 	EXPECT_EQ(fake.count("rate 48000"), 1u) << fake.said();
 }
 
+// A rate the driver says it takes and will not be set to: the music is resampled to one it takes, and not left unplayed.
+TEST(Asio, ARateTheDriverWillNotBeSetToIsResampled) {
+	FakeAsio fake("rate-set", "rates 48000,44100\nrefuse_set 44100\npace 4");
+	NEEDS_THE_STAND_IN(fake);
+	const Played p = play(counting_wav("asio-44k-refused.wav", 44100, 24, 44100), 20);
+	ASSERT_TRUE(p.ended);
+	EXPECT_TRUE(p.errors.empty()) << p.errors[0];
+	EXPECT_EQ(fake.count("rate 44100"), 0u) << fake.said();
+	EXPECT_EQ(fake.count("start"), 1u) << fake.said();           // at 48 kHz, where it is
+}
+
 // A driver that asks to be opened again (its settings changed in its own panel): it is, and the
 // music goes on where it was heard, nothing of it lost.
 TEST(Asio, ADriverThatAsksToBeOpenedAgain) {

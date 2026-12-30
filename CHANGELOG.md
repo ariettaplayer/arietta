@@ -4,6 +4,60 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Changes
 
+## 1.0.0 (2026-12-30)
+
+If you play to Arietta on another computer (`arietta-endpoint`), update both: 1.0.0 and older versions do not play together.
+
+If you come from 0.6.3 or older: the first start brings your library up to date, and older versions cannot open it
+afterwards. The library as it was stays beside it.
+
+**New**
+
+- **A new look**: what plays takes the page, with a large cover, what comes next, and the way of its sound beside it. Albums have
+  pages in the colour of their cover, and Home, Artists and Settings are calmer and easier to read.
+- **The visuals are drawn anew**, most of them by the graphics card: Neon Boulevard, whose two towers light a window for each note,
+  Neon Harbour, Soundstage as fine lines, the oscilloscope, bars, levels and VU meters of glass, Constellation with the names of
+  chords, Resonance, Album and Spectral landscape. Scales of frequencies say where they end, and Levels shows LUFS.
+- **Calm or Lively**: the visuals begin calm. Lively ones can flash many times a second, which can trigger seizures in people with
+  photosensitive epilepsy, so Arietta asks first.
+- **"Play straight to it"**: where your system keeps your DAC from getting exactly what is in the file, one button under
+  "Now playing" plays to it directly. If that makes it louder, the music waits until you press play.
+- **Players on the network** (televisions, receivers and other UPnP players) get each song by itself, with its title, cover and
+  length on their screen. One that does not play what it is sent is sent simpler forms by itself, and what it is sent at the most
+  is a choice under Settings, Output.
+- **The computer stays awake** while music plays. The screen still turns off as you have set it. You can switch this off in Settings,
+  General.
+- **Folders**: files are in the order of their numbers ("2" before "10"), words narrow a folder, and a folder can go into a playlist.
+- **First start**: "Choose a folder" asks for the folder at once.
+- **German and Croatian**: the player's messages, the way of the sound and the reasons when something does not play are in your
+  language too.
+
+**Better**
+
+- **Ripping**: more careful with drives that repeat audio from their memory. A track is only called accurate as far as something proves
+  it, what one database proved is never changed for another's word, and short silences a drive puts in place of damaged music are found.
+- **AirPlay** begins right after another output was used on the same receiver.
+- **Playing**: DSD keeps its own level beside levelled tracks, 384 and 768 kHz files play without gaps on devices of lower rates, and
+  mono files go through a room correction made for two loudspeakers.
+- **An output that fails in the middle of a song** no longer counts it as played to its end, and "play" goes on from there.
+- **Signal path**: noise, dither and filters switched on in PipeWire itself are named, and so are sound cards that encode to Dolby
+  Digital or DTS.
+- **Your library**: ratings and notes stay while a file cannot be opened, and what you put right for one recording is never written
+  into another.
+- **Equaliser files** with thousands separators ("1,000 Hz") are read as they are meant. Files with other filters for each side are
+  refused, with the reason.
+- **Files**: jumps in FLAC and Speex inside Ogg land where they should, and SACD images and DSDIFF files cut short play to the cut.
+  A cue sheet you open counts more than the one beside the file.
+- **Windows**: Arietta's level in the volume mixer is kept, links to folders no longer bring the same music twice, and a balance to one
+  side is named.
+- "Play next" of thousands of tracks is instant in a very long queue, and the list of outputs no longer jumps when players on the
+  network answer.
+- After a start or a stop, "next", "previous" and the place in the track go by the track that is shown.
+- **By the keyboard and with a screen reader**: the words of a song can be read to their end, long lists of outputs follow the keys, and
+  Levels says its readings.
+- `arietta-library` and `arietta-play` use the restored profile the window shows.
+- Many smaller faults.
+
 ## 0.6.5 (2026-12-25)
 
 If you come from 0.6.3 or older: the first start brings your library up to date, and older versions cannot open it
@@ -81,6 +135,10 @@ cannot open it afterwards. The library as it was stays beside it, as `library.db
 **To the rest of the house** (not fully tested yet)
 
 - **An endpoint of Arietta's own** comes back as loud as the slider says after its connection was lost, not at full volume.
+- **Network players and Chromecast show each track** with its title, artist, cover and time, and go on to the next one without a gap
+  where they can. Settings, Output, "Network player: tracks" changes how.
+- **More network players play what they are sent**: it says how long it is and is named as the player names it, as any file is. A
+  player that does not play it is sent other forms by itself, one after the other, until it plays or Arietta says what it tried.
 - **The pause and play keys of a network player's own remote** hold for Arietta too: paused there, it shows a pause, and the music
   goes on from the same place, whether you press play there or here. Some receivers began the song again while the time
   here ran on.

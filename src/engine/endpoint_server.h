@@ -75,6 +75,9 @@ private:
 	std::atomic<bool> stopping_{false};
 	std::atomic<int> greeting_{0};             // handshakes under way
 
+	// Held while a sender takes the endpoint, from ending the session before to the start of its own: one
+	// after the other, however many come at once. (Before mutex_.)
+	std::mutex taking_;
 	mutable std::mutex mutex_;                 // everything below
 	struct Known {
 		Key key{};
@@ -91,6 +94,7 @@ private:
 	// thousands of them, which anybody on the network can make in a minute, ended the endpoint.
 	struct Greeter {
 		std::thread thread;
+		std::string from;              // the address of who came
 		std::shared_ptr<std::atomic<bool>> over = std::make_shared<std::atomic<bool>>(false);
 	};
 	std::vector<Greeter> greeters_;

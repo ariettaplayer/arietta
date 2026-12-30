@@ -16,7 +16,8 @@ struct BluRayTrack {
 
 // Only chapter-per-clip playlists in a BDMV/STREAM folder. File names, never paths
 // supplied by the disc. Other videos can still be opened explicitly.
-std::map<std::string, BluRayTrack> bluray_tracks(const std::filesystem::path& folder);
+// `unsure`: a playlist is there and could not be read, so what is not among the clips may be one all the same.
+std::map<std::string, BluRayTrack> bluray_tracks(const std::filesystem::path& folder, bool* unsure = nullptr);
 
 std::vector<std::string> ordered_bluray_tracks(const std::filesystem::path& folder);
 

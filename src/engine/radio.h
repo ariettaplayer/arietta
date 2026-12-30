@@ -59,7 +59,9 @@ void set_station_times(const StationTimes& times);   // tests
 StationTimes station_times();
 
 // A station's source. Throws SourceError with the reason if no audio came in time.
-std::unique_ptr<Source> open_station(const std::string& url);
+// `song`: it is known to be a song (of the listener's own server): its end is its end, whether or not the
+// server said how long it is.
+std::unique_ptr<Source> open_station(const std::string& url, bool song = false);
 
 // A station named in a playlist file (m3u.h reads them all: M3U, PLS, XSPF), with its title.
 struct StationEntry {

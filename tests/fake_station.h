@@ -40,6 +40,8 @@ struct StationOptions {
 	std::string name;               // its "icy-name"
 	std::string genre;
 	uint64_t drop_after = 0;        // the first connection ends after so many frames of audio
+	uint64_t drop_after_return = 0; // and every later one after so many
+	int drops = 1 << 30;            // how many connections in all end so; those after them go on
 	uint64_t skip_on_return = 0;    // a listener who comes again finds it this many frames further on
 	uint32_t rate_on_return = 0;    // not 0: a listener who comes again finds it sending at this rate
 	bool empty_on_return = false;   // a listener who comes again gets a WAV's head and nothing in it
@@ -54,6 +56,8 @@ struct StationOptions {
 	// sent as `file_type`. The station's own counting WAV and what it says are not sent then.
 	std::vector<uint8_t> file;
 	std::string file_type = "application/octet-stream";
+	bool no_length = false;         // such a file sent without a word of how long it is
+	std::vector<uint8_t> file_on_return;   // not empty: what a listener who comes again gets in place of it
 	// A station of HTTP Live Streaming: segments listed in a playlist that grows as time goes on
 	// (three at once to begin with). Each segment is 0.96 s of MPEG audio (Layer II, 40 frames,
 	// made by FFmpeg's encoder) holding a tone of its own, `hls_tone(n)` Hz, so that a segment
@@ -74,6 +78,7 @@ public:
 	static constexpr unsigned kHlsFrames = 40;               // MPEG audio frames of 1152 samples a segment
 	static double hls_tone(uint64_t n) { return 400.0 + 100.0 * (double)(n % 30); }
 	int connections() const { return connections_.load(); }
+	uint64_t frames_sent() const { return frames_sent_.load(); }    // to every listener so far (not of `file` or `hls`)
 	std::string first_request() const {
 		std::lock_guard lock(mutex_);
 		return requests_.empty() ? std::string() : requests_.front();
@@ -110,7 +115,8 @@ private:
 	void send_file(arietta::net::Stream& c, const std::string& head) {
 		std::string folded = head;
 		std::transform(folded.begin(), folded.end(), folded.begin(), [](unsigned char x) { return (char)std::tolower(x); });
-		const uint64_t total = o_.file.size();
+		const std::vector<uint8_t>& file = connections_ > 1 && !o_.file_on_return.empty() ? o_.file_on_return : o_.file;
+		const uint64_t total = file.size();
 		uint64_t from = 0;
 		std::string answer = "HTTP/1.0 200 OK\r\nContent-Type: " + o_.file_type + "\r\n";
 		if (o_.ranges) {
@@ -127,11 +133,12 @@ private:
 			}
 			answer += "Accept-Ranges: bytes\r\n";
 		}
-		answer += "Content-Length: " + std::to_string(total - from) + "\r\n\r\n";
+		if (!o_.no_length) answer += "Content-Length: " + std::to_string(total - from) + "\r\n";
+		answer += "\r\n";
 		if (!c.write_all(answer.data(), answer.size(), 2000)) return;
 		for (uint64_t at = from; at < total && !stopping_;) {
 			const size_t n = (size_t)std::min<uint64_t>(65536, total - at);
-			if (!c.write_all(reinterpret_cast<const char*>(o_.file.data() + at), n, 2000)) return;
+			if (!c.write_all(reinterpret_cast<const char*>(file.data() + at), n, 2000)) return;
 			at += n;
 		}
 	}
@@ -265,6 +272,7 @@ private:
 		while (!stopping_) {
 			if (o_.length && sent >= o_.length) break;
 			if (which == 1 && o_.drop_after && sent >= o_.drop_after) break;
+			if (which > 1 && which <= o_.drops && o_.drop_after_return && sent - first >= o_.drop_after_return) break;
 			if (which == 1 && o_.stall_after && sent == o_.stall_after) {
 				const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(o_.stall_for);
 				while (!stopping_ && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -325,6 +333,7 @@ private:
 			if (!c.write_all(out.data(), out.size(), 2000)) return;
 			frame += n;
 			sent += n;
+			frames_sent_ += n;
 			if (!o_.length) {
 				std::lock_guard lock(mutex_);
 				next_frame_ = std::max(next_frame_, frame);
@@ -421,6 +430,7 @@ private:
 	arietta::net::Listener listener_;
 	std::atomic<bool> stopping_{false};
 	std::atomic<int> connections_{0};
+	std::atomic<uint64_t> frames_sent_{0};
 	mutable std::mutex mutex_;
 	std::vector<std::string> requests_;
 	std::vector<std::thread> talks_;

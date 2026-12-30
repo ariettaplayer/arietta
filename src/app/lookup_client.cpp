@@ -64,7 +64,6 @@ QString place(const std::string& code) {
 
 // What comes back from the catalogue says it is from Arietta. The catalogue asks for an
 // address to write to besides; the project has none until it is published.
-QByteArray agent() { return web_agent(); }
 
 }  // namespace
 
@@ -219,9 +218,7 @@ void Lookup::ask(const QUrl& url, std::function<void(int, const QByteArray&)> an
 			emit changed();
 			return;
 		}
-		QNetworkRequest request(url);
-		request.setHeader(QNetworkRequest::UserAgentHeader, agent());
-		request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+		QNetworkRequest request = web_request(url);
 		request.setTransferTimeout(needed ? 20000 : 45000);         // a large picture from a slow archive takes its time
 		QNetworkReply* reply = net_.get(request);
 		// The answer is read as it comes, and let go of once it is larger than any taken here (or at
@@ -269,12 +266,13 @@ void Lookup::ask(const QUrl& url, std::function<void(int, const QByteArray&)> an
 				emit changed();
 				return;
 			}
-			if (status == 0 && !needed) {
+			const bool unheard = status == 0 || web_broke_off(reply);      // half an answer is none
+			if (unheard && !needed) {
 				answered(0, {});
 				emit changed();
 				return;
 			}
-			if (status == 0) {
+			if (unheard) {
 				fail(Lookup::tr("The catalogue could not be reached (%1). Is this computer on the internet?").arg(reply->errorString()));
 				return;
 			}
@@ -282,6 +280,16 @@ void Lookup::ask(const QUrl& url, std::function<void(int, const QByteArray&)> an
 			emit changed();
 		});
 	});
+}
+
+// How an edition fits the listener's album, in the window's language.
+QString Lookup::fit_words(const LookupFit& fit, bool this_disc) {
+	if (this_disc) return tr("this very disc, by its table of contents");
+	QStringList said;
+	if (fit.listed > 0 && fit.have > 0)
+		said << (fit.listed == fit.have ? tr("%n track(s), as yours", "", fit.listed) : tr("%n track(s) (yours has %1)", "", fit.listed).arg(fit.have));
+	if (fit.seconds > 0) said << (fit.close ? tr("lengths within %n second(s)", "", fit.seconds) : tr("lengths differ by up to %n second(s)", "", fit.seconds));
+	return said.join(QStringLiteral("; "));
 }
 
 QVariantList Lookup::editions() const {
@@ -296,7 +304,7 @@ QVariantList Lookup::editions() const {
 		if (!r.label.empty()) line.push_back(text(r.label));
 		if (!r.status.empty() && r.status != "Official") line.push_back(text(r.status).toLower());
 		out.push_back(QVariantMap{{"id", text(r.id)}, {"title", text(r.title)}, {"artist", text(r.artist)}, {"line", line.join(QStringLiteral("  ·  "))}, {"fit", fits_[i].score},
-		                          {"words", text(fits_[i].words)}, {"chosen", text(r.id) == chosen_id_}, {"thisDisc", r.exact_disc}});
+		                          {"words", fit_words(fits_[i], r.exact_disc)}, {"chosen", text(r.id) == chosen_id_}, {"thisDisc", r.exact_disc}});
 	}
 	return out;
 }
@@ -387,7 +395,6 @@ void Lookup::findDisc(const QString& discId, const QString& toc, const LookupAlb
 			LookupFit fit = lookup_fit(mine_, r);
 			if (r.exact_disc) {
 				fit.score = std::max(fit.score, 99);
-				fit.words = "this very disc, by its table of contents";
 			}
 			all.emplace_back(std::move(r), std::move(fit));
 		}
@@ -548,6 +555,7 @@ void Lookup::tryPicture(const QString& id, QStringList places) {
 		if (!out.open(QIODevice::WriteOnly) || out.write(body) != body.size()) return;
 		out.close();
 		chosen_["picture"] = file;
+		chosen_["pictureUrl"] = QUrl::fromLocalFile(file);
 		chosen_["pictureSize"] = QStringLiteral("%1 \u00d7 %2").arg(picture.width()).arg(picture.height());
 	}, 0, false);
 }

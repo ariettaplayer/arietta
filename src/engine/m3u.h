@@ -54,6 +54,7 @@ struct PlaylistFile {
 	std::string name;                  // "#PLAYLIST:", XSPF's title, if there is one
 	std::vector<PlaylistFileEntry> entries;
 	int passed_over = 0;               // lines that name something Arietta does not play
+	bool too_long = false;             // it names more than any list of music does (200,000 entries, or 64 MiB): read as far as that
 };
 
 // By the ending of the name: ".m3u", ".m3u8", ".pls" or ".xspf".
@@ -83,6 +84,6 @@ std::string format_pls(const PlaylistFile& list, const std::string& folder);
 std::string format_xspf(const PlaylistFile& list, const std::string& folder);
 // Written beside the target first and moved into place, so that a failure leaves the old file.
 bool write_m3u(const std::string& path, const PlaylistFile& list, std::string* error = nullptr);
-bool write_playlist(const std::string& path, const PlaylistFile& list, std::string* error = nullptr);   // of the kind its ending says
+bool write_playlist(const std::string& path, const PlaylistFile& list, std::string* error = nullptr, bool free = false);   // of the kind its ending says; `free`: only where nothing has the name
 
 }  // namespace arietta

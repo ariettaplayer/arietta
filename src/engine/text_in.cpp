@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/text_in.h"
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 
@@ -189,13 +190,61 @@ std::string western_to_utf8(std::string_view s) {
 
 namespace {
 
-// `sure`: the text says what it is written in (a mark, or being valid UTF-8); otherwise what
-// comes back is the likeliest reading.
-std::string read(std::string_view s, bool& sure) {
-	sure = true;
+// UTF-8 with a fault or two in it (a name of another code page in a list made with "find", a text cut in
+// its last letter, a sign beyond the first plane written as its two halves of UTF-16): read as UTF-8, and
+// only what is faulty as Windows-1252. False where it is no such text: ten letters of two bytes and more
+// to each faulty byte, or no fault but a cut at the very end.
+bool mended_utf8(std::string_view s, std::string& out, bool said_so = false) {
+	size_t good = 0, faulty = 0;
+	bool cut = false;
+	const auto half = [&](size_t i, unsigned char least, unsigned char most) {      // of a pair, in three bytes
+		return i + 2 < s.size() && (unsigned char)s[i] == 0xED && (unsigned char)s[i + 1] >= least && (unsigned char)s[i + 1] <= most && ((unsigned char)s[i + 2] & 0xC0) == 0x80;
+	};
+	out.clear();
+	for (size_t i = 0; i < s.size();) {
+		if (const size_t n = utf8_length(s, i)) {
+			good += n > 1;
+			out.append(s.substr(i, n));
+			i += n;
+			continue;
+		}
+		if (half(i, 0xA0, 0xAF) && half(i + 3, 0xB0, 0xBF)) {
+			const auto bits = [&](size_t at) { return (unsigned)((unsigned char)s[at + 1] & 0x0F) << 6 | (unsigned)((unsigned char)s[at + 2] & 0x3F); };
+			append_utf8(out, 0x10000 + (bits(i) << 10) + bits(i + 3));
+			++good;
+			i += 6;
+			continue;
+		}
+		// A letter begun and not ended by the end of the text is left out.
+		const unsigned char c = (unsigned char)s[i];
+		const size_t whole = c >= 0xF0 && c < 0xF5 ? 4 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
+		if (whole && s.size() - i < whole && std::all_of(s.begin() + (ptrdiff_t)i + 1, s.end(), [](char x) { return ((unsigned char)x & 0xC0) == 0x80; })) {
+			cut = true;
+			break;
+		}
+		++faulty;
+		out += western_to_utf8(s.substr(i, 1));
+		++i;
+	}
+	return good > 0 && (said_so || (faulty == 0 ? !cut || good > 1 : good >= 10 * faulty));
+}
+
+// How sure a reading is: the text says what it is written in (a mark, or letters of three bytes that are UTF-8's);
+// or it is UTF-8 throughout by letters of two bytes, which a short text in one of the code pages of the East may be by
+// chance; or what comes back is the likeliest reading.
+enum class Sure { Yes, Almost, No };
+
+bool has_long_letters(std::string_view s) {
+	return std::any_of(s.begin(), s.end(), [](char c) { return (unsigned char)c >= 0xE0; });
+}
+
+std::string read(std::string_view s, Sure& sure) {
+	sure = Sure::Yes;
 	if (s.substr(0, 3) == "\xEF\xBB\xBF") {
 		s.remove_prefix(3);
 		if (valid_utf8(s)) return std::string(s);
+		// (It says that it is UTF-8: one letter of it is enough to be believed.)
+		if (std::string mended; mended_utf8(s, mended, true)) return mended;
 	} else if (s.substr(0, 2) == "\xFF\xFE") {
 		return from_utf16(s.substr(2), false);
 	} else if (s.substr(0, 2) == "\xFE\xFF") {
@@ -203,8 +252,12 @@ std::string read(std::string_view s, bool& sure) {
 	} else if (const int order = unmarked_utf16(s)) {
 		return from_utf16(s, order == 2);
 	}
-	if (valid_utf8(s)) return std::string(s);
-	sure = false;
+	if (valid_utf8(s)) {
+		if (!has_long_letters(s) && std::any_of(s.begin(), s.end(), [](char c) { return (unsigned char)c >= 0x80; })) sure = Sure::Almost;
+		return std::string(s);
+	}
+	sure = Sure::No;
+	if (std::string mended; mended_utf8(s, mended)) return mended;
 #if ARIETTA_HAVE_UCHARDET
 	std::string out;
 	if (detected(s, out)) return out;
@@ -212,28 +265,64 @@ std::string read(std::string_view s, bool& sure) {
 	return western_to_utf8(s);
 }
 
-size_t how_many_are_there(const std::vector<std::string>& files) {
+// Which of the files a text names tell how it is to be read: those with letters beyond ASCII behind what is the same
+// in all of them (the folder they lie in is not the text's). So many at most, from all of the list: each is looked for
+// under every code page, and a long list from another computer was looked for three million times.
+constexpr size_t kMostLooks = 500, kMostWhereAlmostSure = 50, kMostOfTheOthers = 20;
+std::vector<size_t> those_that_tell(const std::vector<std::string>& files, size_t most) {
+	if (files.empty()) return {};
+	const auto beyond_ascii = [](char c) { return (unsigned char)c >= 0x80; };
+	size_t same = files[0].size();
+	for (const std::string& file : files) same = (size_t)(std::mismatch(files[0].begin(), files[0].begin() + (ptrdiff_t)same, file.begin(), file.end()).first - files[0].begin());
+	std::vector<size_t> tell;
+	for (const size_t from : {files.size() > 1 ? same : 0, size_t(0)}) {
+		for (size_t i = 0; i < files.size(); ++i)
+			if (std::any_of(files[i].begin() + (ptrdiff_t)from, files[i].end(), beyond_ascii)) tell.push_back(i);
+		if (!tell.empty()) break;
+	}
+	const auto some_of = [](const std::vector<size_t>& all, size_t n) {
+		if (all.size() <= n) return all;
+		std::vector<size_t> some;
+		for (size_t k = 0; k < n; ++k) some.push_back(all[k * all.size() / n]);
+		return some;
+	};
+	std::vector<size_t> asked = some_of(tell, most);
+	// What is the same in all of them may be the text's after all (every song in one folder it names), and the few with
+	// letters of their own behind it may be gone: a few of the others are asked for too.
+	if (std::any_of(files[0].begin(), files[0].begin() + (ptrdiff_t)same, beyond_ascii)) {
+		std::vector<size_t> others;
+		for (size_t i = 0, k = 0; i < files.size(); ++i) {
+			while (k < tell.size() && tell[k] < i) ++k;
+			if (k == tell.size() || tell[k] != i) others.push_back(i);
+		}
+		for (const size_t i : some_of(others, kMostOfTheOthers)) asked.push_back(i);
+	}
+	return asked;
+}
+
+size_t how_many_are_there(const std::vector<std::string>& files, const std::vector<size_t>& which) {
 	size_t there = 0;
 	std::error_code ec;
-	for (const std::string& file : files) there += std::filesystem::exists(file, ec) ? 1 : 0;
+	for (const size_t i : which) there += i < files.size() && std::filesystem::exists(files[i], ec) ? 1 : 0;
 	return there;
 }
 
 }  // namespace
 
 std::string text_to_utf8(std::string_view s) {
-	bool sure = false;
+	Sure sure;
 	return read(s, sure);
 }
 
 std::string text_to_utf8(std::string_view s, const NamedFiles& named) {
-	bool sure = false;
+	Sure sure;
 	std::string best = read(s, sure);
-	if (sure || !named) return best;
+	if (sure == Sure::Yes || !named) return best;
 #if ARIETTA_HAVE_ICONV
 	const std::vector<std::string> files = named(best);
-	size_t most = how_many_are_there(files);
-	if (most == files.size()) return best;
+	const std::vector<size_t> which = those_that_tell(files, sure == Sure::Almost ? kMostWhereAlmostSure : kMostLooks);
+	size_t most = how_many_are_there(files, which);
+	if (most == which.size()) return best;
 	// The code pages of Windows first (most such files were written there), then those of
 	// other systems of the time. A reading that finds no more files than one before it
 	// does not take its place.
@@ -242,7 +331,7 @@ std::string text_to_utf8(std::string_view s, const NamedFiles& named) {
 	                         "CP850", "CP852", "CP866", "CP437", "MACINTOSH"}) {
 		std::string reading;
 		if (!convert(name, s, reading) || !valid_utf8(reading)) continue;
-		const size_t there = how_many_are_there(named(reading));
+		const size_t there = how_many_are_there(named(reading), which);
 		if (there > most) {
 			most = there;
 			best = std::move(reading);

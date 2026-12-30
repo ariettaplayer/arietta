@@ -61,7 +61,14 @@
 //                        a jump or a resume takes to be heard: 0.25 to 4 (default 0.5; more where the
 //                        receiver says it needs more). Shorter needs a network that delays and loses less
 //     --player-as HOW    wav (the default) or l16 (bare samples of 16 bits, for a player that takes no WAV)
-//     --player-rate HZ   send nothing above this rate (the default: 192000)
+//     --player-tracks HOW  how a player on the network or a Cast device is given the tracks: each (the default: by
+//                        itself, with its title and length), joined (those that run on into each other as one piece
+//                        until the player has shown that it goes from one to the next without a gap), or one (all in
+//                        one stream)
+//     --player-rate HZ   send nothing above this rate to a player on the network or a Cast device (the default:
+//                        192000, for Cast 96000; DSD made into PCM goes at 88200 or 96000 unless this says more)
+//     --player-bits N    send it no more bits than 16 or 24 (the default: 24). For one that shows an error or
+//                        stays silent: --player-rate 48000 --player-bits 16
 //     --player-dsd HOW   DSD to a player that says it takes DSD files: auto (the default: as DSD, in the
 //                        form of a DSF file, else of a DSDIFF file), dsf, dff, or off (always as PCM)
 //     --multichannel     prefer the multichannel area of SACD ISOs
@@ -191,16 +198,14 @@
 #include "library/bluray.h"
 #include "library/library.h"
 #include "library/paths.h"
+#include "library/probe.h"
+#include "library/profile_backup.h"
 #include "library/text.h"
 
 using namespace arietta;
 namespace fs = std::filesystem;
 
 namespace {
-
-const std::set<std::string> kAudioExt = {".dsf", ".dff", ".iso", ".flac", ".wav", ".aif", ".aiff", ".alac", ".m4a", ".m4b",
-                                         ".mp3", ".mp2", ".ogg", ".oga", ".opus", ".ape", ".wv", ".wma", ".aac", ".mka",
-                                         ".tta", ".mpc", ".ac3", ".dts", ".caf", ".w64", ".shn", ".spx"};
 
 std::string ext_of(const fs::path& p) {
 	std::string e = p.extension().generic_string();
@@ -220,7 +225,7 @@ void collect(const fs::path& p, std::vector<std::string>& out) {
 		}
 		std::sort(entries.begin(), entries.end());
 		for (auto& e : entries) collect(e, out);
-	} else if (kAudioExt.count(ext_of(p))) {
+	} else if (std::string name; listed_name(p.filename(), name) && is_audio_file(name)) {    // what the library and the window take from a folder
 		out.push_back(p.generic_string());
 	}
 }
@@ -576,7 +581,8 @@ int queue_from_library(Library& library, const std::string& album, const std::st
 			for (const PlaylistRow& p : library.playlists()) std::fprintf(stderr, "  %6lld  %s  (%d entries)\n", (long long)p.id, p.name.c_str(), p.entries);
 			return 1;
 		}
-		for (const PlaylistEntry& e : library.playlist_entries(id)) tracks.push_back(e.track.ref());
+		for (const PlaylistEntry& e : library.playlist_entries(id))
+			if (!e.taken) tracks.push_back(e.track.ref());         // (another song lies at that one's path)
 	}
 	// An album's tracks in the form asked for: the stereo one, or with --multichannel the other where there is one.
 	const auto add_album = [&](int64_t id) {
@@ -685,8 +691,9 @@ int main(int argc, char** argv) {
 	double self_test_level = -40;
 	uint32_t self_test_rate = 0;
 	unsigned self_test_bits = 0;
-	std::string player_at, cast_at_where, airplay_at_where, endpoint_at, pair_figures, player_as = "wav", player_dsd = "auto";
+	std::string player_at, cast_at_where, airplay_at_where, endpoint_at, pair_figures, player_as = "wav", player_dsd = "auto", player_tracks = "each";
 	uint32_t player_rate = 0;
+	unsigned player_bits = 0;
 	std::string alsa_device, asio_driver;
 	double lead_in = -1;   // as the output needs
 	double airplay_delay = 0.5;
@@ -731,7 +738,7 @@ int main(int argc, char** argv) {
 		else if (s == "--probe") want_probe = true;
 		else if (s == "--decode-only") want_decode = true;
 		else if (s == "--check") want_check = true;
-		else if ((s == "--files0-from" || s == "--target" || s == "--alsa" || s == "--direct" || s == "--asio" || s == "--lead-in" || s == "--player" || s == "--cast" || s == "--airplay" || s == "--airplay-delay" || s == "--endpoint" || s == "--pair" || s == "--player-as" || s == "--player-rate" || s == "--player-dsd" || s == "--dsd" || s == "--streams" || s == "--resample" || s == "--bits" || s == "--volume" || s == "--downmix" || s == "--deemphasis" || s == "--noise-shaping" || s == "--crossfade" || s == "--mix-levels" || s == "--dsd-filter" || s == "--dsd-gain" || s == "--loudness-target" || s == "--loudness" || s == "--eq" || s == "--convolve" || s == "--crossfeed" || s == "--speed" || s == "--pitch" || s == "--to-dsd" || s == "--modulator" || s == "--filter" || s == "--upsample-to" ||
+		else if ((s == "--files0-from" || s == "--target" || s == "--alsa" || s == "--direct" || s == "--asio" || s == "--lead-in" || s == "--player" || s == "--cast" || s == "--airplay" || s == "--airplay-delay" || s == "--endpoint" || s == "--pair" || s == "--player-as" || s == "--player-tracks" || s == "--player-rate" || s == "--player-bits" || s == "--player-dsd" || s == "--dsd" || s == "--streams" || s == "--resample" || s == "--bits" || s == "--volume" || s == "--downmix" || s == "--deemphasis" || s == "--noise-shaping" || s == "--crossfade" || s == "--mix-levels" || s == "--dsd-filter" || s == "--dsd-gain" || s == "--loudness-target" || s == "--loudness" || s == "--eq" || s == "--convolve" || s == "--crossfeed" || s == "--speed" || s == "--pitch" || s == "--to-dsd" || s == "--modulator" || s == "--filter" || s == "--upsample-to" ||
 		          s == "--album" || s == "--artist" || s == "--find" || s == "--playlist" || s == "--where" || s == "--library" || s == "--capture" ||
 		          s == "--self-test-level" || s == "--self-test-rate" || s == "--self-test-bits") && a + 1 >= argc) {
 			std::fprintf(stderr, "arietta-play: %s needs a value\n%s\n", s.c_str(), usage);
@@ -799,7 +806,9 @@ int main(int argc, char** argv) {
 		else if (s == "--endpoint") endpoint_at = argv[++a];
 		else if (s == "--pair") pair_figures = argv[++a];
 		else if (s == "--player-as") player_as = argv[++a];
+		else if (s == "--player-tracks") player_tracks = argv[++a];
 		else if (s == "--player-rate") player_rate = (uint32_t)std::atol(argv[++a]);
+		else if (s == "--player-bits") player_bits = (unsigned)std::atoi(argv[++a]);
 		else if (s == "--player-dsd") player_dsd = argv[++a];
 		else if (s == "--eq") {
 			equaliser = std::make_shared<EqProfile>();
@@ -1220,7 +1229,15 @@ int main(int argc, char** argv) {
 	std::vector<int64_t> library_ids;                              // per track of the queue; 0: not in the library
 	{
 		const bool asked = !want_album.empty() || !want_artist.empty() || !want_find.empty() || !want_playlist.empty() || !want_where.empty();
-		if (library_file.empty()) library_file = default_library_path(false);
+		if (library_file.empty()) {
+			// (The one the window shows. Where that cannot be told, none: plays would be counted in another.)
+			try {
+				library_file = library_in_use(false);
+			} catch (const std::exception& e) {
+				std::fprintf(stderr, "arietta-play: the library is left out: %s\n", e.what());
+				if (asked) return 1;
+			}
+		}
 		std::error_code ec;
 		if (fs::exists(library_file, ec)) {
 			try {
@@ -1255,6 +1272,24 @@ int main(int argc, char** argv) {
 	// own ALSA device counts as a device with a clock (soft cuts, a receiver's signal kept).
 	const char* clock_text = std::getenv("ARIETTA_ALSA_TRUST_CLOCK");
 	const bool trust_clock = clock_text && *clock_text == '1';
+	// What a player on the network is sent at the most and how it is given the tracks, where that was said.
+	const auto at_most = [&](UpnpOutput::Options& to) {
+		if ((player_rate != 0 && player_rate < 44100) || (player_bits != 0 && player_bits != 16 && player_bits != 24)) {
+			std::fprintf(stderr, "arietta-play: --player-rate takes 44100 or more, --player-bits 16 or 24\n");
+			return false;
+		}
+		if (player_rate != 0) {
+			to.highest_rate = to.talk ? std::min(player_rate, to.highest_rate) : player_rate;
+			to.most_from_dsd = player_rate;
+		}
+		if (player_bits != 0) to.most_bits = player_bits;
+		if (player_tracks != "each" && player_tracks != "joined" && player_tracks != "one") {
+			std::fprintf(stderr, "arietta-play: --player-tracks takes each, joined or one\n");
+			return false;
+		}
+		to.tracks = player_tracks;
+		return true;
+	};
 	std::unique_ptr<Output> output;
 	if (!endpoint_at.empty()) {
 		EndpointOutput::Options to;
@@ -1297,6 +1332,7 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		UpnpOutput::Options to = cast_output_options(device);
+		if (!at_most(to)) return 2;
 		if (device.address == "127.0.0.1") {
 			to.only_here = true;
 			to.port = 0;
@@ -1320,7 +1356,7 @@ int main(int argc, char** argv) {
 			return 2;
 		}
 		to.dsd_as = player_dsd;
-		if (player_rate >= 44100) to.highest_rate = player_rate;
+		if (!at_most(to)) return 2;
 		std::printf("playing to %s over the network; it keeps its own volume\n", to.player.name.c_str());
 		output = std::make_unique<UpnpOutput>(to);
 	} else {

@@ -27,6 +27,10 @@
 // and the endpoint proves it too, so neither side can be stood in for. Five wrong figures shut
 // pairing for a minute, ten until the endpoint makes new ones. Messages are framed as a length
 // (four bytes, little-endian), a kind (one byte) and the body; nothing longer than `kLargest`.
+//
+// **What must be there for a stream to be right comes with the stream**: a stream is opened with the
+// volume it is to begin at, in one message, whatever of the control connection is late or lost. Either side
+// that cannot say what of a message has arrived ends the session (both connections), and begins another.
 #include <array>
 #include <cstdint>
 #include <string>
@@ -42,7 +46,10 @@
 namespace arietta::endpoint {
 
 constexpr uint16_t kPort = 19871;
-constexpr uint16_t kVersion = 1;
+// 2 since 1.0.0: a stream is opened with its volume. In version 1 (0.4.0 to 0.6.5) the volume came by the
+// control connection alone, and nothing said whether one was on its way: a stream could begin at full
+// volume for a listener who had silenced it. So the two versions do not speak to each other, and say so.
+constexpr uint16_t kVersion = 2;
 constexpr uint32_t kLargest = (1u << 20) + 64;    // a message, kind and body
 constexpr size_t kPiece = 32 << 10;              // samples in one message at most
 
@@ -75,17 +82,17 @@ enum class Kind : uint8_t {
 	// Control, sender to endpoint:
 	Discard = 10,    // the new generation
 	Pause = 11,      // 1 or 0
-	Gain = 12,       // the volume as a factor
-	AskCaps = 13,
+	Gain = 12,       // the volume as a factor, and its number: of two, the one of the higher number holds
+	AskCaps = 13,    // the number of this question
 	Bye = 14,
 	Ping = 15,       // "still here", every two seconds
 	// Control, endpoint to sender:
 	Opened = 20,     // stream, 1 or 0, words, can be tried again, moved
 	Status = 21,     // see Status
 	Path = 22,       // stream, OutputPath
-	Caps = 23,       // DeviceCaps
+	Caps = 23,       // the number of the question, DeviceCaps
 	// Audio, sender to endpoint, in order:
-	Open = 30,       // stream, AudioFormat
+	Open = 30,       // stream, AudioFormat, the volume and its number (as Gain's): nothing is heard at another
 	Samples = 31,    // generation, CRC-32, the bytes
 	Finish = 32,     // generation, which "finish" it is
 	Softly = 33,     // generation
@@ -105,6 +112,7 @@ struct Status {
 	uint32_t finish = 0;       // the last "finish" taken
 	bool finished = false;     // ... and everything before it has been played, nothing written since
 	double starved = 0;
+	uint32_t taken = 0;        // messages of the audio connection taken from it in this session
 	bool failed = false, can_retry = false;
 	std::string error, moved;
 };
@@ -117,6 +125,12 @@ void put(wire::Writer& w, const OutputPath& p);
 bool take(wire::Reader& r, OutputPath& p);
 void put(wire::Writer& w, const Status& s);
 bool take(wire::Reader& r, Status& s);
+
+// What an endpoint that has not this Arietta's key says to it (part of the protocol: it is known by it).
+inline constexpr const char* kUnknownSender = "This endpoint does not know this Arietta: pair it with the figures the endpoint shows.";
+
+// One message as it goes over the connection; empty where it is longer than one may be.
+std::vector<uint8_t> message_of(Kind kind, const std::vector<uint8_t>& body);
 
 // Sends one message (all of it, or false). Callers that share a connection between threads
 // hold a lock around it.
@@ -138,6 +152,12 @@ private:
 	std::vector<uint8_t> have_;
 	bool broken_ = false;
 };
+
+// The keys files of both sides: lines of text, written for their owner alone, whole or not at all.
+// `text` is empty where there is no such file; false: there is one, and it cannot be read (what it
+// holds must not be written over then).
+bool read_keys_file(const std::string& file, std::string& text);
+bool write_keys_file(const std::string& file, const std::string& text);
 
 // Takes apart what can arrive (for the fuzzer): every kind of message's body, read as the two
 // sides read it. Never fails on anything.

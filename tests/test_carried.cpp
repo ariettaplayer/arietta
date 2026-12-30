@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <random>
 
 #include "dolby_test_frames.h"
@@ -289,6 +290,30 @@ TEST(Carried, AJumpIntoALongStretchWithoutFramesGivesItsSilenceAsItGoes) {
 
 // A plain FLAC of 16-bit stereo is handed on as it came, every byte (the first seconds were
 // looked at), and jumps as before.
+// What was given is let go of: a disc in one file is not kept whole in memory as it plays.
+TEST(Carried, WhatWasHeardIsNotKept) {
+	const Bytes one = dolby_test::dts_cd(cd_frames(10.0, 41));
+	Bytes pcm;
+	for (int i = 0; i < 18; ++i) pcm.insert(pcm.end(), one.begin(), one.end());                // three minutes: 190 MB decoded
+	const std::unique_ptr<Source> src = open_source({test_files::write_file("dts-cd-long.wav", test_files::wav(2, 44100, 16, pcm))});
+	ASSERT_EQ(src->format().channels, 6u);
+	const auto resident = [] {
+		std::ifstream in("/proc/self/statm");
+		size_t all = 0, here = 0;
+		in >> all >> here;
+		return here * 4096;
+	};
+	std::vector<uint8_t> piece(52920);
+	for (int i = 0; i < 20; ++i) src->read(piece.data(), piece.size());
+	const size_t before = resident();
+	uint64_t got = 0;
+	while (const size_t n = src->read(piece.data(), piece.size())) got += n;
+	EXPECT_GT(got, 150u << 20);
+#if !defined(__SANITIZE_ADDRESS__)                                                              // (which keeps what was given back)
+	if (before > 0) EXPECT_LT(resident(), before + (48u << 20));
+#endif
+}
+
 TEST(Carried, MusicIsLeftAsItIs) {
 	std::mt19937 rng(12);
 	Bytes pcm(44100 * 4 * 3);

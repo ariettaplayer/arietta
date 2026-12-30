@@ -4,6 +4,7 @@
 // so that what is checked is not what the same library wrote a moment before; and, where the
 // ffmpeg program is at hand, on the kinds of file the tests cannot write themselves.
 #include <gtest/gtest.h>
+#include <taglib.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -14,10 +15,12 @@
 #include <vector>
 
 #include <asffile.h>
+#include <asftag.h>
 #include <dsffile.h>
 #include <id3v2tag.h>
 #include <mp4file.h>
 #include <popularimeterframe.h>
+#include <tpropertymap.h>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -33,7 +36,7 @@
 #endif
 
 #include "engine/source.h"
-#include "library/file_swap.h"
+#include "engine/file_swap.h"
 #include "library/flac_tags.h"
 #include "library/probe.h"
 #include "library/tag_writer.h"
@@ -258,6 +261,39 @@ TEST(TagWriter, NamesGoIntoAFlacFileAndNothingElseChanges) {
 	EXPECT_EQ(audio_of(path), audio);
 }
 
+// Changed by another program while its copy was made, as long as it was and with the time it had: that change was
+// gone with the file.
+TEST(TagWriter, AChangeThatLeavesLengthAndTimeIsSeen) {
+	const Folder folder("tw-same-time");
+	const std::string path = folder.put("song.flac", test_files::flac_with({{4, test_files::vorbis_comments({{"TITLE", "Old"}, {"ARTIST", "Ann"}})}}));
+	const auto time = fs::last_write_time(path);
+	for (const int when : {2, 3, 4}) {
+		SCOPED_TRACE(when);
+		int asked = 0;
+		bool changed = false;
+		const NamesWrite done = write_names(path, {{"title", when % 2 ? "New" : "Newer"}}, [&] {
+			if (++asked != when) return false;
+			std::ifstream in(path, std::ios::binary);
+			std::string bytes((std::istreambuf_iterator<char>(in)), {});
+			in.close();
+			const size_t at = bytes.find("Ann");
+			if (at == std::string::npos) return false;
+			bytes.replace(at, 3, "Bea");
+			std::fstream out(path, std::ios::binary | std::ios::in | std::ios::out);
+			out.write(bytes.data(), (std::streamsize)bytes.size());
+			out.close();
+			fs::last_write_time(path, time);
+			return !(changed = true);
+		});
+		if (!changed) continue;
+		EXPECT_FALSE(done.ok);
+		EXPECT_EQ(tags_of(path).artist, "Bea") << "the other program's change is gone";
+		EXPECT_EQ(folder.names(), (Names{"song.flac"}));
+		folder.put("song.flac", test_files::flac_with({{4, test_files::vorbis_comments({{"TITLE", "Old"}, {"ARTIST", "Ann"}})}}));
+		fs::last_write_time(path, time);
+	}
+}
+
 // An MP3 file with the tag most of them have: its version stays, no second tag is added at the
 // file's end, and what the tag carries besides names is carried on.
 TEST(TagWriter, AnId3TagKeepsItsVersionAndGetsNoSecondTag) {
@@ -402,6 +438,129 @@ TEST(TagWriter, OlderTagsAreKeptInStepAndNoneIsAdded) {
 	EXPECT_EQ(t.track, 7);
 	EXPECT_EQ(audio_of(bare), bare_audio);
 	EXPECT_EQ(folder.names(), (Names{"bare.mp3", "both.mp3"}));
+}
+
+// An ID3v1 tag has room for a track's number and a year, whatever form they are typed in.
+TEST(TagWriter, AnOldTagKeepsItsTrackAndYear) {
+	const Folder folder("tw-id3v1-forms");
+	Bytes both = test_files::mp3_tagged(test_files::id3_tag({text3("TIT2", "Title"), text3("TRCK", "3/12"), text3("TYER", "1999")}, 3));
+	Bytes old = id3v1("Title", "Artist", "Album");
+	old[125] = 0;
+	old[126] = 3;                                               // its track, as ID3v1.1 has it
+	both.insert(both.end(), old.begin(), old.end());
+	const std::string path = folder.put("both.mp3", both);
+	const auto tail = [&] {
+		const Bytes now = bytes_of(path);
+		return Bytes(now.end() - 128, now.end());
+	};
+	NamesWrite done = write_names(path, {{"title", "Other"}});
+	ASSERT_TRUE(done.ok) << done.problem;
+	EXPECT_EQ(tail()[126], 3);
+	done = write_names(path, {{"track", "4"}, {"date", "1973-05-01"}});
+	ASSERT_TRUE(done.ok) << done.problem;
+	const Bytes now = tail();
+	EXPECT_EQ(now[126], 4);
+	EXPECT_EQ(std::string(now.begin() + 93, now.begin() + 97), "1973");
+	EXPECT_EQ(tags_of(path).track, 4);
+}
+
+// An old tag has 128 bytes, and only those of the names asked about change: not its comment's last two letters,
+// which lie where a newer form of it has the track's number, nor what lies behind a name's end, nor a genre with
+// a number nobody has a name for. A number for the track is written only where there is room for one.
+TEST(TagWriter, NothingElseOfAnOldTagChanges) {
+	const Folder folder("tw-id3v1-bytes");
+	struct Case {
+		const char* name;
+		Bytes comment;                 // bytes 97 to 126
+		uint8_t genre;
+		bool room;                     // for a track's number
+	};
+	const std::string full = "1234567890123456789012345678XY", one_short = "12345678901234567890123456789";
+	Bytes with_track(30, 0), nothing(30, 0), behind(30, 0);
+	std::copy_n("Short", 5, with_track.begin());
+	with_track[29] = 9;
+	std::copy_n("Ends", 4, behind.begin());
+	std::copy_n("left over", 9, behind.begin() + 8);
+	const Case cases[] = {
+		{"a full comment", Bytes(full.begin(), full.end()), 13, false},
+		{"one letter less", [&] { Bytes b(one_short.begin(), one_short.end()); b.push_back(0); return b; }(), 13, false},
+		{"a track's number", with_track, 200, true},
+		{"nothing", nothing, 255, true},
+		{"something behind its end", behind, 13, true},
+	};
+	const auto tail = [](const std::string& path) {
+		const Bytes now = bytes_of(path);
+		return Bytes(now.end() - std::min<ptrdiff_t>(128, (ptrdiff_t)now.size()), now.end());
+	};
+	const auto text_at = [&](const std::string& path, int from, int to) {
+		const Bytes now = tail(path);
+		return std::string(now.begin() + from, now.begin() + to);
+	};
+	// By itself, and beside the newer tag; and at the end of a FLAC file without comments, where nobody reads it.
+	enum class Kind { Both, Alone, Flac };
+	for (const Kind kind : {Kind::Both, Kind::Alone, Kind::Flac})
+		for (const Case& c : cases) {
+			SCOPED_TRACE(std::string(c.name) + (kind == Kind::Both ? ", beside the newer tag" : kind == Kind::Alone ? ", alone" : ", in a FLAC file"));
+			Bytes old = id3v1("Title", "Artist", "Album");
+			std::copy(c.comment.begin(), c.comment.end(), old.begin() + 97);
+			std::copy_n("Hidden", 6, old.begin() + 63 + 10);            // behind the album's end
+			old[127] = c.genre;
+			Bytes file = kind == Kind::Flac   ? test_files::flac_with({}, 9000)
+			             : kind == Kind::Both ? test_files::mp3_tagged(test_files::id3_tag({text3("TIT2", "Title"), text3("TPE1", "Artist"), text3("TALB", "Album")}, 3))
+			                                  : test_files::mp3_tagged({});
+			file.insert(file.end(), old.begin(), old.end());
+			const std::string path = folder.put(kind == Kind::Flac ? "a.flac" : "a.mp3", file);
+			const auto expect_kept = [&](int from, int to) {
+				const Bytes now = tail(path);
+				ASSERT_EQ(now.size(), 128u);
+				EXPECT_EQ(std::string(now.begin(), now.begin() + 3), "TAG");
+				EXPECT_EQ(Bytes(now.begin() + from, now.begin() + to), Bytes(old.begin() + from, old.begin() + to)) << "bytes " << from << " to " << to;
+			};
+			NamesWrite done = write_names(path, {{"title", "Another"}});
+			ASSERT_TRUE(done.ok) << done.problem;
+			expect_kept(33, 128);
+			if (kind == Kind::Flac) {
+				expect_kept(0, 33);
+				continue;
+			}
+			EXPECT_EQ(text_at(path, 3, 10), "Another");
+			done = write_names(path, {{"track", "6"}});
+			ASSERT_TRUE(done.ok) << done.problem;
+			EXPECT_EQ(tags_of(path).track, 6);
+			expect_kept(33, c.room ? 125 : 128);
+			if (c.room) EXPECT_EQ(tail(path)[125], 0);
+			if (c.room) EXPECT_EQ(tail(path)[126], 6);
+			done = write_names(path, {{"artist", "Somebody"}, {"date", "1970"}, {"genre", "Jazz"}});
+			ASSERT_TRUE(done.ok) << done.problem;
+			expect_kept(63, 93);
+			expect_kept(97, c.room ? 125 : 127);
+			EXPECT_EQ(tail(path)[127], 8);
+			EXPECT_EQ(text_at(path, 93, 97), "1970");
+		}
+	// One that says nothing at all is still there.
+	Bytes empty(128, 0);
+	std::copy_n("TAG", 3, empty.begin());
+	empty[127] = 255;
+	Bytes file = test_files::mp3_tagged(test_files::id3_tag({text3("TIT2", "Title")}, 3));
+	file.insert(file.end(), empty.begin(), empty.end());
+	const std::string path = folder.put("empty.mp3", file);
+	const NamesWrite done = write_names(path, {{"album", "Another"}});
+	ASSERT_TRUE(done.ok) << done.problem;
+	EXPECT_TRUE(ends_with_old_tag(bytes_of(path)));
+	EXPECT_EQ(text_at(path, 63, 70), "Another");
+}
+
+// Two ID3v2 tags, one behind the other: what only the second says is not lost without a word.
+TEST(TagWriter, ASecondId3TagBehindTheFirstIsNotLost) {
+	const Folder folder("tw-two-id3");
+	const Bytes first = test_files::id3_tag({text3("TIT2", "Title")}, 3), second = test_files::id3_tag({text3("TPE1", "Only Here"), text3("TALB", "This Too")}, 3);
+	Bytes file = test_files::mp3_tagged(first);
+	file.insert(file.begin() + (long)first.size(), second.begin(), second.end());
+	const std::string path = folder.put("two.mp3", file);
+	const NamesWrite done = write_names(path, {{"title", "Other"}});
+	EXPECT_FALSE(done.ok);
+	EXPECT_FALSE(done.problem.empty());
+	EXPECT_EQ(bytes_of(path), file);
 }
 
 // DSD files carry an ID3 tag too: at the end of a DSF file, where its header points, and in a
@@ -638,11 +797,9 @@ TEST(TagWriter, TheCopyTakesTheFilesPlaceOnlyIfTheFileIsAsItWas) {
 	const Bytes file = test_files::flac_tagged({{"TITLE", "Old Title"}});
 	const std::string path = folder.put("old.flac", file);
 
-	// Something left over from a time the power went: it is in nobody's way.
-	folder.put(fs::path(working_copy_name(path)).filename().generic_string(), {1, 2, 3});
 	NamesWrite ready = prepare_names(path, {{"title", "New Title"}});
 	ASSERT_TRUE(ready.ok) << ready.problem;
-	EXPECT_EQ(ready.copy, working_copy_name(path));
+	EXPECT_TRUE(is_working_copy_name(ready.copy, path)) << ready.copy;
 	EXPECT_EQ(folder.names().size(), 2u);
 	EXPECT_EQ(folder.names()[0][0], '.');                       // hidden, and with the file's ending
 	EXPECT_EQ(fs::path(ready.copy).extension(), ".flac");
@@ -679,8 +836,23 @@ TEST(TagWriter, TheCopyTakesTheFilesPlaceOnlyIfTheFileIsAsItWas) {
 	ASSERT_TRUE(unpack(answer_question(std::string("\x03W", 2) + "nonsense"), answer));
 	EXPECT_FALSE(answer.ok);
 	EXPECT_FALSE(unpack("ARw2", answer));
-	// Two programs at once: the second throws the first one's copy away and makes its own under the
-	// same name, and is still at work on it when the first comes to put "its" copy in place.
+	// The name of the copy may be the asker's, who can clear up behind a helper that broke off; but only one that a
+	// copy has, and only where nothing lies.
+	const std::string mine = working_copy_name(path);
+	ASSERT_TRUE(unpack(answer_question(names_question(path, {{"title", "Newer Title"}}, mine)), answer));
+	ASSERT_TRUE(answer.ok) << answer.problem;
+	EXPECT_EQ(answer.copy, mine);
+	give_up(answer);
+	EXPECT_EQ(folder.names(), (Names{"old.flac"}));
+	folder.put(fs::path(mine).filename().generic_string(), {1, 2, 3});
+	for (const std::string& name : {mine, (folder.dir / "theirs.flac").generic_string(), path}) {
+		answer = prepare_names(path, {{"title", "Newer Title"}}, {}, name);
+		EXPECT_FALSE(answer.ok) << name;
+	}
+	EXPECT_EQ(bytes_of(mine), (Bytes{1, 2, 3}));
+	fs::remove(mine);
+	EXPECT_EQ(folder.names(), (Names{"old.flac"}));
+	// Somebody else puts something of theirs under the copy's name between the two steps.
 	const Bytes settled = bytes_of(path);
 	ready = prepare_names(path, {{"title", "The First Program's Title"}});
 	ASSERT_TRUE(ready.ok) << ready.problem;
@@ -702,6 +874,50 @@ TEST(TagWriter, TheCopyTakesTheFilesPlaceOnlyIfTheFileIsAsItWas) {
 	EXPECT_FALSE(put_in_place(forged, &why));
 	EXPECT_EQ(folder.names(), (Names{"old.flac"}));
 }
+
+#ifndef _WIN32
+// Somebody else at work in the same folder puts something of theirs under the working copy's name, at any moment
+// of the work: a link to another recording, or another file. Nothing is written into it, whatever comes of the names.
+TEST(TagWriter, WhatComesUnderTheCopysNameIsNotWrittenInto) {
+	const Folder folder("tw-under-its-name"), elsewhere("tw-under-its-name-elsewhere");
+	const Bytes tagged = test_files::flac_tagged({{"TITLE", "Another Song"}, {"TRACKNUMBER", "9"}}), plain = test_files::flac_with({}, 3000),
+	            mp3 = test_files::mp3_tagged(test_files::id3_tag({text3("TIT2", "Another Song")}, 3)), dsf = test_files::dsf_tagged(test_files::id3_tag({text3("TIT2", "Another Song")}, 3));
+	const std::pair<const char*, Bytes> kinds[] = {{".flac", test_files::flac_tagged({{"TITLE", "Old"}, {"TRACKNUMBER", "1"}})}, {".flac", test_files::flac_with({}, 2500)},
+	                                                {".mp3", test_files::mp3_tagged(test_files::id3_tag({text3("TIT2", "Old")}, 3))}, {".dsf", test_files::dsf_tagged(test_files::id3_tag({text3("TIT2", "Old")}, 3))}};
+	const Bytes others[] = {tagged, plain, mp3, dsf};
+	for (size_t k = 0; k < std::size(kinds); ++k)
+		for (const bool link : {true, false})
+			for (int moment = 1; moment < 20; ++moment) {
+				SCOPED_TRACE(std::string(kinds[k].first) + (link ? ", a link" : ", a file") + ", moment " + std::to_string(moment));
+				const std::string path = folder.put(std::string("a") + kinds[k].first, kinds[k].second), other = elsewhere.put(std::string("b") + kinds[k].first, others[k]);
+				int asked = 0;
+				std::string theirs;
+				const auto somebody = [&] {
+					if (++asked != moment) return false;
+					for (const std::string& name : folder.names())
+						if (name[0] == '.') theirs = (folder.dir / name).generic_string();
+					if (theirs.empty()) return false;
+					fs::remove(theirs);
+					if (link) fs::create_symlink(other, theirs);
+					else fs::copy_file(other, theirs);
+					return false;
+				};
+				const NamesWrite done = write_names(path, {{"title", "New Title"}}, somebody);
+				EXPECT_EQ(bytes_of(other), others[k]) << "the other recording was written into";
+				if (theirs.empty()) {
+					ASSERT_TRUE(done.ok) << done.problem;
+					if (asked < moment) moment = 20;
+				} else {
+					EXPECT_FALSE(done.ok);
+					EXPECT_EQ(bytes_of(path), kinds[k].second);
+					EXPECT_EQ(fs::is_symlink(theirs), link);
+					EXPECT_EQ(bytes_of(theirs), others[k]) << "what somebody put there was written into or removed";
+				}
+				for (const std::string& name : folder.names()) fs::remove(folder.dir / name);
+			}
+}
+
+#endif
 
 #ifndef _WIN32
 // The new file is the old one to everybody else: rights, what the file system keeps beside it,
@@ -1277,7 +1493,7 @@ TEST(TagWriter, LoudnessGoesWhereOtherPlayersLookForIt) {
 		EXPECT_FALSE(done.ok);
 	}
 #ifndef _WIN32
-	if (std::system("ffmpeg -version > /dev/null 2>&1") != 0) return;
+	if (std::system("ffmpeg -version > /dev/null 2>&1") != 0) GTEST_SKIP() << "the rest needs an ffmpeg program to make the files with";
 	struct Kind {
 		const char* name;
 		const char* how;
@@ -1289,6 +1505,16 @@ TEST(TagWriter, LoudnessGoesWhereOtherPlayersLookForIt) {
 		const std::string make = "ffmpeg -v error -y -f lavfi -i anoisesrc=d=1:c=pink:a=0.1:r=48000 -ac 2 " + std::string(kind.how) + " -metadata title='A Title' '" + path + "' > /dev/null 2>&1";
 		if (std::system(make.c_str()) != 0 || !fs::exists(path)) continue;
 		const NamesWrite done = write_names(path, loudness);
+		// Not every TagLib has a place for these names in WMA (asked of the one in use); without it the file is refused.
+		TagLib::ASF::Tag asf;
+		TagLib::PropertyMap one;
+		one.insert("REPLAYGAIN_TRACK_GAIN", TagLib::StringList("-1.00 dB"));
+		const bool has_none = !asf.setProperties(one).isEmpty();
+		if (has_none && std::string(kind.name) == "wma.wma") {
+			EXPECT_FALSE(done.ok);
+			EXPECT_NE(done.problem.find("no tag for that name"), std::string::npos) << done.problem;
+			continue;
+		}
 		ASSERT_TRUE(done.ok) << done.problem;
 		const Tags t = tags_of(path);
 		if (std::string(kind.name) == "opus.opus") {

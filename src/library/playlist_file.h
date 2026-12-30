@@ -24,7 +24,7 @@ struct PlaylistImport {
 bool import_playlist(Library& library, const std::string& file, const std::string& name, PlaylistImport& out, std::string* error = nullptr);
 
 // Writes a playlist of the library as a file, with names relative to the file's folder where
-// the music is near it.
+// the music is near it. An entry at whose path another song lies now is left out, which `error` then says though it was written.
 bool export_playlist(Library& library, int64_t playlist, const std::string& file, std::string* error = nullptr);
 
 // Playlists found in a library folder, shown by themselves (the scanner hands over what it found).

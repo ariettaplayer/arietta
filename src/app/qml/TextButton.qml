@@ -14,6 +14,9 @@ Rectangle {
     id: button
     property string text
     property string name: text
+    property string tip                   // said when the pointer rests on it, and to a screen reader
+    property string description: tip      // what a screen reader says besides
+    property Item shownWith: null         // what must be in view when the keys come to it (Main.qml, showFocused): itself, or what it is explained by too
     property bool keyed: true             // false inside a row of a list (the list has the keys there)
     property bool strong: false
     property bool lit: false
@@ -67,6 +70,9 @@ Rectangle {
     Press {
         id: area
         name: button.name
+        tip: button.tip
+        description: button.description
+        shownWith: button.shownWith
         role: button.role
         keyed: button.keyed
         checkable: button.lit             // a switch that is on is said to be so

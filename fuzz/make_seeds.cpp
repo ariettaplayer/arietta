@@ -121,6 +121,8 @@ int main(int argc, char** argv) {
 		wire::Writer open, welcome, path, status;
 		open.u32(1);
 		endpoint::put(open, f);
+		open.f64(0.5);
+		open.u32(1);
 		endpoint_seed(endpoint::Kind::Open, open);
 		welcome.bytes(std::string(64, 'x').data(), 64);
 		endpoint::put(welcome, c);

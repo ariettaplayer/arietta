@@ -57,7 +57,7 @@ BrowsePage {
         BrowseBar {
             id: bar
             Layout.fillWidth: true
-            Layout.leftMargin: 8
+            Layout.leftMargin: 12
             Layout.topMargin: 8
             which: "tracks"
             sorts: page.sorts
@@ -81,7 +81,11 @@ BrowsePage {
             onChosen: index => playback.playShownTracks(index, 0)
             onMenuAsked: (index, over) => {
                 const id = over.trackId, album = over.albumId
-                const deeds = [{ text: qsTr("Play from here"), act: () => playback.playShownTracks(index, 0) },
+                const deeds = [{ text: qsTr("Play from here"), act: () => {
+                                   const at = table.placeOf(id, index)
+                                   if (at >= 0) playback.playShownTracks(at, 0)
+                                   else playback.playTracks([id], 0)
+                               } },
                                { text: qsTr("Play next"), act: () => playback.queueTrack(id, true) },
                                { text: qsTr("Add to the queue"), act: () => playback.queueTrack(id, false) },
                                { text: qsTr("Add to a playlist…"), act: () => ApplicationWindow.window.choosePlaylist([id], 0, false) }]
@@ -231,6 +235,7 @@ BrowsePage {
                         text: line.artist
                         track: line.trackId
                         keyed: false
+                        withKeys: held => table.clickedAt(line.index, held)
                         font.pixelSize: Theme.normal
                         elide: Text.ElideRight
                     }
@@ -252,7 +257,10 @@ BrowsePage {
                             enabled: line.albumId > 0
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: page.albumOpened(line.albumId)
+                            onClicked: mouse => {
+                                if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) table.clickedAt(line.index, mouse.modifiers)
+                                else page.albumOpened(line.albumId)
+                            }
                         }
                     }
                     Label2 {
@@ -267,6 +275,7 @@ BrowsePage {
                             id: yearLink
                             keyed: false
                             enabled: line.year > 0
+                            withKeys: held => table.clickedAt(line.index, held)
                             onActivated: ApplicationWindow.window.related("year", line.year)
                         }
                         font.pixelSize: Theme.normal

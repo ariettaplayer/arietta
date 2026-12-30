@@ -196,6 +196,34 @@ TEST(OpenPaths, WhatTheLibraryKnowsComesAsItsTrack) {
 	EXPECT_TRUE(opened.items[1].group.empty());
 }
 
+// Everything in an album's folder chosen in a file manager: each song once, and not again by its sheet
+// and by its list. A list or a sheet alone, or one that names more, counts; and a list may name a sheet.
+TEST(OpenPaths, AnAlbumsFilesWithItsSheetAndListAreEachSongOnce) {
+	Place place("open-all-of-it");
+	const std::string one = place.put("Album/01 One.flac", song("One", "Band", "Album", 1)), two = place.put("Album/02 Two.flac", song("Two", "Band", "Album", 2));
+	const std::string three = place.put("Other/03 Three.flac", song("Three", "Band", "Other", 3));
+	const std::string sheet = place.put("Album/Album.cue", std::string("FILE \"01 One.flac\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nFILE \"02 Two.flac\" WAVE\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n"));
+	const std::string list = place.put("Album/Album.m3u", std::string("01 One.flac\n02 Two.flac\n")), log = place.put("Album/Album.log", std::string("a log"));
+	const std::string more = place.put("Album/More.m3u", std::string("01 One.flac\n../Other/03 Three.flac\n"));
+	EXPECT_EQ(titles(open(nullptr, {sheet, list, one, two, log})), (Names{"One", "Two"}));
+	EXPECT_EQ(titles(open(nullptr, {sheet})), (Names{"One", "Two"}));
+	EXPECT_EQ(titles(open(nullptr, {list})), (Names{"One", "Two"}));
+	EXPECT_EQ(titles(open(nullptr, {two, more})), (Names{"Two", "One", "Three"}));
+	EXPECT_EQ(titles(open(nullptr, {one, list})), (Names{"One", "One", "Two"}));
+	const std::string of_sheet = place.put("Album/Sheet.m3u", std::string("Album.cue\nAlbum.cue\n"));
+	const OpenedPaths opened = open(nullptr, {of_sheet});
+	EXPECT_EQ(titles(opened), (Names{"One", "Two"}));
+	EXPECT_TRUE(opened.problems.empty());
+	// An album in one file: the sheet's tracks once, whichever comes first.
+	std::mt19937 rng(8);
+	Bytes pcm(4 * 44100 * 4);
+	for (auto& b : pcm) b = (uint8_t)rng();
+	const std::string image = place.put("Image/image.flac", test_files::flac_verbatim(2, 44100, pcm));
+	const std::string cut = place.put("Image/image.cue", std::string("FILE \"image.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"A\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"B\"\nINDEX 01 00:02:00\n"));
+	EXPECT_EQ(titles(open(nullptr, {image, cut})), (Names{"A", "B"}));
+	EXPECT_EQ(titles(open(nullptr, {cut, image})), (Names{"A", "B"}));
+}
+
 TEST(OpenPaths, AnAlbumInOneFileComesAsTheTracksOfItsSheet) {
 	Place place("open-cue");
 	std::mt19937 rng(5);
@@ -250,6 +278,41 @@ TEST(OpenPaths, ASheetHandedOverIsItsTracksThoughTheLibraryKnowsTheFileAsOne) {
 	EXPECT_NEAR(opened.items[1].seconds, 2.0, 1e-9);
 	EXPECT_NEAR(opened.items[2].seconds, 2.0, 0.01);     // to the end of the file, whose length the library knows
 	EXPECT_TRUE(opened.problems.empty());
+}
+
+// A sheet opened counts, not the one that lies beside its file: one that has the file as one track, and one that cuts it a few
+// sectors elsewhere.
+TEST(OpenPaths, ASheetHandedOverCountsMoreThanTheOneBesideTheFile) {
+	Place place("open-cue-two");
+	std::mt19937 rng(8);
+	Bytes pcm(5 * 44100 * 4);
+	for (auto& b : pcm) b = (uint8_t)rng();
+	const std::string audio = place.put("music/A - B/record.flac", test_files::flac_verbatim(2, 44100, pcm));
+	place.put("music/A - B/record.cue", "TITLE \"Beside\"\nFILE \"record.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"One\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 01 00:02:00\n");
+	const std::string single = place.put("sheets/single.cue", "TITLE \"Whole\"\nFILE \"" + audio + "\" WAVE\nTRACK 01 AUDIO\nTITLE \"All\"\nFLAGS PRE\nINDEX 01 00:00:00\n");
+	const std::string other = place.put("sheets/other.cue", "TITLE \"Other\"\nFILE \"" + audio + "\" WAVE\nTRACK 01 AUDIO\nTITLE \"Uno\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"Due\"\nINDEX 01 00:02:03\n");
+	Library library(":memory:");
+	library.add_root(place.at("music"));
+	ScanOptions scan_options;
+	scan_options.helper = ARIETTA_PROBE_PATH;
+	scan_options.workers = 2;
+	scan(library, scan_options);
+	ASSERT_EQ(library.file_tracks(audio).size(), 2u);
+	for (Library* known : {(Library*)nullptr, &library}) {
+		SCOPED_TRACE(known ? "in the library" : "not in it");
+		const OpenedPaths one = open(known, {single});
+		EXPECT_EQ(titles(one), Names{"All"});
+		ASSERT_EQ(one.items.size(), 1u);
+		EXPECT_EQ(one.items[0].ref.path, audio);
+		EXPECT_LE(one.items[0].ref.to, 0);
+		EXPECT_EQ(one.items[0].album, "Whole");
+		EXPECT_NEAR(one.items[0].seconds, 5.0, 0.01);
+		EXPECT_TRUE(open_source(one.items[0].ref)->emphasised());
+		const OpenedPaths two = open(known, {other});
+		ASSERT_EQ(two.items.size(), 2u);
+		EXPECT_NEAR(two.items[0].ref.to, 2.04, 1e-9);
+		EXPECT_NEAR(two.items[1].ref.from, 2.04, 1e-9);
+	}
 }
 
 // An album in a file per track with a sheet in the form that names a track under one file and

@@ -13,6 +13,13 @@
 
 #ifndef _WIN32
 #include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#ifdef __linux__
+#include <sched.h>
+#include <sys/mount.h>
 #endif
 
 #include "engine/path_text.h"
@@ -323,6 +330,26 @@ TEST(FolderWatch, AFolderWhoseFileSystemReportsNoChangesIsSaid) {
 	test_system::unset_variable("ARIETTA_TEST_WATCH_REFUSED");
 	fs::remove_all(quiet);
 }
+
+// A file system that takes the request and answers it with a failure, each time: asked twice, then it counts as one that
+// reports nothing. It was asked again at once for ever, the whole library folder gone through each time.
+TEST(FolderWatch, AFolderWhoseWatchFailsEachTimeIsLeftAlone) {
+	const fs::path broken = test_files::temp_dir() / "watch-fails";
+	fs::remove_all(broken);
+	fs::create_directories(broken);
+	test_system::set_variable("ARIETTA_TEST_WATCH_FAILS", broken.generic_string().c_str());
+	{
+		Watched w("watch-beside-failing");
+		w.watch->set_roots({broken.generic_string(), w.root.generic_string()});
+		w.watch->wait_until_watching();
+		for (int i = 0; i < 200 && w.watch->state().refused == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		EXPECT_EQ(w.watch->state().refused, 1u);
+		w.put("new.flac");
+		EXPECT_TRUE(w.reported());
+	}
+	test_system::unset_variable("ARIETTA_TEST_WATCH_FAILS");
+	fs::remove_all(broken);
+}
 #else
 // Where the system gives no way to watch (a user's inotify instances used up by other programs,
 // no descriptors left), the watch says so, and the app tells the listener that "Scan again" finds
@@ -347,6 +374,97 @@ TEST(FolderWatch, NoWayToWatchIsSaid) {
 
 // A library folder on a network share is told by the mount it lies on, from the system's own list
 // of mounts (here a list of the test's own, in the form /proc/self/mountinfo has).
+// The clips of a Blu-ray disc are music to the scan, and take minutes to copy.
+TEST(FolderWatch, TheClipsOfABluRayDiscAreReported) {
+	NEEDS_A_WATCH();
+	Watched w("watch-bluray");
+	fs::create_directories(w.root / "Concert/BDMV/STREAM");
+	ASSERT_TRUE(w.reported());
+	ASSERT_TRUE(w.stays_quiet(500ms));
+	const int before = w.reports.load();
+	w.put("Concert/BDMV/STREAM/00001.m2ts");
+	EXPECT_TRUE(w.reported(before + 1));
+}
+
+// Quitting while the folders are gone through for the first time does not wait until that is done.
+TEST(FolderWatch, StopsWhileItGoesThroughTheFolders) {
+	NEEDS_A_WATCH();
+	const fs::path root = test_files::temp_dir() / "watch-many";
+	fs::remove_all(root);
+	for (int i = 0; i < 40; ++i)
+		for (int k = 0; k < 50; ++k) fs::create_directories(root / std::to_string(i) / std::to_string(k));
+	FolderWatch whole([] {});
+	const auto began = std::chrono::steady_clock::now();
+	whole.set_roots({root.generic_string()});
+	whole.wait_until_watching();
+	const auto all = std::chrono::steady_clock::now() - began;
+	EXPECT_GE(whole.state().folders, 2000u);
+	FolderWatch watch([] {});
+	watch.set_roots({root.generic_string()});
+	std::thread waits([&] { watch.wait_until_watching(); });       // as the scan does
+	const auto asked = std::chrono::steady_clock::now();
+	watch.stop();
+	waits.join();
+	EXPECT_LT(std::chrono::steady_clock::now() - asked, std::max<std::chrono::steady_clock::duration>(all / 2, 5ms));
+	watch.stop();                                                  // again does nothing
+	fs::remove_all(root);
+}
+
+#ifdef __linux__
+TEST(FolderWatch, WhichMountsALibraryHasToDoWith) {
+	const std::string before = "22 1 0:21 / / rw - btrfs /dev/a rw\n35 22 0:31 / /home rw - btrfs /dev/a rw\n40 22 0:50 / /run/snap rw - squashfs x ro\n";
+	const std::string music = "90 22 0:60 / /mnt/My\\040Music rw - ext4 /dev/sdb1 rw\n", inside = "91 90 0:61 / /mnt/My\\040Music/New rw - ext4 /dev/sdc1 rw\n";
+	const std::vector<std::string> folders{"/mnt/My Music"};
+	const std::string none = mounts_about(folders, before);
+	EXPECT_EQ(none, "22 0:21 / /\n");
+	EXPECT_NE(mounts_about(folders, before + music), none);
+	EXPECT_NE(mounts_about(folders, before + music + inside), mounts_about(folders, before + music));
+	EXPECT_EQ(mounts_about(folders, before + "95 22 0:70 / /mnt/My\\040Musical rw - ext4 /dev/sdd1 rw\n"), none);
+	EXPECT_EQ(mounts_about({}, before), "");
+}
+
+// A disk mounted where the library folder is already, an empty one: in mounts of the test's own.
+TEST(FolderWatch, ADiskMountedOverALibraryFolderIsNoticed) {
+	const fs::path root = test_files::temp_dir() / "watch-mount";
+	fs::remove_all(root);
+	fs::create_directories(root);
+	const pid_t child = fork();
+	if (child == 0) {
+		const auto say = [](const char* file, const std::string& text) { std::ofstream(file) << text; };
+		const uid_t user = getuid();
+		const gid_t group = getgid();
+		if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) _exit(77);
+		say("/proc/self/setgroups", "deny");
+		say("/proc/self/uid_map", "0 " + std::to_string(user) + " 1");
+		say("/proc/self/gid_map", "0 " + std::to_string(group) + " 1");
+		if (mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0) _exit(77);
+		std::atomic<int> reports{0};
+		FolderWatch::Options options;
+		options.quiet = 60ms;
+		options.at_most = 400ms;
+		FolderWatch watch([&] { ++reports; }, options);
+		watch.set_roots({root.generic_string()});
+		watch.wait_until_watching();
+		if (mount("none", root.c_str(), "tmpfs", 0, nullptr) != 0) _exit(77);
+		const auto wait = [&](int n) {
+			for (int i = 0; i < 600 && reports < n; ++i) std::this_thread::sleep_for(5ms);
+			return reports >= n;
+		};
+		if (!wait(1)) _exit(1);
+		std::this_thread::sleep_for(300ms);
+		const int so_far = reports;
+		std::ofstream(root / "new.flac") << "x";
+		if (!wait(so_far + 1)) _exit(2);
+		_exit(0);
+	}
+	int status = 0;
+	ASSERT_EQ(waitpid(child, &status, 0), child);
+	ASSERT_TRUE(WIFEXITED(status));
+	if (WEXITSTATUS(status) == 77) GTEST_SKIP() << "no mounts of one's own here";
+	EXPECT_EQ(WEXITSTATUS(status), 0) << "1: the mount was not noticed; 2: what came onto the disk was not";
+}
+#endif
+
 TEST(NetworkShare, TheMountAFolderLiesOn) {
 	const std::string mounts =
 	    "22 1 0:21 / / rw,relatime shared:1 - btrfs /dev/nvme0n1p2 rw,ssd\n"

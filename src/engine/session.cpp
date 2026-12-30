@@ -34,18 +34,20 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 		{
 			std::lock_guard lock(mutex_);
 			if (np.id != current_id_ || !playing_) position_ = std::max(0.0, np.from);   // the place is said with it
-			// Another entry: heard from its beginning (if it begins further in, as when the queue of
-			// last time is taken up again, the first report is a jump and not counted). The same
+			// Another entry: heard from where it begins (further in, as when the queue of last time is
+			// taken up again: what lies before that was not heard now). The same
 			// entry in a new stream: on from wherever the next report says it is.
 			const bool another = np.id != current_id_ || !playing_;
-			if (another) heard_ = 0;
-			heard_until_ = another ? 0 : -1;
+			if (another) {
+				heard_ = 0;
+				// The entry the session before was at goes on here; anything else, or that entry from
+				// another place, is a hearing of its own.
+				before_ = np.id == carried_.entry && np.from >= carried_from_ - 0.5 ? carried_ : Hearing{};
+				carried_ = {};
+			}
+			heard_until_ = another ? std::max(0.0, np.from) : -1;
 			current_id_ = np.id;
 			playing_ = true;
-			// What was asked for is heard now, or what came in its place (also the one heard before it:
-			// "next" may lead back to that). What is said before the player has carried it out is not
-			// that yet.
-			if (np.id == resume_id_ || !player_.jump_to_come()) go_on_at(entries_.size(), 0);
 			now_ = np;
 			duration_ = np.duration;
 			// Kept, because the entry may be gone from the queue by the time it is left.
@@ -55,10 +57,23 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 		}
 		if (events_.on_track) events_.on_track();
 	};
+	on.names_of = [this](uint64_t entry) {
+		TrackInfo names;
+		std::lock_guard lock(mutex_);
+		for (const Entry& e : entries_) {
+			if (e.item.id != entry) continue;
+			names.title = e.item.title;
+			names.artist = e.item.artist;
+			names.album = e.item.album;
+			break;
+		}
+		return names;
+	};
 	on.on_left = [this](const NowPlaying& np, double position, bool ended) {
 		int64_t track = 0;
 		Listened listened;
 		bool known = false;
+		Hearing before;
 		{
 			std::lock_guard lock(mutex_);
 			if (np.id == current_id_) {
@@ -69,14 +84,27 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 				listened.album = current_item_.album;
 				if (heard_until_ >= 0 && position > heard_until_ && position - heard_until_ < kLongestStep) heard_ += position - heard_until_;
 				listened.seconds = heard_;
+				before = before_;
+				before_ = {};
 				heard_ = 0;
 				heard_until_ = -1;
 			}
 		}
-		// Heard: to its end, or half of it, or four minutes. Left before that for something else: a
-		// skip. (Left for silence, as when the program is closed: neither.)
-		const bool heard = ended || (np.duration > 0 && position >= std::min(np.duration / 2, 240.0));
-		if (known && events_.on_listened && (listened.seconds > 0 || heard)) {
+		// Heard: to its end, or for half its length, or for four minutes (the time it played, not the
+		// place it was left at: a jump to near the end is no play). Left before that for something else: a
+		// skip. (Left for silence, as by "stop", by an output that failed or when the program is closed: neither.)
+		const double in_all = known ? before.seconds + listened.seconds : ended ? position : 0.0;
+		const bool enough = ended || (np.duration > 0 && in_all >= std::min(np.duration / 2, 240.0));
+		const bool heard = enough && !before.counted;       // (once, though the output was changed meanwhile)
+		if (known) {
+			std::lock_guard lock(mutex_);
+			last_ = {ended ? 0 : np.id, in_all, enough || before.counted};
+			// Stopped in the middle of it (an output that failed): "play" goes on with the same hearing.
+			if (!ended && !player_.standing().going) carried_ = last_, carried_from_ = position;
+		}
+		// Said also of an entry left before anything of it was reported, if it was begun at a place:
+		// where it was left is worth keeping though it is no play.
+		if (known && events_.on_listened && (listened.seconds > 0 || heard || position > 0)) {
 			listened.library_track = track;
 			listened.path = np.ref.path;
 			listened.duration = np.duration;
@@ -90,7 +118,7 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 		}
 		if (track == 0 || !events_.on_heard) return;
 		if (heard) events_.on_heard(track, true);
-		else if (!leaving_for_silence_.load()) events_.on_heard(track, false);
+		else if (!before.counted && !player_.ends() && player_.standing().going) events_.on_heard(track, false);
 	};
 	on.on_progress = [this](double position, double duration, bool paused) {
 		{
@@ -122,46 +150,36 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 		{
 			std::lock_guard lock(mutex_);
 			now_.stages = np.stages;
+			now_.stages_said = np.stages_said;
 			now_.stage_kinds = np.stage_kinds;
+			now_.way = np.way;
 			now_.stream_rate = np.stream_rate;
 			now_.system_rate = np.system_rate;
 			now_.system_resampled = np.system_resampled;
 			now_.device_path = np.device_path;
+			now_.sent = np.sent;
+			now_.device = np.device;
+			now_.system_gain = np.system_gain;
 			now_.exact = np.exact;
+			now_.changes = np.changes;
+			now_.checked = np.checked;
 			now_.shaped = np.shaped;
 			now_.own_gain = np.own_gain;
 			now_.not_levelled = np.not_levelled;
+			now_.not_levelled_said = np.not_levelled_said;
 		}
 		if (events_.on_progress) events_.on_progress();
 	};
-	on.on_volume = [this](double db) {
-		{
-			std::lock_guard lock(mutex_);
-			volume_db_ = db;
-		}
+	on.on_volume = [this](double) {
 		if (events_.on_progress) events_.on_progress();
-	};
-	on.on_stopped_after = [this](uint64_t next, double seconds) {
-		// Stopped at the end of a track, as asked: "play" goes on with what would have come. Or at
-		// an entry the output failed in: "play" goes on where it was heard.
-		std::lock_guard lock(mutex_);
-		if (asked_ && player_.jump_to_come()) return;      // (something else was asked for meanwhile)
-		resume_id_ = next;
-		resume_seconds_ = std::max(0.0, seconds);
-		asked_ = false;
 	};
 	on.on_idle = [this] {
 		{
 			std::lock_guard lock(mutex_);
 			playing_ = paused_ = false;
-			stop_after_ = false;
 			current_id_ = 0;
-			// It could not be played, or was stopped before it was heard. (Not where it was asked for
-			// only now, with this idleness on its way here.)
-			if (asked_ && !player_.jump_to_come()) go_on_at(entries_.size(), 0);
 			position_ = duration_ = 0;
 			now_ = NowPlaying{};
-			leaving_for_silence_ = false;
 		}
 		if (events_.on_track) events_.on_track();
 	};
@@ -170,10 +188,17 @@ Session::Session(std::unique_ptr<Output> output, SessionEvents events) : events_
 	thread_ = std::thread([this] { player_.run(std::vector<QueueEntry>{}, SIZE_MAX); });
 }
 
-Session::~Session() {
-	leaving_for_silence_ = true;
+Session::~Session() { close(); }
+
+Hearing Session::close() {
+	{
+		std::lock_guard lock(mutex_);
+		last_ = {};
+	}
 	player_.stop();
 	if (thread_.joinable()) thread_.join();
+	std::lock_guard lock(mutex_);
+	return last_.entry != 0 ? last_ : carried_;
 }
 
 size_t Session::place_of(uint64_t id) const {
@@ -182,34 +207,7 @@ size_t Session::place_of(uint64_t id) const {
 	return entries_.size();
 }
 
-size_t Session::place_to_go_by() const {
-	// What the player has gone to, also by "next", "previous" or the end of the one before, unless
-	// something else was asked for since; then what was asked for and is not heard yet.
-	const Player::Ahead ahead = player_.ahead();
-	size_t further = ahead.nexts;      // as many as "next" was pressed that the player has not come to yet
-	size_t at = player_.jump_to_come() ? entries_.size() : place_of(ahead.opening);
-	if (at < entries_.size() && ahead.by_itself && further > 0) --further;
-	if (at >= entries_.size() && (asked_ || !playing_)) at = place_of(resume_id_);
-	if (at >= entries_.size()) at = place_of(current_id_);
-	if (at >= entries_.size() && playing_) {
-		at = place_of(instead_id_);
-		further = ahead.nexts_since_named;
-	}
-	// (With nothing playing, "next" leads nowhere.)
-	return at < entries_.size() && (playing_ || asked_) ? std::min(at + further, entries_.size() - 1) : at;
-}
-
-void Session::go_on_at(size_t place, double seconds) {
-	resume_id_ = place < entries_.size() ? entries_[place].item.id : 0;
-	resume_seconds_ = resume_id_ != 0 ? std::max(0.0, seconds) : 0;
-	asked_ = false;
-}
-
-void Session::go_on_with_the_next(size_t place) {
-	const bool asked = asked_;
-	go_on_at(place, 0);
-	asked_ = asked && resume_id_ != 0;
-}
+size_t Session::place_to_go_by() const { return place_of(player_.standing().entry); }
 
 void Session::queue_changed() {
 	static std::atomic<uint64_t> next{1};
@@ -233,11 +231,9 @@ SessionState Session::state(uint64_t have_queue) const {
 	s.position = position_;
 	s.duration = duration_;
 	s.now = now_;
-	s.volume_db = volume_db_;
-	s.repeat = repeat_;
+	s.repeat = player_.repeat();
 	s.shuffle = shuffle_ != Shuffle::Off;
 	s.shuffle_mode = shuffle_;
-	s.stop_after = stop_after_;
 	s.level = level_;
 	s.level_target = level_target_;
 	s.deemphasis = deemphasis_;
@@ -253,20 +249,39 @@ SessionState Session::state(uint64_t have_queue) const {
 	s.upsample_to = upsample_to_;
 	s.streams = streams_;
 	s.filter = filter_;
-	if (!playing_ && !entries_.empty()) {
-		const size_t from = place_of(resume_id_);
-		s.resume = from < entries_.size() ? (int)from : 0;
-		s.resume_seconds = from < entries_.size() ? resume_seconds_ : 0;
+	// Where all that was asked leads, also while the player is still at it.
+	const Standing stands = player_.standing();
+	s.goes_on = stands.going;
+	s.place_paused = stands.going && stands.paused;
+	s.volume_db = stands.volume_db;
+	s.place_is_last = stands.stop_after;
+	s.stop_after = stands.stop_after || stands.held_back;       // (it stopped for that, and going on can still be asked for by taking it back)
+	if (!entries_.empty()) {
+		const size_t from = place_of(stands.entry);
+		s.place = from < entries_.size() ? (int)from : 0;
+		s.place_seconds = from < entries_.size() ? stands.seconds : 0;
+	}
+	if (!playing_) {
+		s.resume = s.place;
+		s.resume_seconds = s.place_seconds;
 	}
 	return s;
 }
 
 void Session::push_queue(size_t if_gone) {
 	queue_changed();
+	// Not shuffled, the queue as it stands is its natural order, also where the listener has made that
+	// by hand: shuffling switched on and off again comes back to it.
+	if (shuffle_ == Shuffle::Off)
+		for (Entry& e : entries_) e.natural = next_natural_++;
+	player_.set_queue(for_player(), if_gone);
+}
+
+std::vector<QueueEntry> Session::for_player() const {
 	std::vector<QueueEntry> queue;
 	queue.reserve(entries_.size());
 	for (const Entry& e : entries_) queue.push_back({e.item.ref, e.item.id, e.item.loudness});
-	player_.set_queue(std::move(queue), if_gone);
+	return queue;
 }
 
 void Session::shuffle_behind(size_t index) {
@@ -327,13 +342,7 @@ void Session::play(std::vector<QueueItem> items, size_t index, double seconds) {
 			shuffle_behind(0);
 		}
 		queue_changed();
-		std::vector<QueueEntry> queue;
-		queue.reserve(entries_.size());
-		for (const Entry& e : entries_) queue.push_back({e.item.ref, e.item.id, e.item.loudness});
-		go_on_at(index, seconds);
-		asked_ = true;
-		player_.set_paused(false);
-		player_.play_queue(std::move(queue), index, std::max(0.0, seconds));
+		player_.play_queue(for_player(), index, std::max(0.0, seconds));
 	}
 	if (events_.on_queue) events_.on_queue();
 }
@@ -357,10 +366,15 @@ void Session::play_next(std::vector<QueueItem> items) {
 		std::lock_guard lock(mutex_);
 		size_t at = place_to_go_by();
 		at = at < entries_.size() ? at + 1 : 0;
+		// (All at once: one by one, each moved all that lie behind it, for seconds in a queue of a whole library, and
+		// the player waited for this lock meanwhile until the music ran dry.)
+		std::vector<Entry> coming;
+		coming.reserve(items.size());
 		for (QueueItem& item : items) {
 			item.id = next_id_++;
-			entries_.insert(entries_.begin() + (long)at++, {std::move(item), next_natural_++});
+			coming.push_back({std::move(item), next_natural_++});
 		}
+		entries_.insert(entries_.begin() + (long)at, std::make_move_iterator(coming.begin()), std::make_move_iterator(coming.end()));
 		push_queue(SIZE_MAX);
 	}
 	if (events_.on_queue) events_.on_queue();
@@ -369,12 +383,9 @@ void Session::play_next(std::vector<QueueItem> items) {
 void Session::remove(uint64_t id) {
 	{
 		std::lock_guard lock(mutex_);
-		const size_t at = place_of(id), heard = place_to_go_by();
+		const size_t at = place_of(id);
 		if (at >= entries_.size()) return;
 		entries_.erase(entries_.begin() + (long)at);
-		const size_t instead = heard > at ? heard - 1 : heard;
-		instead_id_ = instead < entries_.size() ? entries_[instead].item.id : 0;
-		if (id == resume_id_) go_on_with_the_next(at);
 		// If it was the one being heard, the one that followed it is next (now at its place).
 		push_queue(at < entries_.size() ? at : SIZE_MAX);
 	}
@@ -387,29 +398,20 @@ size_t Session::remove(const std::vector<uint64_t>& ids) {
 		std::lock_guard lock(mutex_);
 		const std::unordered_set<uint64_t> gone(ids.begin(), ids.end());
 		const size_t heard = place_to_go_by();             // (or asked for, or to go on with)
-		bool heard_goes = false;
 		size_t before_heard = 0;
 		std::vector<Entry> kept;
 		for (size_t i = 0; i < entries_.size(); ++i) {
 			if (!gone.count(entries_[i].item.id)) continue;
 			++went;
-			if (i == heard) heard_goes = true;
-			else if (i < heard) ++before_heard;
+			if (i < heard) ++before_heard;
 		}
 		if (went == 0) return 0;
 		kept.reserve(entries_.size() - went);
 		for (Entry& e : entries_)
 			if (!gone.count(e.item.id)) kept.push_back(std::move(e));
-		// If the one being heard goes, the first that followed it and stays is next.
-		size_t if_gone = SIZE_MAX;
-		if (heard_goes) {
-			if_gone = heard - before_heard;
-			if (if_gone >= kept.size()) if_gone = SIZE_MAX;
-		}
 		entries_ = std::move(kept);
+		// If the one being heard goes, the first that followed it and stays is next.
 		const size_t instead = heard - before_heard;
-		instead_id_ = instead < entries_.size() ? entries_[instead].item.id : 0;
-		if (gone.count(resume_id_)) go_on_with_the_next(if_gone);
 		push_queue(instead < entries_.size() ? instead : SIZE_MAX);
 	}
 	if (events_.on_queue) events_.on_queue();
@@ -418,10 +420,14 @@ size_t Session::remove(const std::vector<uint64_t>& ids) {
 
 void Session::relocate(const std::string& from, const std::string& to) {
 	const std::string old_base = from == "/" ? std::string() : from, new_base = to == "/" ? std::string() : to;
-	const auto move = [&](TrackRef& ref) {
-		if (ref.path.size() <= old_base.size() + 1 || ref.path.compare(0, old_base.size(), old_base) != 0 || ref.path[old_base.size()] != '/') return false;
-		ref.path = new_base + ref.path.substr(old_base.size());
+	const auto moved = [&](std::string& path) {
+		if (path.size() <= old_base.size() + 1 || path.compare(0, old_base.size(), old_base) != 0 || path[old_base.size()] != '/') return false;
+		path = new_base + path.substr(old_base.size());
 		return true;
+	};
+	const auto move = [&](TrackRef& ref) {
+		const bool sheet = moved(ref.sheet);
+		return moved(ref.path) || sheet;
 	};
 	{
 		std::lock_guard lock(mutex_);
@@ -498,15 +504,11 @@ size_t Session::move_next(const std::vector<uint64_t>& ids) {
 	return moved_count;
 }
 
-void Session::halt() {
-	leaving_for_silence_ = true;
-	player_.halt();
-}
+void Session::halt() { player_.halt(); }
 
 void Session::clear() {
 	{
 		std::lock_guard lock(mutex_);
-		leaving_for_silence_ = true;
 		entries_.clear();
 		push_queue(SIZE_MAX);
 	}
@@ -517,13 +519,10 @@ void Session::play_entry(uint64_t id, double seconds) {
 	std::lock_guard lock(mutex_);
 	const size_t at = place_of(id);
 	if (at >= entries_.size()) return;
-	go_on_at(at, seconds);
-	asked_ = true;
-	player_.set_paused(false);
 	player_.play_at(at, std::max(0.0, seconds));
 }
 
-void Session::restore(std::vector<QueueItem> items, size_t index, double seconds, Shuffle shuffle) {
+void Session::restore(std::vector<QueueItem> items, size_t index, double seconds, Shuffle shuffle, const Hearing& heard, bool stop_after) {
 	{
 		std::lock_guard lock(mutex_);
 		shuffle_ = shuffle;
@@ -532,32 +531,67 @@ void Session::restore(std::vector<QueueItem> items, size_t index, double seconds
 			item.id = next_id_++;
 			entries_.push_back({std::move(item), next_natural_++});
 		}
-		go_on_at(index, seconds);
-		push_queue(SIZE_MAX);
+		carried_ = {heard.entry != 0 && index < entries_.size() ? entries_[index].item.id : 0, heard.seconds, heard.counted};
+		carried_from_ = seconds;
+		queue_changed();
+		player_.wait_at(for_player(), index, seconds, stop_after);
 	}
 	if (events_.on_queue) events_.on_queue();
 }
 
+Hearing hearing_of_place(const SessionState& before, const Hearing& heard) {
+	return before.place >= 0 && (size_t)before.place < before.queue.size() && before.queue[(size_t)before.place].id == heard.entry ? heard : Hearing{};
+}
+
+void Session::take_over(const SessionState& before, const Hearing& heard, bool plays) {
+	set_volume_db(before.volume_db);
+	set_repeat(before.repeat);
+	set_level_target(before.level_target);
+	set_deemphasis(before.deemphasis);
+	set_crossfade(before.crossfade);
+	set_speed(before.speed);
+	set_speed(before.talk_speed, true);
+	set_level(before.level);
+	if (before.queue.empty()) return set_shuffle_mode(before.shuffle_mode);
+	const size_t at = before.place > 0 ? (size_t)before.place : 0;
+	restore(before.queue, at, before.place_seconds, before.shuffle_mode, hearing_of_place(before, heard), before.place_is_last);
+	if (plays && before.goes_on && !before.place_paused) resume();
+}
+
 void Session::resume() {
 	std::lock_guard lock(mutex_);
-	if (playing_ || entries_.empty()) return;
-	size_t from = place_of(resume_id_);
-	double seconds = resume_seconds_;
-	if (from >= entries_.size()) {
-		from = 0;
-		seconds = 0;
+	if (entries_.empty() || player_.standing().going) return;
+	player_.go_on();
+}
+
+// With nothing playing there is no news from the player: whoever shows the place looks again.
+void Session::next() {
+	player_.next();
+	if (events_.on_progress && !player_.standing().going) events_.on_progress();
+}
+
+void Session::previous() {
+	player_.previous();
+	if (events_.on_progress && !player_.standing().going) events_.on_progress();
+}
+
+void Session::seek_to(double seconds) {
+	{
+		std::lock_guard lock(mutex_);
+		const bool going = player_.standing().going;
+		if (!going && playing_) return;      // (stopped, and the track it was about is still being let go of)
+		player_.seek_to(seconds);
+		if (going) return;
 	}
-	go_on_at(from, seconds);
-	asked_ = true;
-	player_.set_paused(false);
-	player_.play_at(from, seconds);
+	if (events_.on_progress) events_.on_progress();
+}
+
+void Session::set_volume_db(double db) {
+	player_.set_volume_db(db);
+	if (events_.on_progress) events_.on_progress();
 }
 
 void Session::set_repeat(Player::Repeat repeat) {
-	{
-		std::lock_guard lock(mutex_);
-		repeat_ = repeat;
-	}
 	player_.set_repeat(repeat);
 	if (events_.on_progress) events_.on_progress();
 }
@@ -678,7 +712,7 @@ std::function<void(Player&)> Session::configuration() const {
 	std::lock_guard lock(mutex_);
 	return [equaliser = equaliser_, correction = correction_, crossfeed = crossfeed_, levels = downmix_levels_, dsd_to_pcm = dsd_to_pcm_,
 	        deemphasis = deemphasis_, crossfade = crossfade_, speed = speed_, talk_speed = talk_speed_, to_dsd = to_dsd_, order = to_dsd_order_, upsampling = upsampling_, upsample_to = upsample_to_,
-	        filter = filter_, streams = streams_, stays = dsd_stays_, level = level_, target = level_target_, volume = volume_db_](Player& player) {
+	        filter = filter_, streams = streams_, stays = dsd_stays_, level = level_, target = level_target_, volume = player_.standing().volume_db](Player& player) {
 		if (equaliser) player.set_equaliser(equaliser);
 		if (correction) player.set_correction(correction);
 		if (crossfeed.on()) player.set_crossfeed(crossfeed);
@@ -786,11 +820,6 @@ void Session::set_resample_filter(ResampleFilter filter) {
 }
 
 void Session::set_stop_after(bool on) {
-	{
-		std::lock_guard lock(mutex_);
-		if (on == stop_after_ || (on && !playing_)) return;      // with nothing playing there is nothing to stop after
-		stop_after_ = on;
-	}
 	player_.set_stop_after(on);
 	if (events_.on_progress) events_.on_progress();
 }

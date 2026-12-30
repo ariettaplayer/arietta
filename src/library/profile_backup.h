@@ -57,6 +57,8 @@ BackupSummary restore_backup(const std::filesystem::path& backup, const std::fil
 
 // The library and state file the default profile is now: where the window has switched to a
 // restored profile (`<state>.profile`, src/app/profiles.h), that one's.
+// The library file of the listener's own programs where none is named: the one the window shows.
+std::string library_in_use(bool make_folder = true);
 std::pair<std::filesystem::path, std::filesystem::path> selected_profile(const std::filesystem::path& library,
                                                                          const std::filesystem::path& state);
 // The app's state file where nothing else is named (src/app/app_folders.h says the same).

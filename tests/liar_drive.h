@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <random>
 #include <set>
@@ -97,6 +98,11 @@ public:
 	bool repeats = false;                   // gives its last answer again at once where asked for the very same
 	bool partly = false;                    // gives of a read what it keeps from its memory, and reads the rest
 	bool q_of_now = false;                  // the Q of what comes from its memory names the place asked for, whatever the audio is
+	bool refreshes = false;                 // what is given from its memory is kept as if it had just been read
+	int behind = 0;                         // sectors before the one asked for that it takes in as well, having gone there
+	double answers = 0.0005;                // seconds any answer takes, one from its memory too
+	double late = 0;                        // chance of an answer coming some milliseconds later than the drive had it
+	std::function<double(int32_t lsn, int count)> dawdles;   // seconds more that a read takes, whatever it gives
 	std::vector<Lie> lies;
 
 	int64_t commands = 0, disc_sectors = 0;
@@ -104,7 +110,9 @@ public:
 
 	std::string words() const {
 		std::string out = "offset " + std::to_string(offset) + ", " + (gives_c2 ? "pointers" : "no pointers") + ", " + (gives_q ? q_in_front ? "Q in front" : "Q" : "no Q") + ", keeps " + std::to_string(cache) +
-		                  (repeats ? ", repeats" : "") + (partly ? ", gives what it keeps of a read" : "") + (q_of_now ? ", its memory's Q the one asked for" : "");
+		                  (repeats ? ", repeats" : "") + (partly ? ", gives what it keeps of a read" : "") + (q_of_now ? ", its memory's Q the one asked for" : "") +
+		                  (refreshes ? ", keeps longer what is asked for again" : "") + (behind ? ", reads from " + std::to_string(behind) + " before" : "") + (late > 0 ? ", late by chance " + std::to_string(late) : "") +
+		                  (answers > 0.001 ? ", answers in " + std::to_string(answers * 1000) + " ms" : "");
 		for (const Lie& l : lies) out += "\n  " + l.words();
 		return out;
 	}
@@ -133,7 +141,9 @@ public:
 		if ((watch_sector >= lsn && watch_sector < lsn + count) || watch_sector == INT32_MAX)
 			std::printf("  %.1f s: [%d, %d) in %d%s%s, sectors a read %d\n", now_, lsn, lsn + count, way_.c2, c2 ? " with pointers" : "", q ? " with Q" : "", way_.sectors);
 		if (why) *why = "refused";
-		now_ += 0.0005;
+		now_ += answers;
+		if (dawdles) now_ += dawdles(lsn, count);
+		if (late > 0 && std::uniform_real_distribution<double>(0, 1)(hurry_) < late) now_ += std::uniform_real_distribution<double>(0.003, 0.015)(hurry_);
 		const int32_t low = reads_before_zero ? -150 : 0, high = disc_.toc.leadout + (reads_past_end ? 100 : 0);
 		if (count > 16 || lsn < low || lsn + count > high || (c2 && !gives_c2) || (q && !gives_q)) return false;
 		const auto asked = [&](const Lie& l) {
@@ -160,7 +170,8 @@ public:
 		} else if (from_memory)
 			for (int i = 0; i < count; ++i) give.push_back(memory_.at(lsn + i));
 		if (!from_memory) {
-			if (lsn != head_) now_ += 0.02 + std::min(0.12, std::abs((double)lsn - head_) * 0.00001);
+			const bool went = lsn != head_;
+			if (went) now_ += 0.02 + std::min(0.12, std::abs((double)lsn - head_) * 0.00001);
 			head_ = lsn + count;
 			bool slow = false, no = false;
 			for (int i = 0; i < count; ++i) {
@@ -213,16 +224,21 @@ public:
 				head_ = -1000;
 				return false;
 			}
+			const auto told_of = [&](int32_t at) { return std::any_of(lies.begin(), lies.end(), [&](const Lie& l) { return l.what != Lie::Spoil && at >= l.from && at < l.to; }); };
+			for (int i = went ? behind : 0; i > 0; --i)
+				if (lsn - i >= low && !memory_.count(lsn - i) && !told_of(lsn - i)) keep(lsn - i, disc_sector(lsn - i));
 			for (int i = 0; i < count; ++i) keep(lsn + i, give[(size_t)i]);
 			// Reading on, as far as nothing is told of (a drive that stalls does not do so unasked).
 			for (int i = 0; i < (cache > 0 ? readahead : 0); ++i) {
 				const int32_t at = lsn + count + i;
-				if (at >= disc_.toc.leadout || std::any_of(lies.begin(), lies.end(), [&](const Lie& l) { return l.what != Lie::Spoil && at >= l.from && at < l.to; })) break;
+				if (at >= disc_.toc.leadout || told_of(at)) break;
 				keep(at, disc_sector(at));
 				head_ = at + 1;
 			}
 		} else {
 			now_ += 0.0001;
+			for (int i = 0; refreshes && i < count; ++i)
+				if (memory_.count(lsn + i)) keep(lsn + i, Sector(memory_.at(lsn + i)));
 			for (int i = 0; q_of_now && i < count; ++i) give[(size_t)i].at = lsn + i;
 		}
 		last_ = give;
@@ -276,6 +292,10 @@ private:
 	void keep(int32_t lsn, const Sector& s) {
 		if (cache <= 0) return;
 		if (!memory_.count(lsn)) order_.push_back(lsn);
+		else if (refreshes) {
+			order_.erase(std::find(order_.begin(), order_.end(), lsn));
+			order_.push_back(lsn);
+		}
 		memory_[lsn] = s;
 		while ((int)order_.size() > cache) {
 			memory_.erase(order_.front());
@@ -318,7 +338,7 @@ private:
 	}
 
 	RipDisc disc_;
-	std::mt19937 chance_;
+	std::mt19937 chance_, hurry_{chance_};
 	double now_ = 0;
 	int32_t head_ = -1000, last_lsn_ = INT32_MIN;
 	std::map<int32_t, Sector> memory_;

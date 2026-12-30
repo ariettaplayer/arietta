@@ -50,8 +50,10 @@ struct Deadline {
 bool read_head(net::Stream& from, std::string& head, std::string& rest, const Deadline& until) {
 	std::string got;
 	char buffer[4096];
+	size_t looked = 0;                 // where the end can begin: what came before has been looked through
 	for (;;) {
-		const size_t end = got.find("\r\n\r\n");
+		const size_t end = got.find("\r\n\r\n", looked);
+		looked = got.size() < 3 ? 0 : got.size() - 3;
 		if (end != std::string::npos) {
 			head = got.substr(0, end);
 			rest = got.substr(end + 4);

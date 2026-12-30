@@ -30,9 +30,9 @@ void chunk(std::vector<uint8_t>& out, const char* four, const std::vector<uint8_
 
 }  // namespace
 
-std::vector<uint8_t> dsf_stream_header(unsigned channels, uint32_t rate) {
-	// Whole blocks of a week.
-	const uint64_t blocks = (uint64_t)rate / 8 * kDsdStreamSeconds / DsfBlocks::kBlock;
+std::vector<uint8_t> dsf_stream_header(unsigned channels, uint32_t rate, uint64_t bytes) {
+	// Whole blocks of a week, or what there is.
+	const uint64_t blocks = bytes > 0 ? bytes / channels / DsfBlocks::kBlock : (uint64_t)rate / 8 * kDsdStreamSeconds / DsfBlocks::kBlock;
 	const uint64_t audio = blocks * DsfBlocks::kBlock * channels;
 	std::vector<uint8_t> h;
 	text(h, "DSD ");
@@ -55,8 +55,8 @@ std::vector<uint8_t> dsf_stream_header(unsigned channels, uint32_t rate) {
 	return h;
 }
 
-std::vector<uint8_t> dsdiff_stream_header(unsigned channels, uint32_t rate) {
-	const uint64_t audio = (uint64_t)rate / 8 * kDsdStreamSeconds * channels;
+std::vector<uint8_t> dsdiff_stream_header(unsigned channels, uint32_t rate, uint64_t bytes) {
+	const uint64_t audio = bytes > 0 ? bytes : (uint64_t)rate / 8 * kDsdStreamSeconds * channels;
 	std::vector<uint8_t> body;
 	text(body, "DSD ");
 	std::vector<uint8_t> version;

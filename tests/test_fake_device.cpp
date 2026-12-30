@@ -6,6 +6,8 @@
 // real device becomes one of these.
 #include <gtest/gtest.h>
 
+#include <dlfcn.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -21,6 +23,7 @@
 #include "alt_settings.h"
 #include "dolby_test_frames.h"
 #include "engine/alsa_output.h"
+#include "engine/stall_watch.h"
 #include "engine/dither.h"
 #include "engine/bitstream.h"
 #include "engine/device_check.h"
@@ -32,6 +35,15 @@
 #include "test_files.h"
 
 using namespace arietta;
+
+// The feeder is not run for a moment, just after it has taken audio back from the device (a busy machine).
+std::atomic<int> late_after_rewind{0};
+extern "C" snd_pcm_sframes_t snd_pcm_rewind(snd_pcm_t* pcm, snd_pcm_uframes_t frames) {
+	static const auto real = reinterpret_cast<snd_pcm_sframes_t (*)(snd_pcm_t*, snd_pcm_uframes_t)>(dlsym(RTLD_NEXT, "snd_pcm_rewind"));
+	const snd_pcm_sframes_t back = real(pcm, frames);
+	if (const int ms = late_after_rewind.exchange(0)) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+	return back;
+}
 
 namespace {
 
@@ -492,6 +504,78 @@ TEST(FakeDevice, ARateListedAndRefusedIsPlayedAtOneItTakes) {
 	EXPECT_NEAR(ups, 800, 3);
 }
 
+// Refused for want of a clock, or because the device is in use at another rate: that may be over by the next stream.
+// A rate it lists and never takes stays off.
+TEST(FakeDevice, ARateRefusedInPassingIsTriedAgain) {
+	for (const std::string how : {"ENXIO", "EBUSY", "EINVAL"}) {
+		SCOPED_TRACE(how);
+		FakeDevices devices("refused-once", "");
+		const auto device = [&](const std::string& more) {
+			std::ofstream(devices.path("devices.conf")) << "pcm_type.arietta_fake { lib \"" ARIETTA_FAKE_ALSA_PLUGIN "\" }\n"
+			                                            << "pcm.arietta_fake_once { type arietta_fake  rates [ 44100 48000 96000 ]  formats [ S32_LE ]  " << more << " }\n";
+			// (ALSA reads it anew where its time in whole seconds is another.)
+			std::filesystem::last_write_time(devices.path("devices.conf"), std::filesystem::file_time_type::clock::now() + std::chrono::seconds(more.empty() ? 5 : 0));
+		};
+		device("refuse_rates [ 96000 ]  refuse_as \"" + how + "\"");
+		AlsaOutput out("arietta_fake_once");
+		out.set_trust_clock(true);
+		out.set_refusal_lasts(300);
+		const auto lists = [&] {
+			const std::vector<uint32_t> rates = out.capabilities().rates;
+			EXPECT_TRUE(std::is_sorted(rates.begin(), rates.end()));
+			return std::find(rates.begin(), rates.end(), 96000u) != rates.end();
+		};
+		ASSERT_TRUE(lists());
+		const AudioFormat format{SampleKind::PCM, 96000, 2, PcmFormat::S32, 24};
+		std::string why;
+		EXPECT_FALSE(out.open(format, &why));
+		EXPECT_FALSE(lists());                             // for the whole of this opening
+		device("");
+		std::this_thread::sleep_for(std::chrono::milliseconds(400));
+		EXPECT_EQ(lists(), how != "EINVAL");
+		if (how != "EINVAL") { EXPECT_TRUE(out.open(format, &why)) << why; }
+	}
+}
+
+// The feeder comes late at a pause, and the device has run dry before the fade was in it: the music is there after the
+// pause all the same (it was silence to the end of the stream, while the time ran on).
+TEST(FakeDevice, APauseThatComesTooLateForItsFade) {
+	for (const double lead : {0.0, 0.3}) {
+		SCOPED_TRACE(lead);
+		FakeDevices devices("late-fade", "");
+		const std::string record = devices.path("played.raw");
+		std::ofstream(devices.path("devices.conf"), std::ios::app) << "pcm.arietta_fake_late { type arietta_fake  rates [ 48000 ]  formats [ S32_LE ]  record \"" << record << "\" }\n";
+		AlsaOutput out("arietta_fake_late");
+		out.set_trust_plugins(true);
+		out.set_trust_clock(true);
+		out.set_lead_in(lead);
+		std::string why;
+		ASSERT_TRUE(out.open({SampleKind::PCM, 48000, 2, PcmFormat::S16, 16}, &why)) << why;
+		std::atomic<bool> enough{false};
+		std::thread music([&] {
+			test_files::Bytes piece(960 * 4, 0);
+			for (size_t i = 1; i < piece.size(); i += 2) piece[i] = 0x20;
+			while (!enough && out.write(piece.data(), piece.size(), enough)) {}
+		});
+		std::this_thread::sleep_for(std::chrono::milliseconds(700 + (int)(lead * 1000)));
+		late_after_rewind = 60;
+		out.set_paused(true);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		EXPECT_EQ(late_after_rewind.load(), 0);            // it was held up
+		out.set_paused(false);
+		const size_t at = read_all(record).size() / 8;
+		std::this_thread::sleep_for(std::chrono::milliseconds(900 + (int)(lead * 1000)));
+		const test_files::Bytes got = read_all(record);
+		enough = true;
+		music.join();
+		out.close();
+		size_t loud = 0, all = 0;
+		for (size_t i = (at + (size_t)((0.3 + lead) * 48000)) * 8; i + 8 <= got.size(); i += 8, ++all) loud += got[i + 3] == 0x20;
+		EXPECT_GT(all, 4800u);
+		EXPECT_EQ(loud, all);
+	}
+}
+
 // A card whose position stops while it goes on saying it runs (a clock that stopped, a USB
 // device that took the stream's settings and sends nothing): the player says so and ends, and
 // does not wait for it for ever.
@@ -516,6 +600,50 @@ TEST(FakeDevice, ACardWhoseClockStopsWhileTheLastAudioPlaysOut) {
 	test_files::Bytes silence(48000 * 6 / 2, 0);   // half a second, far less than the output holds
 	const std::string file = test_files::write_file("stalls-at-end.wav", test_files::wav(2, 48000, 24, silence));
 	auto out = std::make_unique<AlsaOutput>("arietta_fake_stalls_at_end");
+	out->set_trust_clock(true);
+	const Played p = play(std::move(out), file, 20);
+	EXPECT_TRUE(p.ended) << "the player was still waiting for the device after 20 seconds";
+	ASSERT_FALSE(p.errors.empty());
+	EXPECT_NE(p.errors[0].find("stopped taking audio"), std::string::npos) << p.errors[0];
+}
+
+// What tells a stuck device from one that is slow, for every output: that it takes something, not that
+// it calls or answers.
+TEST(StallWatch, SaysWhenNothingHasBeenTakenForLong) {
+	StallWatch w;
+	// Looked at every ten milliseconds from one moment to another: when it is said, or -1.
+	const auto looks = [&](bool owed, uint64_t at, int64_t from, int64_t to) -> int64_t {
+		for (int64_t t = from; t <= to; t += 10)
+			if (w.stalled(owed, at, t, 2000)) return t;
+		return -1;
+	};
+	EXPECT_EQ(looks(true, 7, 100000, 103000), 102000);          // (the first look: nothing known before it)
+	EXPECT_EQ(looks(true, 8, 102010, 105000), 104010);          // it takes something: from there on again
+	w.begin_again();                                            // started anew, with less than before
+	EXPECT_EQ(looks(true, 1, 109000, 112000), 111000);
+	// Nothing is to come in a pause, however long.
+	EXPECT_EQ(looks(false, 1, 111010, 150000), -1);
+	EXPECT_EQ(looks(true, 1, 150010, 153000), 152000);
+	// What goes back and comes again to where it was has not come further.
+	EXPECT_FALSE(w.stalled(true, 5, 160000, 2000));
+	int64_t said = -1;
+	for (int64_t t = 160010, at = 4; t <= 163000 && said < 0; t += 10, at = at == 5 ? 4 : 5)
+		if (w.stalled(true, (uint64_t)at, t, 2000)) said = t;
+	EXPECT_EQ(said, 162000);
+	// Nobody looked for an hour (the computer slept, the program was stopped): nothing is known of the device.
+	w.begin_again();
+	EXPECT_FALSE(w.stalled(true, 1, 200000, 2000));
+	EXPECT_FALSE(w.stalled(true, 1, 3800000, 2000));
+	EXPECT_EQ(looks(true, 1, 3800010, 3803000), 3801000);
+}
+
+// The same with more left than the device has room for: it stops while the feeder still hands over the
+// last of it, and nobody else would notice (the decoder has done its part).
+TEST(FakeDevice, ACardWhoseClockStopsWhileTheLastAudioIsHandedOver) {
+	FakeDevices devices("stalls-before-end", "pcm.arietta_fake_stalls_before { type arietta_fake  rates [ 48000 ]  formats [ S32_LE ]  stall_after 0.1 }");
+	test_files::Bytes silence(48000 * 6 * 8 / 10, 0);   // the device holds a fifth of a second of the 0.8 s, the output all the rest
+	const std::string file = test_files::write_file("stalls-before-end.wav", test_files::wav(2, 48000, 24, silence));
+	auto out = std::make_unique<AlsaOutput>("arietta_fake_stalls_before");
 	out->set_trust_clock(true);
 	const Played p = play(std::move(out), file, 20);
 	EXPECT_TRUE(p.ended) << "the player was still waiting for the device after 20 seconds";
@@ -621,6 +749,20 @@ void pause_and_seek_on_a_device_that_moves_in_steps(double steps_ms) {
 // audio again and again at real-time priority, as fast as it refused, for the eight seconds until
 // a full ring said "stopped taking audio" (lead 7 of the outputs' second pass of the audit of
 // 2026-12-11).
+// One that says "underrun" to every write, and can be made ready again each time, takes nothing: said after as
+// long as of one that says "come back later" for ever. Here with the last of a short piece, when nobody waits in
+// write() any more who would notice.
+TEST(FakeDevice, ADeviceThatSaysUnderrunToEveryWriteIsGivenUp) {
+	FakeDevices devices("only-underruns", "pcm.arietta_fake_underruns { type arietta_fake  rates [ 48000 ]  formats [ S32_LE ]  xrun_every_write true }");
+	const std::string file = test_files::write_file("only-underruns.wav", test_files::wav(2, 48000, 24, test_files::Bytes(48000 * 6 / 4, 0)));
+	auto out = std::make_unique<AlsaOutput>("arietta_fake_underruns");
+	out->set_trust_clock(true);
+	const Played p = play(std::move(out), file, 20);
+	EXPECT_TRUE(p.ended) << "the player was still waiting for the device after 20 seconds";
+	ASSERT_FALSE(p.errors.empty());
+	EXPECT_NE(p.errors[0].find("stopped taking audio"), std::string::npos) << p.errors[0];
+}
+
 TEST(FakeDevice, ADeviceThatNeverStartsFailsTheOutputSoon) {
 	FakeDevices devices("never-starts", "pcm.arietta_fake_never_starts { type arietta_fake  rates [ 48000 ]  formats [ S32_LE ]  fail_every_start true }");
 	AudioFormat format;
@@ -1031,11 +1173,11 @@ TEST(AlsaWay, WhatThePluginsSayOfThemselves) {
 	w = read_alsa_way("Rate conversion PCM (48000)\nConverter: libspeex (external)\nProtocol version: 10003\nSlave: Null PCM\n");
 	EXPECT_EQ(w.chain, (std::vector<std::string>{"Rate conversion PCM (48000)", "Null PCM"}));
 	ASSERT_EQ(w.unchecked.size(), 1u);
-	EXPECT_NE(w.unchecked[0].find("Rate conversion PCM"), std::string::npos);
+	EXPECT_NE(w.unchecked[0].words.find("Rate conversion PCM"), std::string::npos);
 
 	w = read_alsa_way("Route conversion PCM\n  Transformation table:\n    0 <- 0\nSlave: Null PCM\n");
 	ASSERT_EQ(w.unchecked.size(), 1u);
-	EXPECT_NE(w.unchecked[0].find("Route conversion PCM"), std::string::npos);
+	EXPECT_NE(w.unchecked[0].words.find("Route conversion PCM"), std::string::npos);
 
 	// ALSA's mixer names the card behind it on a line of its own.
 	w = read_alsa_way("Plug PCM: Direct Stream Mixing PCM\nIts setup is:\n  stream       : PLAYBACK\n  rate         : 48000\n"
@@ -1044,7 +1186,7 @@ TEST(AlsaWay, WhatThePluginsSayOfThemselves) {
 	EXPECT_EQ(w.card, 2);
 	EXPECT_EQ(w.device, 0u);
 	ASSERT_EQ(w.unchecked.size(), 1u);
-	EXPECT_NE(w.unchecked[0].find("dmix"), std::string::npos);
+	EXPECT_NE(w.unchecked[0].words.find("dmix"), std::string::npos);
 	EXPECT_EQ(w.card_name, "USB Audio DAC");
 	EXPECT_EQ(w.words(), "USB Audio DAC through ALSA's mixer (dmix)");
 
@@ -1059,7 +1201,7 @@ TEST(AlsaWay, WhatThePluginsSayOfThemselves) {
 	EXPECT_EQ(w.server, "PulseAudio");
 	EXPECT_EQ(w.words(), "PulseAudio");
 	ASSERT_EQ(w.unchecked.size(), 1u);
-	EXPECT_NE(w.unchecked[0].find("what PulseAudio does with the samples"), std::string::npos);
+	EXPECT_NE(w.unchecked[0].words.find("what PulseAudio does with the samples"), std::string::npos);
 
 	w = read_alsa_way("BlueALSA\n");
 	EXPECT_TRUE(w.bluetooth);
@@ -1242,6 +1384,92 @@ TEST(WithoutPipeWire, TheSharedWayIsPulseAudioThroughAlsasDefaultDevice) {
 		ASSERT_EQ(got[at + 3], wav[i + 2]) << "sample " << compared;
 	}
 	EXPECT_GE(compared, size_t(44100 * 2 * 0.95));
+}
+
+// DSD over PCM was allowed for "the default output" while that was a DAC of PipeWire's. Without
+// PipeWire the default is ALSA's, which may lead to any device: nobody has allowed it for that one.
+TEST(WithoutPipeWire, DopThatWasAllowedForAnotherDefaultStaysThere) {
+	NoPipeWire none;
+	FakeDevices devices("dopfor", "");
+	devices.as_default("{ type arietta_fake  rates [ 44100 176400 ]  formats [ S32_LE ] }");
+	AudioFormat dsd;
+	dsd.kind = SampleKind::DSD;
+	dsd.bits = 1;
+	dsd.channels = 2;
+	dsd.rate = 2822400;
+	OutputOptions how;
+	how.allow_dop = true;
+	how.trust_virtual = true;            // (a stand-in for a card of its own: taken for one)
+	how.default_device = std::make_shared<DefaultDevice>(DefaultDevice::Device{"alsa_output.usb-A_DAC-00.analog-stereo", "A DAC"});
+	std::string why;
+	{
+		const auto out = open_output(Route::Shared, "", how, &why);
+		ASSERT_TRUE(out) << why;
+		EXPECT_FALSE(out->open(dsd, &why)) << "DSD over PCM went to a device it was not allowed for";
+		EXPECT_NE(why.find("it is allowed for another output"), std::string::npos) << why;
+		EXPECT_EQ(how.default_device->dop_for().name, "A DAC");
+	}
+	// None was named yet: it is the first this leads to, and is known by that from then on.
+	how.default_device = std::make_shared<DefaultDevice>();
+	{
+		const auto out = open_output(Route::Shared, "", how, &why);
+		ASSERT_TRUE(out->open(dsd, &why)) << why;
+		EXPECT_EQ(how.default_device->dop_for().id.rfind("alsa:", 0), 0u) << how.default_device->dop_for().id;
+		EXPECT_EQ(how.default_device->now().id, how.default_device->dop_for().id);
+		out->close();
+		EXPECT_TRUE(how.default_device->now().id.empty());
+		EXPECT_TRUE(out->open(dsd, &why)) << why;
+	}
+}
+
+// Where the default leads is said while there is a stream, in a device opened for it or in one that ran on
+// from the stream before, and at no other time: DSD over PCM is allowed by that word.
+TEST(WithoutPipeWire, WhereTheDefaultLeadsIsSaidForAsLongAsThereIsAStream) {
+	NoPipeWire none;
+	FakeDevices devices("leads", "");
+	devices.as_default("{ type arietta_fake  rates [ 48000 176400 ]  formats [ S32_LE ] }");
+	OutputOptions how;
+	how.allow_dop = how.dop_only = true;
+	how.trust_virtual = how.trust_clock = true;
+	how.lead_in = 0.05;                  // (a receiver: its device runs on between two streams)
+	how.default_device = std::make_shared<DefaultDevice>(DefaultDevice::Device{"alsa_output.usb-A_DAC-00.analog-stereo", "A DAC"});
+	const auto now = [&] { return how.default_device->now().id; };
+	std::string why;
+	const auto out = open_output(Route::Shared, "", how, &why);
+	ASSERT_TRUE(out) << why;
+	AudioFormat dsd;
+	dsd.kind = SampleKind::DSD;
+	dsd.bits = 1;
+	dsd.channels = 2;
+	dsd.rate = 2822400;
+	EXPECT_FALSE(out->open(dsd, &why));
+	EXPECT_EQ(now(), "") << "nothing plays there";
+	out->close();
+	EXPECT_EQ(now(), "");
+	AudioFormat pcm;
+	pcm.kind = SampleKind::PCM;
+	pcm.pcm = PcmFormat::S16;
+	pcm.bits = 16;
+	pcm.rate = 48000;
+	pcm.channels = 2;
+	std::string first;
+	for (int i = 0; i < 3; ++i) {
+		SCOPED_TRACE(i);
+		ASSERT_TRUE(out->open(pcm, &why)) << why;
+		EXPECT_NE(now(), "");
+		if (i == 0) first = now();
+		EXPECT_EQ(now(), first);
+		const std::vector<uint8_t> quiet(48000 / 10 * 4, 0);
+		std::atomic<bool> abort{false};
+		ASSERT_TRUE(out->write(quiet.data(), quiet.size(), abort));
+		out->finish();
+		for (int n = 0; n < 1000 && !out->finished(); ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		out->close();
+		EXPECT_EQ(now(), "");
+	}
+	EXPECT_EQ(how.default_device->dop_for().name, "A DAC");
+	const DeviceCaps system = default_output_now();
+	EXPECT_NE(system.id, "default") << "no device, and DSD over PCM would be allowed for it";
 }
 
 // Neither PipeWire nor a default device that opens: no output, and why, in words.

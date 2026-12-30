@@ -31,8 +31,11 @@
 #include <QVariantMap>
 #include <QWindow>
 
+#include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "app/frame_colours.h"
 
@@ -98,6 +101,9 @@ public:
 	// Ends the program and begins it afresh (main.cpp), for what only a start can change: the
 	// text size. The queue and the place are kept as at any end.
 	Q_INVOKABLE void startAgain();
+	// For tests: whether there is a tray is asked of `question`, and again after so long.
+	void askForTray(std::function<bool()> question, int look_every_ms);
+	const QMenu* trayMenu() const { return menu_.get(); }
 	bool startsAgain() const { return again_; }
 
 	// The colours of the look in use for the windows' frames (Main.qml, whenever the look
@@ -115,6 +121,10 @@ signals:
 
 private:
 	void applyTray();
+	std::function<bool()> tray_question_;
+	QTimer tray_look_;
+	int tray_looks_ = 0;
+	std::vector<std::pair<QAction*, const char*>> menu_words_;     // the tray menu's, but for "Play" (describe)
 	void describe();                   // what plays, for the icon
 
 	// A window, and how it was last seen.

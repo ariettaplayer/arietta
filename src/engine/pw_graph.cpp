@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
+#include <string_view>
+#include <cctype>
 #include <set>
 
 #include <pipewire/pipewire.h>
@@ -43,7 +46,9 @@ struct PwGraphWatch::Bound {
 	// From the node's info (guarded by the watch's mutex).
 	bool have_info = false, hardware = false, bluetooth = false;
 	std::string name, description;
+	uint64_t serial = 0;
 	std::string part_of;                // a sink that is one part of a device: the name of the device's own node
+	std::set<std::string> part_channels;  // ... and which of its channels it is
 	// From its Format param.
 	bool have_format = false, format_is_dsd = false;
 	std::string format;
@@ -60,6 +65,8 @@ struct PwGraphWatch::Bound {
 	// channel), and whether that control is muted (muted, but not in software).
 	double hard_min = 1.0, hard_max = 1.0;
 	bool hard_muted = false;
+	ConverterProps converter;           // from its Props too
+	std::string encoder;                // alsa_encoder() of its device
 	bool hardware_volume() const { return !as_stream && routed && have_soft; }
 
 	// What the node applies to the samples in software, lowest and highest of its channels.
@@ -212,6 +219,54 @@ bool read_volume_props(const spa_pod* param, VolumeProps& out) {
 	return true;
 }
 
+bool read_converter_props(const spa_pod* param, ConverterProps& out) {
+	if (!param || !spa_pod_is_object(param)) return false;
+	const spa_pod_prop* params = spa_pod_find_prop(param, nullptr, SPA_PROP_params);
+	if (!params || !spa_pod_is_struct(&params->value)) return false;
+	ConverterProps c;
+	bool says = false;
+	const char* key = nullptr;
+	// (SPA_POD_STRUCT_FOREACH is C in the headers of PipeWire 1.4: no C++ compiler takes it.)
+	const void* const body = SPA_POD_BODY_CONST(&params->value);
+	const uint32_t size = SPA_POD_BODY_SIZE(&params->value);
+	for (const spa_pod* item = (const spa_pod*)body; spa_pod_is_inside(body, size, item); item = (const spa_pod*)spa_pod_next(item)) {
+		if (!key) {
+			if (spa_pod_get_string(item, &key) < 0 || !key) return false;
+			continue;
+		}
+		const std::string_view name = key;
+		key = nullptr;
+		if (name == "dither.noise") {
+			int32_t bits = 0;
+			if (spa_pod_get_int(item, &bits) < 0) continue;
+			c.noise_bits = std::max(bits, 0);
+			says = true;
+		} else if (name == "dither.method") {
+			const char* method = nullptr;
+			if (spa_pod_get_string(item, &method) < 0 || !method) continue;
+			c.dither = std::strcmp(method, "none") == 0 ? "" : method;
+			says = true;
+		} else if (name == "audioconvert.filter-graph" || (name.starts_with("audioconvert.filter-graph.") && std::isdigit((unsigned char)name.back()))) {
+			const char* graph = nullptr;
+			if (spa_pod_get_string(item, &graph) < 0 || !graph) continue;
+			c.filters = c.filters || *graph != 0;
+			says = true;
+		}
+	}
+	if (says) out = c;
+	return says;
+}
+
+std::string alsa_encoder(const std::string& path) {
+	// (Also named inside another: "plug:a52:0,3", "plug:'dca:CARD=PCH'".)
+	for (const auto& [plugin, name] : {std::pair{"a52", "Dolby Digital"}, std::pair{"dca", "DTS"}, std::pair{"dcahdmi", "DTS"}})
+		for (size_t at = 0; (at = path.find(plugin, at)) != std::string::npos; ++at) {
+			const size_t end = at + std::strlen(plugin);
+			if ((at == 0 || !std::isalnum((unsigned char)path[at - 1])) && (end == path.size() || path[end] == ':' || path[end] == '\'')) return name;
+		}
+	return {};
+}
+
 PwGraphWatch::PwGraphWatch(pw_core* core, std::function<void()> on_change)
 	: on_change_(std::move(on_change)), own_id_(SPA_ID_INVALID), target_id_(SPA_ID_INVALID), relay_id_(SPA_ID_INVALID), device_id_(SPA_ID_INVALID), leader_id_(SPA_ID_INVALID), leader_for_(SPA_ID_INVALID) {
 	if (!core) return;
@@ -287,20 +342,29 @@ void PwGraphWatch::global(uint32_t id, const char* type, const spa_dict* props) 
 		if (const char* v = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION)) n.description = v;
 		if (const char* v = spa_dict_lookup(props, PW_KEY_APP_NAME)) n.application = v;
 		if (const char* v = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS)) n.media_class = v;
+		if (const char* v = spa_dict_lookup(props, PW_KEY_CLIENT_ID)) n.client = (uint32_t)std::strtoul(v, nullptr, 10);
 		nodes_[id] = std::move(n);
 		recompute();
 	} else if (std::strcmp(type, PW_TYPE_INTERFACE_Link) == 0) {
 		const char* out = spa_dict_lookup(props, PW_KEY_LINK_OUTPUT_NODE);
 		const char* in = spa_dict_lookup(props, PW_KEY_LINK_INPUT_NODE);
 		if (!out || !in) return;
-		links_[id] = {(uint32_t)std::strtoul(out, nullptr, 10), (uint32_t)std::strtoul(in, nullptr, 10)};
+		const auto number = [](const char* v) { return v ? (uint32_t)std::strtoul(v, nullptr, 10) : 0u; };
+		links_[id] = {number(out), number(spa_dict_lookup(props, PW_KEY_LINK_OUTPUT_PORT)), number(in), number(spa_dict_lookup(props, PW_KEY_LINK_INPUT_PORT))};
 		recompute();
+	} else if (std::strcmp(type, PW_TYPE_INTERFACE_Port) == 0) {
+		// (It comes before any link to it.)
+		GraphPort port;
+		if (const char* v = spa_dict_lookup(props, PW_KEY_NODE_ID)) port.node = (uint32_t)std::strtoul(v, nullptr, 10);
+		if (const char* v = spa_dict_lookup(props, PW_KEY_AUDIO_CHANNEL)) port.channel = v;
+		ports_[id] = std::move(port);
 	}
 }
 
 void PwGraphWatch::global_remove(uint32_t id) {
 	const bool was_link = links_.erase(id) > 0;
 	const bool was_node = nodes_.erase(id) > 0;
+	ports_.erase(id);
 	// The leader has gone, and its number may be dealt out again: whom the stream follows now it is told.
 	if (was_node && id == leader_id_) {
 		std::lock_guard lock(mutex_);
@@ -406,9 +470,35 @@ void PwGraphWatch::recompute() {
 			if (seen.insert(link.out_node).second) others.push_back(name_of(link.out_node));
 		}
 	std::sort(others.begin(), others.end());
+	// Where our stream leads beside the target, and where what the target is given is given too: from its
+	// monitor (or its device's) to another output, by whatever way. A program that listens to a monitor and
+	// plays nothing elsewhere is no output.
+	std::vector<std::string> also_to, passed_on_to;
+	std::set<uint32_t> beside;
+	std::optional<Wiring> wires;
+	if (own_id_ != SPA_ID_INVALID)
+		for (const auto& [id, link] : links_)
+			if (link.out_node == own_id_ && link.in_node != target_id_ && beside.insert(link.in_node).second) also_to.push_back(name_of(link.in_node));
+	if (target_id_ != SPA_ID_INVALID) {
+		std::map<uint32_t, GraphNode> graph;
+		for (const auto& [id, n] : nodes_) graph[id] = {n.media_class.starts_with("Audio/Sink") || n.media_class.starts_with("Audio/Duplex"), n.client};
+		std::vector<uint32_t> ours{target_id_};
+		for (const uint32_t part : {device_id_, relay_id_})
+			if (part != SPA_ID_INVALID) ours.push_back(part);
+		for (const uint32_t id : outputs_behind(links_, graph, ours, own_id_))
+			if (beside.insert(id).second) passed_on_to.push_back(name_of(id));
+		wires = wiring(links_, ports_, own_id_, target_id_);
+		if (device_id_ != SPA_ID_INVALID && relay_id_ != SPA_ID_INVALID) {
+			const Wiring on = wiring(links_, ports_, relay_id_, device_id_, target_ ? target_->part_channels : std::set<std::string>());
+			wires = Wiring{std::min(wires->channels, on.channels), wires->crossed || on.crossed};
+		}
+	}
 	{
 		std::lock_guard lock(mutex_);
 		others_ = std::move(others);
+		also_to_ = std::move(also_to);
+		passed_on_to_ = std::move(passed_on_to);
+		wiring_ = wires;
 		// (The card: the device's own node, where the target is one part of it.)
 		if (running_) leader_for_ = device_id_ != SPA_ID_INVALID ? device_id_ : target_id_;
 		leader_name_ = nodes_.count(leader_id_) ? name_of(leader_id_) : std::string();
@@ -438,6 +528,8 @@ void PwGraphWatch::node_info(Bound& b, const pw_node_info* update) {
 			if (!d) d = spa_dict_lookup(props, PW_KEY_NODE_NAME);
 			b.description = d ? d : "";
 			b.name = property(props, PW_KEY_NODE_NAME);
+			b.serial = std::strtoull(property(props, PW_KEY_OBJECT_SERIAL), nullptr, 10);
+			b.encoder = alsa_path ? alsa_encoder(alsa_path) : std::string();
 			b.clock = clock_name(props);
 			// One part of a device (PipeWire's own way with a card whose outputs are given as
 			// several sinks): it names the device's node, which says of itself that it is the whole.
@@ -446,6 +538,15 @@ void PwGraphWatch::node_info(Bound& b, const pw_node_info* update) {
 			const std::string part_of = whole && !(is_whole && spa_atob(is_whole)) ? whole : "";
 			part_changed = part_of != b.part_of;
 			b.part_of = part_of;
+			if (const char* v = part_of.empty() ? nullptr : spa_dict_lookup(props, "api.alsa.split.position")) {
+				b.part_channels.clear();
+				std::string name;
+				for (const char* c = v;; ++c) {
+					if (*c != 0 && std::isalnum((unsigned char)*c)) name += *c;
+					else if (!name.empty()) b.part_channels.insert(std::exchange(name, {}));
+					if (*c == 0) break;
+				}
+			}
 			b.have_info = true;
 		}
 	}
@@ -520,6 +621,7 @@ void PwGraphWatch::node_param(Bound& b, int seq, uint32_t id, const spa_pod* par
 				b.have_format = true;
 			}
 		} else if (id == SPA_PARAM_Props) {
+			read_converter_props(param, b.converter);
 			VolumeProps v;
 			if (read_volume_props(param, v)) {
 				if (b.props_query.seq == seq) b.props_query.answered = true;
@@ -541,6 +643,12 @@ void PwGraphWatch::node_param(Bound& b, int seq, uint32_t id, const spa_pod* par
 
 void PwGraphWatch::fill(PathFacts& f) const {
 	std::lock_guard lock(mutex_);
+	f.also_to = also_to_;
+	f.passed_on_to = passed_on_to_;
+	if (wiring_) {
+		f.linked_channels = (int)wiring_->channels;
+		f.crossed_channels = wiring_->crossed;
+	}
 	if (own_ && own_->have_volume) {
 		f.have_stream_volume = true;
 		own_->gain(f.stream_volume_min, f.stream_volume_max);
@@ -550,6 +658,7 @@ void PwGraphWatch::fill(PathFacts& f) const {
 		f.have_target = true;
 		f.target = target_->description;
 		f.target_id = target_->name;
+		f.target_serial = target_->serial;
 		f.hardware = target_->hardware;
 		f.bluetooth = target_->bluetooth;
 		if (target_->part_of.empty()) {
@@ -613,6 +722,19 @@ void PwGraphWatch::fill(PathFacts& f) const {
 		if (leader_id_ == SPA_ID_INVALID || leader_for_ != card->id) f.clock_open = true;
 		else if (leader_id_ != card->id && (card->clock.empty() || leader_name_.empty())) f.clock_open = true;
 		else if (leader_id_ != card->id && card->clock != leader_clock_) f.clock_of = leader_name_;
+	}
+	// What their converters are set to do, each once: our stream's, the sink's and those of a card given in parts.
+	const auto add = [&](Fact what) {
+		if (std::find(f.converter.begin(), f.converter.end(), what) == f.converter.end()) f.converter.push_back(std::move(what));
+	};
+	for (const Bound* node : {own_.get(), target_.get(), relay_.get(), device_.get()}) {
+		if (!node) continue;
+		if (!node->encoder.empty()) f.encoded_to = node->encoder;
+		if (node->converter.noise_bits > 0) add(fact(Phrase::SystemAddsNoise));
+		if (node->converter.filters) add(fact(Phrase::SystemFilters));
+		// (Its dither is only at work where a device takes few bits.)
+		if (node != own_.get() && !node->converter.dither.empty() && f.have_device_format && !f.device_is_dsd && f.device_bits > 0 && f.device_bits < 24)
+			add(fact(Phrase::SystemDithers, {}, {node->converter.dither}));
 	}
 	f.others = others_;
 }

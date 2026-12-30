@@ -32,6 +32,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QQuickAsyncImageProvider>
+#include <QSet>
 #include <QString>
 #include <QThreadPool>
 #include <atomic>
@@ -119,6 +120,7 @@ public:
 	// For the pictures (any thread): where one is fetched from, and where it is kept.
 	QString picture_address(const QString& key, const QString& id, int size) const;
 	QString picture_file(const QString& key, const QString& id, int size) const;
+	void tidy_pictures() const;
 
 	// An entry of the queue was left: a song of a server heard (by the rule plays are counted
 	// by) is said to that server. Public for tests.
@@ -156,10 +158,11 @@ private:
 	static QString query_of(const Server& s);              // what lets Arietta in, and what it is, as a query
 	QString address_of(const Server& s, const QString& method, const QList<std::pair<QString, QString>>& more = {}) const;
 	// Asks the server shown; `then` is given the answer's "subsonic-response" when it says "ok".
-	void ask(const QString& method, const QList<std::pair<QString, QString>>& more, std::function<void(const QJsonObject&)> then);
+	// `order`: carried out whatever the window shows by the time the answer is there.
+	void ask(const QString& method, const QList<std::pair<QString, QString>>& more, std::function<void(const QJsonObject&)> then, bool order = false);
 	// The same of a Jellyfin server (`path` from the server's address; the user's id goes along).
-	void ask_jellyfin(const QString& path, QList<std::pair<QString, QString>> more, std::function<void(const QJsonObject&)> then);
-	void send(const QNetworkRequest& request, bool jellyfin, std::function<void(const QJsonObject&)> then);
+	void ask_jellyfin(const QString& path, QList<std::pair<QString, QString>> more, std::function<void(const QJsonObject&)> then, bool order = false);
+	void send(const QNetworkRequest& request, bool jellyfin, std::function<void(const QJsonObject&)> then, bool order = false);
 	bool jellyfin_shown() const;
 	static QString jellyfin_address(const Server& s, const QString& path, const QList<std::pair<QString, QString>>& more = {});
 	static QNetworkRequest jellyfin_request(const Server& s, const QString& address);
@@ -172,21 +175,23 @@ private:
 	void kept_now(Server s);                                // a server added, or added again
 	// An album's songs in order, with what it is called (in the Subsonic API's form: name,
 	// artist, year, coverArt), of either kind of server.
-	void album_songs(const QString& id, std::function<void(const QJsonObject& album, const QVector<QVariantList>& songs)> then);
+	void album_songs(const QString& id, std::function<void(const QJsonObject& album, const QVector<QVariantList>& songs)> then, bool order = false);
 	void jellyfin_artist_albums(const QString& id, bool contributing);
 	void say(const QString& words, bool failed);
 	void place(const QString& view, const QString& id, const QString& heading);   // what is shown now, the old one kept to go back to
 	void loadAlbums(int offset, QVector<QVariantList> rows, int generation);
+	void tookAlbums(int offset, QVector<QVariantList> rows, const QVector<QVariantList>& more, qsizetype said, int generation);
+	QSet<QString> listed_;                 // the albums on the page so far
 	QVector<QVariantList> album_rows(const QJsonValue& list) const;
 	QVector<QVariantList> track_rows(const QJsonValue& list) const;
 	static QVector<QVariantList> jellyfin_albums(const QJsonValue& items);
 	static QVector<QVariantList> jellyfin_tracks(const QJsonValue& items);
 	static QVector<QVariantList> jellyfin_artists(const QJsonValue& items);
 	// The songs of `songs` from `from` to before `to` as entries of the queue, and their pictures.
-	std::vector<arietta::QueueItem> items_of(const RowModel& songs, int from, int to, QStringList& pictures) const;
-	void picturesFor(const std::vector<arietta::QueueItem>& items, const QStringList& pictures);
-	void play(const RowModel& songs, int row);
-	void queue(const RowModel& songs, int row, bool next);
+	std::vector<arietta::QueueItem> items_of(const QString& key, const RowModel& songs, int from, int to, QStringList& pictures) const;
+	void picturesFor(const QString& key, const std::vector<arietta::QueueItem>& items, const QStringList& pictures);
+	void play(const QString& key, const RowModel& songs, int row);
+	void queue(const QString& key, const RowModel& songs, int row, bool next);
 
 	Playback* playback_;
 	QString pictures_;
@@ -194,6 +199,7 @@ private:
 	int wait_ = 30000;                 // for each answer while a server is added, in ms
 	mutable QMutex mutex_;             // `servers_` is read by the player's thread too
 	QVector<Server> servers_;
+	quint64 play_asked_ = 0;           // the last album asked for to be played
 	RowModel kept_{{"key", "name", "address", "user"}};
 	RowModel albums_{{"key", "name", "artist", "year", "songs", "seconds", "picture"}};
 	RowModel artists_{{"key", "name", "albums", "picture"}};

@@ -211,6 +211,12 @@ TEST(Eq, ReadsTheProfilesOtherProgramsWrite) {
 	EXPECT_FALSE(odd.bands[0].idle());
 	EXPECT_FALSE(odd.idle());
 	EXPECT_EQ(Equaliser(odd, 48000, 2).bands(), 4u);              // the filters at work are the four that do something
+	// A filter that is switched off says nothing, not even how the others write their numbers.
+	for (const char* off : {"", "Filter: OFF PK Fc 50 Hz Gain -1,5 dB Q 1,0\n", "Filter 2: off pk fc 1,5 hz gain -1,5 dB q 1,0\n", "Filter: None ON\n"}) {
+		const EqProfile thousand = parse_eq(std::string(off) + "Filter: ON PK Fc 1,000 Hz Gain -3 dB Q 1\n");
+		ASSERT_EQ(thousand.bands.size(), 1u) << off;
+		EXPECT_DOUBLE_EQ(thousand.bands[0].hz, 1000) << off;
+	}
 	// A profile of nothing but such filters is one, and audio need not go through it.
 	const EqProfile flat = parse_eq("Filter 1: ON PK Fc 1000 Hz Gain 0 dB Q 1\nFilter 2: ON LSC Fc 100 Hz Gain 0 dB Q 0.7\n");
 	EXPECT_FALSE(flat.empty());
@@ -495,6 +501,66 @@ TEST(Eq, ANumberThatIsNoneIsNoFilter) {
 
 // Nor is a filter that raises or lowers by what none can: beyond a few thousand dB the numbers
 // overflow, and below that the room made for it turns the music into silence.
+// A file with other filters for each side (Equalizer APO's "Channel:") would put both on both; and one for all is read.
+TEST(Eq, FiltersForOneSideAloneAreRefused) {
+	const std::string left = "Filter 1: ON PK Fc 100 Hz Gain -3 dB Q 1\n", right = "Filter 1: ON PK Fc 200 Hz Gain -4 dB Q 1\n";
+	std::string why;
+	EqProfile p;
+	const std::string sides = "Channel: L\n" + left + "Channel: R\n" + right;
+	EXPECT_FALSE(read_eq(test_files::write_file("sides.txt", test_files::Bytes(sides.begin(), sides.end())), p, &why));
+	EXPECT_NE(why.find("for one side alone"), std::string::npos) << why;
+	EXPECT_TRUE(parse_eq("Channel: L\n" + left).bands.empty());
+	EXPECT_EQ(parse_eq("Channel: all\n" + left + right).bands.size(), 2u);
+	EXPECT_EQ(parse_eq("Channel: L R\r\n" + left).bands.size(), 1u);
+	// A level for one side is a balance, which one level for both would lose; one of nothing says nothing.
+	const std::string balance = "Channel: L\nPreamp: -8 dB\nChannel: ALL\n" + left;
+	EXPECT_FALSE(read_eq(test_files::write_file("balance.txt", test_files::Bytes(balance.begin(), balance.end())), p, &why));
+	EXPECT_NE(why.find("for one side alone"), std::string::npos) << why;
+	EXPECT_TRUE(p.bands.empty());
+	EXPECT_EQ(p.preamp_db, 0);
+	EXPECT_FALSE(parse_eq("Channel: R\nPreamp: 3 dB\nChannel: ALL\n" + left).refused.empty());
+	const EqProfile level = parse_eq("Preamp: -6 dB\nChannel: L\nPreamp: 0 dB\nChannel: ALL\n" + left);
+	EXPECT_EQ(level.bands.size(), 1u);
+	EXPECT_EQ(level.preamp_db, -6);
+	EXPECT_EQ(parse_eq("Channel: all\nPreamp: -8 dB\n" + left).preamp_db, -8);
+	// Both named again after a side that nothing was for.
+	EXPECT_EQ(parse_eq("Channel: L\nChannel: ALL\n" + left).bands.size(), 1u);
+}
+
+// Numbers as programs write them: a comma for the decimals, or between the thousands.
+TEST(Eq, ThousandsAndDecimals) {
+	const auto hz = [](const std::string& fc, const std::string& gain = "-6.0") {
+		const EqProfile p = parse_eq("Filter 1: ON PK Fc " + fc + " Hz Gain " + gain + " dB Q 1.4\n");
+		return p.bands.empty() ? 0.0 : p.bands[0].hz;
+	};
+	EXPECT_DOUBLE_EQ(hz("1,000"), 1000);
+	EXPECT_DOUBLE_EQ(hz("4,285"), 4285);
+	EXPECT_DOUBLE_EQ(hz("1,234.5"), 1234.5);
+	EXPECT_DOUBLE_EQ(hz("1\xC2\xA0""000"), 1000);
+	EXPECT_DOUBLE_EQ(hz("1\xE2\x80\xAF""000"), 1000);
+	EXPECT_DOUBLE_EQ(hz("1000.5"), 1000.5);
+	EXPECT_DOUBLE_EQ(hz("1000,5", "-6,0"), 1000.5);
+	EXPECT_DOUBLE_EQ(hz("1000,5"), 1000.5);
+	const EqProfile comma = parse_eq("Preamp: -6,1 dB\nFilter 1: ON PK Fc 63,500 Hz Gain -6,0 dB Q 1,41\n");
+	ASSERT_EQ(comma.bands.size(), 1u);
+	EXPECT_DOUBLE_EQ(comma.bands[0].hz, 63.5);
+	EXPECT_DOUBLE_EQ(comma.bands[0].gain_db, -6.0);
+	EXPECT_DOUBLE_EQ(comma.bands[0].q, 1.41);
+	// What is no line of the profile says nothing of how the others write their numbers: a comment, a line switched off by
+	// one, what another program reads.
+	for (const char* aside : {"# Preamp: -1,5 dB\n", "#Filter 2: ON PK Fc 80 Hz Gain -1,5 dB Q 1,2\n", "Copy: L=0,5*L Gain 1,5 Q 0,7\n"}) {
+		const EqProfile p = parse_eq(std::string(aside) + "Filter: ON PK Fc 1,000 Hz Gain -3 dB Q 1\n");
+		ASSERT_EQ(p.bands.size(), 1u) << aside;
+		EXPECT_DOUBLE_EQ(p.bands[0].hz, 1000) << aside;
+		const EqProfile q = parse_eq("Filter 1: ON PK Fc 63,500 Hz Gain -3,5 dB Q 1\n# Preamp: -1.5 dB, Gain 2.0 Gain 3.0\n");
+		ASSERT_EQ(q.bands.size(), 1u);
+		EXPECT_DOUBLE_EQ(q.bands[0].hz, 63.5);
+	}
+	// Read only in part, it is not the number that is there.
+	EXPECT_DOUBLE_EQ(hz("1.000.5"), 0.0);
+	EXPECT_DOUBLE_EQ(hz("1'000"), 0.0);
+}
+
 TEST(Eq, AnAbsurdGainIsNoFilter) {
 	const Heard good = tone_through(parse_eq(kTwoFilters));
 	for (const char* line : {"ON PK Fc 1000 Hz Gain 99999 dB Q 1.0", "ON PK Fc 1000 Hz Gain 5000 dB Q 1.0", "ON LSC Fc 100 Hz Gain 9000 dB Q 0.7", "ON PK Fc 1000 Hz Gain -99999 dB Q 1.0",

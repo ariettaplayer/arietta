@@ -21,6 +21,13 @@
 #endif
 
 Desktop::Desktop(Playback* playback, bool live, QObject* parent) : QObject(parent), playback_(playback), live_(live) {
+	tray_look_.setSingleShot(true);
+	tray_look_.setInterval(3000);
+	connect(&tray_look_, &QTimer::timeout, this, [this] {
+		++tray_looks_;
+		applyTray();
+		if (icon_) emit changed();
+	});
 #if ARIETTA_HAVE_QTDBUS
 	if (live_ && QDBusConnection::sessionBus().isConnected()) {
 		notes_ = new TrackNotes(playback, QDBusConnection::sessionBus(), this);
@@ -42,7 +49,13 @@ Desktop::~Desktop() = default;
 bool Desktop::notes() const { return playback_->setting(QStringLiteral("notes"), false).toBool(); }
 bool Desktop::tray() const { return playback_->setting(QStringLiteral("tray"), false).toBool(); }
 bool Desktop::keepRunning() const { return playback_->setting(QStringLiteral("keepRunning"), false).toBool(); }
-bool Desktop::trayPossible() const { return live_ && QSystemTrayIcon::isSystemTrayAvailable(); }
+bool Desktop::trayPossible() const { return tray_question_ ? tray_question_() : live_ && QSystemTrayIcon::isSystemTrayAvailable(); }
+
+void Desktop::askForTray(std::function<bool()> question, int look_every_ms) {
+	tray_question_ = std::move(question);
+	tray_look_.setInterval(look_every_ms);
+	applyTray();
+}
 
 void Desktop::setNotes(bool on) {
 	if (on == notes()) return;
@@ -141,6 +154,10 @@ void Desktop::setFrameColours(const QColor& ground, const QColor& text, const QC
 }
 
 bool Desktop::eventFilter(QObject* watched, QEvent* event) {
+	if (event->type() == QEvent::LanguageChange && icon_) {
+		for (const auto& [action, word] : menu_words_) action->setText(tr(word));
+		describe();
+	}
 	if (live_ && event->type() == QEvent::PlatformSurface
 	    && static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated)
 		dress_window(qobject_cast<QWindow*>(watched), frame_);
@@ -207,8 +224,12 @@ void Desktop::showWindow(const QString& token) {
 }
 
 void Desktop::applyTray() {
-	const bool wanted = tray() && trayPossible();
+	const bool possible = trayPossible(), wanted = tray() && possible;
+	// Started with the session, Arietta may be there before the panel is: looked for again for the first minutes.
+	if (tray() && !possible && (live_ || tray_question_) && tray_looks_ < 100) tray_look_.start();
+	else tray_look_.stop();
 	if (!wanted) {
+		menu_words_.clear();
 		icon_.reset();
 		menu_.reset();
 		play_ = nullptr;
@@ -218,11 +239,14 @@ void Desktop::applyTray() {
 	if (icon_) return;
 	menu_ = std::make_unique<QMenu>();
 	play_ = menu_->addAction(tr("Play"), playback_, [this] { playback_->togglePause(); });
-	menu_->addAction(tr("Next"), playback_, [this] { playback_->next(); });
-	menu_->addAction(tr("Previous"), playback_, [this] { playback_->previous(); });
+	// With their words kept, to be said in another language when that is changed.
+	const auto entry = [this](const char* word, auto* of, auto what) { menu_words_.push_back({menu_->addAction(tr(word), of, what), word}); };
+	entry(QT_TR_NOOP("Next"), playback_, [this] { playback_->next(); });
+	entry(QT_TR_NOOP("Previous"), playback_, [this] { playback_->previous(); });
 	menu_->addSeparator();
-	menu_->addAction(tr("Show Arietta"), this, [this] { showWindow(); });
+	entry(QT_TR_NOOP("Show Arietta"), this, [this] { showWindow(); });
 	mini_action_ = menu_->addAction(tr("Mini player"));
+	menu_words_.push_back({mini_action_, QT_TR_NOOP("Mini player")});
 	mini_action_->setCheckable(true);
 	mini_action_->setChecked(mini_on_);
 	connect(mini_action_, &QAction::triggered, this, [this](bool on) {
@@ -230,7 +254,7 @@ void Desktop::applyTray() {
 		mini_action_->setChecked(mini_on_);
 	});
 	// As from the window: asked first where a rip or writing files would end (Main.qml's quitAsked).
-	menu_->addAction(tr("Quit"), qApp, [this] {
+	entry(QT_TR_NOOP("Quit"), qApp, [this] {
 		if (!full_.window || !QMetaObject::invokeMethod(full_.window, "quitAsked")) QCoreApplication::quit();
 	});
 	// The mark in one colour where the desktop's icons have it (it then follows light and

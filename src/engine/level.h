@@ -16,6 +16,8 @@
 #include <cmath>
 #include <string>
 
+#include "engine/phrase.h"
+
 namespace arietta {
 
 // What a file's tags say of its loudness is believed only where it can be so: a gain from -30 to
@@ -24,7 +26,8 @@ namespace arietta {
 // 10 dB below the loudness the gain says (music peaks above its loudness). "+60 dB" with a peak of
 // 0.001 raised a file of ordinary loudness 60 dB, clipped at full scale. A peak not believed is 0:
 // nothing is raised then. Arietta's own measurements are made of the samples and are not held to it.
-inline bool believable_gain(double db) { return std::isfinite(db) && db >= -30.0 && db <= 20.0; }
+inline constexpr double kLeastGain = -30.0, kMostGain = 20.0;
+inline bool believable_gain(double db) { return std::isfinite(db) && db >= kLeastGain && db <= kMostGain; }
 inline double believable_peak(double peak, double gain_db) {
 	if (!std::isfinite(peak) || peak <= 0 || peak > 4.0) return 0;
 	return 20.0 * std::log10(peak) >= -18.0 - gain_db - 10.0 ? peak : 0.0;
@@ -54,7 +57,8 @@ struct LevelChoice {
 	bool at_its_rate = false;          // for those of a lossy file as it decodes, not for those another rate brings out
 	double linear() const;
 	// For the signal path: "6.5 dB lower by Arietta (the album's loudness)".
-	std::string text() const;
+	Fact said() const;
+	std::string text() const { return said().words; }
 };
 
 // `among_its_album`: other tracks of its album come before or after it in the queue.

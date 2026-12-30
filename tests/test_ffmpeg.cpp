@@ -14,8 +14,12 @@
 #include <limits>
 #include <random>
 
+#include "dolby_test_frames.h"
+#include "engine/bitstream_source.h"
+#include "engine/encoder.h"
 #include "engine/ffmpeg_source.h"
 #include "engine/source.h"
+#include "ogg_flac.h"
 #include "test_files.h"
 
 using namespace arietta;
@@ -132,7 +136,128 @@ TEST(FfmpegSource, SeeksToTheSampleNotToThePacket) {
 	EXPECT_EQ(test_files::read_all(*src), pcm);
 }
 
-// The same for formats the tests cannot write themselves (MP3, Vorbis, Opus, AAC, WMA ...): after a
+// The same in FLAC in Ogg, whose reader counts a packet's time back from its page and was up to half a
+// second off after a jump: its frames say themselves which they are.
+TEST(FfmpegSource, SeeksToTheSampleInOggToo) {
+	const int rate = 44100;
+	std::vector<int16_t> pcm;
+	std::mt19937 noise(5);
+	for (int i = 0; i < rate * 40; ++i) {
+		pcm.push_back((int16_t)(noise() % 2000));               // (so that a second takes some hundred kilobytes, as music does)
+		pcm.push_back((int16_t)(i / 4));
+	}
+	const Bytes file = test_files::ogg_flac(pcm, rate);
+	if (file.empty()) GTEST_SKIP() << "this FFmpeg writes no FLAC in Ogg";
+	auto src = open_source({test_files::write_file("blocks.oga", file)});
+	EXPECT_NEAR(src->duration(), 40.0, 0.01);
+	for (double seconds : {29.095, 0.05, 12.3456, 39.9, 0.0, 1.0, 21.5}) {
+		ASSERT_TRUE(src->seek(seconds)) << seconds;
+		const auto wanted = (size_t)std::llround(seconds * rate);
+		std::vector<int16_t> got(2 * 3000);
+		ASSERT_EQ(src->read((uint8_t*)got.data(), got.size() * 2), got.size() * 2) << seconds;
+		EXPECT_TRUE(std::equal(got.begin(), got.end(), pcm.begin() + (long)wanted * 2)) << seconds;
+	}
+}
+
+// Bare DTS at 44.1 kHz: its reader gives a frame a whole number of ticks, a little less than it lasts. The
+// tracks of a sheet over such a file meet without a gap all the same, decoded and as bursts.
+TEST(FfmpegSource, BareDtsCountsItsFramesWhole) {
+	const std::vector<Bytes> frames = dolby_test::dts_cd_frames(90.0, 31);
+	if (frames.empty()) GTEST_SKIP() << "this FFmpeg writes no DTS";
+	Bytes body;
+	for (const Bytes& f : frames) body.insert(body.end(), f.begin(), f.end());
+	const std::string path = test_files::write_file("album.dts", body);
+	const std::unique_ptr<Source> whole = open_source({path});
+	ASSERT_EQ(whole->format().rate, 44100u);
+	const Bytes expected = test_files::read_all(*whole);
+	Bytes joined;
+	const double cuts[] = {0, 30.0, 70.0, 0};
+	for (int i = 0; i < 3; ++i) {
+		TrackRef part{path, i};
+		part.from = cuts[i];
+		part.to = cuts[i + 1];
+		const std::unique_ptr<Source> src = open_source(part);
+		const Bytes piece = test_files::read_all(*src);
+		joined.insert(joined.end(), piece.begin(), piece.end());
+	}
+	const size_t frame = whole->format().frame_bytes();
+	EXPECT_LE(std::abs((long)joined.size() - (long)expected.size()), (long)frame) << (double)((long)joined.size() - (long)expected.size()) / (double)frame << " samples";
+	TrackRef part{path, 1};
+	part.from = 70.0;
+	const std::unique_ptr<Source> src = open_source(part);
+	Bytes got(frame * 1000);
+	ASSERT_EQ(src->read(got.data(), got.size()), got.size());
+	const size_t at = (size_t)(70 * 44100) * frame;
+	// (Decoded after a run-up the floats are the straight decode's to the last bits.)
+	double off = 0;
+	for (size_t i = 0; i < got.size(); i += 4) {
+		float a, b;
+		std::memcpy(&a, got.data() + i, 4);
+		std::memcpy(&b, expected.data() + at + i, 4);
+		off = std::max(off, (double)std::fabs(a - b));
+	}
+	EXPECT_LT(off, 1e-4);
+	// As bursts, the track begins with the frame that begins at or after its place.
+	const std::unique_ptr<Source> bursts = open_bitstream(part, *src);
+	Bytes burst(2048);
+	ASSERT_EQ(bursts->read(burst.data(), burst.size()), burst.size());
+	const size_t n = (size_t)std::ceil(70.0 * 44100 / 512);
+	const auto is_frame = [&](size_t f) {
+		for (size_t skip = 0; skip <= 8; skip += 8) {
+			bool same = true;
+			for (size_t i = 0; i + 1 < 1700 && same; i += 2) same = burst[skip + i] == frames[f][i + 1] && burst[skip + i + 1] == frames[f][i];
+			if (same) return true;
+		}
+		return false;
+	};
+	EXPECT_TRUE(is_frame(n)) << "not frame " << n;
+}
+
+// MP3 at the low rates of talk: the file's beginning, and any place in it, is the same after a jump as read straight.
+// (The first packet was left out after a jump to the beginning, and small frames hold their sound in many before them.)
+TEST(FfmpegSource, AnMp3OfALowRateIsTheSameAfterAJump) {
+	if (!can_encode(EncodeAs::Mp3)) GTEST_SKIP() << "this FFmpeg has no MP3 encoder";
+	for (const uint32_t rate : {16000u, 22050u, 24000u, 44100u})
+		for (const unsigned kbps : {8u, 24u, 64u}) {
+			if (rate == 44100 && kbps < 32) continue;
+			SCOPED_TRACE(std::to_string(rate) + " Hz, " + std::to_string(kbps) + " kbit/s");
+			AudioFormat f;
+			f.kind = SampleKind::PCM;
+			f.rate = rate;
+			f.channels = 1;
+			f.bits = 16;
+			f.pcm = PcmFormat::S16;
+			std::mt19937 noise(17);
+			Bytes pcm((size_t)rate * 12 * 2);
+			double low = 0;
+			for (size_t i = 0; i < pcm.size(); i += 2) {
+				low = 0.9 * low + 0.1 * ((double)(noise() % 60000) - 30000);
+				const auto v = (int16_t)(low * (i / 2 / (rate / 2) % 3 == 0 ? 0.2 : 1));     // (louder and quieter: more of it saved up)
+				std::memcpy(&pcm[i], &v, 2);
+			}
+			const std::string path = (test_files::temp_dir() / "low-rate.mp3").generic_string();
+			{
+				Encoder encoder(path, f, {EncodeAs::Mp3, kbps});
+				encoder.write(pcm.data(), pcm.size());
+				encoder.finish();
+			}
+			FfmpegSource src(path);
+			const Bytes whole = test_files::read_all(src);
+			const size_t frame = src.format().frame_bytes();
+			for (const double at : {0.0, 0.0, 3.21987, 0.02, 0.7, 8.5, 0.0, 6.0001}) {
+				ASSERT_TRUE(src.seek(at));
+				Bytes part(frame * rate);
+				part.resize(src.read(part.data(), part.size()));
+				ASSERT_EQ(part.size(), frame * rate);
+				const size_t from = (size_t)std::llround(at * rate) * frame;
+				size_t wrong = 0;
+				for (size_t i = 0; i < part.size(); i += frame) wrong += std::memcmp(&part[i], &whole[from + i], frame) != 0;
+				EXPECT_EQ(wrong, 0u) << "at " << at;
+			}
+		}
+}
+
+// The same for formats the tests cannot write themselves (Vorbis, Opus, AAC, WMA ...): after a
 // seek the audio must be the audio a straight decode has at that place. Skipped unless
 // ARIETTA_TEST_SEEK_FILES names files (separated by colons) with at least ten seconds of anything
 // but a steady tone; `ffmpeg -f lavfi -i anoisesrc=d=20:c=pink -c:a libvorbis noise.ogg` makes one.
@@ -260,6 +385,82 @@ TEST(FfmpegSource, ADamagedFrameOfALosslessFileIsSilenceAndSaid) {
 	EXPECT_EQ(whole.damaged_frames(), 0u);
 }
 
+// A decoder told to forget what it decoded may keep something of it (Speex, AMR, G.722): the file's beginning came
+// otherwise after a jump back to it than at first. (G.722, since any bytes are sound in it: nothing to encode.)
+TEST(FfmpegSource, AJumpToTheBeginningIsTheBeginning) {
+	Bytes wav = {'R', 'I', 'F', 'F'}, sound(40000);
+	std::mt19937 noise(3);
+	for (uint8_t& b : sound) b = (uint8_t)noise();
+	test_files::put_le(wav, 36 + sound.size(), 4);
+	for (const char c : std::string("WAVEfmt ")) wav.push_back((uint8_t)c);
+	for (const auto& [value, bytes] : {std::pair{16u, 4u}, {0x028Fu, 2u}, {1u, 2u}, {16000u, 4u}, {8000u, 4u}, {1u, 2u}, {8u, 2u}}) test_files::put_le(wav, value, bytes);
+	for (const char c : std::string("data")) wav.push_back((uint8_t)c);
+	test_files::put_le(wav, sound.size(), 4);
+	wav.insert(wav.end(), sound.begin(), sound.end());
+	std::unique_ptr<FfmpegSource> src;
+	try {
+		src = std::make_unique<FfmpegSource>(test_files::write_file("speech.wav", wav));
+	} catch (const SourceError& e) {
+		GTEST_SKIP() << "this FFmpeg has no G.722: " << e.what();
+	}
+	const Bytes all = test_files::read_all(*src);
+	ASSERT_GT(all.size(), 60000u);
+	for (int i = 0; i < 2; ++i) {
+		ASSERT_TRUE(src->seek(0));
+		EXPECT_TRUE(test_files::read_all(*src) == all);
+	}
+}
+
+// A FLAC file cut off (a copy that was not finished, a disk that was full), or with frames gone from its middle: what is
+// there is heard at its own time, and what is not is silence and said. Its last frame has no time from FFmpeg's reader,
+// and was taken for the one the file ends with: up to 65,535 samples of silence came before sound that was whole.
+TEST(FfmpegSource, AFlacFileWithFramesMissingKeepsItsSoundInPlace) {
+	const size_t blocks = 30, block = 4096, each = block * 4 + 10;
+	Bytes pcm(blocks * block * 4);
+	for (size_t i = 0; i < blocks * block; ++i) {
+		const int16_t v = (int16_t)((i / block + 1) * 256 + i % 200);
+		for (const size_t at : {i * 4, i * 4 + 2}) {
+			pcm[at] = (uint8_t)v;
+			pcm[at + 1] = (uint8_t)(v >> 8);
+		}
+	}
+	const Bytes good = test_files::flac_verbatim(2, 44100, pcm);
+	struct Missing {
+		size_t from, count, more;             // blocks, and bytes of the one before them
+	};
+	std::vector<Missing> cases{{0, 0, 0}, {12, 3, 0}, {12, 17, 0}, {28, 1, 0}};
+	for (const size_t cut : {1u, 2u, 3u, 10u, 16u, 17u, 28u})
+		for (const size_t more : {0u, 3u, 5000u}) cases.push_back({blocks - cut, cut, more});
+	for (const Missing& m : cases) {
+		SCOPED_TRACE(std::to_string(m.count) + " from " + std::to_string(m.from) + ", and " + std::to_string(m.more) + " bytes");
+		Bytes file = good;
+		const size_t head = good.size() - blocks * each;
+		file.erase(file.begin() + (ptrdiff_t)(head + m.from * each - m.more), file.begin() + (ptrdiff_t)(head + (m.from + m.count) * each));
+		FfmpegSource src(test_files::write_file("frames-gone.flac", file));
+		const auto look = [&](size_t at) {
+			const Bytes all = test_files::read_all(src);
+			const size_t wide = src.format().frame_bytes(), top = wide / 2 - 2;
+			ASSERT_EQ(all.size() / wide, blocks * block - at);
+			size_t wrong = 0, lost = 0;
+			for (size_t i = at; i < blocks * block; ++i) {
+				const uint8_t* got = all.data() + (i - at) * wide;
+				const bool there = i / block < m.from - (m.more > 0) || i / block >= m.from + m.count;
+				const bool right = std::memcmp(got + top, pcm.data() + i * 4, 2) == 0, nothing = std::all_of(got, got + wide, [](uint8_t x) { return x == 0; });
+				wrong += !right && !nothing;
+				lost += there && !right;
+			}
+			EXPECT_EQ(wrong, 0u) << "from " << at;
+			EXPECT_EQ(lost, 0u) << "from " << at;
+		};
+		look(0);
+		EXPECT_EQ(src.damaged_frames() > 0, m.count > 0);
+		for (const size_t at : {block * 5 + 7, block * 11 + 2000, block * 13 + 1, block * 26 + 100, block * 29 + 4000}) {
+			ASSERT_TRUE(src.seek((double)at / 44100));
+			look(at);
+		}
+	}
+}
+
 TEST(FfmpegSource, OpensFileNamesThatLookLikeUrls) {
 	const Bytes pcm = noise(2 * 2 * 500, 3);
 #ifdef _WIN32
@@ -283,6 +484,15 @@ TEST(FfmpegSource, OpensFileNamesThatLookLikeUrls) {
 TEST(FfmpegSource, RejectsWhatIsNotAudio) {
 	EXPECT_THROW(open_source({test_files::write_file("text.flac", Bytes(5000, 'x'))}), SourceError);
 	EXPECT_THROW(open_source({(test_files::temp_dir() / "missing.flac").generic_string()}), SourceError);
+}
+
+// Every size after it is worked out from the rate: 2 GHz in eight channels asked for gigabytes at once.
+TEST(FfmpegSource, ARateNoMusicHasIsRefused) {
+	const test_files::Bytes sound(96000, 3);
+	for (const uint32_t rate : {2000000000u, 50000000u, 4000000u})
+		EXPECT_THROW(FfmpegSource(test_files::write_file("rate-of-nothing.wav", test_files::wav(2, rate, 16, sound))), SourceError) << rate;
+	for (const uint32_t rate : {8000u, 768000u, 1536000u})
+		EXPECT_EQ(FfmpegSource(test_files::write_file("rate-of-music.wav", test_files::wav(2, rate, 16, sound))).format().rate, rate);
 }
 
 // Damaged files (random data where the audio was) are now and then taken by FFmpeg for one of the

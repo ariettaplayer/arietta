@@ -457,6 +457,85 @@ TEST(Pls, FilesAndStations) {
 
 // XSPF: the XML kind (VLC, Audacious, Strawberry). Locations are addresses, relative to the
 // playlist or whole, percent-encoded; titles, artists and albums apart.
+// Line ends of an old Mac, a comma inside what stands before a title, an address on a line of its own.
+TEST(M3u, FormsOtherProgramsWrite) {
+	const PlaylistFile mac = parse_m3u("#EXTM3U\r#EXTINF:10,One\r/music/a.mp3\r#EXTINF:11,Two\r/music/b.mp3\r", "/music");
+	ASSERT_EQ(mac.entries.size(), 2u);
+	EXPECT_EQ(mac.entries[0].title, "One");
+	EXPECT_EQ(mac.entries[1].title, "Two");
+	const PlaylistFile pls = parse_pls("[playlist]\rFile1=/music/a.mp3\rTitle1=One\r", "/music");
+	ASSERT_EQ(pls.entries.size(), 1u);
+	EXPECT_EQ(pls.entries[0].title, "One");
+	const PlaylistFile quoted = parse_m3u("#EXTINF:-1 group-title=\"Pop, Rock\",Radio One\nhttp://radio.example/1\n#EXTINF:215,Artist - \"Title\", live\n/music/a.mp3\n"
+	                                      "#EXTINF:-1 tvg-name=\"Never closed,Radio Two\nhttp://radio.example/2\n", "/music");
+	ASSERT_EQ(quoted.entries.size(), 3u);
+	EXPECT_EQ(quoted.entries[0].title, "Radio One");
+	EXPECT_EQ(quoted.entries[1].title, "Artist - \"Title\", live");
+	EXPECT_EQ(quoted.entries[2].title, "Radio Two");
+	const PlaylistFile xspf = parse_xspf("<playlist version=\"1\"><trackList><track><location>\n    file:///music/a.flac\n  </location></track></trackList></playlist>", "/music");
+	ASSERT_EQ(xspf.entries.size(), 1u);
+	EXPECT_NE(xspf.entries[0].ref.path.find("music/a.flac"), std::string::npos) << xspf.entries[0].ref.path;
+}
+
+// No list of music has hundreds of thousands of entries; one made of nothing but short lines took all
+// the memory there is.
+TEST(M3u, AListWithoutEndIsReadSoFar) {
+	std::string many;
+	for (int i = 0; i < 300000; ++i) many += "a\n";
+	const PlaylistFile list = parse_m3u(many, "/music");
+	EXPECT_TRUE(list.too_long);
+	EXPECT_EQ(list.entries.size(), 200000u);
+	EXPECT_FALSE(parse_m3u("a.mp3\nb.mp3\n", "/music").too_long);
+}
+
+// A list that is not read to its end is not taken for the whole: neither one of more bytes than any list has, cut
+// off in the middle of a name, nor one of more entries. Whoever asked for it is told.
+TEST(M3u, AListTooLongToBeReadWholeIsRefused) {
+	const std::filesystem::path dir = test_files::temp_dir() / "m3u-too-long";
+	std::filesystem::create_directories(dir);
+	for (const char* name : {"list.m3u", "list.pls", "list.xspf"}) {
+		SCOPED_TRACE(name);
+		const std::string kind = name, path = (dir / name).generic_string();
+		std::string text = kind == "list.pls" ? "[playlist]\nFile1=/music/a.mp3\n;" : kind == "list.xspf" ? "<playlist><trackList><track><location>/music/a.mp3</location></track><!--" : "/music/a.mp3\n#";
+		const std::string end = kind == "list.pls" ? "\nFile2=/music/b.mp3\n" : kind == "list.xspf" ? "--><track><location>/music/b.mp3</location></track></trackList></playlist>" : "\n/music/b.mp3\n";
+		const auto write = [&](size_t bytes) {
+			std::string all = text;
+			all.resize(bytes - end.size(), 'x');
+			all += end;
+			std::FILE* f = std::fopen(path.c_str(), "wb");
+			std::fwrite(all.data(), 1, all.size(), f);
+			std::fclose(f);
+		};
+		PlaylistFile list;
+		std::string error;
+		write((64u << 20) + 12);
+		EXPECT_FALSE(read_playlist(path, list, &error));
+		EXPECT_TRUE(list.too_long);
+		EXPECT_NE(error.find("longer than"), std::string::npos) << error;
+		error.clear();
+		write(64u << 20);
+		EXPECT_TRUE(read_playlist(path, list, &error)) << error;
+		EXPECT_FALSE(list.too_long);
+		EXPECT_EQ(list.entries.size(), 2u);
+		std::filesystem::remove(path);
+	}
+	std::string many;
+	for (int i = 0; i < 200000; ++i) many += "a\n";
+	const std::string path = (dir / "many.m3u").generic_string();
+	// (What stands behind the last of as many as may be counts only where it is another.)
+	for (const auto& [end, whole] : {std::pair{"", true}, {"# end\n", true}, {"\n#EXTINF:1,b\n", true}, {"a\n", false}}) {
+		std::FILE* f = std::fopen(path.c_str(), "wb");
+		std::fwrite(many.data(), 1, many.size(), f);
+		std::fputs(end, f);
+		std::fclose(f);
+		PlaylistFile list;
+		EXPECT_EQ(read_playlist(path, list), whole) << end;
+		EXPECT_EQ(list.too_long, !whole);
+		EXPECT_EQ(list.entries.size(), 200000u);
+	}
+	std::filesystem::remove(path);
+}
+
 TEST(Xspf, WhatOtherPlayersWrite) {
 	const PlaylistFile list = parse_xspf(
 	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"

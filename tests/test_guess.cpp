@@ -44,6 +44,20 @@ TEST(Guess, FoldersAsCollectorsNameThem) {
 	EXPECT_EQ(guess("Artist - Album - Deluxe Edition (2011) [24-96]/1. One.flac"), "Artist | Album - Deluxe Edition | 2011 | 0.1 | One");
 }
 
+// Names shops and rippers give untagged files, and a year in brackets in front.
+TEST(Guess, NamesOfShopsAndRippers) {
+	EXPECT_EQ(guess("Band - Album/Band - Album - 01 Title.wav"), "Band | Album |  | 0.1 | Title");
+	EXPECT_EQ(guess("Band - Album - Live/Band - Album - Live - 12 One - Two.wav"), "Band | Album - Live |  | 0.12 | One - Two");
+	EXPECT_EQ(guess("Band - Album/Band - Another - 01 Title.wav"), "Band | Album |  | 0.0 | Another - 01 Title");
+	EXPECT_EQ(guess("Band - Album/1.01 Title.flac"), "Band | Album |  | 1.1 | Title");
+	EXPECT_EQ(guess("Band - Album/1-2 Title.flac"), "Band | Album |  | 1.2 | Title");
+	EXPECT_EQ(guess("Band - Album/10.15 Saturday Night.flac"), "Band | Album |  | 0.10 | 15 Saturday Night");      // as before
+	EXPECT_EQ(guess("[1997] The Album/01 One.flac"), " | The Album | 1997 | 0.1 | One");
+	EXPECT_EQ(guess("(1997) The Album/01 One.flac"), " | The Album | 1997 | 0.1 | One");
+	EXPECT_EQ(guess("(1997) Band - The Album/01 One.flac"), "Band | The Album | 1997 | 0.1 | One");
+	EXPECT_EQ(guess("[SACD] The Album/01 One.flac"), " | The Album |  | 0.1 | One");
+}
+
 TEST(Guess, FileNames) {
 	// A number is the track's if it is written as one or set off; otherwise it is the title's.
 	EXPECT_EQ(guess("Nena - Nena (1983)/99 Luftballons.flac"), "Nena | Nena | 1983 | 0.0 | 99 Luftballons");

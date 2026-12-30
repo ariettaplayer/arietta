@@ -371,6 +371,29 @@ TEST(Library, Search) {
 
 // Chinese, Japanese and Thai are written without spaces between words: a search finds what is
 // typed anywhere inside a run of such letters, in the order typed. Made-up names.
+// A band whose name is signs alone is among the artists, and found by them.
+TEST(Library, ABandNamedInSignsAlone) {
+	Shelf shelf;
+	Library& lib = shelf.lib;
+	lib.begin();
+	lib.store(shelf.root, "chk/01.flac", Song{"Heart of Hearts", "!!!", "Myth Takes", 1, "!!!", 0, "2007", {"Rock"}}.record());
+	lib.store(shelf.root, "pm/01.flac", Song{"Steal the Blueprints", "+/-", "Xs on Your Eyes", 1, "+/-", 0, "2008", {"Rock"}}.record());
+	lib.commit();
+	lib.finish_changes();
+	Names artists;
+	for (const PersonRow& p : lib.people(Role::AlbumArtist)) artists.push_back(p.name);
+	EXPECT_NE(std::find(artists.begin(), artists.end(), "!!!"), artists.end());
+	EXPECT_NE(std::find(artists.begin(), artists.end(), "+/-"), artists.end());
+	const SearchResult found = lib.search(" !!! ");
+	ASSERT_EQ(found.people.size(), 1u);
+	EXPECT_EQ(found.people[0].name, "!!!");
+	ASSERT_EQ(found.albums.size(), 1u);
+	EXPECT_EQ(found.albums[0].title, "Myth Takes");
+	EXPECT_EQ(titles(found.tracks), (Names{"Heart of Hearts"}));
+	EXPECT_TRUE(lib.search("%").tracks.empty());
+	EXPECT_TRUE(lib.search("  ").people.empty());
+}
+
 TEST(Library, SearchInScriptsWrittenWithoutSpaces) {
 	Shelf shelf;
 	Library& lib = shelf.lib;
@@ -707,6 +730,21 @@ TEST(Library, DiscImages) {
 	EXPECT_EQ(lib.album_tracks(albums[0].id, true).size(), 4u);
 }
 
+// The files of a folder in the order of their numbers, whatever their tags say, as its folders are.
+TEST(Library, AFoldersFilesWithNumbersAreInTheOrderOfThose) {
+	Shelf shelf;
+	Library& lib = shelf.lib;
+	const auto put = [&](const std::string& path, const std::string& title) { lib.store(shelf.root, path, Song{title, "Nobody", "Numbers"}.record()); };
+	put("Numbers/10 - Ten.flac", "Ten");
+	put("Numbers/2 - Two.flac", "Two");
+	put("Numbers/1 - One.flac", "One");
+	put("Numbers/Disc 10/1.flac", "Last");
+	put("Numbers/Disc 9/1.flac", "Before the last");
+	lib.finish_changes();
+	EXPECT_EQ(titles(lib.folder(shelf.root, "Numbers").tracks), (Names{"One", "Two", "Ten"}));
+	EXPECT_EQ(titles(lib.tracks_under(shelf.root, "Numbers")), (Names{"One", "Two", "Ten", "Before the last", "Last"}));
+}
+
 TEST(Library, FoldersAndFilesThatCannotBeRead) {
 	Shelf shelf;
 	Library& lib = shelf.lib;
@@ -922,6 +960,23 @@ TEST(Backup, AProfileGoesAndComesBackAndWhatIsWrongIsRefused) {
 		EXPECT_NE(session.find(kept), std::string::npos) << kept;
 	EXPECT_FALSE(fs::exists(root / "saved/endpoints"));
 	EXPECT_EQ(inspect_backup(root / "saved").json(), saved.json());
+	// The same by names that begin where one is. (The backup's library was looked for at the top of the disk.)
+	{
+		const fs::path here = fs::current_path();
+		fs::current_path(root);
+		std::string why;
+		try {
+			EXPECT_EQ(inspect_backup("saved").json(), saved.json());
+			EXPECT_EQ(inspect_backup("./home/../saved/").json(), saved.json());
+			EXPECT_EQ(back_up_profile("./home/library.db", "session.json", "saved too").json(), saved.json());
+			EXPECT_EQ(text_of("saved too/backup.json"), text_of("saved/backup.json"));
+			EXPECT_EQ(restore_backup("saved too", "restored too").json(), saved.json());
+		} catch (const std::exception& e) {
+			why = e.what();
+		}
+		fs::current_path(here);
+		EXPECT_EQ(why, "");
+	}
 
 	// Nothing is written over, nor into the backup itself.
 	EXPECT_THROW(back_up_profile(home / "library.db", state, root / "saved"), BackupError);

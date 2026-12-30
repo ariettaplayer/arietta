@@ -23,31 +23,7 @@ SpeedSetting SpeedSetting::held() const {
 	return s;
 }
 
-namespace {
-
-std::string number(double x) {
-	char text[32];
-	std::snprintf(text, sizeof text, "%.2f", x);
-	std::string s = text;
-	while (s.back() == '0') s.pop_back();
-	if (s.back() == '.') s.pop_back();
-	return s;
-}
-
-}  // namespace
-
-std::string SpeedSetting::words() const {
-	std::string text;
-	if (speed != 1.0) text = "played at " + number(speed) + " times its speed";
-	if (semitones != 0) {
-		const double n = std::fabs(semitones);
-		const std::string pitch = number(n) + (n == 1 ? " semitone " : " semitones ") + (semitones > 0 ? "higher" : "lower");
-		text += text.empty() ? pitch + ", at its own speed" : ", " + pitch;
-	} else if (!text.empty()) {
-		text += ", at its own pitch";
-	}
-	return text + " (Rubber Band)";
-}
+Fact SpeedSetting::said() const { return fact(Phrase::SpedUp, {speed, semitones}); }
 
 bool is_talk(const std::string& path, const std::string& genre) {
 	const auto lower = [](std::string s) {
@@ -84,7 +60,7 @@ public:
 	}
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override { return setting_.words(); }
+	Fact said() const override { return setting_.said(); }
 	double time_ratio() const override { return ratio_; }
 	size_t held_frames() const override {
 		const int64_t due = expected(in_total_);

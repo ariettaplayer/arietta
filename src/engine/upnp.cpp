@@ -3,17 +3,21 @@
 #include "engine/upnp.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
-#include <future>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #include "engine/http_lite.h"
 #include "engine/net.h"
+#include "engine/wire.h"
 #include "engine/xml_lite.h"
 
 namespace arietta {
@@ -52,6 +56,7 @@ std::string question(const std::string& whom) {
 const char* const kPlayerKind = "urn:schemas-upnp-org:device:MediaRenderer:1";
 
 constexpr size_t kLargestDescription = 1 << 20;   // a real one is some kilobytes; the largest seen, a receiver's with its icons listed, under 100 KB
+constexpr size_t kMostKinds = 1024;               // kinds of audio one player says it takes (real ones: some dozens)
 constexpr size_t kMostAnswers = 32;               // devices that answer "who is there?" whose descriptions are read
 
 }  // namespace
@@ -82,8 +87,10 @@ bool upnp_describe(const std::string& description, UpnpPlayer& player, std::stri
 		return false;
 	}
 	if (!upnp_description_of(answer.body, description, player, error)) return false;
+	if (ask_what_it_takes) player.said_what_it_takes = player.connection.empty();
 	if (ask_what_it_takes && !player.connection.empty()) {
 		const UpnpAnswer said = upnp_tell(player.connection, player.connection_kind, "GetProtocolInfo", {}, timeout_ms);
+		player.said_what_it_takes = said.ok || said.status != 0;
 		player.takes = upnp_kinds_in(said.value("Sink"));
 	}
 	return true;
@@ -135,6 +142,8 @@ bool upnp_description_of(const std::string& xml, const std::string& description,
 		if (kind.find("AVTransport") != std::string::npos) {
 			player.transport = address;
 			player.transport_kind = kind;
+			const std::string orders = join_url(base, xml_value(service, "SCPDURL"));
+			player.transport_orders = own(orders) ? orders : std::string();
 		} else if (kind.find("RenderingControl") != std::string::npos) {
 			player.rendering = address;
 			player.rendering_kind = kind;
@@ -152,9 +161,9 @@ bool upnp_description_of(const std::string& xml, const std::string& description,
 
 std::vector<std::string> upnp_kinds_in(const std::string& sink) {
 	// "http-get:*:audio/flac:*,http-get:*:audio/wav:DLNA.ORG_PN=...": the third part of each.
-	std::vector<std::string> kinds;
+	std::set<std::string> kinds;
 	size_t at = 0;
-	while (at < sink.size()) {
+	while (at < sink.size() && kinds.size() < kMostKinds) {
 		size_t end = sink.find(',', at);
 		if (end == std::string::npos) end = sink.size();
 		const std::string one = sink.substr(at, end - at);
@@ -162,13 +171,40 @@ std::vector<std::string> upnp_kinds_in(const std::string& sink) {
 		const size_t a = one.find(':'), b = a == std::string::npos ? a : one.find(':', a + 1), c = b == std::string::npos ? b : one.find(':', b + 1);
 		if (c == std::string::npos || one.compare(0, 8, "http-get") != 0) continue;
 		const std::string kind = lower(one.substr(b + 1, c - b - 1));
-		if (kind.compare(0, 6, "audio/") == 0 && std::find(kinds.begin(), kinds.end(), kind) == kinds.end()) kinds.push_back(kind);
+		if (kind.compare(0, 6, "audio/") == 0) kinds.insert(kind);
 	}
-	std::sort(kinds.begin(), kinds.end());
-	return kinds;
+	return {kinds.begin(), kinds.end()};
 }
 
 namespace {
+// Does `one` for 0 to n - 1 at once, each in a thread of its own, and has them give up what they wait
+// for on the network after `most_ms`, or once whoever waits here has been asked to (net::GiveUp).
+void all_at_once(size_t n, int most_ms, const std::function<void(size_t)>& one) {
+	std::atomic<bool> enough{false};
+	std::mutex mutex;
+	std::condition_variable over;
+	size_t left = n;
+	std::vector<std::thread> threads;
+	for (size_t i = 0; i < n; ++i)
+		threads.emplace_back([&, i] {
+			{
+				const net::GiveUp until(enough);
+				one(i);
+			}
+			std::lock_guard lock(mutex);
+			--left;
+			over.notify_all();
+		});
+	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(most_ms);
+	{
+		std::unique_lock lock(mutex);
+		while (left > 0 && !net::given_up() && std::chrono::steady_clock::now() < until) over.wait_for(lock, std::chrono::milliseconds(50));
+	}
+	enough = true;
+	for (std::thread& t : threads) t.join();
+}
+constexpr size_t kMostOfOneHost = 4;              // descriptions of one device that are read (a receiver has two or three)
+
 std::mutex g_remembered_mutex;
 std::vector<std::string> g_remembered;           // descriptions of players a search found, newest last
 }  // namespace
@@ -181,24 +217,29 @@ void upnp_remember(const std::string& description) {
 	if (g_remembered.size() > kMostAnswers) g_remembered.erase(g_remembered.begin());
 }
 
+std::vector<UpnpPlayer> upnp_describe_all(const std::vector<std::string>& descriptions, int timeout_ms) {
+	std::vector<std::string> ask;
+	std::map<std::string, size_t> of_host;
+	for (const std::string& description : descriptions)
+		if (++of_host[lower(parse_url(description).host)] <= kMostOfOneHost) ask.push_back(description);
+	std::vector<UpnpPlayer> said(ask.size());
+	std::vector<char> ok(ask.size(), 0);
+	all_at_once(ask.size(), timeout_ms, [&](size_t i) { ok[i] = upnp_describe(ask[i], said[i], nullptr, true, timeout_ms) && said[i].usable(); });
+	std::vector<UpnpPlayer> out;
+	for (size_t i = 0; i < ask.size(); ++i)
+		if (ok[i]) out.push_back(std::move(said[i]));
+	return out;
+}
+
 std::vector<UpnpPlayer> upnp_remembered(int timeout_ms) {
 	std::vector<std::string> known;
 	{
 		std::lock_guard lock(g_remembered_mutex);
 		known = g_remembered;
 	}
-	std::vector<std::future<std::pair<bool, UpnpPlayer>>> asked;
-	for (const std::string& description : known)
-		asked.push_back(std::async(std::launch::async, [description, timeout_ms] {
-			UpnpPlayer player;
-			const bool ok = upnp_describe(description, player, nullptr, true, timeout_ms) && player.usable();
-			return std::pair{ok, std::move(player)};
-		}));
 	std::vector<UpnpPlayer> out;
-	for (auto& a : asked) {
-		auto [ok, player] = a.get();
-		if (ok && std::none_of(out.begin(), out.end(), [&](const UpnpPlayer& p) { return p.id == player.id && !p.id.empty(); })) out.push_back(std::move(player));
-	}
+	for (UpnpPlayer& player : upnp_describe_all(known, timeout_ms))
+		if (std::none_of(out.begin(), out.end(), [&](const UpnpPlayer& p) { return p.id == player.id && !p.id.empty(); })) out.push_back(std::move(player));
 	return out;
 }
 
@@ -220,6 +261,7 @@ std::vector<UpnpPlayer> upnp_find(int wait_ms, uint16_t from_port) {
 		if (mine.empty()) packets.send(kEverybody, kEverybodyPort, question(kPlayerKind));
 	}
 	std::vector<std::string> seen;
+	std::map<std::string, size_t> of_one;       // one device that names a new address each time leaves room for the others
 	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
 	for (;;) {
 		const int left = (int)std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
@@ -227,22 +269,20 @@ std::vector<UpnpPlayer> upnp_find(int wait_ms, uint16_t from_port) {
 		std::string packet, from;
 		if (!packets.receive(packet, from, left)) break;
 		const std::string where = line_of(packet, "location");
-		if (where.empty() || !upnp_names_itself(where, from) || std::find(seen.begin(), seen.end(), where) != seen.end()) continue;
+		if (where.empty() || !upnp_names_itself(where, from) || std::find(seen.begin(), seen.end(), where) != seen.end() || ++of_one[from] > kMostOfOneHost) continue;
 		seen.push_back(where);
 		if (seen.size() >= kMostAnswers) break;
 	}
+	packets.close();                               // (the port is AirPlay's for its clock: not held while slow devices are read)
 	directly.join();
 	const auto have = [&out](const UpnpPlayer& player) {
 		return std::any_of(out.begin(), out.end(), [&](const UpnpPlayer& p) { return (p.id == player.id && !p.id.empty()) || p.description == player.description; });
 	};
 	for (UpnpPlayer& player : before)
 		if (!have(player)) out.push_back(std::move(player));
-	for (const std::string& where : seen) {
-		if (std::any_of(out.begin(), out.end(), [&](const UpnpPlayer& p) { return p.description == where; })) continue;
-		UpnpPlayer player;
-		if (!upnp_describe(where, player, nullptr, true, 3000)) continue;
+	std::erase_if(seen, [&](const std::string& where) { return std::any_of(out.begin(), out.end(), [&](const UpnpPlayer& p) { return p.description == where; }); });
+	for (UpnpPlayer& player : upnp_describe_all(seen, 4000))
 		if (!have(player)) out.push_back(std::move(player));
-	}
 	for (const UpnpPlayer& player : out) upnp_remember(player.description);
 	std::sort(out.begin(), out.end(), [](const UpnpPlayer& a, const UpnpPlayer& b) { return a.name < b.name; });
 	return out;
@@ -276,9 +316,7 @@ void upnp_ask_also(std::vector<UpnpPlayer>& players, const std::vector<std::stri
 		if (!a.empty() && ask.size() < 16 && !listed(a) && std::find(ask.begin(), ask.end(), a) == ask.end()) ask.push_back(a);
 	std::vector<UpnpPlayer> asked(ask.size());
 	std::vector<char> found(ask.size(), 0);
-	std::vector<std::thread> askers;
-	for (size_t i = 0; i < ask.size(); ++i) askers.emplace_back([&, i] { found[i] = upnp_asked(ask[i], asked[i]); });
-	for (std::thread& t : askers) t.join();
+	all_at_once(ask.size(), 6000, [&](size_t i) { found[i] = upnp_asked(ask[i], asked[i]); });
 	for (size_t i = 0; i < ask.size(); ++i) {
 		if (!found[i] || std::any_of(players.begin(), players.end(), [&](const UpnpPlayer& p) { return p.description == asked[i].description; })) continue;
 		upnp_remember(asked[i].description);
@@ -370,10 +408,49 @@ double upnp_seconds(const std::string& text) {
 	return hours * 3600.0 + minutes * 60.0 + seconds;
 }
 
-std::string upnp_item(const std::string& address, const std::string& kind, const std::string& title) {
+std::optional<bool> upnp_offers(const UpnpPlayer& player, const std::string& action, int timeout_ms) {
+	if (player.transport_orders.empty()) return {};
+	HttpAnswer answer;
+	std::string why;
+	if (!http_ask("GET", player.transport_orders, {}, {}, answer, timeout_ms, &why) || answer.status != 200 || answer.body.size() > kLargestDescription) return {};
+	bool any = false;
+	for (const std::string& one : xml_elements(answer.body, "action")) {
+		any = true;
+		if (xml_value(one, "name") == action) return true;
+	}
+	if (!any) return {};
+	return false;
+}
+
+// A name out of a file's tags, as a small machine is to read it: no control characters (XML has none, and some players
+// refuse the whole order for one), and not longer than anybody can show.
+static std::string shown(const std::string& name) {
+	std::string plain = wire::plain_text(name);
+	constexpr size_t kLongest = 300;
+	if (plain.size() <= kLongest) return xml_escape(plain);
+	size_t cut = kLongest;
+	while (cut > 0 && ((unsigned char)plain[cut] & 0xC0) == 0x80) --cut;
+	return xml_escape(plain.substr(0, cut) + "\u2026");
+}
+
+std::string upnp_item(const std::string& address, const std::string& kind, const std::string& title, const UpnpAudio* audio, const UpnpSong* song) {
+	std::string about;
+	if (audio) {
+		if (audio->bytes) about += " size=\"" + std::to_string(audio->bytes) + "\"";
+		if (!audio->duration.empty()) about += " duration=\"" + xml_escape(audio->duration) + "\"";
+		if (audio->rate) about += " sampleFrequency=\"" + std::to_string(audio->rate) + "\"";
+		if (audio->bits) about += " bitsPerSample=\"" + std::to_string(audio->bits) + "\"";
+		if (audio->channels) about += " nrAudioChannels=\"" + std::to_string(audio->channels) + "\"";
+	}
+	std::string of;
+	if (song) {
+		if (!song->artist.empty()) of += "<dc:creator>" + shown(song->artist) + "</dc:creator><upnp:artist>" + shown(song->artist) + "</upnp:artist>";
+		if (!song->album.empty()) of += "<upnp:album>" + shown(song->album) + "</upnp:album>";
+		if (!song->picture.empty()) of += "<upnp:albumArtURI>" + xml_escape(song->picture) + "</upnp:albumArtURI>";
+	}
 	return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">"
-	       "<item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>" + xml_escape(title) + "</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>"
-	       "<res protocolInfo=\"http-get:*:" + xml_escape(kind) + ":*\">" + xml_escape(address) + "</res></item></DIDL-Lite>";
+	       "<item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>" + shown(title) + "</dc:title>" + of + "<upnp:class>object.item.audioItem." + (song && song->live ? "audioBroadcast" : "musicTrack") + "</upnp:class>"
+	       "<res protocolInfo=\"http-get:*:" + xml_escape(kind) + ":" + (audio && !audio->dlna.empty() ? xml_escape(audio->dlna) : "*") + "\"" + about + ">" + xml_escape(address) + "</res></item></DIDL-Lite>";
 }
 
 }  // namespace arietta

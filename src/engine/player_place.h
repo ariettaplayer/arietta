@@ -15,6 +15,8 @@
 //     nor where (the same receiver, for the first seconds of a stream, while it filled its
 //     buffer as fast as it could; then "transitioning", then "playing" from zero, the first
 //     time 3.9 seconds after it was told to play).
+//   - Told to play something new it may name that at once, and give the place it had reached in what it
+//     played before until the first sound of the new comes; or for ever, if it cannot play the new.
 //   - Now and then an answer is nonsense.
 // A listener's time bar that follows such answers jumps about, and since "next" and "previous"
 // mean "from what is heard now", a wrong place makes them start a wrong song.
@@ -48,9 +50,15 @@ public:
 	void pause(double now, bool paused);
 	// It stopped here, `seconds` into the stream, before it was asked again (its connection ended then).
 	void stopped_at(double now, double seconds);
+	// What it plays behind `seconds` it has begun to fetch only now: the clock has run on over a silence there.
+	void not_beyond(double now, double seconds);
 	// Seconds of the stream heard at `now`. Never more than `fetched`, the seconds of the stream
 	// the player has come for.
 	double at(double now, double fetched) const;
+	// The least of the stream that has been heard at `now`, by the last time the player gave: the place
+	// above lies in the middle of what an answer allows, and so may be a little ahead. By this one the end is
+	// told, so that nothing of it is cut off. Our clock, for a player that gives no usable time.
+	double at_least(double now, double fetched) const;
 	// Whether the player says it is playing (as of its last answer).
 	bool playing() const { return playing_; }
 	// Whether the first sound has come, as far as can be told (until then the place is nothing).
@@ -61,9 +69,14 @@ public:
 	// clock alone, which runs for a player that says "playing" and plays nothing as well; this is
 	// what the player itself shows for it.
 	double counted() const { return counted_; }
+	// The furthest place the player itself has given and that could be believed: what has been heard for
+	// certain. It never goes back, whatever the player says next; 0 for one that gives no usable time.
+	double confirmed() const { return own_ ? 0.0 : confirmed_; }
 
 private:
 	double clock(double now) const;
+	double least(double now) const;
+	void go_to(double now);        // everything that runs, brought to this moment
 	bool running() const { return started_ && playing_ && !paused_; }
 
 	double told_ = 0;              // when it was told to play
@@ -71,12 +84,16 @@ private:
 	bool started_ = false;         // the first sound has come, as far as can be told
 	bool known_ = false;           // it has said what it is doing (some never do while they play)
 	int beyond_ = 0;               // answers running with a time it cannot have played
+	bool asked_ = false;           // it has given a time in this stream ...
+	double left_over_ = -1;        // ... and this was the first, which cannot be of this stream; below 0: it could, or it has moved on from it
 	bool own_ = false;             // its times are not of what is heard: our clock alone
 	bool fine_ = false;            // it says fractions of seconds
 	double base_ = 0, base_at_ = 0;        // the clock: so many seconds at that moment
-	double playing_since_ = -1;    // when it first said "playing"
+	double least_ = -1;            // by the last time it gave, at that same moment; below 0: none yet
+	double ran_ = 0;               // for how long it has said that it plays, without the pauses
 	double counted_from_ = -1;     // the least time above zero it gave
 	double counted_ = 0;           // the last one, once they have moved on
+	double confirmed_ = 0;
 	// Answers that are far from the clock, and whether they agree with each other.
 	int doubts_ = 0;
 	double doubt_ = 0, doubt_at_ = 0;      // the last of them

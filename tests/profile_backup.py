@@ -60,9 +60,9 @@ class Backup(unittest.TestCase):
         if fail:
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn(b"Traceback", result.stderr)
-        else:
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return json.loads(result.stdout)
+            return result.stderr.decode()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def test_round_trip(self):
         cover = (self.home / "pictures/front.jpg").as_posix()
@@ -105,9 +105,19 @@ class Backup(unittest.TestCase):
         self.tool("restore", self.backup, self.home, fail=True)
         self.assertTrue(self.db.is_file())
         (self.backup / "lyrics/track.lrc").write_bytes(b"damaged")
-        self.tool("inspect", self.backup, fail=True)
+        self.assertIn("lyrics/track.lrc", str(self.tool("inspect", self.backup, fail=True)))
         self.tool("restore", self.backup, self.dest, fail=True)
         self.assertFalse(self.dest.exists())
+
+    def test_what_a_file_manager_left_is_not_taken_along(self):
+        saved = self.tool(*self.create)
+        (self.backup / "lyrics/Thumbs.db").write_bytes(b"small pictures")
+        self.assertEqual(self.tool("inspect", self.backup), saved)
+        self.assertEqual(self.tool("restore", self.backup, self.dest), saved)
+        self.assertFalse((self.dest / "lyrics/Thumbs.db").exists())
+        self.assertTrue((self.dest / "lyrics/track.lrc").exists())
+        (self.backup / "lyrics/track.lrc").unlink()
+        self.assertIn("lyrics/track.lrc", str(self.tool("inspect", self.backup, fail=True)))
 
     def test_offline_music_and_embedded_queue(self):
         self.state.write_text(json.dumps({"version": 1, "queue": self.queue[:1]}))
@@ -142,6 +152,40 @@ class Backup(unittest.TestCase):
         with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state"), "ARIETTA_LIBRARY": str(self.db)}):
             self.assertEqual(self.tool("create", self.root / "active")["queue"], 0)
             self.assertEqual(self.tool("create", self.root / "original", *self.create[2:])["queue"], 2)
+            # And so does every other command: what is taken in goes to the library the window shows.
+            found = subprocess.run([str(LIBRARY), "station-add", "Of the profile", "http://radio.example/live"], capture_output=True, text=True, timeout=30)
+            self.assertEqual(found.returncode, 0, found.stderr)
+        for file, there in ((self.db, 0), (profile / "library.db", 1)):
+            with closing(sqlite3.connect(file)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM stations WHERE name = 'Of the profile'").fetchone()[0], there, file)
+
+    def test_the_profile_named_through_a_link(self):
+        # "empty/hop/../library.db": beside what hop leads to, not beside "empty".
+        other = self.root / "empty"
+        other.mkdir()
+        (self.home / "inner").mkdir()
+        try:
+            (other / "hop").symlink_to(self.home / "inner", target_is_directory=True)
+        except OSError:
+            self.skipTest("Links unavailable")
+        for wrong in (other / "library.db",):
+            self.library(wrong, "status")
+        through = f"{other.as_posix()}/hop/../library.db"
+        summary = self.tool("create", f"{other.as_posix()}/hop/../saved", "--library", through, "--state", self.state)
+        self.assertEqual((summary["tracks"], summary["assets"]), (2, 4))
+        self.assertFalse((other / "saved").exists())
+        self.assertEqual(self.tool("inspect", self.home / "saved"), summary)
+        # A folder of the profile's own that goes by another name: its pictures are found again.
+        alias = self.root / "alias"
+        alias.symlink_to(self.home, target_is_directory=True)
+        cover = (alias / "pictures/front.jpg").as_posix()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE albums SET cover=?", (cover,))
+            db.commit()
+        self.tool("create", self.backup, "--library", alias / "library.db", "--state", self.state)
+        self.tool("restore", self.backup, self.dest)
+        with closing(sqlite3.connect(self.dest / "library.db")) as db:
+            self.assertEqual(db.execute("SELECT cover FROM albums").fetchone(), ((self.dest / "pictures/front.jpg").as_posix(),))
 
     def test_incomplete_state(self):
         self.state.write_text("{")

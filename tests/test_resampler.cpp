@@ -598,6 +598,53 @@ TEST(Resampler, KeepsUpWithTheHighestRates) {
 		std::printf("          44.1 to %.1f kHz, %zu points a phase, two channels: %.1f times playing speed\n", out_rate / 1000.0, r.taps_per_phase(), 4.0 / took);
 		EXPECT_LT(took, 4.0);
 	}
+	// And down from them, with every filter there is.
+	for (const uint32_t in_rate : {384000u, 768000u})
+		for (const ResampleFilter filter : {ResampleFilter::Sharp, ResampleFilter::SharpMinimum, ResampleFilter::Gentle, ResampleFilter::GentleMinimum, ResampleFilter::SharpIntermediate, ResampleFilter::Apodizing}) {
+			Resampler r(2, in_rate, 44100, Resampler::options_for(filter, false));
+			ASSERT_TRUE(r.valid());
+			const std::vector<double> music((size_t)in_rate * 2, 0.25);
+			std::vector<float> out;
+			r.process(music.data(), in_rate / 10, out);
+			out.clear();
+			const auto before = std::chrono::steady_clock::now();
+			r.process(music.data(), in_rate, out);
+			const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count();
+			std::printf("          %u to 44.1 kHz, %s, two channels: %.1f times playing speed\n", in_rate / 1000, resample_filter_name(filter), 1.0 / took);
+			EXPECT_LT(took, 0.5);
+		}
+}
+
+// Down from 384 and 768 kHz: a tone in its place and at its level, and nothing of what lies above the new half rate.
+TEST(Resampler, FarDownNothingComesBack) {
+	for (const uint32_t in_rate : {384000u, 768000u})
+		for (const ResampleFilter filter : {ResampleFilter::Sharp, ResampleFilter::SharpMinimum, ResampleFilter::Gentle, ResampleFilter::GentleMinimum, ResampleFilter::SharpIntermediate, ResampleFilter::Apodizing}) {
+			SCOPED_TRACE(std::to_string(in_rate) + " " + resample_filter_name(filter));
+			std::vector<double> in = tone(1000, in_rate, in_rate);
+			// What a first step to twice the rate could let back, and what the second has to take away.
+			for (const double high : {23000.0, 30000.0, 43100.0, 45000.0, 65000.0, 67500.0, 87200.0, 150000.0}) {
+				const std::vector<double> t = tone(high, in_rate, in_rate, 0.05);
+				for (size_t i = 0; i < in.size(); ++i) in[i] += t[i];
+			}
+			Resampler r(1, in_rate, 44100, Resampler::options_for(filter, false));
+			ASSERT_TRUE(r.valid());
+			const std::vector<float> out = resample(r, in, 4099);
+			ASSERT_EQ(out.size(), 44100u);
+			const bool even = filter == ResampleFilter::Sharp || filter == ResampleFilter::Gentle;
+			EXPECT_NEAR(level_db(out, 4410, 39690, 1000, 44100), 20 * std::log10(0.5), 0.0001);
+			// The tone as it came out taken away (with a filter of another phase it is a little beside its place).
+			double s = 0, c = 0;
+			for (size_t j = 4410; j < 39690; ++j) {
+				s += out[j] * std::sin(kTau * 1000.0 * (double)j / 44100);
+				c += out[j] * std::cos(kTau * 1000.0 * (double)j / 44100);
+			}
+			s *= 2.0 / 35280, c *= 2.0 / 35280;
+			if (even) { EXPECT_NEAR(s, 0.5, 1e-6); }
+			double worst = 0;
+			for (size_t j = 4410; j < 39690; ++j)
+				worst = std::max(worst, std::abs(out[j] - s * std::sin(kTau * 1000.0 * (double)j / 44100) - c * std::cos(kTau * 1000.0 * (double)j / 44100)));
+			EXPECT_LT(worst, 2e-7);
+		}
 }
 
 // A ratio that one table of the filter cannot hold: a rate with a large prime factor (22254 Hz,

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/servers.h"
 
+#include <QDirIterator>
+#include <QThreadPool>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -30,6 +32,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <algorithm>
+#include <cmath>
 
 #include "app/playback.h"
 #include "app/web_agent.h"
@@ -56,8 +59,9 @@ QString random_hex(int bytes) {
 QString md5_hex(const QString& s) { return QString::fromLatin1(QCryptographicHash::hash(s.toUtf8(), QCryptographicHash::Md5).toHex()); }
 
 // A value of an answer as text, whatever it was sent as; plain, trimmed, of sensible length.
+// (Some servers' ids are numbers. One that no whole number holds is no id: made into one it would be undefined.)
 QString string_of(const QJsonValue& v, int longest = 500) {
-	QString s = v.isString() ? v.toString() : v.isDouble() ? QString::number((qint64)v.toDouble()) : QString();
+	QString s = v.isString() ? v.toString() : v.isDouble() && std::fabs(v.toDouble()) < 9e15 ? QString::number((qint64)v.toDouble()) : QString();
 	return s.simplified().left(longest);
 }
 double number_of(const QJsonValue& v) {
@@ -114,14 +118,17 @@ QString words_for(const QJsonObject& answer) {
 }
 
 // Reads a reply that ended: the answer's "subsonic-response", or the reason why there is none.
-bool answer_of(QNetworkReply* reply, QJsonObject& out, QString& why) {
+bool answer_of(QNetworkReply* reply, const WebBody& body, QJsonObject& out, QString& why) {
 	const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-	if (reply->error() != QNetworkReply::NoError && status == 0) {
+	if (body.too_long) {
+		why = Servers::tr("What it answered was far too long for a music server.");
+		return false;
+	}
+	if ((reply->error() != QNetworkReply::NoError && status == 0) || web_broke_off(reply)) {
 		why = Servers::tr("The server could not be reached (%1).").arg(reply->errorString());
 		return false;
 	}
-	const QByteArray bytes = reply->read(Servers::kLargestAnswer);
-	const QJsonObject whole = QJsonDocument::fromJson(bytes).object();
+	const QJsonObject whole = QJsonDocument::fromJson(body.bytes).object();
 	if (!whole.contains(QStringLiteral("subsonic-response"))) {
 		why = status != 200 ? Servers::tr("That is no server of the kind, or not at that address (it answered %1).").arg(status)
 		                    : Servers::tr("That is no server of the kind, or not at that address.");
@@ -136,20 +143,25 @@ bool answer_of(QNetworkReply* reply, QJsonObject& out, QString& why) {
 }
 
 QNetworkRequest request_of(const QString& address) {
-	QNetworkRequest r{QUrl(address)};
-	r.setHeader(QNetworkRequest::UserAgentHeader, web_agent());
+	QNetworkRequest r = web_request(QUrl(address));
 	r.setTransferTimeout(kWait);
-	r.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 	return r;
 }
 
 const QString kJellyfin = QStringLiteral("jellyfin");
 
+// An address as it may be seen: without the name and password some proxies are signed in to with.
+QString shown_address(const QString& address) { return QUrl(address).toString(QUrl::RemoveUserInfo); }
+
 // Reads what a Jellyfin server answered: a JSON object (or nothing, for what only changes
 // something there), or the reason why not. `signing_in`: a refusal means the name and password.
-bool jellyfin_answer(QNetworkReply* reply, QJsonObject& out, QString& why, bool signing_in = false) {
+bool jellyfin_answer(QNetworkReply* reply, const WebBody& body, QJsonObject& out, QString& why, bool signing_in = false) {
 	const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-	if (status == 0) {
+	if (body.too_long) {
+		why = Servers::tr("What it answered was far too long for a music server.");
+		return false;
+	}
+	if (status == 0 || web_broke_off(reply)) {
 		why = Servers::tr("The server could not be reached (%1).").arg(reply->errorString());
 		return false;
 	}
@@ -166,7 +178,7 @@ bool jellyfin_answer(QNetworkReply* reply, QJsonObject& out, QString& why, bool 
 		why = Servers::tr("The server does not have that (any more).");
 		return false;
 	}
-	const QByteArray bytes = reply->read(Servers::kLargestAnswer);
+	const QByteArray& bytes = body.bytes;
 	if (status < 200 || status >= 300) {
 		why = Servers::tr("That is no server of the kind, or not at that address (it answered %1).").arg(status);
 		return false;
@@ -182,6 +194,12 @@ bool jellyfin_answer(QNetworkReply* reply, QJsonObject& out, QString& why, bool 
 	return true;
 }
 
+// A picture kept for a week or more (or whose time is of a clock set wrong) is asked for again.
+bool old_picture(const QFileInfo& file) {
+	const qint64 days = file.lastModified().daysTo(QDateTime::currentDateTime());
+	return days >= 7 || days < -1;
+}
+
 // Jellyfin counts time in ticks of 100 ns.
 double seconds_of_ticks(const QJsonValue& v) {
 	const double t = v.isDouble() ? v.toDouble() : 0.0;
@@ -189,8 +207,10 @@ double seconds_of_ticks(const QJsonValue& v) {
 }
 // A Jellyfin item's picture: its own, or (for a song) its album's.
 QString jellyfin_picture(const QJsonObject& o) {
-	if (o.value(QStringLiteral("ImageTags")).toObject().contains(QStringLiteral("Primary"))) return string_of(o.value(QStringLiteral("Id")), 200);
-	if (!o.value(QStringLiteral("AlbumPrimaryImageTag")).toString().isEmpty()) return string_of(o.value(QStringLiteral("AlbumId")), 200);
+	// With the picture's tag behind it, which is another once the picture is.
+	const QString own = string_of(o.value(QStringLiteral("ImageTags")).toObject().value(QStringLiteral("Primary")), 100), album = string_of(o.value(QStringLiteral("AlbumPrimaryImageTag")), 100);
+	if (!own.isEmpty()) return string_of(o.value(QStringLiteral("Id")), 200) + QLatin1Char(';') + own;
+	if (!album.isEmpty()) return string_of(o.value(QStringLiteral("AlbumId")), 200) + QLatin1Char(';') + album;
 	return {};
 }
 QString jellyfin_names(const QJsonValue& v) {
@@ -247,6 +267,7 @@ void ask_for_tls(QObject* whose, const QUrl& url, int ms, std::function<void(boo
 
 Servers::Servers(Playback* playback, const QString& pictures, QObject* parent) : QObject(parent), playback_(playback), pictures_(pictures) {
 	load();
+	tidy_pictures();
 	arietta::set_server_addresses([this](const std::string& key, const std::string& item) { return stream_address(key, item); });
 	playback_->alsoWhenListened(this, [this](const arietta::Listened& what) { listened(what); });
 }
@@ -303,7 +324,7 @@ void Servers::load() {
 		servers_ = found;
 	}
 	QVector<QVariantList> rows;
-	for (const Server& s : found) rows.push_back({s.key, s.name, s.address, s.user});
+	for (const Server& s : found) rows.push_back({s.key, s.name, shown_address(s.address), s.user});
 	kept_.update(rows);
 }
 
@@ -330,7 +351,7 @@ void Servers::keep() {
 				m.insert(QStringLiteral("password"), s.password);
 			}
 			list.push_back(m);
-			rows.push_back({s.key, s.name, s.address, s.user});
+			rows.push_back({s.key, s.name, shown_address(s.address), s.user});
 		}
 	}
 	playback_->setSetting(QStringLiteral("servers"), list);
@@ -390,12 +411,12 @@ QString Servers::shownName() const {
 
 QString Servers::query_of(const Server& s) {
 	QUrlQuery q;
-	q.addQueryItem(QStringLiteral("u"), s.user);
+	q.addQueryItem(QStringLiteral("u"), QString::fromLatin1(QUrl::toPercentEncoding(s.user)));      // (a "+" left as it is arrives as a space)
 	if (!s.token.isEmpty()) {
 		q.addQueryItem(QStringLiteral("t"), s.token);
 		q.addQueryItem(QStringLiteral("s"), s.salt);
 	} else {
-		q.addQueryItem(QStringLiteral("p"), s.password);
+		q.addQueryItem(QStringLiteral("p"), s.password);            // ("enc:" and its hex)
 	}
 	q.addQueryItem(QStringLiteral("v"), QString::fromLatin1(kApiVersion));
 	q.addQueryItem(QStringLiteral("c"), QStringLiteral("Arietta"));
@@ -427,7 +448,7 @@ QString Servers::picture_address(const QString& key, const QString& id, int size
 	const Server* s = find(key);
 	if (!s || id.isEmpty()) return {};
 	if (s->kind == kJellyfin)
-		return jellyfin_address(*s, QStringLiteral("/Items/") + QString::fromLatin1(QUrl::toPercentEncoding(id)) + QStringLiteral("/Images/Primary"),
+		return jellyfin_address(*s, QStringLiteral("/Items/") + QString::fromLatin1(QUrl::toPercentEncoding(id.section(QLatin1Char(';'), 0, 0))) + QStringLiteral("/Images/Primary"),
 		                        {{QStringLiteral("maxWidth"), QString::number(size)}, {QStringLiteral("maxHeight"), QString::number(size)}, {QStringLiteral("quality"), QStringLiteral("90")},
 		                         {QStringLiteral("ApiKey"), s->token}});
 	return address_of(*s, QStringLiteral("getCoverArt"), {{QStringLiteral("id"), id}, {QStringLiteral("size"), QString::number(size)}});
@@ -455,6 +476,21 @@ bool Servers::jellyfin_shown() const {
 	QMutexLocker lock(&mutex_);
 	const Server* s = find(shown_);
 	return s && s->kind == kJellyfin;
+}
+
+// Pictures nobody has looked at for long, and those of servers forgotten since: one looked at is fetched anew
+// after a week (old_picture), and so is never as old as this.
+void Servers::tidy_pictures() const {
+	if (pictures_.isEmpty()) return;
+	QThreadPool::globalInstance()->start([folder = pictures_] {
+		const QDateTime before = QDateTime::currentDateTimeUtc().addDays(-90);
+		QDirIterator files(folder, QDir::Files);
+		static const QRegularExpression ours(QStringLiteral("^[0-9a-f]{40}$"));
+		while (files.hasNext()) {
+			files.next();
+			if (ours.match(files.fileName()).hasMatch() && files.fileInfo().lastModified() < before) QFile::remove(files.filePath());
+		}
+	});
 }
 
 QString Servers::picture_file(const QString& key, const QString& id, int size) const {
@@ -519,6 +555,7 @@ void Servers::probe(Server s, const QString& password, Way way) {
 	// wrong password) Qt does not say again what is noted below.
 	auto* net = new QNetworkAccessManager(this);
 	QNetworkReply* info = net->get(question);
+	const auto body = web_read(info, 1 << 20);
 	// Whether HTTPS is spoken there, whatever came of the question. An answer missing for want of a
 	// certificate that is trusted, or since the server closed the connection over it, looks like that
 	// of a server without HTTPS (no status; the same error, even), and is none: gone on by plain HTTP,
@@ -535,7 +572,7 @@ void Servers::probe(Server s, const QString& password, Way way) {
 		https->distrusted = wrong.isEmpty() ? QStringLiteral("?") : wrong.first().errorString();
 	});
 #endif
-	connect(info, &QNetworkReply::finished, this, [this, net, info, s, password, way, https]() mutable {
+	connect(info, &QNetworkReply::finished, this, [this, net, info, body, s, password, way, https]() mutable {
 		net->deleteLater();                   // and `info` with it
 		const int status = info->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (!https->distrusted.isEmpty()) {
@@ -579,7 +616,7 @@ void Servers::probe(Server s, const QString& password, Way way) {
 			else say(tr("The server does not offer encryption (HTTPS), so your name and password were not sent to it.") + QLatin1Char(' ') + tr("To ask it without encryption, type http:// in front of its address."), true);
 			return;
 		}
-		const QJsonObject o = status == 200 ? QJsonDocument::fromJson(info->read(1 << 20)).object() : QJsonObject();
+		const QJsonObject o = status == 200 ? QJsonDocument::fromJson(body->bytes).object() : QJsonObject();
 		if (o.value(QStringLiteral("ProductName")).toString().contains(QStringLiteral("Jellyfin")) && !o.value(QStringLiteral("Id")).toString().isEmpty()) {
 			s.server_name = string_of(o.value(QStringLiteral("ServerName")), 60);
 			s.server_id = string_of(o.value(QStringLiteral("Id")), 100);
@@ -599,11 +636,12 @@ void Servers::ping_subsonic(Server s, const QString& password) {
 		QNetworkRequest question = request_of(address_of(s, QStringLiteral("ping"), {{QStringLiteral("f"), QStringLiteral("json")}}));
 		question.setTransferTimeout(wait_);
 		QNetworkReply* reply = net_.get(question);
-		connect(reply, &QNetworkReply::finished, this, [this, reply, s, again] {
+		const auto body = web_read(reply, 1 << 20);
+		connect(reply, &QNetworkReply::finished, this, [this, reply, body, s, again] {
 			reply->deleteLater();
 			QJsonObject answer;
 			QString why;
-			if (!answer_of(reply, answer, why)) {
+			if (!answer_of(reply, *body, answer, why)) {
 				const int code = answer.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt();
 				if (code == 41 && !s.token.isEmpty()) {
 					again(s);
@@ -638,12 +676,13 @@ void Servers::sign_in_jellyfin(Server s, const QString& password) {
 	r.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
 	const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("Username"), s.user}, {QStringLiteral("Pw"), password}}).toJson(QJsonDocument::Compact);
 	QNetworkReply* reply = net_.post(r, body);
-	connect(reply, &QNetworkReply::finished, this, [this, reply, s]() mutable {
+	const auto said = web_read(reply, 1 << 20);
+	connect(reply, &QNetworkReply::finished, this, [this, reply, said, s]() mutable {
 		reply->deleteLater();
 		adding_ = false;
 		QJsonObject answer;
 		QString why;
-		if (!jellyfin_answer(reply, answer, why, true)) {
+		if (!jellyfin_answer(reply, *said, answer, why, true)) {
 			say(why, true);
 			return;
 		}
@@ -665,6 +704,7 @@ void Servers::sign_out(const Server& s) {
 }
 
 void Servers::see_out(QNetworkReply* reply) {
+	web_read(reply, kLongestWord);
 	connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
 	leaving_.removeAll(nullptr);
 	leaving_.push_back(reply);
@@ -717,7 +757,7 @@ void Servers::forget(const QString& key) {
 	emit changed();
 }
 
-void Servers::ask(const QString& method, const QList<std::pair<QString, QString>>& more, std::function<void(const QJsonObject&)> then) {
+void Servers::ask(const QString& method, const QList<std::pair<QString, QString>>& more, std::function<void(const QJsonObject&)> then, bool order) {
 	QString address;
 	{
 		QMutexLocker lock(&mutex_);
@@ -730,10 +770,10 @@ void Servers::ask(const QString& method, const QList<std::pair<QString, QString>
 	send(request_of(address), false, [this, key = shown_, then = std::move(then)](const QJsonObject& answer) {
 		learn_product(key, answer);
 		then(answer);
-	});
+	}, order);
 }
 
-void Servers::ask_jellyfin(const QString& path, QList<std::pair<QString, QString>> more, std::function<void(const QJsonObject&)> then) {
+void Servers::ask_jellyfin(const QString& path, QList<std::pair<QString, QString>> more, std::function<void(const QJsonObject&)> then, bool order) {
 	QNetworkRequest request;
 	{
 		QMutexLocker lock(&mutex_);
@@ -742,22 +782,29 @@ void Servers::ask_jellyfin(const QString& path, QList<std::pair<QString, QString
 		more.push_back({QStringLiteral("userId"), s->user_id});
 		request = jellyfin_request(*s, jellyfin_address(*s, path, more));
 	}
-	send(request, true, std::move(then));
+	send(request, true, std::move(then), order);
 }
 
-void Servers::send(const QNetworkRequest& request, bool jellyfin, std::function<void(const QJsonObject&)> then) {
+void Servers::send(const QNetworkRequest& request, bool jellyfin, std::function<void(const QJsonObject&)> then, bool order) {
 	QNetworkReply* reply = net_.get(request);
+	const auto body = web_read(reply, kLargestAnswer);
 	asking_.push_back(reply);
 	if (asking_.size() == 1) emit changed();
 	const int generation = generation_;
-	connect(reply, &QNetworkReply::finished, this, [this, reply, then = std::move(then), generation, jellyfin] {
+	connect(reply, &QNetworkReply::finished, this, [this, reply, body, then = std::move(then), generation, jellyfin, order, key = shown_] {
 		reply->deleteLater();
 		asking_.removeAll(reply);
 		asking_.removeAll(nullptr);
 		QJsonObject answer;
 		QString why;
-		const bool ok = jellyfin ? jellyfin_answer(reply, answer, why) : answer_of(reply, answer, why);
-		if (generation != generation_) {
+		const bool ok = jellyfin ? jellyfin_answer(reply, *body, answer, why) : answer_of(reply, *body, answer, why);
+		// Late for the view it was asked for. An order to play or queue is carried out all the same, unless
+		// the server was forgotten meanwhile.
+		const auto kept = [&] {
+			QMutexLocker lock(&mutex_);
+			return find(key) != nullptr;
+		};
+		if (order ? !kept() : generation != generation_) {
 			emit changed();
 			return;
 		}
@@ -792,6 +839,8 @@ void Servers::show(const QString& key) {
 		shown_ = key;
 		view_.clear();
 		history_.clear();
+		// (What the other one has is not to be asked of this one, whose answer may take a while.)
+		for (RowModel* rows : {&albums_, &artists_, &tracks_}) rows->reset({});
 	}
 	showAlbums();
 }
@@ -802,6 +851,23 @@ void Servers::showAlbums() {
 	loadAlbums(0, {}, generation_);
 }
 
+void Servers::tookAlbums(int offset, QVector<QVariantList> rows, const QVector<QVariantList>& more, qsizetype said, int generation) {
+	if (offset == 0) listed_.clear();
+	const qsizetype before = rows.size();
+	for (const QVariantList& row : more) {
+		const QString id = row.value(0).toString();
+		if (listed_.contains(id)) continue;
+		listed_.insert(id);
+		rows.push_back(row);
+	}
+	// Shown as they come; the rest asked for while the first are looked at.
+	if (offset == 0) albums_.reset(rows);
+	else albums_.update(rows);
+	// Whether there may be more is told by how many the server named, not by how many of them can be listed: an album
+	// named twice, or without an id, is one of a full page. (A page with nothing new: a server that begins again each time.)
+	if (said >= kAlbumsAtOnce && rows.size() > before && offset + kAlbumsAtOnce < kMostAlbums && generation == generation_) loadAlbums(offset + kAlbumsAtOnce, std::move(rows), generation);
+}
+
 void Servers::loadAlbums(int offset, QVector<QVariantList> rows, int generation) {
 	if (jellyfin_shown()) {
 		ask_jellyfin(QStringLiteral("/Items"),
@@ -810,23 +876,16 @@ void Servers::loadAlbums(int offset, QVector<QVariantList> rows, int generation)
 		              {QStringLiteral("startIndex"), QString::number(offset)}, {QStringLiteral("limit"), QString::number(kAlbumsAtOnce)},
 		              {QStringLiteral("fields"), QStringLiteral("ChildCount")}},
 		             [this, offset, rows = std::move(rows), generation](const QJsonObject& answer) mutable {
-			             const QVector<QVariantList> more = jellyfin_albums(answer.value(QStringLiteral("Items")));
-			             rows += more;
-			             if (offset == 0) albums_.reset(rows);
-			             else albums_.update(rows);
-			             if (more.size() == kAlbumsAtOnce && rows.size() < kMostAlbums && generation == generation_) loadAlbums(offset + kAlbumsAtOnce, std::move(rows), generation);
+			             const QJsonValue list = answer.value(QStringLiteral("Items"));
+			             tookAlbums(offset, std::move(rows), jellyfin_albums(list), list_of(list).size(), generation);
 		             });
 		return;
 	}
 	ask(QStringLiteral("getAlbumList2"),
 	    {{QStringLiteral("type"), QStringLiteral("alphabeticalByName")}, {QStringLiteral("size"), QString::number(kAlbumsAtOnce)}, {QStringLiteral("offset"), QString::number(offset)}},
 	    [this, offset, rows = std::move(rows), generation](const QJsonObject& answer) mutable {
-		    const QVector<QVariantList> more = album_rows(answer.value(QStringLiteral("albumList2")).toObject().value(QStringLiteral("album")));
-		    rows += more;
-		    // Shown as they come; the rest asked for while the first are looked at.
-		    if (offset == 0) albums_.reset(rows);
-		    else albums_.update(rows);
-		    if (more.size() == kAlbumsAtOnce && rows.size() < kMostAlbums && generation == generation_) loadAlbums(offset + kAlbumsAtOnce, std::move(rows), generation);
+		    const QJsonValue list = answer.value(QStringLiteral("albumList2")).toObject().value(QStringLiteral("album"));
+		    tookAlbums(offset, std::move(rows), album_rows(list), list_of(list).size(), generation);
 	    });
 }
 
@@ -884,12 +943,12 @@ void Servers::openAlbum(const QString& id) {
 	});
 }
 
-void Servers::album_songs(const QString& id, std::function<void(const QJsonObject& album, const QVector<QVariantList>& songs)> then) {
+void Servers::album_songs(const QString& id, std::function<void(const QJsonObject& album, const QVector<QVariantList>& songs)> then, bool order) {
 	if (!jellyfin_shown()) {
 		ask(QStringLiteral("getAlbum"), {{QStringLiteral("id"), id}}, [this, then = std::move(then)](const QJsonObject& answer) {
 			const QJsonObject album = answer.value(QStringLiteral("album")).toObject();
 			then(album, track_rows(album.value(QStringLiteral("song"))));
-		});
+		}, order);
 		return;
 	}
 	// The album's songs, in the order of its discs and tracks; what the album is called, from them.
@@ -919,9 +978,10 @@ void Servers::album_songs(const QString& id, std::function<void(const QJsonObjec
 			             album.insert(QStringLiteral("artist"), artist);
 		             }
 		             if (album.value(QStringLiteral("year")).toInt() <= 0) album.insert(QStringLiteral("year"), (int)number_of(first.value(QStringLiteral("ProductionYear"))));
-		             album.insert(QStringLiteral("coverArt"), id);
+		             const QString with_tag = jellyfin_picture(first);
+		             album.insert(QStringLiteral("coverArt"), with_tag.isEmpty() ? id : with_tag);
 		             then(album, songs);
-	             });
+	             }, order);
 }
 
 void Servers::jellyfin_artist_albums(const QString& id, bool contributing) {
@@ -1074,42 +1134,45 @@ QVector<QVariantList> Servers::jellyfin_artists(const QJsonValue& items) {
 	return rows;
 }
 
-std::vector<QueueItem> Servers::items_of(const RowModel& songs, int from, int to, QStringList& pictures) const {
+std::vector<QueueItem> Servers::items_of(const QString& key, const RowModel& songs, int from, int to, QStringList& pictures) const {
 	std::vector<QueueItem> items;
 	for (int i = std::max(0, from); i < std::min(to, songs.count()); ++i) {
 		QueueItem q;
-		q.ref.path = arietta::server_path(shown_.toStdString(), songs.value(i, QStringLiteral("key")).toString().toStdString());
+		q.ref.path = arietta::server_path(key.toStdString(), songs.value(i, QStringLiteral("key")).toString().toStdString());
 		q.title = songs.value(i, QStringLiteral("title")).toString().toStdString();
 		q.artist = songs.value(i, QStringLiteral("artist")).toString().toStdString();
 		q.album = songs.value(i, QStringLiteral("album")).toString().toStdString();
 		q.seconds = songs.value(i, QStringLiteral("seconds")).toDouble();
 		// Its album, for shuffling by albums, levelling by albums and crossfades.
 		const QString album = songs.value(i, QStringLiteral("albumKey")).toString();
-		if (!album.isEmpty()) q.group = q.loudness.album = "server " + shown_.toStdString() + "/" + album.toStdString();
+		if (!album.isEmpty()) q.group = q.loudness.album = "server " + key.toStdString() + "/" + album.toStdString();
 		items.push_back(std::move(q));
 		pictures.push_back(songs.value(i, QStringLiteral("picture")).toString());
 	}
 	return items;
 }
 
-void Servers::picturesFor(const std::vector<QueueItem>& items, const QStringList& pictures) {
+void Servers::picturesFor(const QString& key, const std::vector<QueueItem>& items, const QStringList& pictures) {
 	if (pictures_.isEmpty()) return;
 	QHash<QString, QStringList> paths_of;      // picture -> the paths of the songs that have it
 	for (size_t i = 0; i < items.size() && (qsizetype)i < pictures.size(); ++i)
 		if (!pictures[(qsizetype)i].isEmpty()) paths_of[pictures[(qsizetype)i]].push_back(text(items[i].ref.path));
 	for (auto it = paths_of.cbegin(); it != paths_of.cend(); ++it) {
-		const QString file = picture_file(shown_, it.key(), 640);
+		const QString file = picture_file(key, it.key(), 640);
 		const QStringList paths = it.value();
-		if (QFileInfo::exists(file)) {
+		if (const QFileInfo there(file); there.exists() && !old_picture(there)) {
 			for (const QString& p : paths) playback_->setPictureOf(p, file);
 			continue;
 		}
-		const QString address = picture_address(shown_, it.key(), 640);
+		const QString address = picture_address(key, it.key(), 640);
+		if (QFileInfo::exists(file))           // shown meanwhile, and where the server does not answer
+			for (const QString& p : paths) playback_->setPictureOf(p, file);
 		if (address.isEmpty()) continue;
 		QNetworkReply* reply = net_.get(request_of(address));
-		connect(reply, &QNetworkReply::finished, this, [this, reply, file, paths] {
+		const auto body = web_read(reply, 16 << 20);
+		connect(reply, &QNetworkReply::finished, this, [this, reply, body, file, paths] {
 			reply->deleteLater();
-			const QByteArray bytes = reply->read(16 << 20);
+			const QByteArray& bytes = body->bytes;
 			if (reply->error() != QNetworkReply::NoError || QImage::fromData(bytes).isNull()) return;
 			QDir().mkpath(QFileInfo(file).path());
 			QSaveFile out(file);
@@ -1119,42 +1182,44 @@ void Servers::picturesFor(const std::vector<QueueItem>& items, const QStringList
 	}
 }
 
-void Servers::play(const RowModel& songs, int row) {
+void Servers::play(const QString& key, const RowModel& songs, int row) {
 	if (row < 0 || row >= songs.count()) return;
 	QStringList pictures;
-	std::vector<QueueItem> items = items_of(songs, 0, songs.count(), pictures);
-	picturesFor(items, pictures);
+	std::vector<QueueItem> items = items_of(key, songs, 0, songs.count(), pictures);
+	picturesFor(key, items, pictures);
 	playback_->playItems(std::move(items), (size_t)row);
 }
 
-void Servers::queue(const RowModel& songs, int row, bool next) {
+void Servers::queue(const QString& key, const RowModel& songs, int row, bool next) {
 	const int from = row < 0 ? 0 : row, to = row < 0 ? songs.count() : row + 1;
 	QStringList pictures;
-	std::vector<QueueItem> items = items_of(songs, from, to, pictures);
+	std::vector<QueueItem> items = items_of(key, songs, from, to, pictures);
 	if (items.empty()) return;
-	picturesFor(items, pictures);
+	picturesFor(key, items, pictures);
 	playback_->toQueue(std::move(items), next);
 }
 
-void Servers::playTracks(int row) { play(tracks_, row); }
-void Servers::queueTracks(int row, bool next) { queue(tracks_, row, next); }
+void Servers::playTracks(int row) { play(shown_, tracks_, row); }
+void Servers::queueTracks(int row, bool next) { queue(shown_, tracks_, row, next); }
 
 void Servers::playAlbum(const QString& id) {
 	if (shown_.isEmpty() || id.isEmpty()) return;
-	album_songs(id, [this](const QJsonObject&, const QVector<QVariantList>& rows) {
+	// Given up where the listener has chosen something else, or silence, before the server has said what is on it.
+	album_songs(id, [this, key = shown_, asked = ++play_asked_, choices = playback_->choices()](const QJsonObject&, const QVector<QVariantList>& rows) {
+		if (asked != play_asked_ || choices != playback_->choices()) return;
 		RowModel songs{kTrackRoles};
 		songs.reset(rows);
-		play(songs, 0);
-	});
+		play(key, songs, 0);
+	}, true);
 }
 
 void Servers::queueAlbum(const QString& id, bool next) {
 	if (shown_.isEmpty() || id.isEmpty()) return;
-	album_songs(id, [this, next](const QJsonObject&, const QVector<QVariantList>& rows) {
+	album_songs(id, [this, next, key = shown_](const QJsonObject&, const QVector<QVariantList>& rows) {
 		RowModel songs{kTrackRoles};
 		songs.reset(rows);
-		queue(songs, -1, next);
-	});
+		queue(key, songs, -1, next);
+	}, true);
 }
 
 void Servers::listened(const arietta::Listened& what) {
@@ -1205,7 +1270,8 @@ public:
 		QImage image;
 		const auto unwanted = [this] { return cancelled_.load() || closing_->load(); };
 		if (!file_.isEmpty() && !unwanted()) image.load(file_);
-		if (image.isNull() && !address_.isEmpty() && !unwanted()) {
+		// One kept for long is asked for again: it may be another there by now. Without an answer it stays.
+		if ((image.isNull() || old_picture(QFileInfo(file_))) && !address_.isEmpty() && !unwanted()) {
 			// A thread of the pool with a loop of its own for the while. A picture is waited for eight
 			// seconds at most, and not at all once it is no longer wanted or the window goes: a quit
 			// waited for every picture asked for, each up to the thirty seconds of a server's answer.
@@ -1214,6 +1280,7 @@ public:
 			QNetworkRequest asked = request_of(address_);
 			asked.setTransferTimeout(8000);
 			QNetworkReply* reply = net.get(asked);
+			const auto body = web_read(reply, 16 << 20);
 			QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
 			QTimer look;
 			QObject::connect(&look, &QTimer::timeout, reply, [reply, &unwanted] {
@@ -1221,8 +1288,10 @@ public:
 			});
 			look.start(100);
 			loop.exec();
-			const QByteArray bytes = reply->read(16 << 20);
-			if (reply->error() == QNetworkReply::NoError && image.loadFromData(bytes) && !file_.isEmpty()) {
+			const QByteArray& bytes = body->bytes;
+			QImage came;
+			if (reply->error() == QNetworkReply::NoError && came.loadFromData(bytes)) image = came;
+			if (!came.isNull() && !file_.isEmpty()) {
 				QDir().mkpath(QFileInfo(file_).path());
 				QSaveFile out(file_);
 				if (out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size()) out.commit();

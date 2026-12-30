@@ -10,6 +10,7 @@ using namespace arietta;
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 	CueSheet sheet;
 	parse_cue(std::string(fuzz::text(data, size)), "/nowhere-for-fuzzing", sheet);
+	for (const CueTrack& t : sheet.tracks) in_file(t, "/nowhere-for-fuzzing/album.flac");
 	CueSheet inside;
 	parse_cue(std::string(fuzz::text(data, size)), "/nowhere-for-fuzzing", inside, "/nowhere-for-fuzzing/album.flac");
 	if (size >= 4) {

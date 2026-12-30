@@ -20,9 +20,10 @@ namespace arietta {
 
 constexpr uint64_t kDsdStreamSeconds = 7 * 24 * 3600;
 
-// What stands before the audio. `rate`: one-bit samples a second and channel (2822400: DSD64).
-std::vector<uint8_t> dsf_stream_header(unsigned channels, uint32_t rate);
-std::vector<uint8_t> dsdiff_stream_header(unsigned channels, uint32_t rate);
+// What stands before the audio. `rate`: one-bit samples a second and channel (2822400: DSD64); `bytes`: of audio in all
+// channels, where that is known (a track by itself; whole blocks for DSF); 0: a week.
+std::vector<uint8_t> dsf_stream_header(unsigned channels, uint32_t rate, uint64_t bytes = 0);
+std::vector<uint8_t> dsdiff_stream_header(unsigned channels, uint32_t rate, uint64_t bytes = 0);
 
 // DSD as Arietta holds it (the channels' bytes in turn, the first sample in the highest bit)
 // into the blocks of a DSF file.

@@ -17,6 +17,7 @@ public:
 	std::string codec() const override { return inner_->codec(); }
 	const TrackInfo& info() const override { return info_; }
 	double duration() const override { return duration_; }
+	bool length_known() const override { return duration_ > 0 && (bounded_ || inner_->length_known()); }
 	size_t read(uint8_t* dst, size_t max_bytes) override;
 	bool seek(double seconds) override;
 	uint64_t damaged_frames() const override { return inner_->damaged_frames(); }

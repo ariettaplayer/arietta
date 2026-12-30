@@ -10,6 +10,7 @@
 // (a view gets the next one up from what it asks for), and each is named after the picture it
 // was made from, the size and the time of that file included: a cover that is replaced gets new
 // copies, and the old ones go when the folder is tidied.
+#include <atomic>
 #include <QCache>
 #include <QImage>
 #include <QMutex>
@@ -41,6 +42,7 @@ public:
 	static QString copy_file(const std::string& library_file, const QString& copies, qint64 album, int side);
 	// Removes the oldest copies when the folder holds more than `megabytes`.
 	void tidy_copies(qint64 megabytes = 512);
+	bool closing() const { return closing_; }
 
 private:
 	QImage read(const arietta::AlbumRow& album, int side, const QString& copy);
@@ -49,5 +51,6 @@ private:
 	QString copies_;
 	QMutex mutex_;                      // for the store of pictures
 	QCache<QString, QImage> kept_{48 * 1024};      // in kilobytes
+	std::atomic<bool> closing_{false};
 	QThreadPool pool_;
 };

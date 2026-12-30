@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <string>
 #include <dlfcn.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace failing {
@@ -42,6 +43,21 @@ inline ssize_t give(int fd, void* data, size_t size) {
 }
 }  // namespace failing
 
+// While a FailingLook lives, stat(2) of the path it names fails with EIO (or as told), though its folder lists it.
+namespace failing {
+inline std::atomic<bool> look_on{false};
+inline std::string look_file;
+inline int look_error = EIO;
+}  // namespace failing
+extern "C" int stat(const char* __restrict path, struct stat* __restrict out) noexcept {
+	static int (*const real)(const char*, struct stat*) = (int (*)(const char*, struct stat*))dlsym(RTLD_NEXT, "stat");
+	if (failing::look_on.load() && failing::look_file == path) {
+		errno = failing::look_error;
+		return -1;
+	}
+	return real(path, out);
+}
+
 extern "C" ssize_t read(int fd, void* data, size_t size) { return failing::give(fd, data, size); }
 extern "C" ssize_t __read_chk(int fd, void* data, size_t size, size_t) { return failing::give(fd, data, size); }
 
@@ -55,4 +71,13 @@ struct FailingReads {
 	}
 	~FailingReads() { failing::on = false; }
 	unsigned asked() const { return failing::asked; }
+};
+
+struct FailingLook {
+	explicit FailingLook(const std::string& path, int error = EIO) {
+		failing::look_file = path;
+		failing::look_error = error;
+		failing::look_on = true;
+	}
+	~FailingLook() { failing::look_on = false; }
 };

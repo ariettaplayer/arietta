@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -98,16 +99,49 @@ std::unique_ptr<Source> open_file(const TrackRef& ref) {
 	// album in one file) is looked at by open_source, which reads the sheet anyway.
 	const uint32_t rate = found->format().rate;
 	if (ref.from <= 0 && ref.to <= 0 && found->format().kind == SampleKind::PCM && !found->coded_stream().carried && (rate == 44100 || rate == 48000 || rate == 32000)) {
-		CueSheet sheet;
-		const std::string cue = cue_beside(ref.path);
-		if (!cue.empty() && read_cue(cue, sheet))
-			for (const CueTrack& t : sheet.tracks)
-				if (fs::path(t.file).filename() == fs::path(ref.path).filename()) {
-					found->set_emphasised(t.preemphasis);   // the first track in this file is the file's
-					break;
-				}
+		const auto is_it = [&](const CueSheet& sheet) {
+			// (The first track in this file is the file's.)
+			const auto t = std::find_if(sheet.tracks.begin(), sheet.tracks.end(), [&](const CueTrack& c) { return in_file(c, ref.path); });
+			if (t == sheet.tracks.end()) return false;
+			found->set_emphasised(t->preemphasis);
+			return true;
+		};
+		CueSheet opened;
+		if (ref.sheet.empty() || !read_cue(ref.sheet, opened) || !is_it(opened)) any_cue_about(ref.path, is_it);
 	}
 	return found;
+}
+
+}  // namespace
+
+namespace {
+
+// What a sheet says of a part of a file, and how surely it is about that part.
+struct Said {
+	enum Fit { Nothing, ItsNumber, ItsBeginning, AllOfIt } fit = Nothing;
+	CueSheet album;
+	CueTrack track;
+};
+
+// The sheet the part was opened by, else of the sheets in the folder of the file, inside it and in the folder above the
+// one that cuts the file up as the part is cut. A sheet that only has a track of the part's number may be of another division (or the part's own, changed since).
+Said track_said(const TrackRef& ref) {
+	Said best;
+	const auto same = [](double a, double b) { return std::abs(std::max(a, 0.0) - std::max(b, 0.0)) < 0.05; };
+	const auto is_it = [&](const CueSheet& sheet) {
+		int count = 0;
+		for (const CueTrack& t : sheet.tracks) {
+			if (!in_file(t, ref.path) || count++ != ref.subtrack) continue;
+			const Said::Fit fit = !same(t.from, ref.from) ? Said::ItsNumber : !same(t.to, ref.to) ? Said::ItsBeginning : Said::AllOfIt;
+			if (fit > best.fit) best = {fit, sheet, t};
+			break;
+		}
+		return best.fit == Said::AllOfIt;
+	};
+	CueSheet opened, inside;
+	if (!ref.sheet.empty() && read_cue(ref.sheet, opened) && is_it(opened)) return best;
+	if (!any_cue_about(ref.path, is_it) && read_embedded_cue(ref.path, inside)) is_it(inside);
+	return best;
 }
 
 }  // namespace
@@ -127,23 +161,19 @@ std::unique_ptr<Source> open_source(const TrackRef& ref) {
 	}
 	info.loudness.has_track = false;
 	bool emphasised = false;
-	CueSheet sheet;
-	const std::string cue = cue_beside(ref.path);
-	if ((!cue.empty() && read_cue(cue, sheet)) || read_embedded_cue(ref.path, sheet)) {
-		int in_file = 0;
-		for (const CueTrack& t : sheet.tracks) {
-			if (fs::path(t.file).filename() != fs::path(ref.path).filename()) continue;
-			if (in_file++ != ref.subtrack) continue;
-			// (The file's own title is about all of it: a part without one of its own is a track.)
-			info.title = !t.title.empty() ? t.title : "Track " + std::to_string(t.number > 0 ? t.number : ref.subtrack + 1);
-			if (!t.performer.empty()) info.artist = t.performer;
-			else if (!sheet.performer.empty()) info.artist = sheet.performer;
-			if (!sheet.title.empty()) info.album = sheet.title;
-			if (!sheet.date.empty()) info.date = sheet.date;
-			info.track_number = t.number > 0 ? (unsigned)t.number : (unsigned)ref.subtrack + 1;
-			emphasised = t.preemphasis && whole->format().kind == SampleKind::PCM && !whole->coded_stream().carried;
-			break;
-		}
+	const Said said = track_said(ref);
+	if (said.fit != Said::Nothing) {
+		const CueSheet& sheet = said.album;
+		const CueTrack* t = &said.track;
+		// (The file's own title is about all of it: a part without one of its own is a track.)
+		info.title = !t->title.empty() ? t->title : "Track " + std::to_string(t->number > 0 ? t->number : ref.subtrack + 1);
+		if (!t->performer.empty()) info.artist = t->performer;
+		else if (!sheet.performer.empty()) info.artist = sheet.performer;
+		if (!sheet.title.empty()) info.album = sheet.title;
+		if (!sheet.date.empty()) info.date = sheet.date;
+		info.track_number = t->number > 0 ? (unsigned)t->number : (unsigned)ref.subtrack + 1;
+		// (What changes the sound, only by a sheet that means this very part.)
+		emphasised = said.fit >= Said::ItsBeginning && t->preemphasis && whole->format().kind == SampleKind::PCM && !whole->coded_stream().carried;
 	}
 	auto part = std::make_unique<RangeSource>(std::move(whole), ref.from, ref.to, &info);
 	part->set_emphasised(emphasised);
@@ -197,8 +227,10 @@ std::vector<TrackRef> expand_path(const std::string& given, bool prefer_multicha
 	}
 	// An album in one file with its cue sheet beside it: the tracks of the sheet that are in this file.
 	if (const std::string cue = cue_beside(path); !cue.empty()) {
-		for (const TrackRef& t : cue_tracks(cue))
-			if (fs::path(t.path).filename() == fs::path(path).filename()) out.push_back(t);
+		CueSheet sheet;
+		if (read_cue(cue, sheet))
+			for (const CueTrack& t : sheet.tracks)
+				if (in_file(t, path)) out.push_back({path, (int)out.size(), TrackRef::Area::Stereo, t.from, t.to});
 		if (out.size() > 1) return out;
 		out.clear();
 	} else if (may_hold_parts(path)) {

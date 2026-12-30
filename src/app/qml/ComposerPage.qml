@@ -23,7 +23,7 @@ Item {
     KeyedList {
         id: list
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.margins: Theme.edge - 12
         model: library.composerWorks
         name: qsTr("Works and their recordings")
         clip: true

@@ -136,6 +136,7 @@ private:
 	PathFacts facts_;                                // under text_mutex_; kept up to date by the device thread
 	mutable DeviceCaps caps_;
 	mutable bool have_caps_ = false;
+	std::atomic<bool> form_refused_{false};   // the last opening failed because no form of that audio is taken
 	VolumeKernel volume_;
 	std::atomic<double> gain_{1.0};
 };

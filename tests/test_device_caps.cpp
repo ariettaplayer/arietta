@@ -154,6 +154,44 @@ TEST(DeviceCaps, TheRateUpsamplingGoesToIsTheListenersChoice) {
 }
 
 
+// DSD made into PCM goes at the highest rate the device has, or at the most that this device is to get of it (a player
+// on the network whose own word nobody has); PCM files are not touched by that.
+TEST(DeviceCaps, TheMostADeviceGetsOfDsdMadeIntoPcm) {
+	DeviceCaps player = dac();
+	player.dsd_rates.clear();
+	EXPECT_EQ(plan_playback(dsd(64), player).dsd_pcm_rate, 176400u);
+	EXPECT_EQ(plan_playback(dsd(128), player).dsd_pcm_rate, 176400u);
+	player.most_from_dsd = 96000;
+	EXPECT_EQ(plan_playback(dsd(64), player).dsd_pcm_rate, 88200u);
+	EXPECT_EQ(plan_playback(dsd(256), player).dsd_pcm_rate, 88200u);
+	EXPECT_TRUE(untouched(plan_playback(pcm(176400, 24), player)));
+	player.most_from_dsd = 48000;
+	EXPECT_EQ(plan_playback(dsd(64), player).dsd_pcm_rate, 44100u);
+}
+
+TEST(DeviceCaps, WhatGoesToADeviceAsItIs) {
+	EXPECT_TRUE(takes_as_it_is(dac(), pcm(44100, 16)));
+	EXPECT_TRUE(takes_as_it_is(dac(), pcm(192000, 24)));
+	EXPECT_TRUE(takes_as_it_is(dac(), dsd(64)));
+	EXPECT_FALSE(takes_as_it_is(dac(), dsd(512)));
+	DeviceCaps plain = dac();
+	plain.rates = {48000};
+	plain.dsd_rates.clear();
+	EXPECT_FALSE(takes_as_it_is(plain, pcm(44100, 16)));
+	EXPECT_FALSE(takes_as_it_is(plain, dsd(64)));
+	plain.max_bits = 16;
+	EXPECT_FALSE(takes_as_it_is(plain, pcm(48000, 24)));
+	EXPECT_TRUE(takes_as_it_is(plain, pcm(48000, 16)));
+	AudioFormat decoded = pcm(48000, 24);
+	decoded.pcm = PcmFormat::F32;
+	EXPECT_FALSE(takes_as_it_is(dac(), decoded)) << "it has no samples of its own";
+	AudioFormat surround = pcm(48000, 16);
+	surround.channels = 6;
+	DeviceCaps stereo = dac();
+	stereo.layouts = {{2, {Channel::FL, Channel::FR}}};
+	EXPECT_FALSE(takes_as_it_is(stereo, surround));
+}
+
 TEST(DeviceCaps, AGoodDacGetsEverythingUntouched) {
 	EXPECT_TRUE(untouched(plan_playback(pcm(44100, 16), dac())));
 	EXPECT_TRUE(untouched(plan_playback(pcm(192000, 24), dac())));

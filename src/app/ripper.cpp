@@ -177,7 +177,7 @@ void Ripper::start(const QVariantMap& options) {
 	discs_->setRipping(true);
 	const bool once = options.value("once").toBool();
 	state_ = {{"state", "working"}, {"stage", "table"}, {"track", 0}, {"tracks", (int)discs_->disc().tracks.size()}, {"part", 0.0},
-	          {"pace", 0.0}, {"left", -1.0}, {"once", once}};
+	          {"pace", 0.0}, {"left", -1.0}, {"once", once}, {"disc", discs_->discId()}};
 	emit changed();
 
 	auto job = std::make_shared<Job>();
@@ -244,6 +244,7 @@ void Ripper::start(const QVariantMap& options) {
 				doubtful += t.verdict == RipVerdict::Doubtful || t.verdict == RipVerdict::Mended;
 			}
 			const bool was_stopped = r.problem == "stopped";
+			const bool answered = r.ctdb.asked || r.ar_said.find("in the database") != std::string::npos;
 			end = {{"state", r.ok ? "done" : was_stopped ? "stopped" : "failed"},
 			       {"problem", was_stopped ? QString() : text(r.problem)},
 			       {"folder", text(r.folder)},
@@ -254,6 +255,7 @@ void Ripper::start(const QVariantMap& options) {
 			       {"offset", r.traits.offset},
 			       {"results", results},
 			       {"accurate", accurate},
+			       {"databases", !o.fetch ? "off" : answered ? "asked" : "unreached"},
 			       {"doubtful", doubtful},
 			       {"summary", rip_summary((int)results.size(), accurate, doubtful)},
 			       {"pregap", pregap_warning(r.pregap_unread)},

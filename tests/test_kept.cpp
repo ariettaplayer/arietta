@@ -45,8 +45,10 @@ namespace {
 constexpr int64_t kDay = 86400;
 using Lines = std::vector<std::string>;
 
+// (Each song has a sound of its own, whatever else is written into its file.)
 Bytes song(const std::string& title, const std::string& artist, const std::string& album, int track, const std::string& date = "1980") {
-	return test_files::flac_tagged({{"TITLE", title}, {"ARTIST", artist}, {"ALBUM", album}, {"TRACKNUMBER", std::to_string(track)}, {"ALBUMARTIST", artist}, {"DATE", date}});
+	return test_files::flac_tagged({{"TITLE", title}, {"ARTIST", artist}, {"ALBUM", album}, {"TRACKNUMBER", std::to_string(track)}, {"ALBUMARTIST", artist}, {"DATE", date}},
+	                               test_files::sound_of(title + artist));
 }
 
 // Some seconds without tags, a sound of its own for each take.
@@ -351,7 +353,8 @@ Bytes track_of_kind(const std::string& kind, int t) {
 // A tagged one with something written into it that says nothing else of its music.
 Bytes with_gain(int t) {
 	return test_files::flac_tagged({{"TITLE", "Song " + std::to_string(t)}, {"ARTIST", "Band"}, {"ALBUM", "Album"}, {"TRACKNUMBER", std::to_string(t)}, {"ALBUMARTIST", "Band"}, {"DATE", "1980"},
-	                                {"REPLAYGAIN_TRACK_GAIN", "-6.50 dB"}});
+	                                {"REPLAYGAIN_TRACK_GAIN", "-6.50 dB"}},
+	                               test_files::sound_of("Song " + std::to_string(t) + "Band"));
 }
 
 }  // namespace
@@ -604,7 +607,7 @@ TEST(Kept, CopiesWrittenIntoBeforeTheOriginalsAreDeleted) {
 // the same album is there in another kind of file, or the tags say too little to tell two songs apart.
 TEST(Kept, WhatAFileSaysOfItsMusicFindsItOnlyWhereNothingElseCouldBeIt) {
 	const auto tagged = [](const std::string& extra) {
-		return test_files::flac_tagged({{"TITLE", "Song"}, {"ARTIST", "Band"}, {"ALBUM", "Album"}, {"TRACKNUMBER", "1"}, {"COMMENT", extra}});
+		return test_files::flac_tagged({{"TITLE", "Song"}, {"ARTIST", "Band"}, {"ALBUM", "Album"}, {"TRACKNUMBER", "1"}, {"COMMENT", extra}}, test_files::sound_of(extra));
 	};
 	// Under its own name; the other file of the same song is no candidate, being called otherwise.
 	{
@@ -637,10 +640,10 @@ TEST(Kept, WhatAFileSaysOfItsMusicFindsItOnlyWhereNothingElseCouldBeIt) {
 	// "Track 01" of a disc nobody named, and another such disc.
 	{
 		TwoDisks tree("disks-says-little");
-		tree.put("ssd/First/01.flac", test_files::flac_tagged({{"TITLE", "Track 01"}, {"COMMENT", "one"}}));
+		tree.put("ssd/First/01.flac", test_files::flac_tagged({{"TITLE", "Track 01"}, {"COMMENT", "one"}}, test_files::sound_of("one")));
 		tree.scan();
 		for (const TrackRow& t : tree.in_file("01.flac")) tree.lib.set_rating(t.id, t.path.find("/First/") != std::string::npos ? 9 : 0);
-		tree.put("hdd/Second/01.flac", test_files::flac_tagged({{"TITLE", "Track 01"}, {"COMMENT", "another disc"}}));
+		tree.put("hdd/Second/01.flac", test_files::flac_tagged({{"TITLE", "Track 01"}, {"COMMENT", "another disc"}}, test_files::sound_of("another disc")));
 		tree.scan();
 		fs::remove_all(tree.root / "ssd/First");
 		EXPECT_EQ(tree.scan().missing, 1u);
@@ -887,9 +890,9 @@ TEST(Kept, FilesThatCannotBeJoinedAreNotOpenedAtEveryScan) {
 // A large library moved to another disk is joined a few hundred files at a time: what the window writes
 // meanwhile (a rating, a play) goes in, where it had waited for all of them and was given up after five seconds.
 TEST(Kept, TheLibraryIsNotHeldWhileManyFilesFindTheirPlace) {
-	for (const bool between : {false, true}) {
-		SCOPED_TRACE(between ? "a scan between copy and delete" : "none");
-		TwoDisks tree(between ? "disks-many-between" : "disks-many");
+	for (const std::string how : {"moved", "a scan between copy and delete", "renamed and written into"}) {
+		SCOPED_TRACE(how);
+		TwoDisks tree("disks-many-" + std::to_string(how.size()));
 		constexpr int kMany = 1200;
 		for (int t = 1; t <= kMany; ++t) tree.put("ssd/Band - Album/" + std::to_string(t) + " Song.flac", track_of_kind("tagged", t));
 		tree.scan();
@@ -898,8 +901,10 @@ TEST(Kept, TheLibraryIsNotHeldWhileManyFilesFindTheirPlace) {
 		for (const Library::Root& r : tree.lib.roots())
 			if (r.path.ends_with("/ssd")) ssd = r.id;
 		for (const TrackRow& t : tree.album()) tree.lib.set_rating(t.id, 8);
-		tree.copy("ssd/Band - Album", "hdd/Band - Album");
-		if (between) tree.scan();
+		if (how == "renamed and written into")
+			for (int t = 1; t <= kMany; ++t) tree.put("hdd/Band - Album/Band - " + std::to_string(t) + ".flac", with_gain(t));
+		else tree.copy("ssd/Band - Album", "hdd/Band - Album");
+		if (how == "a scan between copy and delete") tree.scan();
 		fs::remove_all(tree.root / "ssd/Band - Album");
 		Library window(tree.file);
 		window.wait_at_most(0);
@@ -1717,8 +1722,10 @@ TEST(Kept, WhatWasDeletedIsForgottenAfterThirtyDays) {
 	EXPECT_EQ(r.missing, 2u);
 	EXPECT_EQ(tree.of("Band").at(0).rating, 7);
 	TrackRow row;
-	tree.clock += 29 * kDay;
-	tree.scan();
+	for (const int days : {10, 10, 9}) {                   // (at most two weeks between two scans are counted)
+		tree.clock += days * kDay;
+		tree.scan();
+	}
 	EXPECT_TRUE(tree.lib.track(first, row));
 	EXPECT_TRUE(tree.lib.track(second, row));
 	tree.clock += 2 * kDay;

@@ -43,6 +43,8 @@ struct AirPlayWays {
 	// A firewall at the sender drops its questions about the time: they never get there, and it
 	// holds its answer to SETUP back, for ever (as an AV receiver did).
 	bool firewalled = false;
+	int slow_orders_ms = 0;                        // OPTIONS and SET_PARAMETER are answered so late once it plays
+	std::atomic<bool>* hangs = nullptr;            // set: from then on it answers nothing
 	uint32_t audio_latency = 11025;                // what it says it needs, in its answer to RECORD (0: says nothing)
 	std::vector<std::string> txt = {"et=0", "cn=0,1", "tp=UDP", "am=Stand-in"};
 };
@@ -166,7 +168,7 @@ private:
 			const long got = c.read(&ch, 1, 100);
 			if (got == 0) return false;
 			if (got < 0) {
-				if (!head.empty()) return false;
+				if (!head.empty() || c.ended()) return false;      // (a connection cut in the middle of an answer is no end on Windows)
 				continue;
 			}
 			head.push_back(ch);
@@ -263,8 +265,9 @@ private:
 				Request q;
 				if (!c.readable(50)) continue;
 				if (!read_request(c, q)) break;
-				if (silent) continue;
+				if (silent || (ways_.hangs && *ways_.hangs)) continue;
 				r = q;
+				if (recording && (r.method == "OPTIONS" || r.method == "SET_PARAMETER")) std::this_thread::sleep_for(std::chrono::milliseconds(ways_.slow_orders_ms));
 				{
 					std::lock_guard lock(mutex_);
 					const std::string type = r.header("content-type");

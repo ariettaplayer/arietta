@@ -12,6 +12,7 @@ Item {
     readonly property string heading: qsTr("Server")
     property string found: "songs"             // what of a search is shown: songs, albums or artists
     readonly property string view: servers.view
+    readonly property string ownPicture: view === "album" ? servers.headingPicture : ""      // (the window is in its colour)
     readonly property bool songsShown: view === "album" || (view === "search" && found === "songs")
     readonly property bool albumsShown: view === "albums" || view === "artist" || (view === "search" && found === "albums")
     readonly property bool artistsShown: view === "artists" || (view === "search" && found === "artists")
@@ -20,6 +21,18 @@ Item {
                                    + views.height - 34
 
     Component.onCompleted: if (servers.shown === "" && servers.kept.count > 0) servers.show(servers.kept.value(0, "key"))
+
+    // The keys go along from the list that is left to the one that is shown: on its first row on the way
+    // in, on the row that was left on the way back.
+    onViewChanged: Qt.callLater(keysFollow)
+    onFoundChanged: Qt.callLater(keysFollow)
+    function keysFollow() {
+        const lists = [artistList, albumList, songList]
+        const left = lists.findIndex(l => l.activeFocus), now = lists.findIndex(l => l.visible)
+        if (left < 0 || now < 0 || left === now) return
+        if (now > left) lists[now].currentIndex = 0
+        lists[now].forceActiveFocus(Qt.TabFocusReason)
+    }
 
     function look() {
         if (looked.text.trim().length === 0) return
@@ -30,9 +43,9 @@ Item {
     // What to look at: the server (where there are several), its albums or artists, a search.
     Flow {
         id: views
-        x: 24
+        x: Theme.edge
         y: 16
-        width: parent.width - 48
+        width: parent.width - 2 * Theme.edge
         spacing: 8
         Repeater {
             model: servers.kept.count > 1 ? servers.kept : null
@@ -74,9 +87,9 @@ Item {
     // An artist's name, an album with its picture and what can be done with it, or what was looked for.
     Item {
         id: head
-        x: 24
+        x: Theme.edge
         y: views.y + views.height + 12
-        width: parent.width - 48
+        width: parent.width - 2 * Theme.edge
         height: page.listTop - y
         visible: page.view === "artist" || page.view === "album" || page.view === "search"
         Image {
@@ -135,7 +148,7 @@ Item {
     }
 
     Label2 {
-        x: 26
+        x: Theme.edge
         y: page.listTop - 26
         width: parent.width - 52
         visible: servers.said.length > 0 || servers.busy
@@ -149,7 +162,7 @@ Item {
     KeyedList {
         id: albumList
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.margins: Theme.edge - 12
         anchors.topMargin: page.listTop
         visible: page.albumsShown
         model: servers.albums
@@ -188,7 +201,7 @@ Item {
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: albumList.rightClickedAt(albumRow.index, albumRow) }
             Image {
                 id: thumb
-                x: 10
+                x: 12
                 anchors.verticalCenter: parent.verticalCenter
                 width: 40
                 height: 40
@@ -265,7 +278,7 @@ Item {
     KeyedList {
         id: artistList
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.margins: Theme.edge - 12
         anchors.topMargin: page.listTop
         visible: page.artistsShown
         model: servers.artists
@@ -296,7 +309,7 @@ Item {
             Ring { shown: artistRow.ListView.isCurrentItem && artistList.keysHere }
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: artistList.rightClickedAt(artistRow.index, artistRow) }
             Text {
-                x: 14
+                x: 12
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 180
                 text: artistRow.name
@@ -321,7 +334,7 @@ Item {
     KeyedList {
         id: songList
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.margins: Theme.edge - 12
         anchors.topMargin: page.listTop
         visible: page.songsShown
         model: servers.tracks
@@ -357,7 +370,7 @@ Item {
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: songList.rightClickedAt(songRow.index, songRow) }
             Label2 {
                 id: songNumber
-                x: 10
+                x: 12
                 width: 30
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight

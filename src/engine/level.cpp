@@ -10,24 +10,10 @@ namespace arietta {
 
 double LevelChoice::linear() const { return applies ? std::pow(10.0, db / 20.0) : 1.0; }
 
-std::string LevelChoice::text() const {
+Fact LevelChoice::said() const {
 	if (!applies) return {};
-	char said[160];
-	if (for_peaks) {
-		if (at_its_rate)
-			std::snprintf(said, sizeof said, "%.1f dB lower by Arietta (room for %s)", std::fabs(db),
-			              by_album ? "the album's peaks, which go above full scale in or between the samples of its lossy files"
-			                       : "its peaks, which go above full scale in or between the samples of this lossy file");
-		else if (by_album)
-			std::snprintf(said, sizeof said, "%.1f dB lower by Arietta (room for the album's peaks between samples at the new rate)", std::fabs(db));
-		else
-			std::snprintf(said, sizeof said, "%.1f dB lower by Arietta (room for the peaks between its samples, which its new rate brings out)", std::fabs(db));
-		return said;
-	}
-	const char* whose = by_album ? "the album's loudness" : "the track's loudness";
-	if (limited) std::snprintf(said, sizeof said, "%.1f dB %s by Arietta (%s; %.1f dB would clip)", std::fabs(db), db < 0 ? "lower" : "higher", whose, wanted_db);
-	else std::snprintf(said, sizeof said, "%.1f dB %s by Arietta (%s)", std::fabs(db), db < 0 ? "lower" : "higher", whose);
-	return said;
+	if (for_peaks) return fact(Phrase::RoomForPeaks, {db, by_album ? 1.0 : 0.0, at_its_rate ? 1.0 : 0.0});
+	return fact(Phrase::Levelled, {db, by_album ? 1.0 : 0.0, limited ? 1.0 : 0.0, wanted_db});
 }
 
 LevelChoice choose_level(LevelMode mode, const LoudnessValues& v, bool among_its_album, double target_lufs) {

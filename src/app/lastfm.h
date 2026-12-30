@@ -33,6 +33,7 @@ struct Listened;
 class LibraryStore;
 class Playback;
 class QNetworkReply;
+struct WebBody;
 class QUrl;
 
 class LastFm : public QObject {
@@ -97,8 +98,9 @@ private:
 	int letGoOfWhatWaits();           // the account it was heard for is gone: how many scrobbles that were
 	bool forgetWhatWaited();          // what a disconnected account left waiting; false: not yet
 	QString refusedWords() const;     // the session is no longer taken, and what waits
-	void tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids);
+	void tookBatch(QNetworkReply* reply, const WebBody& body, const std::vector<int64_t>& ids);
 	void later(int ms);
+	void later_today();
 	void countWaiting();
 	void trackChanged();
 	void sayPlayingNow();
@@ -122,6 +124,7 @@ private:
 	qint64 asked_since_ = 0;
 	QTimer again_;
 	int retry_ms_ = 60000;
+	int left_out_ = 0;                 // scrobbles Last.fm ignored since the start
 	int failures_ = 0;
 	size_t singles_ = 0;
 	QTimer playing_now_;

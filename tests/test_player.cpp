@@ -16,6 +16,7 @@
 #include <random>
 #include <thread>
 
+#include "mp2_tone.h"
 #include "cd_test_image.h"
 #include "dst_test_encoder.h"
 #include "engine/bitstream.h"
@@ -696,22 +697,44 @@ TEST(Player, AFailingOutputStopsPlaybackAndIsReported) {
 // says so itself (Output::steady_after, 30 seconds for an AirPlay receiver).
 TEST(Player, AnOutputThatFailsEveryFifteenSecondsIsGivenUp) {
 	Recoveries often;
-	double now = 1000;
-	for (int i = 0; i < 3; ++i, now += 15.2) EXPECT_TRUE(often.again(now, 30)) << i;
-	EXPECT_FALSE(often.again(now, 30));
-	EXPECT_FALSE(often.again(now + 1, 30));
+	for (int i = 0; i < 3; ++i, often.went_on(15.2)) EXPECT_TRUE(often.again(30)) << i;
+	EXPECT_FALSE(often.again(30));
+	often.went_on(1);
+	EXPECT_FALSE(often.again(30));
 	// Now and then is no such thing: each is got over.
 	Recoveries seldom;
-	for (int i = 0; i < 10; ++i, now += 45) EXPECT_TRUE(seldom.again(now, 30)) << i;
-	// Nor does one that fails at once again and again count anew.
-	Recoveries at_once;
-	for (int i = 0; i < 3; ++i) EXPECT_TRUE(at_once.again(5, 10));
-	EXPECT_FALSE(at_once.again(5, 10));
+	for (int i = 0; i < 10; ++i, seldom.went_on(45)) EXPECT_TRUE(seldom.again(30)) << i;
+	// Nor does one that fails without a sound count anew, however long it takes to say so.
+	Recoveries silent;
+	for (int i = 0; i < 3; ++i, silent.went_on(0)) EXPECT_TRUE(silent.again(10));
+	EXPECT_FALSE(silent.again(10));
+}
+
+// How long an output takes to fail says nothing: one that opens each time and plays nothing until it is
+// given up (a network player after half a minute, an endpoint after twelve seconds) was opened again for
+// ever, since each failure came long after the last. Here each takes three times as long as the sound that
+// would make the next a new one.
+TEST(Player, AnOutputThatPlaysNothingUntilItFailsIsGivenUp) {
+	const std::vector<Track> q = {wav_track("nothing.wav", 2, 43)};
+	Rig rig;
+	rig.out->manual = true;
+	rig.out->capacity = 8000;
+	rig.out->steady = 0.05;
+	rig.player.set_stay(true);
+	rig.start(q);
+	ASSERT_TRUE(Rig::wait_for([&] { return rig.out->open_count() == 1; }));
+	for (int n = 1; n <= 4; ++n) {
+		const int opened = rig.out->open_count();
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		rig.out->fail_for_now();
+		EXPECT_EQ(Rig::wait_for([&] { return rig.out->open_count() > opened; }, n > 3 ? 300 : 3000), n <= 3) << n;
+	}
+	EXPECT_TRUE(Rig::wait_for([&] { return rig.errors.size() == 1u; }));
 }
 
 // An output whose failures show at once is opened again as often as it asks for it now and then: an
 // ASIO driver does each time a setting is changed in its panel, and four buffer sizes tried a
-// quarter of a minute each ended the music. Here a fifth of a second lies between them, and one of the
+// quarter of a minute each ended the music. Here a fifth of a second of sound lies between them, and one of the
 // two outputs says that a tenth is enough to be a new failure.
 TEST(Player, AnOutputOpenedAnewNowAndThenIsNotGivenUp) {
 	const std::vector<Track> q = {wav_track("anew.wav", 2, 42)};
@@ -726,10 +749,15 @@ TEST(Player, AnOutputOpenedAnewNowAndThenIsNotGivenUp) {
 		std::lock_guard lock(seldom.out->mutex);
 		seldom.out->steady = 0.1;
 	}
+	for (Rig* rig : {&seldom, &often}) ASSERT_TRUE(Rig::wait_for([&] { return rig->out->snapshot_open(); }));       // (a failure before it is open is none)
 	for (int n = 1; n <= 5; ++n) {
 		for (Rig* rig : {&seldom, &often}) {
 			const int opened = rig->out->open_count();
-			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			for (size_t heard = 0; heard < kSecond / 5 && rig->out->snapshot_open();) {
+				const size_t more = rig->out->play(kSecond / 5 - heard);
+				heard += more;
+				if (more == 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
 			rig->out->fail_for_now();
 			const bool given_up = rig == &often && n > 3;
 			EXPECT_EQ(Rig::wait_for([&] { return rig->out->open_count() > opened; }, given_up ? 300 : 3000), !given_up) << n;
@@ -936,6 +964,39 @@ TEST(Player, ForcedBitDepthAndBothStagesInARow) {
 	EXPECT_NE(path.find("8.0 kHz resampled to 16.0 kHz by Arietta"), std::string::npos);
 	EXPECT_NE(path.find("float audio reduced to 16 bits with dither by Arietta"), std::string::npos);
 	EXPECT_LT(path.find("resampled to 16.0"), path.find("reduced to 16 bits"));
+}
+
+// The way in short, for a place too small for the line: how many things change the samples, here and behind,
+// whether everything on it was looked at, and the device's name, all from what is known and not from the words.
+TEST(Player, TheWayInShortIsWhatIsKnownOfIt) {
+	const Track track = wav_track("short0.wav", 0.4, 290);
+	const auto heard = [&](const std::function<void(Rig&)>& with) {
+		Rig rig;
+		with(rig);
+		rig.run({track});
+		EXPECT_FALSE(rig.now_playing.empty());
+		return rig.now_playing.empty() ? NowPlaying{} : rig.now_playing[0];
+	};
+	const NowPlaying plain = heard([](Rig& rig) { rig.out->exact = true; });
+	EXPECT_TRUE(plain.exact && plain.checked);
+	EXPECT_EQ(plain.changes, 0u);
+	EXPECT_EQ(plain.device, "Test DAC");
+	const NowPlaying unknown = heard([](Rig&) {});               // an output that says nothing of what it does
+	EXPECT_FALSE(unknown.exact || unknown.checked);
+	EXPECT_EQ(unknown.changes, 0u);
+	const auto profile = std::make_shared<EqProfile>(parse_eq("Filter 1: ON PK Fc 800 Hz Gain -9 dB Q 2\n", "Phones"));
+	const NowPlaying equalised = heard([&](Rig& rig) {
+		rig.out->exact = true;
+		rig.player.set_equaliser(profile);
+	});
+	EXPECT_FALSE(equalised.exact);
+	EXPECT_EQ(equalised.changes, 1u) << equalised.output_path;
+	const NowPlaying both = heard([&](Rig& rig) {                 // ... and resampled behind Arietta, which was asked to leave it
+		rig.out->system_rate = 48000;
+		rig.player.set_equaliser(profile);
+		rig.player.set_resample_mode(Player::ResampleMode::Off);
+	});
+	EXPECT_EQ(both.changes, 2u) << both.output_path;
 }
 
 // What the device can do is known beforehand: the stream is opened the right way at once.
@@ -2440,6 +2501,140 @@ TEST(Player, AQueueChangedWhileTheOldStreamPlaysOut) {
 	}
 }
 
+// A click on another entry while the output is still saying no to one: the other one plays.
+TEST(Player, AClickWhileTheOutputSaysNoIsNotLost) {
+	const std::vector<Track> q = {wav_track("cl0.wav", 0.3, 433, 48000), wav_track("cl1.wav", 0.3, 434)};
+	Rig rig;
+	rig.out->refuse_rate_slowly = 48000;
+	rig.player.set_stay(true);
+	rig.start(Rig::entries(q));
+	ASSERT_TRUE(Rig::wait_for([&] { return rig.out->refusing.load() == 1; }));
+	rig.player.play_at(1, 0);
+	ASSERT_TRUE(Rig::wait_for([&] { return rig.idles.load() == 1; }));
+	EXPECT_EQ(rig.id_order(), std::vector<uint64_t>({20}));
+	EXPECT_EQ(rig.stops_after.load(), 0);
+	rig.player.stop();
+	ASSERT_TRUE(Rig::wait_for([&] { return rig.done.load(); }));
+}
+
+// Repeat switched while the end of what is heard is decoded already: it counts for that end too.
+TEST(Player, RepeatSwitchedInATracksLastMomentsCounts) {
+	const std::vector<Track> q = {wav_track("rl0.wav", 0.5, 440), wav_track("rl1.wav", 0.5, 441)};
+	const size_t both = q[0].audio.size() + q[1].audio.size();
+	const auto play_until = [&](Rig& rig, size_t announced) {
+		// The second track is played to its middle at most until it is announced: a player that comes to look late
+		// on a busy machine finds it still playing.
+		const size_t most = announced == 2 ? q[0].audio.size() + q[1].audio.size() / 2 / 4 * 4 : SIZE_MAX;
+		return Rig::wait_for([&] {
+			if (const uint64_t played = rig.out->played_bytes(); played < most) rig.out->play(std::min<size_t>(500, most - played));
+			return rig.id_order().size() >= announced || rig.idles.load() > 0;
+		});
+	};
+	// (Repeated, a track is announced again and again: on a busy machine once more before it is looked at here.)
+	const auto first = [](Rig& rig, size_t n) {
+		std::vector<uint64_t> ids = rig.id_order();
+		if (ids.size() > n) ids.resize(n);
+		return ids;
+	};
+	// The player looks fifty times a second; this output plays a track in less than that unless it waits.
+	const auto look = [] { std::this_thread::sleep_for(std::chrono::milliseconds(120)); };
+	{
+		// The queue, in the middle of its last track.
+		Rig rig;
+		rig.out->manual = true;
+		rig.player.set_stay(true);
+		rig.start(Rig::entries(q));
+		ASSERT_TRUE(rig.written(both));
+		ASSERT_TRUE(play_until(rig, 2));
+		rig.player.set_repeat(Player::Repeat::All);
+		look();
+		ASSERT_TRUE(play_until(rig, 3));
+		EXPECT_EQ(first(rig, 3), (std::vector<uint64_t>{10, 20, 10}));
+		EXPECT_EQ(rig.idles.load(), 0);
+	}
+	{
+		// The last track itself.
+		Rig rig;
+		rig.out->manual = true;
+		rig.player.set_stay(true);
+		rig.start(Rig::entries(q));
+		ASSERT_TRUE(rig.written(both));
+		ASSERT_TRUE(play_until(rig, 2));
+		rig.player.set_repeat(Player::Repeat::One);
+		look();
+		ASSERT_TRUE(play_until(rig, 4));
+		EXPECT_EQ(first(rig, 4), (std::vector<uint64_t>{10, 20, 20, 20}));
+	}
+	{
+		// A track with the next one queued behind it: that one is not heard.
+		Rig rig;
+		rig.out->manual = true;
+		rig.player.set_stay(true);
+		rig.start(Rig::entries(q));
+		ASSERT_TRUE(rig.written(both));
+		ASSERT_TRUE(play_until(rig, 1));
+		rig.player.set_repeat(Player::Repeat::One);
+		look();
+		ASSERT_TRUE(play_until(rig, 3));
+		EXPECT_EQ(first(rig, 3), (std::vector<uint64_t>{10, 10, 10}));
+	}
+	{
+		// Switched off in the last track, with the first queued again behind it: it ends there.
+		Rig rig;
+		rig.out->manual = true;
+		rig.out->capacity = both + q[0].audio.size() / 2;
+		rig.player.set_stay(true);
+		rig.player.set_repeat(Player::Repeat::All);
+		rig.start(Rig::entries(q));
+		ASSERT_TRUE(rig.written(both + 1000));
+		ASSERT_TRUE(play_until(rig, 2));
+		rig.player.set_repeat(Player::Repeat::Off);
+		look();
+		ASSERT_TRUE(play_until(rig, 9));
+		EXPECT_EQ(rig.idles.load(), 1);
+		// (The rest of it is decoded once more, as for "stop after this", and announced again.)
+		EXPECT_EQ(rig.id_order(), (std::vector<uint64_t>{10, 20, 20}));
+		const Bytes heard = rig.heard();
+		ASSERT_EQ(heard.size(), both) << "each track once, to its end";
+		EXPECT_EQ(part(heard, both - 1000, both), part(q[1].audio, q[1].audio.size() - 1000, q[1].audio.size()));
+	}
+	{
+		// Switched on where it changes nothing yet: what plays goes on untouched.
+		Rig rig;
+		rig.out->manual = true;
+		rig.player.set_stay(true);
+		rig.start(Rig::entries(q));
+		ASSERT_TRUE(rig.written(both));
+		ASSERT_TRUE(play_until(rig, 1));
+		rig.player.set_repeat(Player::Repeat::All);
+		look();
+		ASSERT_TRUE(play_until(rig, 3));
+		EXPECT_EQ(first(rig, 3), (std::vector<uint64_t>{10, 20, 10}));
+		EXPECT_EQ(part(rig.heard(), 0, both), q[0].audio + q[1].audio);
+	}
+}
+
+TEST(Player, NextTwiceAtTheEndOfARepeatedQueueGoesRound) {
+	const std::vector<Track> q = {wav_track("nt0.wav", 0.5, 430), wav_track("nt1.wav", 0.5, 431), wav_track("nt2.wav", 0.5, 432)};
+	Rig rig;
+	rig.out->manual = true;
+	rig.player.set_stay(true);
+	rig.player.set_repeat(Player::Repeat::All);
+	rig.start(Rig::entries(q), 2);
+	ASSERT_TRUE(rig.written(kSecond / 4));
+	ASSERT_EQ(rig.out->play(3000), 3000u);
+	rig.player.next();
+	rig.player.next();
+	EXPECT_TRUE(Rig::wait_for([&] {
+		rig.out->play(2000);
+		const auto ids = rig.id_order();
+		return !ids.empty() && ids.back() == 20;
+	})) << "from the last round to the first, and on to the second";
+	EXPECT_EQ(rig.idles.load(), 0);
+	rig.player.stop();
+	ASSERT_TRUE(Rig::wait_for([&] { return rig.done.load(); }));
+}
+
 TEST(Player, Repeats) {
 	const std::vector<Track> q = {wav_track("rp0.wav", 0.5, 230), wav_track("rp1.wav", 0.25, 231)};
 	{
@@ -2765,6 +2960,68 @@ TEST(Player, DsdIsConvertedWithTheFilterAndLevelChosen) {
 		EXPECT_NE(path.find("flat to 40 kHz"), std::string::npos) << path;
 		EXPECT_NE(path.find("6.0 dB lower by Arietta"), std::string::npos) << path;
 	}
+}
+
+// Two files of 32-bit samples, one with 24 bits in them and one with more: each has a stream opened for what it has.
+TEST(Player, TracksOfMoreAndOfFewerThan24BitsHaveStreamsOfTheirOwn) {
+	std::mt19937 rng(77);
+	Bytes some(kRate * 3), all(kRate * 4);
+	for (auto& b : some) b = (uint8_t)rng();
+	for (auto& b : all) b = (uint8_t)rng();
+	const Track few{{test_files::write_file("deep24.wav", test_files::wav(1, kRate, 24, some))}, some};
+	const Track many{{test_files::write_file("deep32.wav", test_files::wav(1, kRate, 32, all))}, all};
+	for (const bool deep_first : {false, true}) {
+		Rig rig;
+		rig.run(deep_first ? std::vector<Track>{many, few, few} : std::vector<Track>{few, few, many});
+		const auto streams = rig.out->snapshot();
+		ASSERT_EQ(streams.size(), 2u);
+		EXPECT_EQ(streams[0].format.bits, deep_first ? 32u : 24u);
+		EXPECT_EQ(streams[1].format.bits, deep_first ? 24u : 32u);
+	}
+}
+
+// DSD made into PCM, one track levelled and the next one's loudness not known: each is at its own level, whichever
+// comes first, also where the rate is changed and every stream has the level's stage.
+TEST(Player, DsdBesideLevelledDsdKeepsItsOwnLevel) {
+	const std::vector<Track> q = {dsd_track("lvd0.dff", 30, 35), dsd_track("lvd1.dff", 30, 36)};
+	const auto heard = [](Rig& rig) {
+		Bytes all;
+		for (const auto& s : rig.out->snapshot()) all.insert(all.end(), s.heard.begin(), s.heard.end());
+		return as_floats(all);
+	};
+	const auto level = [](const std::vector<float>& v, size_t from, size_t to) {
+		double sum = 0;
+		for (size_t i = from; i < to; ++i) sum += (double)v[i] * v[i];
+		return 10 * std::log10(sum / (double)(to - from));
+	};
+	DsdConversion choice;
+	choice.gain_db = kDsdReferenceGainDb;
+	for (const bool resampled : {false, true})
+		for (const size_t levelled_one : {(size_t)0, (size_t)1}) {
+			SCOPED_TRACE((resampled ? "resampled, levelled: " : "levelled: ") + std::to_string(levelled_one));
+			const auto run = [&](Rig& rig, const std::vector<size_t>& which) {
+				rig.out->refuse_dsd = true;
+				if (resampled) rig.out->caps.rates = {48000, 96000};
+				rig.player.set_dsd_to_pcm(choice);
+				rig.player.set_level(LevelMode::Track);
+				std::vector<QueueEntry> entries;
+				for (const size_t i : which) {
+					entries.push_back({q[i].ref, (i + 1) * 10});
+					if (i == levelled_one) entries.back().loudness = loudness(-6.0, -6.0);
+				}
+				rig.start(entries);
+				rig.thread.join();
+			};
+			Rig together, first, second;
+			run(together, {0, 1});
+			run(first, {0});
+			run(second, {1});
+			const std::vector<float> both = heard(together), one = heard(first), two = heard(second);
+			ASSERT_NEAR((double)both.size(), (double)(one.size() + two.size()), 4.0);
+			const size_t n = one.size(), edge = n / 10;
+			EXPECT_NEAR(level(both, edge, n - edge), level(one, edge, n - edge), 0.1);
+			EXPECT_NEAR(level(both, n + edge, both.size() - edge), level(two, edge, two.size() - edge), 0.1);
+		}
 }
 
 TEST(Player, PlaysTracksEquallyLoud) {
@@ -3126,8 +3383,16 @@ TEST(Player, StaysWhenToldTo) {
 	ASSERT_EQ(rig.out->snapshot().size(), 2u);
 	EXPECT_EQ(rig.heard(1), q[1].audio + q[2].audio);
 	EXPECT_NEAR(rig.out->gain_now(), std::pow(10.0, -6.0 / 20.0), 1e-9);   // the volume set meanwhile holds
-	// "Previous" after the end plays the last track again.
+	// "Next" and "previous" move the place it goes on from, and begin nothing.
+	rig.player.next();
+	rig.player.next();
 	rig.player.previous();
+	EXPECT_EQ(rig.player.standing().entry, Rig::entries({q[1], q[2]})[0].id);
+	rig.player.next();
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	EXPECT_EQ(rig.idles.load(), 2);
+	EXPECT_FALSE(rig.player.standing().going);
+	rig.player.go_on();
 	ASSERT_TRUE(Rig::wait_for([&] { return rig.idles.load() == 3; }));
 	EXPECT_EQ(rig.heard(2), q[2].audio);
 	EXPECT_FALSE(rig.done.load());
@@ -3241,6 +3506,64 @@ TEST(Player, AdjacentLossyTracksKeepTheJoin) {
 }
 
 }  // namespace
+
+// An output that gives a device each track by itself is told of each before its audio comes: what it is called, how long it
+// sounds, where in the stream it begins, and whether the music runs on into the ones behind it.
+TEST(Player, AnOutputIsToldOfEachTrackBeforeItsAudio) {
+	const auto pausing = [](Track t) {
+		std::fill(t.audio.end() - kRate / 20 * 4, t.audio.end(), (uint8_t)0);
+		t.ref = {test_files::write_file(std::filesystem::path(t.ref.path).filename().string(), test_files::wav(2, kRate, 16, t.audio))};
+		return t;
+	};
+	// (Of one folder, and so of one album: the first two run on into the third, behind which there is a pause; the last one is of another kind, and so begins a stream of its own.)
+	const Track a = stereo_track("told-a.wav", 1, 1), b = stereo_track("told-b.wav", 1.5, 2), c = pausing(stereo_track("told-c.wav", 2, 3)), d = stereo_track("told-d.wav", 1, 4);
+	const Track fast = stereo_track("told-e.wav", 1, 5, 48000);
+	using How = Output::Tracks;
+	for (const How how : {How::UnlessTheyRunOn, How::ByThemselves, How::InOneStream}) {
+		SCOPED_TRACE((int)how);
+		Rig rig;
+		rig.out->tracks = how;
+		rig.run({a, b, c, d, fast});
+		ASSERT_EQ(rig.out->coming.size(), 5u);
+		const double seconds[] = {1, 1.5, 2, 1, 1};
+		const uint64_t at[] = {0, 1, 5, 9, 0};
+		for (size_t n = 0; n < 5; ++n) {
+			const fake::State::Next& next = rig.out->coming[n];
+			SCOPED_TRACE(n);
+			EXPECT_NEAR(next.what.seconds, seconds[n], 1e-9);
+			EXPECT_FALSE(next.what.guessed);
+			EXPECT_FALSE(next.what.live);
+			EXPECT_EQ(next.at, n == 2 ? (uint64_t)(2.5 * kRate) * 4 : n == 3 ? (uint64_t)(4.5 * kRate) * 4 : at[n] * kRate * 4);
+			EXPECT_EQ(next.stream, n < 4 ? (n == 0 ? 0 : 1) : 1);
+			EXPECT_NE(next.what.title.find("told-"), std::string::npos) << next.what.title;
+			// Known to go together: up to the next pause, each from itself on.
+			const bool asked = how == How::UnlessTheyRunOn;
+			EXPECT_NEAR(next.what.run_seconds, !asked ? 0 : n == 0 ? 4.5 : n == 1 ? 3.5 : 0, 1e-9);
+			EXPECT_EQ(next.what.run_titles.size(), !asked ? 0u : n == 0 ? 3u : n == 1 ? 2u : 0u);
+			EXPECT_EQ(next.what.follows_on, asked && (n == 1 || n == 2));
+		}
+	}
+	// One that is played at another level needs a stream of its own: it is not promised in this one.
+	{
+		Rig levelled;
+		levelled.out->tracks = How::UnlessTheyRunOn;
+		levelled.player.set_level(LevelMode::Track);
+		std::vector<QueueEntry> entries = {{a.ref}, {b.ref}};
+		entries[0].id = 1, entries[1].id = 2;
+		entries[1].loudness.has_track = true, entries[1].loudness.track_gain_db = -6;
+		levelled.player.run(entries, 0);
+		ASSERT_EQ(levelled.out->coming.size(), 2u);
+		EXPECT_EQ(levelled.out->coming[0].what.run_titles.size(), 0u);
+	}
+	// With a crossfade nobody knows where one ends.
+	Rig rig;
+	rig.out->tracks = How::ByThemselves;
+	rig.player.set_crossfade({0.2, true});
+	rig.run({a, b});
+	ASSERT_EQ(rig.out->coming.size(), 2u);
+	EXPECT_LT(rig.out->coming[0].what.run_seconds, 0);
+	EXPECT_TRUE(rig.out->coming[1].what.follows_on);
+}
 
 // Two seconds of stereo, once as one file and once as 100 unequal tracks. Some
 // are shorter than the filter delay. Each pair adds up to exactly 40 ms, but its
@@ -3371,6 +3694,31 @@ TEST(Player, PlaysThroughACorrectionFilter) {
 		ASSERT_EQ(rig.notices.size(), 1u);
 		EXPECT_NE(rig.notices[0].find("made for 2 channels and this audio has 1"), std::string::npos) << rig.notices[0];
 		EXPECT_EQ(rig.now_playing[0].output_path.find("correction"), std::string::npos);
+	}
+	{
+		// But where the one channel is heard from both loudspeakers, each has its own filter, and the bars are dark.
+		std::vector<double> right(h.size(), 0.0);
+		right[2000] = 0.5;
+		const auto two = correction_from("Pair-both.wav", kRate, {h, right});
+		Rig rig;
+		rig.out->caps.layouts = {{2, {Channel::FL, Channel::FR}}};
+		rig.player.set_correction(two);
+		rig.run({q[0]});
+		EXPECT_TRUE(rig.notices.empty()) << rig.notices[0];
+		const auto streams = rig.out->snapshot();
+		ASSERT_EQ(streams.size(), 1u);
+		EXPECT_EQ(streams[0].format.channels, 2u);
+		const std::vector<double> in = as_doubles(q[0].audio);
+		std::vector<double> left;
+		convolve_plainly(in, h, 2000, left);
+		const std::vector<float> heard = as_floats(streams[0].heard);
+		ASSERT_EQ(heard.size(), 2 * in.size());
+		for (size_t i = 0; i < in.size(); ++i) {
+			ASSERT_NEAR(heard[2 * i], left[i], 1e-6) << i;
+			ASSERT_NEAR(heard[2 * i + 1], 0.5 * in[i], 1e-6) << i;
+		}
+		EXPECT_NE(rig.now_playing[0].output_path.find("correction filter"), std::string::npos) << rig.now_playing[0].output_path;
+		EXPECT_FALSE(rig.now_playing[0].exact);
 	}
 	{
 		// Switched on while it plays, and off again: each time on from where it is.
@@ -3751,6 +4099,56 @@ double dsd_level_db(const Bytes& dsd, unsigned channels) {
 	size_t count = 0;
 	for (size_t i = n / 10; i < n - n / 10; ++i, ++count) sum += d[i] * d[i];
 	return 10 * std::log10(sum / std::max<size_t>(1, count));
+}
+
+// A file that opens and holds nothing (cut off behind its header) is passed over as one that does not open:
+// repeated, it was tried again for ever without a pause.
+TEST(Player, AFileWithNothingInItIsNotTriedForEver) {
+	const std::string empty = test_files::write_file("nothing.dff", test_files::dsdiff_plain(2, {}));
+	std::vector<uint8_t> cut = test_files::dsf(2, std::vector<uint8_t>(4 * 4096, 0x69));
+	cut.resize(92);
+	const std::string dsf = test_files::write_file("cut.dsf", cut);
+	for (const std::string& file : {empty, dsf})
+		for (const Player::Repeat repeat : {Player::Repeat::Off, Player::Repeat::All, Player::Repeat::One}) {
+			Rig rig;
+			rig.player.set_repeat(repeat);
+			rig.player.set_stay(true);
+			rig.start(std::vector<QueueEntry>{{TrackRef{file}, 10}});
+			EXPECT_TRUE(Rig::wait_for([&] { return rig.idles.load() > 0; })) << file << " repeated " << (int)repeat;
+			std::lock_guard lock(rig.mutex);
+			EXPECT_LE(rig.errors.size(), 2u) << file << " repeated " << (int)repeat;
+		}
+	// Beside one that plays, that one is repeated and the other passed over each time.
+	const Track good = dsd_track("good.dff", 4, 17);
+	Rig rig;
+	rig.player.set_repeat(Player::Repeat::All);
+	rig.start(std::vector<QueueEntry>{{TrackRef{empty}, 10}, {good.ref, 20}});
+	EXPECT_TRUE(Rig::wait_for([&] {
+		const std::vector<uint64_t> order = rig.id_order();
+		return std::count(order.begin(), order.end(), 20u) >= 3;
+	}));
+}
+
+// "DSD stays DSD" switched on while everything goes out as DSD, but as PCM just now because the volume is
+// down: the DAC is to stay in DSD from then on.
+TEST(Player, DsdStaysSwitchedOnWhileTheVolumeIsDown) {
+	const Track pcm = stereo_track("tsv.wav", 3, 91, 44100);
+	Rig rig;
+	rig.out->manual = true;
+	rig.player.set_dsd_output(2822400, 7);
+	rig.player.set_volume_db(-6);
+	rig.start(std::vector<Track>{pcm});
+	ASSERT_TRUE(rig.queued(20000));
+	ASSERT_EQ(rig.out->snapshot().back().format.kind, SampleKind::PCM);
+	rig.out->play(20000);
+	rig.player.set_dsd_stays(true);
+	EXPECT_TRUE(Rig::wait_for([&] { return rig.out->snapshot().size() == 2; }));
+	EXPECT_EQ(rig.out->snapshot().back().format.kind, SampleKind::DSD);
+	ASSERT_TRUE(rig.queued(20000));
+	rig.out->play(20000);
+	rig.player.set_dsd_stays(false);
+	EXPECT_TRUE(Rig::wait_for([&] { return rig.out->snapshot().size() == 3; }));
+	EXPECT_EQ(rig.out->snapshot().back().format.kind, SampleKind::PCM);
 }
 
 TEST(Player, DsdStaysDsdWhereItWouldBecomePcm) {
@@ -4610,52 +5008,7 @@ TEST(Player, UpsamplesToTheRateChosen) {
 
 namespace {
 
-// MPEG audio Layer II of a tone, by FFmpeg's encoder: frames that each say their own rate and
-// channels, so that pieces of other kinds put one behind the other are one file that changes its
-// kind of audio, as a recording of a broadcast does. Empty without the encoder.
-Bytes mp2_tone(unsigned rate, int channels, double seconds, double hz) {
-	const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_MP2);
-	if (!codec) return {};
-	AVCodecContext* ctx = avcodec_alloc_context3(codec);
-	ctx->sample_rate = (int)rate;
-	ctx->sample_fmt = AV_SAMPLE_FMT_S16;
-	ctx->bit_rate = channels == 1 ? 96000 : 192000;
-	av_channel_layout_default(&ctx->ch_layout, channels);
-	Bytes out;
-	if (avcodec_open2(ctx, codec, nullptr) < 0) {
-		avcodec_free_context(&ctx);
-		return out;
-	}
-	AVFrame* frame = av_frame_alloc();
-	AVPacket* packet = av_packet_alloc();
-	frame->nb_samples = 1152;
-	frame->format = AV_SAMPLE_FMT_S16;
-	av_channel_layout_copy(&frame->ch_layout, &ctx->ch_layout);
-	frame->sample_rate = (int)rate;
-	av_frame_get_buffer(frame, 0);
-	const auto take = [&] {
-		while (avcodec_receive_packet(ctx, packet) == 0) {
-			out.insert(out.end(), packet->data, packet->data + packet->size);
-			av_packet_unref(packet);
-		}
-	};
-	const int64_t frames = (int64_t)std::ceil(seconds * rate / 1152);
-	for (int64_t f = 0; f < frames; ++f) {
-		av_frame_make_writable(frame);
-		int16_t* s = (int16_t*)frame->data[0];
-		for (int i = 0; i < 1152; ++i)
-			for (int c = 0; c < channels; ++c) s[i * channels + c] = (int16_t)std::lround(8000 * std::sin(2 * M_PI * hz * (double)(f * 1152 + i) / rate));
-		frame->pts = f * 1152;
-		avcodec_send_frame(ctx, frame);
-		take();
-	}
-	avcodec_send_frame(ctx, nullptr);
-	take();
-	av_packet_free(&packet);
-	av_frame_free(&frame);
-	avcodec_free_context(&ctx);
-	return out;
-}
+using test_files::mp2_tone;
 
 double seconds_of(const fake::State::Stream& s) { return s.format.frame_bytes() ? (double)s.heard.size() / s.format.frame_bytes() / s.format.rate : 0; }
 
@@ -4822,6 +5175,64 @@ TEST(Player, CrossfadesBetweenTracksOfDifferentAlbums) {
 	EXPECT_NEAR(rig.lefts[1].position, 2.0, 0.01);
 }
 
+// What the stages hold back (a long correction filter) does not make the fade longer, also where
+// they hold more than the fade.
+TEST(Player, ACrossfadeIsAsLongAsAskedBehindALongFilter) {
+	for (const double delay : {0.5, 1.5}) {
+		const std::vector<Track> q = {album_track("xf-long-one", "a.wav", 5.0, 71), album_track("xf-long-two", "b.wav", 5.0, 72)};
+		std::vector<double> h((size_t)(2 * delay * kRate) + 1, 0.0);
+		h[(size_t)(delay * kRate)] = 1.0;                                // nothing but the delay
+		Rig rig;
+		rig.player.set_correction(correction_from("Delay.wav", kRate, {h}));
+		rig.player.set_crossfade({1.0, false});
+		rig.run(q);
+		const std::vector<float> heard = as_floats(rig.heard());
+		const std::vector<double> a = as_doubles(q[0].audio), b = as_doubles(q[1].audio);
+		ASSERT_EQ(heard.size(), 9u * kRate) << delay;                    // two of five seconds, a fade of one
+		for (size_t i = 0; i < 4u * kRate; ++i) ASSERT_NEAR(heard[i], a[i], 1e-6) << delay << " at " << i;
+		for (size_t i = 5u * kRate; i < heard.size(); ++i) ASSERT_NEAR(heard[i], b[i - 4u * kRate], 1e-6) << delay << " at " << i;
+		ASSERT_FALSE(rig.lefts.empty());
+		EXPECT_NEAR(rig.lefts[0].position, 4.0, 0.01) << delay;
+	}
+}
+
+// A file longer than its reader thinks (a length worked out from its first bit rate): the fade is
+// at its real end, not from where it was thought to end.
+TEST(Player, ACrossfadeOfAFileLongerThanItSaidIsAtItsEnd) {
+	if (!avcodec_find_encoder(AV_CODEC_ID_MP2)) GTEST_SKIP() << "no MP2 encoder";
+	std::filesystem::create_directories(test_files::temp_dir() / "xf-est-one");
+	const Bytes first = mp2_tone(44100, 2, 1.0, 440, 384000), rest = mp2_tone(44100, 2, 9.0, 440, 64000);
+	const std::vector<Track> q = {{{test_files::write_file("xf-est-one/a.mp2", first + rest)}, {}},
+	                              album_track("xf-est-two", "b.wav", 1.0, 73)};
+	const auto source = open_source(q[0].ref);
+	ASSERT_LT(source->duration(), 6.0) << "not a file of the kind meant";
+	Bytes all(1 << 20);
+	size_t frames = 0;
+	while (const size_t n = source->read(all.data(), all.size())) frames += n / source->format().frame_bytes();
+	const double real = (double)frames / 44100;
+	ASSERT_GT(real, 9.0);
+	const Track second{{test_files::write_file("xf-est-one/../xf-est-two/c.mp2", mp2_tone(44100, 2, 4.0, 1000, 192000))}, {}};
+	Rig rig;
+	rig.player.set_crossfade({1.0, false});
+	rig.run({q[0], second});
+	ASSERT_GE(rig.lefts.size(), 1u);
+	EXPECT_NEAR(rig.lefts[0].position, real - 1.0, 0.05);
+}
+
+// Nothing is held back for what takes no fade: a station, which may take long to answer (this one
+// never does), while the end of the track before would be missing from the output.
+TEST(Player, NothingIsHeldBackBeforeAStation) {
+	fake::StationOptions mute;
+	mute.mute = true;
+	fake::Station station(mute);
+	const std::vector<Track> q = {album_track("xf-station", "a.wav", 4.0, 74), {{station.url()}, {}}};
+	Rig rig;
+	rig.out->manual = true;
+	rig.player.set_crossfade({3.0, false});
+	rig.start(q);
+	EXPECT_TRUE(Rig::wait_for([&] { return rig.out->written_bytes() >= 4 * kSecond; }, 2000)) << rig.out->written_bytes() << " of " << 4 * kSecond;
+}
+
 TEST(Player, NoCrossfadeWithinAnAlbumUnlessAsked) {
 	const std::vector<Track> q = {album_track("xf-album", "a.wav", 3.0, 64), album_track("xf-album", "b.wav", 3.0, 65)};
 	{
@@ -4973,7 +5384,17 @@ TEST(Player, WhatIsAskedIsCarriedOutWhileAHeldEndGoesOut) {
 				EXPECT_EQ(part(all, 0, cut), part(a.audio, 0, cut));
 				EXPECT_EQ(part(all, cut), c.next->audio);
 			} else {
-				EXPECT_EQ(all, a.audio + (ask == Ask::StopAfter ? Bytes{} : ask == Ask::Queue ? new_one.audio : c.next->audio));
+				const Bytes due = a.audio + (ask == Ask::StopAfter ? Bytes{} : ask == Ask::Queue ? new_one.audio : c.next->audio);
+				// (A change of the queue goes on from the place heard when it was looked at. On a busy computer the
+				// device here may take one more piece before the rest is taken back: that much is then heard twice,
+				// and nothing else is changed or lost.)
+				if (const size_t twice = all.size() - std::min(all.size(), due.size()); ask == Ask::Queue && twice > 0 && twice <= kSecond / 25) {
+					size_t same = 0;
+					while (same < due.size() && all[same] == due[same]) ++same;
+					ASSERT_GE(same, twice);
+					all.erase(all.begin() + (long)(same - twice), all.begin() + (long)same);
+				}
+				EXPECT_EQ(all, due);
 			}
 			EXPECT_EQ(rig.errors.size(), c.next != &gone ? 0u : ask == Ask::Next ? 2u : 1u);
 		}

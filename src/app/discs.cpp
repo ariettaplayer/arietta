@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/discs.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,7 +14,9 @@
 #include <QUrl>
 
 #include <chrono>
+#include <utility>
 
+#include "app/engine_words.h"
 #include "app/lookup_client.h"
 #include "app/playback.h"
 
@@ -22,6 +25,16 @@ using namespace arietta;
 namespace {
 QString text(const std::string& s) { return QString::fromStdString(s); }
 constexpr auto kEvery = std::chrono::seconds(2);
+// The picture kept for a disc, by its id: a file, or "" where none is (or none any more).
+QString kept_picture(const QString& folder, const QString& disc) {
+	if (folder.isEmpty() || disc.isEmpty() || disc.contains(QLatin1Char('/'))) return {};
+	QFile file(folder + QLatin1Char('/') + disc + QStringLiteral(".json"));
+	if (!file.open(QIODevice::ReadOnly)) return {};
+	const QString name = QJsonDocument::fromJson(file.readAll()).object().value("picture").toString();
+	const QString picture = folder + QLatin1Char('/') + name;
+	return !name.isEmpty() && !name.contains(QLatin1Char('/')) && QFile::exists(picture) ? picture : QString();
+}
+
 }  // namespace
 
 Discs::Discs(Playback* playback, Lookup* lookup, const QString& kept, bool ask, QObject* parent)
@@ -32,6 +45,9 @@ Discs::Discs(Playback* playback, Lookup* lookup, const QString& kept, bool ask, 
 		emit changed();
 	});
 	connect(playback_, &Playback::trackChanged, this, &Discs::followHeard);
+	// A queue kept from before may hold a disc's tracks: their picture is there at once, before a drive was read,
+	// and whether or not the disc is in one.
+	playback_->setDiscPictures([folder = kept_](const QString& disc) { return kept_picture(folder, disc); });
 	watcher_ = std::make_shared<Watcher>();
 	watcher_->owner = this;
 	if (cd_support()) thread_ = std::thread([w = watcher_] { w->run(); });
@@ -69,7 +85,7 @@ void Discs::Watcher::run() {
 			lock.lock();
 			if (!ok && !stop) {
 				Discs* to = owner;
-				QMetaObject::invokeMethod(to, [to, why] { to->playback_->tellListener(Discs::tr("The disc could not be taken out: %1.").arg(text(why))); }, Qt::QueuedConnection);
+				QMetaObject::invokeMethod(to, [to, why] { to->playback_->tellListener(Discs::tr("The disc could not be taken out: %1.").arg(EngineWords::of(why))); }, Qt::QueuedConnection);
 			}
 			continue;
 		}
@@ -198,8 +214,8 @@ void Discs::take(const Found& found) {
 		return;
 	}
 	if (present()) {
-		// The disc is gone. What of it is in the queue stays there, and says so when it comes.
-		playback_->setPictureOf(trackPath(), {});
+		// The disc is gone. What of it is in the queue stays there, with its names and its picture, and says so
+		// when it comes.
 		disc_ = {};
 		lookup_->clear();
 		asked_ = false;
@@ -351,6 +367,8 @@ void Discs::namesFromLookup() {
 		const QVariantMap t = v.toMap();
 		names.emplace_back(t.value("found").toBool() ? t.value("title").toString() : QString(), t.value("artist").toString());
 	}
+	const bool other_edition = chosen.value("id").toString() != release_;
+	const bool changed_else = other_edition || chosen.value("genre").toString() != genre_;
 	const bool renamed = title != title_ || artist != artist_ || year != year_ || names != track_names_ || names_from_ != QStringLiteral("MusicBrainz") ||
 	                     chosen.value("disc").toInt() != set_place_ || chosen.value("discs").toInt() != set_size_;
 	title_ = title;
@@ -364,20 +382,25 @@ void Discs::namesFromLookup() {
 	names_from_ = QStringLiteral("MusicBrainz");
 	// The picture, copied to where this disc's names are kept (the lookup's own copy is passing).
 	const QString fetched = chosen.value("picture").toString();
-	QString picture = picture_;
+	QString picture = other_edition ? QString() : picture_;      // (the other edition's is not this one's)
 	if (!fetched.isEmpty() && QFile::exists(fetched)) {
 		picture = fetched;
 		if (!kept_.isEmpty()) {
 			QDir().mkpath(kept_);
-			const QString copy = kept_ + QLatin1Char('/') + text(disc_.id) + QLatin1Char('.') + QFileInfo(fetched).suffix();
-			QFile::remove(copy);
-			if (QFile::copy(fetched, copy)) picture = copy;
+			// (Named after what is in it too: another edition's picture under the same name would go on being
+			// shown as the one before, by whoever keeps pictures by their addresses.)
+			QFile file(fetched);
+			QCryptographicHash sum(QCryptographicHash::Sha1);
+			if (file.open(QIODevice::ReadOnly)) sum.addData(&file);
+			const QString copy = kept_ + QLatin1Char('/') + text(disc_.id) + QLatin1Char('.') + QString::fromLatin1(sum.result().toHex().left(12)) + QLatin1Char('.') + QFileInfo(fetched).suffix();
+			if (QFile::exists(copy) || QFile::copy(fetched, copy)) picture = copy;
 		}
 	}
 	const bool new_picture = picture != picture_;
-	picture_ = picture;
+	const QString before = std::exchange(picture_, picture);
 	if (new_picture) playback_->setPictureOf(trackPath(), picture_);
-	if (renamed || new_picture) {
+	if (new_picture && !kept_.isEmpty() && before.startsWith(kept_ + QLatin1Char('/'))) QFile::remove(before);
+	if (renamed || new_picture || changed_else) {
 		keepNames();
 		if (renamed) rename();
 	}
@@ -435,8 +458,7 @@ bool Discs::takeKeptNames() {
 	track_names_.clear();
 	for (const QJsonValue& t : tracks) track_names_.emplace_back(t.toObject().value("title").toString(), t.toObject().value("artist").toString());
 	names_from_ = kept.value("from").toString() == QStringLiteral("you") ? QStringLiteral("you") : QStringLiteral("MusicBrainz");
-	const QString picture = kept.value("picture").toString();
-	picture_ = !picture.isEmpty() && QFile::exists(kept_ + QLatin1Char('/') + picture) ? kept_ + QLatin1Char('/') + picture : QString();
+	picture_ = kept_picture(kept_, text(disc_.id));
 	playback_->setPictureOf(trackPath(), picture_);
 	rename();
 	return true;

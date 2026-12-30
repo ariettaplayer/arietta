@@ -89,7 +89,7 @@ PwOutput::PwOutput(std::string target_node) : target_(std::move(target_node)) {
 	pause_timer_ = pw_loop_add_timer(pw_thread_loop_get_loop(loop_),
 		[](void* self, uint64_t) { static_cast<PwOutput*>(self)->pause_timer_fired(); }, this);
 	dop_timer_ = pw_loop_add_timer(pw_thread_loop_get_loop(loop_),
-		[](void* self, uint64_t) { static_cast<PwOutput*>(self)->check_dop(); }, this);
+		[](void* self, uint64_t) { static_cast<PwOutput*>(self)->check_link(); }, this);
 	start_thread_loop(loop_);
 	ring_.resize(kRingBytes);
 }
@@ -193,6 +193,8 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 	stream_active_ = true;
 	dop_ok_ = dop_armed_ = dop_lost_ = false;
 	relayout_ = false;
+	dsd_linked_ = false;
+	lost_link_.clear();
 	layout_interleave_ = 0;
 	layout_lsb_ = false;
 	closing_ = false;
@@ -203,7 +205,6 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 	starved_bytes_ = 0;
 	graph_rate_ = 0;
 	device_delay_us_ = -1;
-	last_process_ms_ = now_ms();
 	carry_.clear();
 	{
 		std::lock_guard lock(text_mutex_);
@@ -305,13 +306,31 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 		int certain_for = 0;
 		for (int i = 0; i < 60 && !failed_; ++i) {
 			bool certain = false;
-			const PathFacts now = facts();
+			PathFacts now = facts();
 			blocker = dop_blocker(now, dop_trust_virtual_, &certain);
 			{
 				std::lock_guard lock(text_mutex_);
 				dsd_refused_by_ = now.target_id;
 			}
-			if (blocker.empty() || dop_for_another(now)) break;
+			if (blocker.empty()) {
+				// Once more, with the loop held: what was so a moment ago may be otherwise, and
+				// check_dop() watches only from here on.
+				if (before_dop_) before_dop_();
+				pw_thread_loop_lock(loop_);
+				now = facts();
+				blocker = dop_blocker(now, dop_trust_virtual_, &certain);
+				if (blocker.empty() && !failed_) {
+					dop_blocked_since_ms_ = 0;
+					dop_lead_in_ = carrier_.rate / 4;
+					dop_armed_ = true;
+					dop_ok_ = true;
+					const timespec every{0, 200'000'000};
+					pw_loop_update_timer(pw_thread_loop_get_loop(loop_), dop_timer_, const_cast<timespec*>(&every), const_cast<timespec*>(&every), false);
+				}
+				pw_thread_loop_unlock(loop_);
+				if (blocker.empty()) break;
+			}
+			if (dop_for_another(now)) break;
 			certain_for = certain ? certain_for + 1 : 0;
 			if (certain_for >= 10) break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -322,12 +341,11 @@ bool PwOutput::open_stream(Transport transport, std::string* error) {
 			close();
 			return false;
 		}
+	}
+	if (transport == Transport::NativeDsd && !failed_) {
+		// And check_link() over where it leads.
 		pw_thread_loop_lock(loop_);
-		dop_blocked_since_ms_ = 0;
-		dop_lead_in_ = carrier_.rate / 4;
-		dop_armed_ = true;
-		dop_ok_ = true;
-		// From here on check_dop() watches over the path.
+		dsd_linked_ = true;
 		const timespec every{0, 200'000'000};
 		pw_loop_update_timer(pw_thread_loop_get_loop(loop_), dop_timer_, const_cast<timespec*>(&every), const_cast<timespec*>(&every), false);
 		pw_thread_loop_unlock(loop_);
@@ -474,6 +492,20 @@ void PwOutput::graph_changed() {
 		// A device that takes float makes nothing to reduce (its grid while the stage works is the carry).
 		volume_.set_device_bits(f.have_device_format && !f.device_is_dsd && !f.device_format.starts_with("F") && f.device_bits ? f.device_bits : 0u);
 	}
+	check_link();
+}
+
+// Native DSD to the default output whose link has gone for good is given up, and the player opens it again at the place
+// heard: as DSD where the new default takes it, else as PCM.
+void PwOutput::check_link() {
+	if (transport_ == Transport::NativeDsd && target_.empty() && watch_ && dsd_linked_ && !relayout_.load() && !failed_ &&
+	    lost_link_.given_up(watch_->linked(), !paused_.load() && stream_active_, now_ms())) {
+		set_error("the default output is another one now, which does not take this DSD");
+		moved_ = true;                                     // what the output before could do says nothing of this one
+		relayout_ = true;
+		failed_ = true;
+		pw_thread_loop_signal(loop_, false);
+	}
 	check_dop();
 }
 
@@ -519,9 +551,12 @@ PathFacts PwOutput::facts() const {
 		std::lock_guard lock(text_mutex_);
 		f.dsd_layout = device_layout_;
 	}
-	if (transport_ == Transport::Dop && target_.empty()) f.dop_for = where_->dop_for().id;
 	f.graph_rate = graph_rate_.load();
 	if (watch_) watch_->fill(f);
+	if (transport_ == Transport::Dop) {
+		f.dop_tied = true;
+		f.dop_for = target_.empty() ? where_->dop_for().id : f.target_serial && target_ == std::to_string(f.target_serial) ? f.target_id : target_;
+	}
 	if (transport_ == Transport::Pcm) {
 		f.own_gain = volume_.gain();
 		f.own_bits = volume_.working_bits();
@@ -716,16 +751,11 @@ void PwOutput::process() {
 	b->size = want / stride_;   // pw_time.queued sums this field across pending buffers
 	pw_stream_queue_buffer(stream_, b);
 
-	last_process_ms_.store(now_ms(), std::memory_order_relaxed);
 	cycles_.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool PwOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) {
-	// For the stall check: how long the real-time thread has not run while we waited here. Counted in
-	// rounds of this loop and not by the clock, so that a process that was stopped and continued
-	// does not look like a dead output.
-	int64_t last_seen = last_process_ms_.load(std::memory_order_relaxed);
-	int stalled_rounds = 0;
+	StallWatch runs;               // whether audio goes on being taken while we wait here
 	while (bytes > 0) {
 		if (abort.load() || failed_.load()) return false;
 		const uint64_t w = wpos_.load(std::memory_order_relaxed);
@@ -734,13 +764,10 @@ bool PwOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>& 
 		size_t space = filled >= fill_limit_ ? 0 : fill_limit_ - filled;
 		space -= space % stride_;
 		if (space == 0) {
-			// The buffer is full and the sound system has not asked for audio for eight seconds: the
-			// device is gone or the stream was unlinked. Say so instead of waiting for ever.
-			const int64_t seen = last_process_ms_.load(std::memory_order_relaxed);
-			if (paused_ || seen != last_seen) {
-				last_seen = seen;
-				stalled_rounds = 0;
-			} else if (++stalled_rounds > 1600) {
+			// The buffer is full and nothing of it has been taken for eight seconds: the device is gone, the
+			// stream was unlinked, or it is asked for audio and may send none of it (DSD over PCM on a way that is
+			// broken and mended again and again). Say so instead of waiting for ever.
+			if (runs.stalled(!paused_, r, now_ms(), 8000)) {
 				set_error("the output stopped taking audio (was the device unplugged or switched off?)");
 				failed_ = true;
 				return false;
@@ -836,7 +863,7 @@ void PwOutput::finish() {
 	}
 	draining_ = true;
 	empty_seen_ = false;
-	out_seen_ms_ = 0;
+	plays_out_.begin_again();
 }
 
 bool PwOutput::finished() const {
@@ -850,11 +877,7 @@ bool PwOutput::finished() const {
 		// What is left plays out, and the sound system takes nothing of it for eight seconds while
 		// nothing is paused: the device is gone or the stream was unlinked, as push() says of a
 		// full buffer. At the end of a stream nothing else would notice.
-		const int64_t now = now_ms();
-		if (paused_.load() || r != out_seen_r_ || out_seen_ms_ == 0) {
-			out_seen_r_ = r;
-			out_seen_ms_ = now;
-		} else if (now - out_seen_ms_ > 8000) {
+		if (plays_out_.stalled(!paused_.load(), r, now_ms(), 8000)) {
 			auto* self = const_cast<PwOutput*>(this);
 			self->set_error("the output stopped taking audio (was the device unplugged or switched off?)");
 			self->failed_ = true;

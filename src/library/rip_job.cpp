@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -19,13 +20,14 @@
 #include <stdexcept>
 
 #include "engine/ctdb_repair.h"
+#include "engine/file_seek.h"
+#include "engine/file_swap.h"
 #include "engine/output_report.h"
 #include "engine/processor.h"
 #include "engine/version.h"
 #include "library/checked_stream.h"
 #include "library/convert.h"
 #include "library/cover.h"
-#include "library/file_swap.h"
 
 namespace arietta {
 
@@ -126,42 +128,62 @@ std::vector<uint8_t> from_base64(const std::string& text) {
 // disc of tracks no database proves would be 800 MB in memory), and removed with it.
 class Spool {
 public:
-	~Spool() {
-		file_.close();
-		if (!path_.empty()) {
-			std::error_code ec;
-			fs::remove(path_, ec);
-		}
-	}
 	void put(size_t key, const std::vector<uint8_t>& samples) {
-		if (!file_.is_open()) {
-			if (path_.empty()) throw std::runtime_error("no place for the samples a repair may change");
-			file_.open(path_, std::ios::in | std::ios::out | std::ios::trunc | std::ios::binary);
-			if (!file_) throw std::runtime_error("could not keep the samples a repair may change in " + path_.generic_string());
+		if (!file_) {
+			std::string why;
+			if (!path_.empty()) file_ = WorkingFile::make(working_copy_name(path_.generic_string()), &why);
+			if (!file_) throw std::runtime_error("could not keep the samples a repair may change (" + why + ")");
 		}
-		file_.seekp((std::streamoff)size_);
-		file_.write((const char*)samples.data(), (std::streamsize)samples.size());
-		if (!file_) throw std::runtime_error("could not keep the samples a repair may change (is the disk full?)");
+		if (!seek_to(file_->file(), size_) || std::fwrite(samples.data(), 1, samples.size(), file_->file()) != samples.size())
+			throw std::runtime_error("could not keep the samples a repair may change (is the disk full?)");
 		kept_[key] = {size_, samples.size()};
 		size_ += samples.size();
 	}
 	std::vector<uint8_t> get(size_t key) {
 		const auto [at, size] = kept_.at(key);
 		std::vector<uint8_t> s(size);
-		file_.flush();
-		file_.seekg((std::streamoff)at);
-		file_.read((char*)s.data(), (std::streamsize)size);
-		if (!file_) throw std::runtime_error("could not read back the samples kept for a repair");
+		if (!file_ || !seek_to(file_->file(), at) || std::fread(s.data(), 1, size, file_->file()) != size) throw std::runtime_error("could not read back the samples kept for a repair");
 		return s;
 	}
 	void place(const fs::path& path) { path_ = path; }
 	const std::map<size_t, std::pair<uint64_t, size_t>>& kept() const { return kept_; }
+	// Nothing kept, and its room given back.
+	void drop() {
+		file_.reset();
+		kept_.clear();
+		size_ = 0;
+	}
 
 private:
 	fs::path path_;
-	std::fstream file_;
+	std::unique_ptr<WorkingFile> file_;     // (gone from the disk with this)
 	uint64_t size_ = 0;
 	std::map<size_t, std::pair<uint64_t, size_t>> kept_;
+};
+
+// The log of a rip that has only begun: an empty file that says its folder is taken. Gone again where nothing came of it.
+class Taken {
+public:
+	~Taken() { leave(); }
+	bool take(const fs::path& log) {
+		std::FILE* f = std::fopen(log.generic_string().c_str(), "wbx");      // (x: only where there is none)
+		if (!f) return false;
+		std::fclose(f);
+		log_ = log;
+		mark_of(log_.generic_string(), mark_);
+		return true;
+	}
+	// The empty file, whose place the log may take.
+	const FileMark& mark() const { return mark_; }
+	void leave() {
+		std::error_code ec;
+		if (!log_.empty() && fs::file_size(log_, ec) == 0 && !ec) fs::remove(log_, ec);
+		log_.clear();
+	}
+
+private:
+	fs::path log_;
+	FileMark mark_;
 };
 
 AudioFormat cd_format() {
@@ -188,24 +210,66 @@ bool ask(const RipFetch& fetch, const std::string& url, std::string& body, std::
 	return true;
 }
 
+// A file made beside its place to it. A disc takes an hour: what has come there meanwhile is left alone, and the
+// file goes beside it as "... (2)". `mine`: in the place of the one written there before, as long as it is that one
+// (a listener may be putting names into the first tracks while the last are read): the same file, or where what was
+// written into it is known, a file of the same time that holds that and nothing else. Where it went.
+struct Written {
+	FileMark mark;
+	std::string holds;                      // sum_of() what was written; empty where not known
+};
+
+std::string put_in_place(WorkingFile& work, const std::string& path, const Written* mine) {
+	std::string why;
+	const auto no = [&](const std::string& what) {
+		std::error_code e;
+		fs::remove(work.name(), e);
+		throw std::runtime_error("the file could not be put in its place: " + what);
+	};
+	if (!work.in_place()) throw std::runtime_error("the new file is no longer where it was made (is another program at work there?)");
+	if (!work.leave()) no("it could not be closed");
+	if (mine) {
+		FileMark now;
+		const bool same = mark_of(path, now) && (!mine->holds.empty() ? now.size == mine->mark.size && now.written == mine->mark.written && sum_of(path) == mine->holds : now == mine->mark);
+		if (!same) no("the one there was changed meanwhile, and is left as it is");
+		std::error_code e;
+		fs::rename(work.name(), path, e);
+		if (e) no(e.message());
+		return path;
+	}
+	const fs::path meant(path);
+	for (int n = 1; n < 1000; ++n) {
+		const std::string to = n == 1 ? path : (meant.parent_path() / (meant.stem().generic_string() + " (" + std::to_string(n) + ")" + meant.extension().generic_string())).generic_string();
+		const Placed placed = take_free_place(work.name(), to, &why);
+		if (placed == Placed::Yes) return to;
+		if (placed == Placed::No) break;
+	}
+	no(why);
+	return {};
+}
+
 struct Writer {
 	EncodeAs as;
 	unsigned kbps;
-	std::string path, work;
-	std::unique_ptr<Encoder> encoder;
+	std::string path;
+	std::unique_ptr<WorkingFile> work;
+	std::unique_ptr<Encoder> encoder;       // (behind the file it writes into: gone before it)
 	std::unique_ptr<Processor> resampler;   // for a kind that takes no 44.1 kHz (Opus: 48)
 	std::vector<uint8_t> resampled;
 
 	void open(const std::string& out) {
 		path = out;
-		work = working_copy_name(out);
+		encoder.reset();
+		std::string why;
+		work = WorkingFile::make(working_copy_name(out), &why);
+		if (!work) throw std::runtime_error(why);
 		AudioFormat in = cd_format();
 		if (const uint32_t rate = rate_for(in.rate, UINT32_MAX, encode_rates(as)); rate != in.rate) {
 			resampler = make_resampler(in, rate);
 			if (!resampler) throw std::runtime_error("the CD's audio cannot be resampled to " + std::to_string(rate) + " Hz");
 			in = resampler->output_format();
 		}
-		encoder = std::make_unique<Encoder>(work, in, EncodeOptions{as, kbps});
+		encoder = std::make_unique<Encoder>(work->file(), in, EncodeOptions{as, kbps});
 	}
 	void write(const std::vector<uint8_t>& audio) {
 		if (audio.empty()) return;
@@ -229,14 +293,12 @@ struct Writer {
 		open((folder / (std::string("trial") + encode_kind(as).ending)).generic_string());
 		write(std::vector<uint8_t>((size_t)kCdRate * 4));
 		finish();
-		std::error_code e;
-		fs::remove(work, e);
-		work.clear();
+		work.reset();
 	}
 	// The file whole, with its names, in its place.
-	void close(const TagLib::PropertyMap& tags, const Picture* picture) {
+	void close(const TagLib::PropertyMap& tags, const Picture* picture, const Written* mine = nullptr) {
 		finish();
-		CheckedStream stream(work);                // TagLib's own would pass over what a full disk did not take
+		CheckedStream stream(work->file(), work->name());      // TagLib's own would pass over what a full disk did not take
 		bool saved;
 		{
 			TagLib::FileRef ref(&stream, false);
@@ -254,38 +316,23 @@ struct Writer {
 		}
 		stream.close();
 		if (!saved) throw std::runtime_error("the names could not be written into " + path);
-		std::error_code e;
-		fs::rename(work, path, e);
-		if (e) throw std::runtime_error("the file could not be put in its place: " + e.message());
-		work.clear();
+		path = put_in_place(*work, path, mine);
+		work.reset();
 	}
-	// A file that did not get to its place is not left behind.
-	~Writer() {
-		encoder.reset();
-		std::error_code e;
-		if (!work.empty()) fs::remove(work, e);
-	}
+	// (A file that did not get to its place is not left behind: WorkingFile.)
 };
 
 void put(TagLib::PropertyMap& map, const char* key, const std::string& value) {
 	if (!value.empty()) map.replace(key, TagLib::StringList(TagLib::String(value, TagLib::String::UTF8)));
 }
 
-std::string text_file(const std::string& path, const std::string& text) {
-	const std::string work = working_copy_name(path);
-	std::error_code e;
-	{
-		std::ofstream out(work, std::ios::binary | std::ios::trunc);
-		out << text;
-		out.close();                               // what a full disk did not take is said here
-		if (!out) {
-			fs::remove(work, e);
-			throw std::runtime_error("could not write " + path);
-		}
-	}
-	fs::rename(work, path, e);
-	if (e) throw std::runtime_error("could not write " + path + ": " + e.message());
-	return path;
+std::string text_file(const std::string& path, const std::string& text, const FileMark* mine = nullptr) {
+	std::string why;
+	const std::unique_ptr<WorkingFile> work = WorkingFile::make(working_copy_name(path), &why);
+	if (!work || std::fwrite(text.data(), 1, text.size(), work->file()) != text.size()) throw std::runtime_error("could not write " + path + (why.empty() ? "" : ": " + why));
+	FileMark now;
+	const Written there{mine ? *mine : FileMark{}, {}};
+	return put_in_place(*work, path, mine && mark_of(path, now) && now == *mine ? &there : nullptr);
 }
 
 std::string now_text() {
@@ -406,8 +453,16 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 	traits.next_search = 1;
 	traits.stalled = false;
 	traits.vain = 0;
-	traits.emptied = traits.memory_sure = false;
-	traits.slow_gave.clear();
+	traits.begun = traits.marks_in_blocks = false;
+	traits.memory_sure = traits.memory_holds = 0;
+	traits.held_after = traits.too_little = 0;
+	traits.elsewhere = traits.emptyings = 0;
+	traits.jump = 0;
+	traits.from_memory = DriveTraits{}.from_memory;
+	traits.asked = 0;
+	traits.asked_at.clear();
+	traits.read_at.clear();
+	// (slow_gave stays: what came after seconds while the drive was tried may lie in its memory now.)
 	traits.shunned.clear();
 	traits.proven.clear();
 	traits.disproved.clear();
@@ -428,10 +483,22 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 		to.next_search = from.next_search;
 		to.stalled = from.stalled;
 		to.vain = from.vain;
-		to.emptied = from.emptied;
 		to.caches = from.caches;
 		to.untimed = from.untimed;
 		to.memory_sure = from.memory_sure;
+		to.memory_holds = from.memory_holds;
+		to.held_after = from.held_after;
+		to.too_little = from.too_little;
+		to.jump = from.jump;
+		to.begun = from.begun;
+		to.elsewhere = from.elsewhere;
+		to.emptyings = from.emptyings;
+		to.from_memory = from.from_memory;
+		to.marks_in_blocks = from.marks_in_blocks;
+		to.asked = from.asked;
+		to.asked_at = from.asked_at;
+		to.read_at = from.read_at;
+		to.failed = from.failed;
 		to.cache_sectors = from.cache_sectors;
 		to.slow_gave = from.slow_gave;
 		to.shunned = from.shunned;
@@ -483,7 +550,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 	// What the disc says of itself.
 	say(RipStage::Table, "Reading the disc's table", 0);
 	bool subchannel = false;
-	const std::vector<int32_t> pauses = going ? find_pauses(drive, &subchannel, &report.pauses_unknown) : std::vector<int32_t>();
+	const std::vector<int32_t> pauses = going ? find_pauses(drive, &subchannel, &report.pauses_unknown, [&] { return say(RipStage::Table, "Looking for the pauses between the tracks", 0); }) : std::vector<int32_t>();
 	const std::string mcn = going && say(RipStage::Table, at.doing, 0) ? drive.mcn() : std::string();
 	// A compilation: most tracks by somebody other than the album's artist (one guest is not one).
 	const bool various = [&] {
@@ -568,7 +635,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 			put(map, "TRACKNUMBER", std::to_string(t.number));
 			put(map, "TRACKTOTAL", std::to_string(audio.size()));
 			put(map, "ISRC", t.isrc);
-			if ((size_t)t.number >= 1 && (size_t)t.number <= names.tracks.size()) put(map, "COMPOSER", names.tracks[(size_t)t.number - 1].composer);
+			put(map, "COMPOSER", t.composer);
 		} else {
 			put(map, "TITLE", names.album);
 			put(map, "ARTIST", names.album_artist);
@@ -608,6 +675,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 		if (i < names.tracks.size()) {
 			p.t.title = names.tracks[i].title;
 			p.t.artist = names.tracks[i].artist;
+			p.t.composer = names.tracks[i].composer;
 		}
 		p.from = (int64_t)audio[i].start * kCdSectorFrames;
 		p.to = (int64_t)audio[i].end * kCdSectorFrames;
@@ -639,18 +707,33 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 		}
 		folder = meant.parent_path() / (meant.filename().generic_string() + " (" + std::to_string(n) + ")");
 	}
+	// The folder is this rip's from here on: its log is there at once, made only where there is none, so another
+	// rip that runs at the same time (a second drive, the command line beside the window) takes the next.
+	Taken taken;
+	std::error_code made;
+	bool new_folder = false;
+	for (int n = 2;; ++n) {
+		new_folder = fs::create_directories(folder, made);
+		if (made) {
+			report.problem = "the folder " + folder.generic_string() + " could not be made: " + made.message();
+			return report;
+		}
+		if (taken.take(folder / (stem + ".log"))) break;
+		if (free_for_us(folder)) break;           // (it cannot be made there at all: try_out below says why)
+		do folder = meant.parent_path() / (meant.filename().generic_string() + " (" + std::to_string(n) + ")");
+		while (!free_for_us(folder) && ++n <= 999);
+		if (n > 999) {
+			report.problem = "every folder from " + meant.generic_string() + " to (999) holds files of the same names";
+			return report;
+		}
+	}
 	report.folder = folder.generic_string();
 	if (folder != meant) report.folder_meant = meant.generic_string();
-	std::error_code made;
-	const bool new_folder = fs::create_directories(folder, made);
-	if (made) {
-		report.problem = "the folder " + report.folder + " could not be made: " + made.message();
-		return report;
-	}
 	try {
 		Writer{options.as, options.kbps, {}, {}, {}, {}, {}}.try_out(folder);
 	} catch (const std::exception& e) {
 		report.problem = std::string("nothing was read, since the files could not be written: ") + e.what();
+		taken.leave();
 		if (new_folder) fs::remove(folder, made);   // (only where it is empty)
 		return report;
 	}
@@ -668,10 +751,13 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 	std::unique_ptr<CtdbSyndromes> syndromes;
 	if (mend_with >= 0 && !options.one_file) syndromes = std::make_unique<CtdbSyndromes>(toc, report.ctdb.entries[(size_t)mend_with].npar);
 	std::vector<CtdbDoubt> doubtful;   // samples of unproved tracks the reading doubted, for the repair
+	std::vector<bool> tells_place(audio.size(), false);   // tracks whose sum in the CUETools database would be another some samples on
 	Spool unproved;   // the samples of tracks the databases did not prove, by place in report.tracks
-	unproved.place(folder / ".arietta-rip-repair.samples");
+	std::map<size_t, std::pair<int64_t, int64_t>> proved_part;   // and of those they proved but for the ends of the disc, the frames they did
+	unproved.place(folder / "repair.samples");
 	Writer one{options.as, options.kbps, {}, {}, {}, {}, {}};
 	bool one_open = false;
+	std::map<std::string, Written> written;        // the files of the tracks that may be mended, as they were when they came to their places
 	const double share = 1.0 / (double)plan.size();
 	// For the time left: what the tracks have taken so far.
 	RipTiming timing;
@@ -755,12 +841,16 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 				if (silent(samples)) {
 					// What never came for certain is said: music may be there.
 					std::vector<bool> unread((size_t)sectors, false);
-					for (const Suspect& s : r.suspects()) {
-						if (s.settled) continue;
-						const int64_t a = (int64_t)s.lsn * kCdSectorFrames - traits.offset;
+					const auto not_certain = [&](int32_t lsn) {
+						const int64_t a = (int64_t)lsn * kCdSectorFrames - traits.offset;
 						for (const int64_t f : {a, a + kCdSectorFrames - 1})
 							if (f >= p.from && f < p.to) unread[(size_t)((f - p.from) / kCdSectorFrames)] = true;
+					};
+					for (const Suspect& s : r.suspects()) {
+						if (!s.settled) not_certain(s.lsn);
 					}
+					// (Nor is silence certain that came again from the drive's memory.)
+					for (const int32_t lsn : r.unconfirmed()) not_certain(lsn);
 					report.pregap_unread = (int)std::count(unread.begin(), unread.end(), true);
 					report.pregap_sectors = (int)sectors;
 					learn(traits, r.traits());
@@ -839,17 +929,37 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 					if ((size_t)p.audio_index < pressing.size() && pressing[(size_t)p.audio_index].crc450 != 0 && pressing[(size_t)p.audio_index].crc450 == sum450)
 						t.ar_pressing = true;
 			}
-			t.verdict = proved_now && !unproved_doubt                    ? RipVerdict::Accurate
+			// (Nor is one accurate at an end that was read once for certain and no sum covers.)
+			for (const int32_t lsn : r.unconfirmed()) {
+				const int64_t f = (int64_t)lsn * kCdSectorFrames - traits.offset, a = std::max(f, p.from), b = std::min(f + kCdSectorFrames, p.to);
+				if (a < b && (!proved_now || a < keep_from || b > keep_to)) t.unconfirmed.push_back(lsn);
+			}
+			t.verdict = proved_now && !unproved_doubt                    ? !t.unconfirmed.empty() ? RipVerdict::ReadOnce : RipVerdict::Accurate
 			            : doubt || (t.ar_pressing && !t.ar_match.accurate()) ? RipVerdict::Doubtful
-			            : once                                           ? RipVerdict::ReadOnce
+			            : once || !t.unconfirmed.empty()                    ? RipVerdict::ReadOnce
 			                                                             : RipVerdict::Agreed;
 			if (p.audio_index >= 0) {
 				disc_sum.add(p.from, samples.data(), samples.size() / 4);
+				if (syndromes) {
+					const auto [covered, end] = disc_sum.covers((size_t)p.audio_index);
+					const int64_t a = std::max(covered, p.from), b = std::min(end, p.from + (int64_t)samples.size() / 4);
+					tells_place[(size_t)p.audio_index] = b > a && ctdb_tells_place(samples.data() + (a - p.from) * 4, (size_t)(b - a));
+				}
 				if (syndromes) syndromes->add(p.from, samples.data(), samples.size() / 4);
 				if (syndromes && t.verdict != RipVerdict::Accurate) {
-					unproved.put(report.tracks.size(), samples);
-					const std::vector<CtdbDoubt> d = r.doubtful_words();
-					doubtful.insert(doubtful.end(), d.begin(), d.end());
+					try {
+						unproved.put(report.tracks.size(), samples);
+						if (proved_now) proved_part[report.tracks.size()] = {keep_from, keep_to};
+						const std::vector<CtdbDoubt> d = r.doubtful_words();
+						doubtful.insert(doubtful.end(), d.begin(), d.end());
+					} catch (const std::exception& e) {
+						// Without room for them the tracks are ripped all the same, and nothing is mended.
+						unproved.drop();
+						syndromes.reset();
+						doubtful.clear();
+						report.repair.tried = true;
+						report.repair.said = e.what();
+					}
 				}
 			}
 
@@ -867,6 +977,11 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 				w.write(samples);
 				w.close(tags_for(t), have_picture ? &picture : nullptr);
 				t.file = w.path;
+				if (syndromes && t.verdict != RipVerdict::Accurate) {
+					Written& it = written[t.file];
+					mark_of(t.file, it.mark);
+					it.holds = sum_of(t.file);
+				}
 				report.files.push_back(t.file);
 			}
 			report.tracks.push_back(t);
@@ -915,7 +1030,12 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 			auto column_of = [&](const CtdbFix& f) { return (int)(((f.frame - music_from) * 2 + f.channel) % kCtdbStrideWords); };
 			auto unproved_track = [&](int64_t frame) -> std::optional<size_t> {
 				for (const auto& [i, kept] : unproved.kept())
-					if (frame >= (int64_t)report.tracks[i].start * kCdSectorFrames && frame < (int64_t)report.tracks[i].end * kCdSectorFrames) return i;
+					if (frame >= (int64_t)report.tracks[i].start * kCdSectorFrames && frame < (int64_t)report.tracks[i].end * kCdSectorFrames) {
+						// (Of a track that is proved but for its ends, only those.)
+						const auto part = proved_part.find(i);
+						if (part != proved_part.end() && frame >= part->second.first && frame < part->second.second) return std::nullopt;
+						return i;
+					}
 				return std::nullopt;
 			};
 			std::set<int> wrong_columns;
@@ -979,15 +1099,35 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 					}
 				}
 			}
-			// Mended but not proven is written only where what could not be reached explains it, and
-			// then only what the parity itself checked (CtdbFix::checked). At another offset than the
-			// database's, or against an entry of another pressing, no answer passes that check.
+			// Nothing is changed before something shows that the entry is of this pressing and the rip at its place, and
+			// that its own answers have not brought about: at another place the parity "puts right" whatever is silent but
+			// for a word or two, and the sums then agree, since what it makes of the rip is what the entry holds
+			// (AnEntryOfAnotherPressingChangesNothingOfAQuietDisc). What shows it is music: a track whose sum is the
+			// entry's as it was read, or one proven once it is put right by what the answers left alone in it, both told
+			// from the same music some samples on (ctdb_tells_place). The drive's offset being known does not show it:
+			// the entry may be another pressing's.
+			// Mended but not proven is written only where what could not be reached explains it, and then only what the
+			// parity itself checked (CtdbFix::checked).
 			const bool unreached = !plan.beyond_columns.empty() || !wrong_columns.empty() || plan.unchecked > 0;
+			const auto as_entry = [&](size_t audio_index, uint32_t sum) { return audio_index < e.tracks.size() && e.tracks[audio_index] != 0 && e.tracks[audio_index] == sum; };
+			bool in_place = false;
+			for (size_t i = 0; i < audio.size(); ++i) in_place = in_place || (tells_place[i] && as_entry(i, disc_sum.track(i)));
+			// What the reading did not doubt came alike each time: that is not given up for one other rip's word.
+			std::set<int64_t> doubted;
+			for (const CtdbDoubt& v : doubtful) doubted.insert(v.word);
+			const auto undoubted = [&](const CtdbFix& f) { return !doubted.count(f.frame * 2 + f.channel); };
+			constexpr int kEnoughRips = 2, kWitnesses = 16;
 			size_t mended = 0, unproven = 0;
-			try {
+			// First a look at what would be proven, then that is written, then the rest.
+			std::set<size_t> not_proven_yet, one_word;
+			enum class Pass { Look, Proven, Rest };
+			const auto mend = [&](const Pass pass) {
+				const bool the_rest = pass == Pass::Rest;
 				for (const auto& [i, kept] : unproved.kept()) {
+					if ((the_rest && !not_proven_yet.count(i)) || (pass == Pass::Look && in_place)) continue;
 					RipTrack& t = report.tracks[i];
-					std::vector<CtdbFix>& fixes = by_track[i];
+					std::vector<CtdbFix> fixes = by_track.count(i) ? by_track.at(i) : std::vector<CtdbFix>();
+					if (the_rest) std::erase_if(fixes, [&](const CtdbFix& f) { return !f.checked || (e.confidence < kEnoughRips && undoubted(f)); });
 					std::sort(fixes.begin(), fixes.end(), [](const CtdbFix& a, const CtdbFix& b) { return a.frame != b.frame ? a.frame < b.frame : a.channel < b.channel; });
 					const int64_t from = (int64_t)t.start * kCdSectorFrames;
 					auto in_track = [&](const std::vector<CtdbFix>& all) {
@@ -998,7 +1138,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 					};
 					// What each guess would change in this track, each way once.
 					std::vector<std::vector<std::vector<CtdbFix>>> ways;
-					if (!whole)
+					if (!whole && !the_rest)
 						for (const auto& [c, gs] : guesses) {
 							std::vector<std::vector<CtdbFix>> w{{}};
 							for (const CtdbGuess* g : gs) {
@@ -1034,6 +1174,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 					};
 					bool proven = false;
 					int64_t guessed = 0;
+					std::vector<CtdbFix> made_guesses;
 					auto prove = [&] {
 						proven = sums();
 						// Where the parity's fixes do not do it: with each guess (or two) as well.
@@ -1042,32 +1183,49 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 						std::vector<size_t> pick(ways.size(), 0);
 						for (size_t n = 1; n < tries && tries <= kMostTries && !proven && !whole; ++n) {
 							for (size_t k = 0; k < pick.size() && ++pick[k] == ways[k].size(); ++k) pick[k] = 0;
-							guessed = 0;
+							made_guesses.clear();
 							for (size_t k = 0; k < ways.size(); ++k) {
 								flip(ways[k][pick[k]]);
-								guessed += (int64_t)ways[k][pick[k]].size();
+								made_guesses.insert(made_guesses.end(), ways[k][pick[k]].begin(), ways[k][pick[k]].end());
 							}
 							proven = sums();
 							if (!proven)
 								for (size_t k = 0; k < ways.size(); ++k) flip(ways[k][pick[k]]);
 						}
-						if (!proven) guessed = 0;
+						if (!proven) made_guesses.clear();
+						guessed = (int64_t)made_guesses.size();
 					};
-					prove();
+					if (the_rest) sums();             // (of what the file then holds)
+					else prove();
 					// Not so: without those the parity could not check, which may be what is wrong.
 					std::vector<CtdbFix> unchecked;
 					std::copy_if(fixes.begin(), fixes.end(), std::back_inserter(unchecked), [](const CtdbFix& f) { return !f.checked; });
-					if (!whole && !proven && !unchecked.empty()) {
+					if (!whole && !proven && !the_rest && !unchecked.empty()) {
 						flip(unchecked);
 						std::erase_if(fixes, [](const CtdbFix& f) { return !f.checked; });
 						if (!fixes.empty() || !ways.empty()) prove();
 					}
-					if (!whole && !proven) {
-						if (fixes.empty() || !unreached) {
-							if (t.mending.empty()) t.mending = "the parity's fixes in it did not make its sums the databases'";
+					if (!whole && !proven && !the_rest) {
+						if (!fixes.empty() && unreached) not_proven_yet.insert(i);
+						else if (t.mending.empty()) t.mending = "the parity's fixes in it did not make its sums the databases'";
+						continue;
+					}
+					if (!the_rest) {
+						std::vector<CtdbFix> made = fixes;
+						made.insert(made.end(), made_guesses.begin(), made_guesses.end());
+						if (std::max({ctdb_confidence, ar_match.accurate() ? ar_match.confidence : 0, whole ? e.confidence : 0}) < kEnoughRips && std::any_of(made.begin(), made.end(), undoubted)) one_word.insert(i);
+						if (pass == Pass::Look) {
+							const auto [covered, end] = disc_sum.covers(audio_index);
+							const int64_t a = std::max(covered, from), b = std::min(end, from + (int64_t)s.size() / 4);
+							std::vector<int64_t> changed;
+							for (const CtdbFix& f : made) changed.push_back(f.frame - a);
+							in_place = in_place || (b > a && ctdb_tells_place(s.data() + (a - from) * 4, (size_t)(b - a), changed, kWitnesses));
 							continue;
 						}
-						sums();  // of what the file then holds
+						if (one_word.count(i)) {
+							t.mending = "one other rip alone has it otherwise than it was read here, each time alike: left as it was read";
+							continue;
+						}
 					}
 					const RipTrack as_read = t;
 					t.ar = ar;
@@ -1076,12 +1234,20 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 					t.test_crc = crc32_of(s.data(), s.size());
 					t.peak = peak_of(s);
 					t.repaired = (int64_t)fixes.size() + guessed;
-					const bool ends = (whole || proven) && doubts_outside(t, proof_of(audio_index, ar_match.accurate(), whole || ctdb_confidence > 0));
+					// What is proved now is so as far as the sums reach: beyond, what was not read twice for certain is as doubtful
+					// as what the drive never gave for certain.
+					const auto proof = proof_of(audio_index, ar_match.accurate(), whole || ctdb_confidence > 0);
+					if (whole || proven)
+						std::erase_if(t.unconfirmed, [&](int32_t lsn) {
+							const int64_t f = (int64_t)lsn * kCdSectorFrames - traits.offset, a = std::max(f, from), b = std::min(f + kCdSectorFrames, (int64_t)t.end * kCdSectorFrames);
+							return a >= b || (a >= proof.first && b <= proof.second);
+						});
+					const bool ends = (whole || proven) && (doubts_outside(t, proof) || !t.unconfirmed.empty());
 					if ((whole || proven) && !ends) {
 						t.mending.clear();
 						t.verdict = RipVerdict::Repaired;
 					} else {
-						if (ends) t.mending = "the databases prove the rest of it, but none covers the sectors at its end the drive did not give for certain";
+						if (ends) t.mending = "the databases prove the rest of it, but none covers the sectors at the end of the disc that were not read for certain";
 						else if (t.mending.empty()) t.mending = "the parity's fixes in it did not make its sums the databases'";
 						t.verdict = RipVerdict::Mended;
 					}
@@ -1089,7 +1255,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 						Writer w{options.as, options.kbps, {}, {}, {}, {}, {}};
 						w.open(t.file);
 						w.write(s);
-						w.close(tags_for(t), have_picture ? &picture : nullptr);
+						w.close(tags_for(t), have_picture ? &picture : nullptr, &written[t.file]);
 					} catch (...) {
 						t = as_read;                      // which is what its file still holds
 						throw;
@@ -1103,6 +1269,17 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 						++unproven;
 					}
 				}
+			};
+			try {
+				if (!in_place) mend(Pass::Look);
+				if (in_place) {
+					mend(Pass::Proven);
+					mend(Pass::Rest);
+				} else {
+					for (const auto& [i, kept] : unproved.kept())
+						if (by_track.count(i) || !guesses.empty())
+							report.tracks[i].mending = "no track of the rip is as the entry has it but by what its parity would change, so nothing shows that the entry is of this pressing: left as it was read";
+				}
 			} catch (const std::exception& x) {
 				report.problem = x.what();
 			}
@@ -1115,7 +1292,7 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 			const std::string guess_words = rr.guessed ? " (where the parity could not check what it said, the databases did)" : "";
 			if (!report.problem.empty()) {
 				rr.said = "a track put right could not be written: " + report.problem + (mended > 0 ? "; before it, " + put_right : std::string());
-			} else if (whole && mended > 0) {
+			} else if (whole && mended > 0 && one_word.empty()) {
 				rr.done = true;
 				disc_known(e.crc);
 				rr.said = put_right + guess_words + "; the disc's CRC agrees with the entry's (confidence " + std::to_string(e.confidence) + ")";
@@ -1124,6 +1301,8 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 				// (An entry of another pressing has something wrong in every column.)
 				const std::string most = plan.beyond > kCtdbStrideWords / 2 ? ", most of them: its entry is of another pressing, or much of the disc was read wrongly" : "";
 				std::string why = !plan.ok ? plan.why + most
+				                  : whole && !in_place ? "nothing shows that its entry is of this pressing, since no track of the rip is as the entry has it but by what its parity would change"
+				                  : whole ? "one other rip alone has it otherwise than it was read here, each time alike"
 				                  : plan.fixes.empty() ? "its parity finds nothing wrong, though the disc's CRC is another (another pressing?)"
 				                  : !wrong_columns.empty() ? "its parity would change a track the databases prove right, in " + std::to_string(wrong_columns.size()) + " of its columns"
 				                                           : "what its parity would put right does not give the disc's CRC";
@@ -1141,12 +1320,13 @@ RipReport rip_disc(RipDrive& drive, const DriveTraits& given, const RipNames& na
 	report.log = rip_log(drive, names, report, options, mcn, subchannel, going);
 	try {
 		if (report.problem.empty() && going) report.files.push_back(text_file((folder / (stem + ".cue")).generic_string(), report.cue));
-		report.files.push_back(text_file((folder / (stem + ".log")).generic_string(), report.log));
+		report.files.push_back(text_file((folder / (stem + ".log")).generic_string(), report.log, &taken.mark()));
 	} catch (const std::exception& e) {
 		if (report.problem.empty()) report.problem = e.what();
 	}
 	if (!going && report.problem.empty()) report.problem = "stopped";
 	report.ok = report.problem.empty();
+	traits.slow_gave.clear();              // (of this disc)
 	return report;
 }
 
@@ -1235,12 +1415,9 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 	const auto reads = [](bool does, bool sure, bool music) { return does ? "yes" : sure || music ? "no" : "not known (data lies there on this disc)"; };
 	const bool begins = drive.toc().tracks.empty() || drive.toc().tracks.front().audio, ends = drive.toc().tracks.empty() || drive.toc().tracks.back().audio;
 	log += std::string("Reads before the program: ") + reads(tr.before_zero, tr.before_zero_sure, begins) + "; into the lead-out: " + reads(tr.past_end, tr.past_end_sure, ends) + "\n";
-	if (tr.caches)
-		log += "Cache: emptied before every fresh read by reading " +
-		       (tr.cache_sectors > 0 ? std::to_string(tr.cache_sectors * 2 + 27) + " sectors elsewhere (it keeps about " + std::to_string(tr.cache_sectors) + ")"
-		                             : std::to_string(kDefaultFlush) + " sectors elsewhere (its size was not measured)") +
-		       "\n";
-	else log += "Cache: none (measured)\n";
+	log += "Cache: " + (!tr.caches ? std::string("none (measured)") : tr.cache_sectors > 0 ? "keeps about " + std::to_string(tr.cache_sectors) + " sectors" : std::string("its size was not measured")) + "; ";
+	if (tr.emptyings > 0) log += "to be emptied " + std::to_string(tr.emptyings) + (tr.emptyings == 1 ? " time" : " times") + " by reading elsewhere, " + std::to_string(tr.elsewhere) + " sectors in all; ";
+	log += "a second reading counts only where the drive's clock shows that the first was forgotten\n";
 	{
 		auto times = [](int kbs) {
 			char text[48];
@@ -1327,7 +1504,7 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 		std::snprintf(peak, sizeof peak, "%.1f %%", t.peak * 100);
 		log += std::string("  Peak: ") + peak + "\n";
 		log += "  CRC32 of the first reading: " + hex(t.copy_crc) + "\n";
-		if (t.tested) log += "  CRC32 as kept, after reading again: " + hex(t.test_crc) + (t.test_crc == t.copy_crc ? " (the same)" : " (the first reading was mended)") + "\n";
+		if (t.tested || t.test_crc != t.copy_crc) log += "  CRC32 as kept, after reading again: " + hex(t.test_crc) + (t.test_crc == t.copy_crc ? " (the same)" : " (the first reading was mended)") + "\n";
 		if (t.number >= 1) {
 			log += "  AccurateRip v1 " + hex(t.ar.v1) + ", v2 " + hex(t.ar.v2) + ": ";
 			if (!t.ar_match.asked) log += "no entry for this track";
@@ -1368,7 +1545,13 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 				end += "; at " + std::to_string(s.misplaced) + (s.misplaced == 1 ? " read" : " reads") + " the drive gave another place's audio, not counted";
 			log += "  Sector " + std::to_string(s.lsn) + " (at " + clock_text(place) + "): " + what + "; read " + std::to_string(s.reads) + " times, " + end + "\n";
 		}
-		if (!t.tested || t.sectors_tested == 0) log += "  Read once\n";
+		if (const size_t n = t.unconfirmed.size(); n > 0) {
+			const std::string first = std::to_string(t.unconfirmed.front()), last = std::to_string(t.unconfirmed.back());
+			const bool in_a_row = (size_t)(t.unconfirmed.back() - t.unconfirmed.front()) + 1 == n;
+			log += "  " + std::to_string(n) + (n == 1 ? " sector (" + first : " sectors (" + (n == 2 ? first + " and " : in_a_row ? first + " to " : "from " + first + " on, the last ") + last) + ")" + (t.ar_match.accurate() || t.ctdb_confidence > 0 ? " that no database covers" : "") +
+			       " read once for certain: the second reading was the same, and may have come from the drive's memory, which this disc is too short to empty\n";
+		}
+		else if (!t.tested || t.sectors_tested == 0) log += "  Read once\n";
 		else if (t.sectors_tested < t.sectors)
 			log += "  Read once; the " + std::to_string(t.sectors_tested) + " sectors no database covers read twice" + (read_again == 0 ? ", alike" : "") + "\n";
 		else if (read_again == 0) log += "  Read twice, alike\n";
@@ -1380,7 +1563,8 @@ std::string rip_log(RipDrive& drive, const RipNames& names, const RipReport& rep
 			std::snprintf(pace, sizeof pace, " (%.1f times the music's pace)", (double)(t.end - t.start) * kCdSectorFrames / kCdRate / t.seconds);
 			log += "  Read in " + duration_text(t.seconds) + pace + "\n";
 		}
-		log += "  Result: " + verdict_words(t.verdict) + "\n\n";
+		const bool but_for_ends = t.verdict == RipVerdict::ReadOnce && (t.ar_match.accurate() || t.ctdb_confidence > 0);
+		log += "  Result: " + (but_for_ends ? std::string("proved by the databases, but for the sectors read once for certain") : verdict_words(t.verdict)) + "\n\n";
 		accurate += t.verdict == RipVerdict::Accurate;
 		repaired += t.verdict == RipVerdict::Repaired;
 		agreed += t.verdict == RipVerdict::Agreed;

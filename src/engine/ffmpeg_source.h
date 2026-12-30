@@ -55,6 +55,12 @@ struct NetworkOptions {
 	int timeout_ms = 15000;                     // for an answer, and for data once it flows
 };
 
+// What reading from the network ends with where the audio changes its kind (another rate, other channels):
+// the same is met there however often it is reached again. (A file of this computer goes on: go_on().)
+struct AudioChanges : SourceError {
+	using SourceError::SourceError;
+};
+
 class FfmpegSource final : public Source {
 public:
 	// `network`: `path` is an http or https address of a station (radio.h checks that first).
@@ -64,6 +70,7 @@ public:
 	std::string codec() const override { return codec_; }
 	const TrackInfo& info() const override { return info_; }
 	double duration() const override { return duration_; }
+	bool length_known() const override { return duration_ > 0 && !length_guessed_; }
 	size_t read(uint8_t* dst, size_t max_bytes) override;
 	// What is decoded already, or the next frame decoded (read() fills all it is asked for, and
 	// so waits for a station to send that much). 0 at the end.
@@ -88,6 +95,9 @@ public:
 private:
 	bool decode_more();
 	// The stream's next packet in pkt_ (`packet_ready_`), read if it is not there yet; false at the file's end.
+	double tick() const;           // seconds
+	void begin_anew();             // a decoder that never decoded anything, for a jump to the beginning
+	void place_packet();
 	bool read_packet();
 	// The decoder's next frame into frame_, as avcodec_receive_frame() (looked one ahead in FLAC files).
 	int receive();
@@ -124,6 +134,7 @@ private:
 	// The time (in the stream's time base) the first decoded frame of the file carries. That frame is
 	// second 0 for us, whatever the file calls it: an MP3 starts 25 ms in, a WMA file two packets in.
 	int64_t origin_ = INT64_MIN;
+	int64_t first_packet_ = INT64_MIN;       // the time of the file's first packet: with the encoder's delay it lies before that
 	// The audio became another kind (a recording that changes its rate or its channels): the
 	// first frame of that kind, kept for go_on(), and where it begins (seconds from origin_).
 	AVFrame* changed_ = nullptr;
@@ -136,6 +147,7 @@ private:
 	bool lately_bad_ = false;      // one of them since the last frame handed out
 	unsigned lately_refused_ = 0;  // how many the decoder rejected since then
 	bool length_named_ = false;    // the file says how long it is (FFmpeg makes no guess by its size)
+	bool length_guessed_ = false;  // ... (or it does)
 	// What was rejected once all the audio the file names had been given is none of its audio: a tag behind
 	// the last frame, zeros a download left there.
 	unsigned behind_the_end() const { return length_named_ && clock_ + 0.0005 >= duration_ ? lately_refused_ : 0; }
@@ -144,6 +156,11 @@ private:
 	bool ahead_ = false;
 	bool packet_ready_ = false;
 	bool unplaced_ = false;        // the frames of this packet do not say where they lie
+	double tick_ = 0;              // how long a tick of the stream's times lasts, where the reader counts them too short (raw_ticks.h)
+	bool numbered_ = false;        // FLAC in Ogg: each frame's own number places it, not the reader's times
+	bool stepped_ = false;         // Speex in Ogg: placed by counting its packets from the first
+	int64_t packets_ = 0, step_ = 0;
+	bool own_place_ = false;       // the packet at hand is placed by its own number, not by the reader
 	bool counted_ = false;         // a lossless file whose frames say which sample they begin with
 	bool network_ = false;
 };

@@ -3,11 +3,13 @@
 // The folder watch for Linux, on inotify.
 #include "library/watch.h"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <condition_variable>
 #include <filesystem>
@@ -16,7 +18,6 @@
 #include <thread>
 #include <unordered_set>
 
-#include "engine/m3u.h"
 #include "library/probe.h"
 #include "library/walk.h"
 
@@ -37,19 +38,20 @@ constexpr uint32_t kMask = IN_CLOSE_WRITE | IN_MODIFY | IN_MOVED_FROM | IN_MOVED
 struct FolderWatch::Impl {
 	std::function<void()> changed;
 	Options options;
-	int fd = -1, wake = -1;
+	int fd = -1, wake = -1, mounts = -1;
 	std::thread thread;
 
 	mutable std::mutex mutex;
 	std::condition_variable settled;
 	std::vector<std::string> roots;
 	uint64_t asked = 0, done = 0;      // set_roots() calls, and how many of them the thread has acted on
-	bool stop = false;
+	std::atomic<bool> stop{false};
 	State state;
 
 	// The thread's own.
 	std::unordered_set<int> watches;
 	std::vector<std::string> watched_roots, unreachable;
+	std::string on;                    // mounted() when it was last looked at
 	size_t refused = 0;
 
 	void poke() {
@@ -65,6 +67,7 @@ struct FolderWatch::Impl {
 		refused = 0;
 		const std::set<std::string> all(watched_roots.begin(), watched_roots.end());
 		for (const std::string& root : watched_roots) {
+			if (stop) return;
 			std::error_code ec;
 			if (!fs::is_directory(root, ec)) {
 				unreachable.push_back(root);
@@ -80,7 +83,7 @@ struct FolderWatch::Impl {
 				// The folder went away in this very moment: nothing will say so later, since the
 				// watch that would is the one that could not be placed.
 				else if (folder.inside.empty()) root_gone = true;
-				return true;
+				return !stop;
 			});
 			if (root_gone) unreachable.push_back(root);
 		}
@@ -91,6 +94,22 @@ struct FolderWatch::Impl {
 		state.folders = watches.size();
 		state.refused = refused;
 		state.unreachable = unreachable.size();
+	}
+
+	// The mounts the library's folders have to do with, as they are now.
+	std::string mounted() {
+		if (mounts < 0) return {};
+		std::vector<std::string> folders;
+		for (const std::string& root : watched_roots) {
+			std::error_code ec;
+			const fs::path real = fs::canonical(root, ec);
+			folders.push_back(ec ? root : real.string());
+		}
+		std::string text;
+		char piece[8192];
+		::lseek(mounts, 0, SEEK_SET);
+		for (ssize_t got; (got = ::read(mounts, piece, sizeof piece)) > 0;) text.append(piece, (size_t)got);
+		return mounts_about(folders, text);
 	}
 
 	// Reads what the system has to say. `again`: the folders have to be gone through anew.
@@ -122,7 +141,7 @@ struct FolderWatch::Impl {
 				if (event->mask & IN_ISDIR) {
 					// A folder came, went or was renamed: the watches have to follow.
 					if (event->mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)) again = counts = true;
-				} else if (is_audio_file(name) || is_image_file(name) || is_cue_file(name) || is_playlist_file(name)) {
+				} else if (watched_name(name)) {
 					counts = true;
 				}
 			}
@@ -143,8 +162,8 @@ struct FolderWatch::Impl {
 			};
 			if (pending) until(std::min(last + options.quiet, first + options.at_most));
 			if (!unreachable.empty()) until(looked + options.look_again);
-			pollfd fds[2] = {{fd, POLLIN, 0}, {wake, POLLIN, 0}};
-			if (::poll(fds, 2, wait) < 0 && errno != EINTR) break;
+			pollfd fds[3] = {{fd, POLLIN, 0}, {wake, POLLIN, 0}, {mounts, POLLPRI, 0}};      // (none: left out)
+			if (::poll(fds, 3, wait) < 0 && errno != EINTR) break;
 
 			bool again = false;
 			uint64_t acting_on = 0;
@@ -160,6 +179,11 @@ struct FolderWatch::Impl {
 				}
 			}
 			bool counts = false;
+			if (fds[2].revents & (POLLPRI | POLLERR))
+				if (std::string now_mounted = mounted(); now_mounted != on) {
+					on = std::move(now_mounted);
+					again = counts = true;
+				}
 			if (fds[0].revents & POLLIN) counts = read_events(again);
 			if (!unreachable.empty() && Clock::now() - looked >= options.look_again) {
 				looked = Clock::now();
@@ -169,6 +193,7 @@ struct FolderWatch::Impl {
 				}
 			}
 			if (again) {
+				if (acting_on) on = mounted();
 				walk();
 				looked = Clock::now();
 			}
@@ -194,22 +219,27 @@ FolderWatch::FolderWatch(std::function<void()> changed, Options options) : impl_
 	impl_->changed = std::move(changed);
 	impl_->options = options;
 	impl_->fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	impl_->mounts = ::open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
 	impl_->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	if (impl_->fd >= 0 && impl_->wake >= 0) impl_->thread = std::thread([this] { impl_->run(); });
 	else impl_->state.failed = true;   // (the user's inotify instances used up, or no descriptors left)
 }
 
 FolderWatch::~FolderWatch() {
+	stop();
+	if (impl_->thread.joinable()) impl_->thread.join();
+	if (impl_->mounts >= 0) ::close(impl_->mounts);
+	if (impl_->fd >= 0) ::close(impl_->fd);
+	if (impl_->wake >= 0) ::close(impl_->wake);
+}
+
+void FolderWatch::stop() {
 	{
 		const std::lock_guard<std::mutex> lock(impl_->mutex);
 		impl_->stop = true;
+		impl_->settled.notify_all();
 	}
-	if (impl_->thread.joinable()) {
-		impl_->poke();
-		impl_->thread.join();
-	}
-	if (impl_->fd >= 0) ::close(impl_->fd);
-	if (impl_->wake >= 0) ::close(impl_->wake);
+	if (impl_->wake >= 0) impl_->poke();
 }
 
 bool FolderWatch::available() { return true; }

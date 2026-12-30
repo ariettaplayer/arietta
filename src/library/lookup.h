@@ -64,6 +64,10 @@ double names_alike(const std::string& one, const std::string& other);
 struct LookupFit {
 	int score = 0;                     // 0 to 100
 	std::string words;                 // "10 tracks, as yours; lengths within 2 seconds"
+	// The same as numbers, for words in another language: the tracks listed and the listener's (0: not
+	// known), and the most a length differs by (0: not compared), which is little (`close`) or not.
+	int listed = 0, have = 0, seconds = 0;
+	bool close = false;
 };
 LookupFit lookup_fit(const LookupAlbum& mine, const LookupRelease& theirs);
 

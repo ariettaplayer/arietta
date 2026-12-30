@@ -83,8 +83,8 @@ struct QueryError {
 // 0 if there is none, 1 if it is an ordinary one, 2 if it keeps itself by the rule it puts in
 // `rule`. Without it, "in NAME" means an ordinary playlist of that name, or nothing.
 struct RuleContext {
-	std::function<int(const std::string& folded_name, std::string& rule)> playlist;
-	std::string self;                  // the folded name of the playlist whose rule this is, if it is one
+	std::function<int(const std::string& name, int64_t& id, std::string& rule)> playlist;
+	int64_t self = 0;                  // the playlist whose rule this is, if it is one
 };
 
 // Reads a rule. `now`: the time "in 30 days" counts back from, in seconds since 1970. An empty

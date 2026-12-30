@@ -12,6 +12,8 @@
 //
 // Without a session bus, or built without sd-bus, there is nobody to ask: acquire() says so and
 // opening the device decides.
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -28,6 +30,22 @@ public:
 	static std::unique_ptr<DeviceReservation> acquire(int card, const std::string& application, const std::string& device, Result* result,
 	                                                  std::string* detail);
 	virtual ~DeviceReservation() = default;   // gives the card back
+};
+
+// The card an output wants for as long as it is there. Whoever would not let go of it may be gone, or think otherwise,
+// when the next stream is opened, and a card may have come only by then: so it is asked for again, though not twice in
+// a second (one opening asks more than once, and a holder that says nothing takes its time). Where there is nobody to
+// ask it is left at that.
+class CardClaim {
+public:
+	void ask(int card, const std::string& application, const std::string& device, int64_t now_ms);
+	bool held() const { return held_ != nullptr; }
+	const std::string& refusal() const { return refusal_; }      // who would not let go, in words, when last asked
+private:
+	std::unique_ptr<DeviceReservation> held_;
+	std::string refusal_;
+	bool nobody_ = false, asked_ = false;
+	int64_t answered_ms_ = 0;
 };
 
 }  // namespace arietta

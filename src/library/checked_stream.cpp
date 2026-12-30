@@ -5,10 +5,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
-#include <filesystem>
 #include <stdexcept>
 
 #include "engine/file_seek.h"
+#include "engine/file_swap.h"
 
 namespace arietta {
 
@@ -16,22 +16,33 @@ namespace {
 constexpr size_t kPiece = 256 * 1024;
 }
 
-CheckedStream::CheckedStream(const std::string& path) : path_(path) {
-	std::error_code e;
-	size_ = std::filesystem::file_size(path, e);
-	if (e) size_ = 0;
-	file_ = std::fopen(path.c_str(), "r+b");
-	if (file_) std::setvbuf(file_, nullptr, _IONBF, 0);         // so that what is written is the disk's to take or refuse at once
-	else failed(errno);
+CheckedStream::CheckedStream(std::FILE* file, const std::string& name) : path_(name), file_(file) { begin(); }
+
+CheckedStream::CheckedStream(const std::string& path) : path_(path), file_(std::fopen(path.c_str(), "r+b")), own_(true) {
+	if (!file_) {
+		failed(errno);
+		return;
+	}
+	std::setvbuf(file_, nullptr, _IONBF, 0);         // so that what is written is the disk's to take or refuse at once
+	begin();
+}
+
+void CheckedStream::begin() {
+	errno = 0;
+	int64_t length = -1;
+	if (seek_to_end(file_)) length = told(file_);
+	// (A length nobody can tell is not one of nothing.)
+	if (length < 0) failed(errno != 0 ? errno : EIO);
+	else size_ = (uint64_t)length;
 }
 
 CheckedStream::~CheckedStream() {
-	if (file_) std::fclose(file_);
+	if (file_ && own_) std::fclose(file_);
 }
 
 void CheckedStream::close() {
 	errno = 0;
-	if (file_ && std::fclose(file_) != 0) failed(errno);
+	if (file_ && (own_ ? std::fclose(file_) : std::fflush(file_)) != 0) failed(errno);
 	file_ = nullptr;
 	if (!problem_.empty()) throw std::runtime_error("the new file could not be written whole (" + problem_ + ")");
 }
@@ -44,8 +55,13 @@ TagLib::FileName CheckedStream::name() const {
 	return path_.c_str();
 }
 
-size_t CheckedStream::read(uint64_t at, void* data, size_t bytes) {
-	return file_ && seek_to(file_, at) ? std::fread(data, 1, bytes, file_) : 0;
+// What lies within the file's length, all of it or not at all.
+bool CheckedStream::read(uint64_t at, void* data, size_t bytes) {
+	if (!file_ || !problem_.empty()) return false;
+	errno = 0;
+	if (seek_to(file_, at) && std::fread(data, 1, bytes, file_) == bytes) return true;
+	failed(errno != 0 ? errno : EIO);
+	return false;
 }
 
 bool CheckedStream::write(uint64_t at, const void* data, size_t bytes) {
@@ -62,9 +78,8 @@ bool CheckedStream::write(uint64_t at, const void* data, size_t bytes) {
 TagLib::ByteVector CheckedStream::readBlock(size_t length) {
 	if (at_ >= size_) return {};
 	TagLib::ByteVector out((unsigned)std::min<uint64_t>({length, size_ - at_, UINT32_MAX / 2}), 0);
-	const size_t n = read(at_, out.data(), out.size());
-	at_ += n;
-	out.resize((unsigned)n);
+	if (!read(at_, out.data(), out.size())) return {};
+	at_ += out.size();
 	return out;
 }
 
@@ -81,8 +96,7 @@ void CheckedStream::insert(const TagLib::ByteVector& data, TagLib::offset_t star
 		for (uint64_t left = size_ - behind; left > 0;) {
 			const size_t n = (size_t)std::min<uint64_t>(left, piece_.size());
 			left -= n;
-			errno = 0;
-			if (read(behind + left, piece_.data(), n) != n) return failed(errno);
+			if (!read(behind + left, piece_.data(), n)) return;
 			if (!write(to + left, piece_.data(), n)) return;
 		}
 	}
@@ -97,8 +111,7 @@ void CheckedStream::removeBlock(TagLib::offset_t start, size_t length) {
 	piece_.resize(kPiece);
 	for (uint64_t at = from + gone; at < end;) {
 		const size_t n = (size_t)std::min<uint64_t>(end - at, piece_.size());
-		errno = 0;
-		if (read(at, piece_.data(), n) != n) return failed(errno);
+		if (!read(at, piece_.data(), n)) return;
 		if (!write(at - gone, piece_.data(), n)) return;
 		at += n;
 	}
@@ -113,9 +126,8 @@ void CheckedStream::seek(TagLib::offset_t offset, Position from) {
 
 void CheckedStream::truncate(TagLib::offset_t length) {
 	if (!file_ || !problem_.empty()) return;
-	std::error_code e;
-	std::filesystem::resize_file(path_, (uint64_t)std::max<TagLib::offset_t>(length, 0), e);
-	if (e) return failed(e.value());
+	errno = 0;
+	if (!cut_to(file_, (uint64_t)std::max<TagLib::offset_t>(length, 0))) return failed(errno);
 	size_ = (uint64_t)std::max<TagLib::offset_t>(length, 0);
 }
 

@@ -139,10 +139,8 @@ void LyricsLookup::ask(const QString& path, const QList<std::pair<QString, QStri
 	QUrlQuery q;
 	for (const auto& [key, value] : query) q.addQueryItem(key, QString::fromLatin1(QUrl::toPercentEncoding(value)));
 	url.setQuery(q);
-	QNetworkRequest request(url);
-	request.setHeader(QNetworkRequest::UserAgentHeader, web_agent());
+	QNetworkRequest request = web_request(url);
 	request.setTransferTimeout(kWait);
-	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 	QNetworkReply* reply = net_.get(request);
 	reply_ = reply;
 	say(tr("Asking LRCLIB…"), false);

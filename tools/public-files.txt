@@ -17,6 +17,7 @@ README.md
 docs/screenshots/
 # How other programs and scripts tell the running Arietta what to do (its interface, version 1).
 docs/control.md
+docs/rules.md
 docs/backup.md
 # What the resampler and the conversions of DSD do to a signal, beside SoX, and the script that
 # measures them again (with the program it runs, built with the tests).

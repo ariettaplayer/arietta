@@ -85,6 +85,24 @@ std::vector<DeviceCaps> list_outputs(Route route, std::string* why) {
 	return std::move(layer.outputs);
 }
 
+DeviceCaps direct_way(const std::string& shared_id) {
+	const std::string device = pipewire_alsa_device(means_default(shared_id) ? std::string() : shared_id);
+	if (device.empty()) return {};
+	DeviceCaps shared = find_pipewire_output(means_default(shared_id) ? std::string() : shared_id);
+	if (shared.id.empty() || !shared.hardware || shared.further_part) return {};
+	for (DeviceCaps& direct : list_alsa_outputs()) {
+		if (alsa_kernel_device(direct.id) != device) continue;
+		if (!direct.rates.empty()) return std::move(direct);
+		// The sound system has it open, so it cannot be asked itself: what that says of it.
+		shared.id = direct.id;
+		shared.name = direct.name;
+		shared.rates = shared.own_rates;
+		shared.is_default = false;
+		return shared;
+	}
+	return {};
+}
+
 std::string output_id_now(Route route, const std::string& id, const std::string& name) {
 	return route == Route::Direct ? alsa_output_id_now(id, name) : id;
 }
@@ -105,9 +123,11 @@ std::unique_ptr<Output> open_output(Route route, const std::string& id, const Ou
 		return direct;
 	}
 	// The system's default where PipeWire offers nothing: ALSA's default device, as a device that
-	// is no card (never reserved, no DSD over PCM, the way behind it named in the path).
+	// is no card (never reserved, the way behind it named in the path). DSD over PCM that was allowed
+	// for one of PipeWire's outputs does not come along: which of ALSA's that is cannot be told.
 	if (means_default(id) && !shared_layer().pipewire) {
 		auto device = std::make_unique<AlsaOutput>("default");
+		device->set_default_device(options.default_device ? options.default_device : std::make_shared<DefaultDevice>());
 		device->set_allow_dop(options.allow_dop);
 		device->set_dop_only(options.dop_only);
 		device->set_trust_plugins(options.trust_virtual);

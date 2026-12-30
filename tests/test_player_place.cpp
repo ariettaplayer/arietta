@@ -109,6 +109,31 @@ TEST(PlayerPlace, AnAnswerAboutWhatWasPlayedBeforeIsNotBelieved) {
 	EXPECT_NEAR(place.at(101.5, 1e9), 1.2, 1e-9);
 }
 
+// A television: told to play a new stream it names that one at once, and gives the place it had reached in the one
+// before (14 seconds) until the first sound comes; or for ever, where it cannot play it.
+TEST(PlayerPlace, ThePlaceItHadInTheStreamBeforeIsNoPlaceInThisOne) {
+	const auto place_after = [](double seconds, const std::function<double(double)>& says) {
+		PlayerPlace place;
+		place.begin(100);
+		for (double t = 100.3; t <= 100 + seconds; t += t < 106 ? 0.3 : 1.0) place.said(t, "PLAYING", says(t - 100));
+		return place;
+	};
+	// It never plays: no place, also once so much time has passed that it could be there.
+	const PlayerPlace never = place_after(14.5, [](double) { return 14.0; });
+	EXPECT_EQ(never.at(114.5, 1000), 0.0);
+	EXPECT_EQ(never.confirmed(), 0.0);
+	EXPECT_EQ(never.counted(), 0.0);
+	EXPECT_FALSE(never.counting());
+	// It plays from the first second on: followed from there.
+	const PlayerPlace plays = place_after(10, [](double t) { return t < 1.0 ? 14.0 : std::floor(t - 1.0); });
+	EXPECT_NEAR(plays.at(110, 1000), 9.0, 1.0);
+	EXPECT_NEAR(plays.confirmed(), 8.0, 1.01);
+	// ... and up to the very second it had been at, and past it.
+	EXPECT_NEAR(place_after(25, [](double t) { return t < 1.0 ? 14.0 : std::floor(t - 1.0); }).at(125, 1000), 24.0, 1.0);
+	// One that gives that place for ever, though it plays: by our clock then, as one that gives none.
+	EXPECT_NEAR(place_after(30, [](double) { return 14.0; }).at(130, 1000), 30.0, 0.5);
+}
+
 TEST(PlayerPlace, PlayersThatDoNotSay) {
 	// No time at all: the time it has been playing, by our clock.
 	Followed f = follow({.fills = 0, .says = false}, 20);
@@ -238,4 +263,106 @@ TEST(PlayerPlace, WhatAPlayerCountsItself) {
 	place.begin(100);
 	for (double t = 100.3; t < 120; t += 1) place.said(t, "PLAYING", 0.2);
 	EXPECT_EQ(place.counted(), 0);
+}
+
+// The end of a stream is told by the least that has been heard, never by a clock that may be ahead.
+TEST(PlayerPlace, TheLeastThatHasBeenHeard) {
+	{
+		// Paused at the player's own remote at 0.35 s, which is noticed a second later: our clock ran on.
+		PlayerPlace place;
+		place.begin(100);
+		place.said(100.3, "PLAYING", 0.3);
+		place.said(101.3, "PAUSED_PLAYBACK", 0.35);
+		place.said(107.3, "PLAYING", 0.35);
+		EXPECT_NEAR(place.at_least(108.3, 60), 1.35, 1e-9);
+		EXPECT_NEAR(place.at(108.3, 60), 1.35, 1e-9);
+	}
+	{
+		// "1" is somewhere in that second.
+		PlayerPlace place;
+		place.begin(100);
+		place.said(100.2, "PLAYING", 0);
+		place.said(101.2, "PLAYING", 1);
+		EXPECT_NEAR(place.at(101.2, 60), 1.5, 1e-9);
+		EXPECT_NEAR(place.at_least(101.2, 60), 1.0, 1e-9);
+		place.pause(101.4, true);
+		EXPECT_NEAR(place.at_least(150, 60), 1.2, 1e-9);
+	}
+	{
+		// One that gives no time: our clock is all there is.
+		PlayerPlace place;
+		place.begin(100);
+		place.said(100.5, "PLAYING", -1);
+		EXPECT_NEAR(place.at_least(103.5, 60), 3.0, 1e-9);
+		EXPECT_NEAR(place.at_least(103.5, 2), 2.0, 1e-9);
+	}
+}
+
+// Paused in its first second and played on after a while, a player still says "zero": it is no player that never counts.
+TEST(PlayerPlace, APauseInTheFirstSecondIsNoTimePlayed) {
+	for (const bool here : {true, false}) {
+		PlayerPlace place;
+		place.begin(100);
+		place.said(100.4, "PLAYING", 0);
+		if (here) place.pause(100.5, true);
+		else place.said(100.5, "PAUSED_PLAYBACK", 0);
+		if (here) place.pause(110.5, false);
+		else place.said(110.5, "PLAYING", 0);
+		place.said(110.9, "PLAYING", 0);
+		EXPECT_LT(place.at(110.9, 100), 1.0) << (here ? "paused here" : "paused at the player");
+	}
+}
+
+// What has been heard for certain: the furthest place the player gave that could be believed. It never goes back.
+TEST(PlayerPlace, WhatIsConfirmedNeverGoesBack) {
+	PlayerPlace p;
+	p.begin(100);
+	EXPECT_EQ(p.confirmed(), 0);
+	p.said(102, "PLAYING", 1);
+	EXPECT_EQ(p.confirmed(), 1) << "one answer is enough";
+	p.said(103, "TRANSITIONING", 9);
+	EXPECT_EQ(p.confirmed(), 1) << "it does not play";
+	p.said(104, "PLAYING", 3);
+	p.said(105, "PLAYING", 2);
+	p.said(106, "PLAYING", 3);
+	EXPECT_EQ(p.confirmed(), 3);
+	p.said(120, "PLAYING", -1);
+	EXPECT_EQ(p.confirmed(), 3) << "our own clock proves nothing";
+	p.said(121, "PLAYING", 21, false);
+	EXPECT_EQ(p.confirmed(), 3) << "another's stream";
+	p.begin(130);
+	EXPECT_EQ(p.confirmed(), 0);
+	// One that counts something else gives no place.
+	for (int i = 0; i < 4; ++i) p.said(131 + i, "PLAYING", 60 + i);
+	EXPECT_EQ(p.confirmed(), 0);
+}
+
+// Between two tracks a player may take a moment to come for the next one: the clock does not run over that.
+TEST(PlayerPlace, NothingBeyondWhatItHasBegunToFetch) {
+	PlayerPlace p;
+	p.begin(100);
+	p.said(101.2, "PLAYING", 1.2);
+	p.said(104.2, "PLAYING", 4.2);
+	EXPECT_NEAR(p.at(105.7, 100), 5.7, 0.05);
+	p.not_beyond(105.7, 5.0);                      // it came for what begins at 5 s only now
+	EXPECT_NEAR(p.at(105.7, 100), 5.0, 1e-9);
+	EXPECT_NEAR(p.at(106.7, 100), 6.0, 0.05);
+	EXPECT_LE(p.at_least(106.7, 100), 6.0 + 1e-9);
+	// Not there yet: nothing changes.
+	p.not_beyond(107.0, 9.0);
+	EXPECT_NEAR(p.at(107.0, 100), 6.3, 0.05);
+}
+
+// Three doubted answers that do not go on like a clock are no place, and nothing is known by them either: a counter that stands at what
+// was fetched ended a song in its middle.
+TEST(PlayerPlace, WhatIsDoubtedAndNotBelievedConfirmsNothing) {
+	PlayerPlace place;
+	place.begin(0);
+	place.said(9, "TRANSITIONING", 0, true);
+	place.said(10, "PLAYING", 0, true);
+	place.said(11, "PLAYING", 1, true);
+	for (const double t : {12., 13., 14.}) place.said(t, "PLAYING", 12, true);
+	EXPECT_NEAR(place.at(14, 12), 4.5, 0.6);
+	EXPECT_LT(place.at_least(14, 12), 5);
+	EXPECT_LT(place.confirmed(), 2);
 }

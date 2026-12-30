@@ -6,9 +6,12 @@
 // well: on a card that filled up while the names and the picture went in, a file with its end
 // missing was called made. For files Arietta makes: the converter's and the ripper's.
 //
-//   CheckedStream stream(path);
+// The same goes for what it cannot read: TagLib takes less than was asked for as the file's end, and a
+// file whose length cannot be told as an empty one, and then writes tags over the audio.
+//
+//   CheckedStream stream(work.file(), work.name());
 //   { TagLib::FileRef ref(&stream, false); ...; ref.save(); }
-//   stream.close();                     // throws with the reason where anything was not written
+//   stream.close();                     // throws with the reason where anything was not written or read
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -20,9 +23,12 @@ namespace arietta {
 
 class CheckedStream : public TagLib::IOStream {
 public:
+	// A file opened for reading and writing (WorkingFile), which stays open; its name says to TagLib which kind it is.
+	CheckedStream(std::FILE* file, const std::string& name);
 	explicit CheckedStream(const std::string& path);
 	~CheckedStream() override;
-	// The file is closed. Throws a std::runtime_error where a write, or the closing, went wrong.
+	// All is with the system (and the file, if this opened it, closed). Throws a std::runtime_error where a write,
+	// a read, or the closing went wrong.
 	void close();
 
 	TagLib::FileName name() const override;
@@ -38,11 +44,13 @@ public:
 	void truncate(TagLib::offset_t length) override;
 
 private:
-	size_t read(uint64_t at, void* data, size_t bytes);
+	void begin();
+	bool read(uint64_t at, void* data, size_t bytes);
 	bool write(uint64_t at, const void* data, size_t bytes);
 	void failed(int error);
 	std::string path_;
 	std::FILE* file_ = nullptr;
+	bool own_ = false;                 // opened here
 	uint64_t at_ = 0, size_ = 0;
 	std::string problem_;              // the first thing that went wrong; nothing is written after it
 	std::vector<char> piece_;

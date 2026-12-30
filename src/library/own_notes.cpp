@@ -35,8 +35,9 @@ void Library::set_track_note(int64_t track, const std::string& text) {
 }
 
 std::string Library::album_note(int64_t album) {
+	// The one most of its tracks carry: a track that was filed under another album brings that one's along.
 	Statement s = db_.prepare("SELECT n.text FROM notes n JOIN tracks t ON t.id = n.track WHERE t.album = ? AND n.about = ?"
-	                          " ORDER BY n.changed DESC LIMIT 1");
+	                          " GROUP BY n.text ORDER BY count(*) DESC, max(n.changed) DESC LIMIT 1");
 	s.bind(1, album).bind(2, (int64_t)kAboutAlbum);
 	return s.step() ? s.text(0) : std::string();
 }

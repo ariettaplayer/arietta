@@ -17,6 +17,7 @@
 //   clock 1.05                     its clock that much fast (or slow)
 //   hold_write "/tmp/write"        hold the first transfer until this file is removed
 //   hold_empty "/tmp/empty"        on first running dry, make this file and wait for its removal
+//   xrun_every_write true          every write says "broken pipe", and it can be made ready again each time
 //   refuse_after_frames 12000      writes fail with EIO after this many frames
 //   xrun_after 0.2                 one recoverable underrun after so many seconds of playing
 //   vanish_after 0.5               gone after so many seconds of playing, as if unplugged
@@ -86,6 +87,7 @@ struct Fake {
 	double most_buffer_bytes = 16 << 20;  // and the largest
 	double least_buffer_bytes = 256;   // the smallest buffer it takes (a dmix configured with a long one)
 	bool fail_first_start = false;
+	bool xrun_every_write = false;
 	bool fail_every_start = false;
 	unsigned actual_rate = 0;
 	double clock = 1.0;
@@ -255,6 +257,7 @@ snd_pcm_sframes_t fake_transfer(snd_pcm_ioplug_t* io, const snd_pcm_channel_area
 		return snd_pcm_sframes_t(size);
 	}
 	hold_once(f->hold_write);
+	if (f->xrun_every_write) return -EPIPE;
 	if (f->refuse_after_frames == 0) return -EIO;
 	if (f->refuse_after_frames > 0) {
 		size = std::min(size, snd_pcm_uframes_t(f->refuse_after_frames));
@@ -470,6 +473,10 @@ extern "C" SND_PCM_PLUGIN_DEFINE_FUNC(arietta_fake) {
 			const int b = snd_config_get_bool(n);
 			ok = b >= 0;
 			f->fail_first_start = b == 1;
+		} else if (key == "xrun_every_write") {
+			const int b = snd_config_get_bool(n);
+			ok = b >= 0;
+			f->xrun_every_write = b == 1;
 		} else if (key == "fail_every_start") {
 			const int b = snd_config_get_bool(n);
 			ok = b >= 0;

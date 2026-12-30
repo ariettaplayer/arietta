@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 BrowsePage {
     navigationViews: [tiles, rows]
     id: page
     signal albumOpened(var albumId)
-    signal settingsAsked()
     readonly property string heading: qsTr("Albums")
     readonly property bool inList: library.albumsView.list === true
     readonly property var sorts: [{ value: "artist", text: qsTr("By artist") }, { value: "title", text: qsTr("By title") }, { value: "year", text: qsTr("By year") },
@@ -18,14 +18,15 @@ BrowsePage {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 8
-        spacing: 6
+        anchors.margins: 13
+        anchors.bottomMargin: 0
+        spacing: 10
         visible: !library.empty
         BrowseBar {
             id: bar
             Layout.fillWidth: true
-            Layout.leftMargin: 8
-            Layout.topMargin: 8
+            Layout.leftMargin: tiles.gutter / 2
+            Layout.topMargin: 4
             which: "albums"
             sorts: page.sorts
             offersList: true
@@ -38,6 +39,7 @@ BrowsePage {
         }
         AlbumGrid {
             id: tiles
+            gutter: 14
             visible: !page.inList && count > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -81,6 +83,11 @@ BrowsePage {
             }
         }
     }
+    FolderDialog {
+        id: musicChooser
+        title: qsTr("Where is your music?")
+        onAccepted: library.addFolder(selectedFolder)
+    }
     // A library with nothing in it yet: say what to do.
     Column {
         visible: library.empty
@@ -105,7 +112,7 @@ BrowsePage {
             visible: !library.scanning
             text: qsTr("Choose a folder")
             strong: true
-            onClicked: settingsAsked()
+            onClicked: musicChooser.open()
         }
     }
 }

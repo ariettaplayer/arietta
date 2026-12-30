@@ -26,7 +26,6 @@ constexpr int kLongestWait = 30 * 60 * 1000;
 
 QString text(const std::string& s) { return QString::fromStdString(s); }
 
-QByteArray agent() { return web_agent(); }
 
 // The catalogue's ids as the service takes them: a refused id would refuse the whole listen, and
 // tags hold whatever somebody typed.
@@ -49,10 +48,10 @@ int header_number(QNetworkReply* reply, const char* name, int otherwise) {
 	return ok ? n : otherwise;
 }
 
-QString reason_of(QNetworkReply* reply) {
+QString reason_of(QNetworkReply* reply, const WebBody& body) {
 	const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 	if (status > 0) {
-		const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+		const QJsonObject answer = QJsonDocument::fromJson(body.bytes).object();
 		const QString error = answer.value(QStringLiteral("error")).toString().left(200);
 		return error.isEmpty() ? ListenBrainz::tr("it answered %1").arg(status) : ListenBrainz::tr("it answered %1: %2").arg(status).arg(error);
 	}
@@ -94,8 +93,7 @@ void ListenBrainz::setAddress(const QString& api) {
 void ListenBrainz::setRetry(int first_ms) { retry_ms_ = std::max(1, first_ms); }
 
 QNetworkRequest ListenBrainz::request(const QString& path) const {
-	QNetworkRequest r(QUrl(api_ + path));
-	r.setHeader(QNetworkRequest::UserAgentHeader, agent());
+	QNetworkRequest r = web_request(QUrl(api_ + path));
 	r.setRawHeader("Authorization", "Token " + token_.toUtf8());
 	r.setTransferTimeout(30000);
 	return r;
@@ -130,12 +128,12 @@ void ListenBrainz::connectWith(const QString& given) {
 	r.setRawHeader("Authorization", "Token " + token.toUtf8());
 	checking_ = net_.get(r);
 	say(ListenBrainz::tr("Asking ListenBrainz about the token."), false);
-	connect(checking_, &QNetworkReply::finished, this, [this, token, reply = checking_] {
+	connect(checking_, &QNetworkReply::finished, this, [this, token, reply = checking_, body = web_read(checking_, kLongestWord)] {
 		reply->deleteLater();
 		if (reply != checking_) return;    // disconnected meanwhile
 		checking_ = nullptr;
 		const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-		const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+		const QJsonObject answer = QJsonDocument::fromJson(body->bytes).object();
 		if (status == 200 && answer.value(QStringLiteral("valid")).toBool()) {
 			const bool other = token_ != token;
 			const QString user = answer.value(QStringLiteral("user_name")).toString().left(100);
@@ -314,10 +312,10 @@ void ListenBrainz::pump() {
 	QNetworkRequest r = request(QStringLiteral("/1/submit-listens"));
 	r.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/json"));
 	sending_ = net_.post(r, QJsonDocument(all).toJson(QJsonDocument::Compact));
-	connect(sending_, &QNetworkReply::finished, this, [this, reply = sending_, ids] { tookBatch(reply, ids); });
+	connect(sending_, &QNetworkReply::finished, this, [this, reply = sending_, body = web_read(sending_, kLongestWord), ids] { tookBatch(reply, *body, ids); });
 }
 
-void ListenBrainz::tookBatch(QNetworkReply* reply, const std::vector<int64_t>& ids) {
+void ListenBrainz::tookBatch(QNetworkReply* reply, const WebBody& body, const std::vector<int64_t>& ids) {
 	reply->deleteLater();
 	if (reply != sending_) return;     // forgotten meanwhile
 	sending_ = nullptr;
@@ -344,7 +342,7 @@ void ListenBrainz::tookBatch(QNetworkReply* reply, const std::vector<int64_t>& i
 			if (singles_ > 0) --singles_;
 			if (!noteSent(ids)) return;
 			countWaiting();
-			say(ListenBrainz::tr("ListenBrainz refused one listen (%1); it is left out.").arg(reason_of(reply)), true);
+			say(ListenBrainz::tr("ListenBrainz refused one listen (%1); it is left out.").arg(reason_of(reply, body)), true);
 		}
 		pump();
 		return;
@@ -361,7 +359,7 @@ void ListenBrainz::tookBatch(QNetworkReply* reply, const std::vector<int64_t>& i
 	// Not reached, or not well: again later, waiting longer each time.
 	++failures_;
 	const int wait = (int)std::min<qint64>((qint64)retry_ms_ << std::min(failures_ - 1, 20), kLongestWait);
-	say(tr("%n listen(s) wait: ListenBrainz cannot be reached (%1). Trying again in %2.", "", waiting_).arg(reason_of(reply)).arg(minutes(wait)), true);
+	say(tr("%n listen(s) wait: ListenBrainz cannot be reached (%1). Trying again in %2.", "", waiting_).arg(reason_of(reply, body)).arg(minutes(wait)), true);
 	later(wait);
 }
 
@@ -396,5 +394,6 @@ void ListenBrainz::sayPlayingNow() {
 	r.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/json"));
 	// Nothing is done with the answer: "playing now" is worth nothing later.
 	QNetworkReply* reply = net_.post(r, QJsonDocument(QJsonObject{{"listen_type", "playing_now"}, {"payload", QJsonArray{listen}}}).toJson(QJsonDocument::Compact));
+	web_read(reply, kLongestWord);
 	connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
 }

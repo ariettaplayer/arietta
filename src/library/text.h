@@ -15,6 +15,9 @@ namespace arietta {
 // same text. Scripts without capitals and accents come through unchanged.
 std::string fold(std::string_view text);
 
+// Names compared by capitals and accents alone, the signs in them kept: "c#" is not "c".
+std::string fold_keeping_signs(std::string_view text);
+
 // The key a list is ordered by: folded, without a leading "the", and with numbers padded so that
 // they sort by value. Give the file's own sort name instead of the name where it has one.
 std::string sort_key(std::string_view text);

@@ -151,6 +151,7 @@ struct AlbumQuery {
 	enum class Order { Artist, Title, Year, Added, Played, Plays, Length, Tracks, Format, Rating, Random } order = Order::Artist;
 	bool descending = false;
 	int limit = 0, offset = 0;         // limit 0: all
+	bool pictured = false;             // only albums that have a picture
 	// Only albums with a track this rule finds (its order and limit are of no matter here): what
 	// the choices above the albums narrow them to (browse_rule).
 	const TrackQuery* having = nullptr;
@@ -204,6 +205,7 @@ struct PlaylistEntry {
 	bool in_library = false;           // `track` is the library's; otherwise it holds what was noted when the entry was made
 	                                   // (the file, which part of it, title, artist, album, length)
 	bool there = true;                 // its file is there
+	bool taken = false;                // it is not, and another song lies at its path now
 	TrackRow track;
 };
 
@@ -308,6 +310,7 @@ public:
 		int64_t came = 0, added = 0;                      // by which scan, and when (came_later)
 		bool again = false;                               // to be read again whatever its size and time say
 		bool shut = false;                                // changed and could not be opened since: what is known of it is of before
+		bool unread = false;                              // opened, and not to be read: `size` and `mtime` are of that, `signature` and `fingerprint` of before
 	};
 	// Every file known under a root, by its path inside the root.
 	std::unordered_map<std::string, KnownFile> known_files(int64_t root);
@@ -316,6 +319,16 @@ public:
 	void store(int64_t root, const std::string& path_in_root, const FileRecord& record);
 	// A known file was found again under another name or in another place.
 	void move_file(int64_t file, int64_t root, const std::string& path_in_root);
+	// The same for several at once, which may have changed places among themselves; each is to be read again.
+	struct Place {
+		int64_t file = 0, root = 0;
+		std::string path;              // inside the root
+	};
+	// `displaced`: files whose place one of these takes and that were found nowhere. They are missing from now on, under
+	// a path no scan can meet (walk_folders leaves names with a dot in front alone): whatever is put under their old name,
+	// or under the one that came free, is another file.
+	void rearrange_files(const std::vector<Place>& places, const std::vector<int64_t>& displaced = {});
+	static std::string place_before(const std::string& path_in_root);      // where such a file was; any other path as it is
 	// Whether a file's names would be others there: where its tags do not say everything, its folder
 	// and its own name do (guess.h), so moving it is not enough and it is to be read again.
 	bool called_otherwise_at(int64_t file, const std::string& path_in_root);
@@ -325,6 +338,12 @@ public:
 	// the unreadable ones until it is read or found as it was.
 	void mark_shut(int64_t root, const std::string& path_in_root, const std::string& problem);
 	void mark_as_it_was(int64_t file);
+	bool has_older_signatures();                       // of a kind before today's (file_signature.h)
+	std::unordered_map<int64_t, double> lengths_of_files();       // in seconds, by the file: all of its tracks
+	// A signature of today's kind, made of a file that is as it was when it was read.
+	void sign_anew(int64_t file, const std::string& signature);
+	void read_file_again(int64_t file);                       // at the next scan, whatever its size and time say
+	void forget_file(int64_t file);                       // with all that is known of it
 	// The files that are there, of any of these sizes or fingerprints (all of them where neither is given).
 	struct FileThere {
 		int64_t id = 0, size = 0, mtime = 0;
@@ -334,7 +353,27 @@ public:
 		int64_t came = 0, added = 0;
 		bool unread = false;                              // it could not be read, or opened: what it holds is not known
 	};
-	std::vector<FileThere> files_like(const std::unordered_set<int64_t>& sizes, const std::unordered_set<std::string>& fingerprints);
+	std::vector<FileThere> files_like(const std::unordered_set<int64_t>& sizes, const std::unordered_set<std::string>& fingerprints, const std::unordered_set<std::string>& signatures = {});
+	// What a file says of its music, by its own tags and not by what the listener put right: folded, and empty where
+	// that is not known; how long it is (a file of several tracks: all of them), and in which form.
+	struct FileSaid {
+		double seconds = 0;
+		int rate = 0, channels = 0;
+		std::string title, artist, album;
+		// The same sound for all that can be heard of it: as long to the fiftieth of a second. Tags do not change that, another rip mostly does.
+		bool as_long(const FileSaid& other) const;
+		// Both have a title, or an artist, and those are not two spellings of one.
+		bool called_otherwise(const FileSaid& other) const;
+		// Another song, and not a better file of the same: both name title and artist, and those are not two spellings of
+		// one; and their lengths are further apart than two masterings of a song are.
+		bool another_song(const FileSaid& other) const;
+	};
+	static FileSaid what_it_says(const FileRecord& record);
+	FileSaid what_it_said(int64_t file);                  // when it was read last
+	// Another recording lies under a known file's name now and goes on as it. What the listener put right for the one
+	// before stays, and is not written into this one unless they say it anew. `of_its_album`: only what says which album
+	// a track is of, and where on it.
+	void typed_for_another(int64_t file, bool of_its_album = false);
 	// A file that went was copied before (a move to another disk, with a scan between the copy and
 	// the delete), and the copy became a file of its own, `there`. What the listener made of the
 	// gone file's tracks goes over to the copy's: ratings, notes, corrections, places in playlists,
@@ -342,7 +381,9 @@ public:
 	// said different things of the two (said_otherwise): then nothing changes and 0 comes back, else the
 	// file that is there now (a copy that was never read is the gone one, moved). It may
 	// have to be read again (`read_again`), which brings corrections to bear.
-	int64_t take_over(int64_t gone, int64_t there, bool& read_again);
+	// `on_another_album`: the same recording, which is of another album there. What was said of the gone file's place on
+	// its album does not go over.
+	int64_t take_over(int64_t gone, int64_t there, bool& read_again, bool on_another_album = false);
 	bool said_otherwise(int64_t gone, int64_t there);
 	bool said_something(int64_t file);                    // the listener, of any of its tracks (or did: played it, put it into a playlist)
 	// The image files the scanner saw in a root's folders (all of them: this replaces what was known).
@@ -384,12 +425,16 @@ public:
 	// The same for names the listener put right in nothing but capitals or accents, which an Arietta before
 	// took and did not show in the lists of albums, people and genres.
 	void look_at_corrections();
+	// The files of tracks whose artist is not among the people are read again at this scan (up to 0.6.5 a name
+	// made of signs alone, "!!!", was nobody's).
+	void reread_without_artist();
 	// To be called when a round of changes is done: brings albums up to date and removes what
 	// nothing refers to any more. `forget_missing_after` seconds, files that stayed away are
 	// dropped; a negative number drops none (in the middle of a scan, a file that seems gone may
 	// yet be found elsewhere), and so does `away` for a file it says yes to (its library folder and
-	// the folder in it). Returns the albums that were put together anew.
-	std::vector<int64_t> finish_changes(int64_t forget_missing_after = 30 * 86400, const std::function<bool(const std::string&, const std::string&)>& away = {});
+	// the folder in it); those in `keep` stay as well. Returns the albums that were put together anew.
+	std::vector<int64_t> finish_changes(int64_t forget_missing_after = 30 * 86400, const std::function<bool(const std::string&, const std::string&)>& away = {},
+	                                    const std::unordered_set<int64_t>& keep = {});
 	void scanned(int64_t root);
 	// A scan of the folders begins, and has got to its end: files stored in between came with it.
 	void begin_scan();
@@ -407,6 +452,17 @@ public:
 		bool again = false;
 	};
 	std::vector<MissingFile> missing_files();
+	// Sizes and times that files of different bytes share (whether they are there or gone): by those alone
+	// nobody can say that such a file is still the one it was.
+	std::set<std::pair<int64_t, int64_t>> sizes_and_times_of_several();
+	// When the last scan began that looked at everything in a folder (0: not known); and whether one since could not (`whole` false).
+	int64_t looked_at(int64_t root);
+	void set_looked_at(int64_t root, int64_t when, bool whole = true);
+	bool partly_looked_at(int64_t root);
+	// Folders inside a library folder, by their path in it, on which another disk was mounted when a scan last saw them: what
+	// is in one that is not there now is away with its disk, and not deleted. (Only those that files of the library lie in are kept.)
+	std::set<std::string> disks_in(int64_t root);
+	void set_disks_in(int64_t root, const std::set<std::string>& folders);
 	static std::string fingerprint(const FileRecord& record);
 
 	// Several changes as one step (much faster, and all or nothing); begin() inside begin() is
@@ -483,6 +539,8 @@ public:
 	// are mostly the writers of songs, hundreds of them, among whom the classical ones are lost.
 	std::vector<PersonRow> classical_composers();
 	std::vector<GenreRow> genres();
+	// A track's composers and its genres, each as one text with "; " between several.
+	std::pair<std::string, std::string> composers_and_genres(int64_t track);
 	// The kinds of file there are tracks of ("FLAC", "DSF"), with how many, the most first; and the
 	// decades of the albums (1970, 1980), for the choices above the lists.
 	std::vector<std::pair<std::string, int>> formats();
@@ -641,6 +699,9 @@ public:
 	// Back to what the file says: one field, or all of them. `written`: the file says it itself now
 	// (names_job.h), so the lists go on showing names as the listener wrote them.
 	void uncorrect(int64_t track, const std::string& field = {}, bool written = false);
+	// The file says this name itself now: the correction goes, unless the listener has put it otherwise since
+	// the name was read to be written. The file is read again by the next scan either way.
+	void file_says_name(int64_t track, const std::string& field, const std::string& value);
 	std::vector<std::pair<std::string, std::string>> corrections(int64_t track);
 	// The same for every track of an album, both forms of a disc that has two.
 	bool correct_album(int64_t album, const std::string& field, const std::string& value);
@@ -663,12 +724,18 @@ public:
 		std::vector<int64_t> tracks;
 		std::vector<std::pair<std::string, std::string>> names;       // field and value
 		std::string why_not;
+		std::string left;              // the names that were put right for another recording that lay there before: why they are not among these
+		// The file as it was read, by which it is known for the same recording before it is written into.
+		int64_t file = 0, size = 0, mtime = 0;
+		std::string signature;
 	};
 	std::vector<NamesWork> names_work(int64_t album = 0, int64_t track = 0);
 	// The same for the library's ratings: each track whose rating is not what its file said at
 	// the last reading (or was not read for it since, if it has a rating here), as the field
 	// "rating" with 0 to 10.
 	std::vector<NamesWork> ratings_work(int64_t album = 0, int64_t track = 0);
+	// A file was written by Arietta (names_job.h): what it is known by from now on. The next scan reads it.
+	void file_written(int64_t file, int64_t size, int64_t mtime, const std::string& signature);
 	// What a file says of a track's rating, now that it was written there.
 	void file_says_rating(int64_t track, int rating);
 	// The same for loudness: the files of tracks Arietta has measured (and their album as a
@@ -681,6 +748,7 @@ public:
 	// What a file says of a track's loudness, now that it was written there (a field as above).
 	void file_says_loudness(int64_t track, const std::string& field, double value);
 	// A track's genres as the library has them, in their order; and who is credited on it in a role.
+	int64_t size_of(const std::string& path);              // of a file as it was when it was last looked at; 0: not known
 	std::string signature_of(int64_t track);
 	std::vector<std::string> genres_of(int64_t track);
 	std::vector<std::string> people_of(int64_t track, Role role);
@@ -730,14 +798,16 @@ public:
 	std::vector<TrackRow> tracks_where(const TrackQuery& query);
 	// How many that is and how long, without reading the tracks themselves.
 	void totals_where(const TrackQuery& query, int& entries, double& seconds);
-	void rename_playlist(int64_t id, const std::string& name);     // not one found in a folder: its name is the file's
+	// Not one found in a folder (its name is the file's), nor to a name another of the listener's own has: false then.
+	bool rename_playlist(int64_t id, const std::string& name);
 	void remove_playlist(int64_t id);                              // the same: it goes when its file goes
 	// `totals` false: how much is in those that keep themselves is left out (0): each asks its rule.
 	std::vector<PlaylistRow> playlists(bool totals = true);                  // the listener's own by name, then those found in the folders by name
 	bool playlist(int64_t id, PlaylistRow& out);
 	// Capitals and accents aside; the listener's own before one found in a folder (`own_only`: only
-	// those); 0: there is none.
-	int64_t find_playlist(const std::string& name, bool own_only = false);
+	// those); 0: there is none. Where nobody has the name as it is written, `nearest` is the one that differs from
+	// it in signs alone ("C#" for "C?"): to look at, never to change or remove.
+	int64_t find_playlist(const std::string& name, bool own_only = false, int64_t* nearest = nullptr);
 	// A copy as one of the listener's own, to change: the entries it holds now (one that keeps
 	// itself: what its rule finds now). 0 if there is no such playlist.
 	int64_t copy_playlist(int64_t id, const std::string& name);
@@ -822,6 +892,8 @@ private:
 	void assign_album(int64_t track);
 	std::set<std::string> apply_corrections(int64_t track, Tags& tags, int& guessed);   // the fields that have one
 	void read_again(int64_t track);
+	void count_days();
+	std::function<int64_t(int64_t since)> days_away();
 	void set_aside(int64_t track);
 	void find_by_name(const std::vector<int64_t>& tracks, const std::string& file_name);   // the words that hold their file's name
 	// Files with tracks that `which` (SQL over t) finds, for names_work and ratings_work.

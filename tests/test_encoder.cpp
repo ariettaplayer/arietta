@@ -4,11 +4,16 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
+#include <string>
 
+#include "engine/file_swap.h"
 #include "engine/source.h"
 #include "test_files.h"
 
@@ -174,6 +179,67 @@ TEST(Encoder, WhatAKindCannotKeepIsRefusedAndNoHalfFileStays) {
 	EXPECT_EQ(encode_kind("mp3")->as, EncodeAs::Mp3);
 	EXPECT_EQ(encode_kind("ogg"), nullptr);
 }
+
+#ifdef __GLIBC__
+// A file whose disk refuses one jump, or one write: the containers' writers go back to the head at the end, and not
+// each of them asks what became of that, so that what was meant for the head was written where the file ended.
+TEST(Encoder, AJumpOrAWriteThatFailedIsNotPassedOver) {
+	struct Disk {
+		std::string bytes;
+		off64_t at = 0;
+		int jumps = 0, writes = 0, bad_jump = 0, bad_write = 0;
+		bool failed = false;
+	};
+	cookie_io_functions_t io = {};
+	io.write = [](void* cookie, const char* data, size_t n) -> ssize_t {
+		auto& d = *static_cast<Disk*>(cookie);
+		if (++d.writes == d.bad_write) return d.failed = true, errno = EIO, 0;
+		if (d.bytes.size() < (size_t)d.at + n) d.bytes.resize((size_t)d.at + n);
+		d.bytes.replace((size_t)d.at, n, data, n);
+		d.at += (off64_t)n;
+		return (ssize_t)n;
+	};
+	io.seek = [](void* cookie, off64_t* offset, int whence) -> int {
+		auto& d = *static_cast<Disk*>(cookie);
+		if (++d.jumps == d.bad_jump) return d.failed = true, errno = EIO, -1;
+		d.at = *offset + (whence == SEEK_SET ? 0 : whence == SEEK_CUR ? d.at : (off64_t)d.bytes.size());
+		*offset = d.at;
+		return 0;
+	};
+	for (const EncodeKind& kind : encode_kinds()) {
+		if (!can_encode(kind.as)) continue;
+		SCOPED_TRACE(kind.name);
+		const AudioFormat in = pcm(kind.lossless ? PcmFormat::S16 : PcmFormat::F32, 48000, 2, kind.lossless ? 16 : 24);
+		const Bytes audio = tone(in, 48000);
+		// True: it said that the file is good.
+		const auto good = [&](Disk& disk) {
+			std::FILE* file = fopencookie(&disk, "w+b", io);
+			EXPECT_NE(file, nullptr);
+			bool ok = true;
+			try {
+				Encoder encoder(file, in, EncodeOptions{kind.as, 0});
+				encoder.write(audio.data(), audio.size());
+				encoder.finish();
+			} catch (const std::exception&) {
+				ok = false;
+			}
+			return std::fclose(file) == 0 && ok;
+		};
+		Disk whole;
+		ASSERT_TRUE(good(whole));
+		for (int n = 1; n <= std::min(whole.jumps, 60); ++n) {
+			Disk disk;
+			disk.bad_jump = n;
+			if (good(disk) && disk.failed) EXPECT_EQ(disk.bytes, whole.bytes) << "jump " << n << " of " << whole.jumps << " failed without a word";
+		}
+		for (int n = 1; n <= whole.writes; n += 1 + whole.writes / 40) {
+			Disk disk;
+			disk.bad_write = n;
+			EXPECT_FALSE(good(disk) && disk.failed && disk.bytes != whole.bytes) << "write " << n << " of " << whole.writes;
+		}
+	}
+}
+#endif
 
 // Channels that come in an order of their own go into the file in the order its kind keeps, each
 // under the name of its loudspeaker.

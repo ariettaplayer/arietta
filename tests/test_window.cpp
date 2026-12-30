@@ -9,6 +9,9 @@
 
 #include <fstream>
 
+#include <QQuickItemGrabResult>
+#include <QSignalSpy>
+#include <QMenu>
 #include <QAccessible>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -26,13 +29,16 @@
 #include <QUrl>
 #include <QXmlStreamReader>
 #include <map>
+#include <numbers>
 #include <set>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QRegularExpression>
 #include <QTest>
 #include <QTimer>
@@ -40,11 +46,14 @@
 #include <QtQml/qqmlextensionplugin.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <functional>
 #include <thread>
 
+#include "app/cover_colour.h"
+#include "app/cover_provider.h"
 #include "app/desktop.h"
 #include "app/sound_art.h"
 #include "app/stereo_art.h"
@@ -72,6 +81,7 @@
 #include "app/station_finder.h"
 #include "app/servers.h"
 #include "fake_catalogue.h"
+#include "fake_renderer.h"
 #include "engine/upnp_output.h"
 #include "library/library.h"
 #include "library/scanner.h"
@@ -87,7 +97,8 @@ namespace {
 struct Music {
 	fs::path dir;
 	QString db;
-	explicit Music(const std::string& name) {
+	const bool sounds;                     // its tracks are noise, each its own (played into nothing here); else silence, which no signature is sure of
+	explicit Music(const std::string& name, bool with_sound = false) : sounds(with_sound) {
 		dir = test_files::temp_dir() / name;
 		fs::remove_all(dir);
 		put("Key Band - Key Album (2020)/01 - First.wav", 1.5);
@@ -107,7 +118,11 @@ struct Music {
 	void put(const std::string& inside, double seconds) {
 		const fs::path path = dir / "music" / inside;
 		fs::create_directories(path.parent_path());
-		const test_files::Bytes pcm((size_t)(seconds * 8000) * 2, 0);
+		test_files::Bytes pcm((size_t)(seconds * 8000) * 2, 0);
+		if (sounds) {
+			uint32_t noise = (uint32_t)std::hash<std::string>{}(inside) | 1;
+			for (uint8_t& b : pcm) b = (uint8_t)((noise = noise * 1664525u + 1013904223u) >> 24);
+		}
 		const test_files::Bytes wav = test_files::wav(1, 8000, 16, pcm);
 		std::FILE* f = std::fopen(path.generic_string().c_str(), "wb");
 		std::fwrite(wav.data(), 1, wav.size(), f);
@@ -176,8 +191,9 @@ struct Window {
 	QStringList complaints;
 
 	// `as_left`: the window that was shown when Arietta was left, as the program starts (main.cpp).
+	// `covers`: albums have their pictures (of a library whose files have some).
 	// `ask_releases`: the window asks whether to look for new releases, as on Windows (main.cpp).
-	Window(const Music& music, const QString& page, bool as_left = false, bool ask_releases = false)
+	Window(const Music& music, const QString& page, bool as_left = false, bool ask_releases = false, bool covers = false)
 	    : library(music.db), playback(&library, QString::fromStdString((music.dir / "state.json").generic_string()), none()),
 	      desktop(&playback, false),
 	      lookup(&library, QDir::tempPath() + QStringLiteral("/arietta-window-looked-up")),
@@ -222,6 +238,7 @@ struct Window {
 		c->setContextProperty(QStringLiteral("releases"), &releases);
 		c->setContextProperty(QStringLiteral("about"), &about);
 		engine.addImageProvider(QStringLiteral("server"), new ServerPictures(&servers));
+		if (covers) engine.addImageProvider(QStringLiteral("cover"), new CoverProvider(music.db.toStdString(), QString()));
 		c->setContextProperty(QStringLiteral("languages"), &languages);
 		c->setContextProperty(QStringLiteral("textSizeInUse"), 1.0);
 		c->setContextProperty(QStringLiteral("textSizeBySystem"), false);
@@ -302,18 +319,12 @@ struct Window {
 
 QString joined(const QStringList& l) { return l.join(QStringLiteral("\n  ")); }
 
-}  // namespace
-
-// Every page loads without a complaint from QML, and everything on it that can be pressed, set
-// or typed into says what it is to a screen reader.
-TEST(Window, EveryPageSaysWhatCanBeDoneOnIt) {
-	Music music("window-pages");
-	qputenv("ARIETTA_CD_DRIVES", "");
-	// A server of one's own (servers.h), kept, with an album, an artist and a song.
-	FakeCatalogue server;
+// A server of one's own (servers.h) with an album of two songs and an artist, kept in the state file.
+void keep_a_server(FakeCatalogue& server, const Music& music) {
 	server.answer = [](const QString& path) -> std::pair<int, QByteArray> {
 		const QByteArray album = R"({"id": "al-1", "name": "Server Album", "artist": "Server Band", "year": 2021, "songCount": 1, "coverArt": "co-1"})";
-		const QByteArray songs = R"([{"id": "so-1", "title": "Server Song", "artist": "Server Band", "album": "Server Album", "albumId": "al-1", "track": 1, "duration": 61, "suffix": "flac"}])";
+		const QByteArray songs = R"([{"id": "so-1", "title": "Server Song", "artist": "Server Band", "album": "Server Album", "albumId": "al-1", "track": 1, "duration": 61, "suffix": "flac"},
+		                             {"id": "so-2", "title": "Server Second", "artist": "Server Band", "album": "Server Album", "albumId": "al-1", "track": 2, "duration": 62, "suffix": "flac"}])";
 		const QByteArray artists = R"([{"id": "ar-1", "name": "Server Band", "albumCount": 1}])";
 		QByteArray more;
 		if (path.startsWith("/rest/getAlbumList2.view")) more = R"("albumList2": {"album": [)" + album + "]}";
@@ -328,7 +339,19 @@ TEST(Window, EveryPageSaysWhatCanBeDoneOnIt) {
 		ASSERT_TRUE(state.open(QIODevice::WriteOnly));
 		state.write(R"({"version": 1, "settings": {"servers": [{"key": "k1", "name": "Home server", "address": ")" + server.address().toLatin1() +
 		            R"(", "user": "me", "salt": "s", "token": "t"}]}})");
-	}
+	}}
+
+}  // namespace
+
+// Every page loads without a complaint from QML, and everything on it that can be pressed, set
+// or typed into says what it is to a screen reader.
+TEST(Window, EveryPageSaysWhatCanBeDoneOnIt) {
+	Music music("window-pages");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	// A server of one's own (servers.h), kept, with an album, an artist and a song.
+	FakeCatalogue server;
+	keep_a_server(server, music);
+
 	for (const char* page : {"home", "now", "albums", "tracks", "artists", "playlists", "server", "server:artists", "server:album:al-1", "server:search:song", "radio", "folders", "queue", "listening", "settings:general", "settings:library", "settings:output", "settings:sound", "settings:about", "album:1", "eq", "report", "rule", "composers", "composer", "tracks:chosen", "convert:album:1"}) {
 		QString name = QString::fromLatin1(page);
 		if (name == "composer") {
@@ -348,6 +371,44 @@ TEST(Window, EveryPageSaysWhatCanBeDoneOnIt) {
 // The chooser of "into a playlist" offers only playlists that can be added to: one found in the
 // music folders is changed by its file alone, and adding to it did nothing while the chooser
 // closed as if it had worked (as it leaves out one that keeps itself by its rule).
+// A name another playlist has is refused with a word, and stays typed.
+TEST(Window, APlaylistsNameThatIsTakenIsSaid) {
+	Music music("window-name-taken");
+	int64_t mine = 0;
+	{
+		arietta::Library library(music.db.toStdString());
+		library.add_playlist("Taken");
+		mine = library.add_playlist("Mine");
+	}
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("playlist:%1").arg(mine));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.settle(200);
+	QQuickItem* said = w.window->findChild<QQuickItem*>(QStringLiteral("nameTaken"));
+	ASSERT_NE(said, nullptr);
+	EXPECT_FALSE(said->isVisible());
+	QQuickItem* field = nullptr;
+	std::vector<QQuickItem*> all{w.window->contentItem()};
+	for (size_t i = 0; i < all.size(); ++i) {
+		if (all[i]->isVisible() && all[i]->property("hint").toString() == QStringLiteral("Another name")) field = all[i];
+		for (QQuickItem* child : all[i]->childItems()) all.push_back(child);
+	}
+	ASSERT_NE(field, nullptr);
+	for (QQuickItem* child : field->childItems())
+		if (child->inherits("QQuickTextInput")) child->forceActiveFocus();
+	const auto type = [&](const char* text) {
+		for (const char* c = text; *c; ++c) QTest::keyClick(w.window, *c);
+		QTest::keyClick(w.window, Qt::Key_Return);
+		w.settle(100);
+	};
+	type("taken");
+	EXPECT_TRUE(said->isVisible());
+	type("!");                                                      // "taken!" is another name
+	EXPECT_FALSE(said->isVisible());
+	arietta::Library library(music.db.toStdString());
+	EXPECT_EQ(library.find_playlist("taken!"), mine);
+}
+
 TEST(Window, ThePlaylistChooserOffersOnlyWhatCanBeAddedTo) {
 	Music music("window-chooser");
 	{
@@ -423,6 +484,68 @@ TEST(Window, ARuleNotKeptIsAskedAboutBeforeItsPageIsLeft) {
 	}
 }
 
+// Another output chosen in the bar while the equaliser's changes are not kept: they belong to the
+// output that is left, and were gone without a word.
+TEST(Window, AnotherOutputAsksAboutAnEqualiserNotKept) {
+	Music music("window-output-eq");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.playback.newEq(QStringLiteral("Mine"));
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openEq"));
+	w.settle(200);
+	w.playback.setEqBand(0, QStringLiteral("bell"), 500, -6, 1.0, true);
+	ASSERT_TRUE(w.playback.eqUnkept());
+	QObject* question = w.window->findChild<QObject*>(QStringLiteral("unkeptQuestion"));
+	QObject* bar = w.window->findChild<QObject*>(QStringLiteral("nowBar"));
+	ASSERT_NE(question, nullptr);
+	ASSERT_NE(bar, nullptr);
+	const QString before = w.playback.outputId();
+	ASSERT_TRUE(QMetaObject::invokeMethod(bar, "outputAsked", Q_ARG(QString, QStringLiteral("none")), Q_ARG(QString, QStringLiteral("other"))));
+	w.settle(200);
+	EXPECT_TRUE(question->property("opened").toBool());
+	EXPECT_EQ(w.playback.outputId(), before);
+	ASSERT_TRUE(QMetaObject::invokeMethod(question, "answer", Q_ARG(QVariant, true)));
+	w.settle(200);
+	EXPECT_EQ(w.playback.outputId(), QStringLiteral("other"));
+	w.playback.chooseOutput(QStringLiteral("none"), before);
+	EXPECT_FALSE(w.playback.eqUnkept());
+	EXPECT_DOUBLE_EQ(w.playback.eqBands()->value(0, "gain").toDouble(), -6);     // kept, with the output it was made for
+}
+
+// Started with the session, Arietta may be there before the panel's tray is: it is looked for again.
+// And the menu's words change with the language.
+TEST(Window, TheTrayIsLookedForAgainAndSpeaksTheLanguageChosen) {
+	Music music("window-tray");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	bool there = false;
+	w.desktop.askForTray([&] { return there; }, 50);
+	w.desktop.setTray(true);
+	w.settle(200);
+	EXPECT_EQ(w.desktop.trayMenu(), nullptr);
+	there = true;
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.desktop.trayMenu() != nullptr; }, 2000));
+	const auto words = [&] {
+		QStringList all;
+		for (const QAction* a : w.desktop.trayMenu()->actions())
+			if (!a->isSeparator()) all << a->text();
+		return all.join(QStringLiteral(" | "));
+	};
+	EXPECT_EQ(words(), QStringLiteral("Play | Next | Previous | Show Arietta | Mini player | Quit"));
+	w.languages.choose(QStringLiteral("de"));
+	w.settle(100);
+	for (const char* word : {"Play", "Next", "Previous", "Show Arietta", "Mini player", "Quit"}) {
+		const QString now = QCoreApplication::translate("Desktop", word);
+		EXPECT_NE(now, QLatin1String(word));
+		EXPECT_TRUE(words().split(QStringLiteral(" | ")).contains(now)) << word << ": " << words().toStdString();
+	}
+	w.languages.choose(QStringLiteral("en"));
+	w.desktop.setTray(false);
+	EXPECT_EQ(w.desktop.trayMenu(), nullptr);
+}
+
 // A kept station is forgotten at the second asking, as a playlist is removed: its address may
 // have come from the directory or a file no longer at hand, and its hours go with it. The first
 // version forgot it at one click on a word beside "+ queue", or at its menu's entry.
@@ -473,7 +596,7 @@ TEST(Window, AFiltersNumberCountsWhenItsFieldIsLeft) {
 	ASSERT_TRUE(w.playback.importEq(QUrl::fromLocalFile(QString::fromStdString(profile.generic_string()))));
 	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openEq"));
 	w.settle(300);
-	ASSERT_TRUE(w.tab_to(QStringLiteral("field: dB"))) << w.focus().toStdString();
+	ASSERT_TRUE(w.tab_to(QStringLiteral("field: Filter 1, level in dB"))) << w.focus().toStdString();
 	QQuickItem* field = w.window->activeFocusItem();
 	ASSERT_NE(field, nullptr);
 	w.press(Qt::Key_A, Qt::ControlModifier);
@@ -969,7 +1092,7 @@ TEST(Window, BackThroughAlbumsAndArtists) {
 		if (artist) {
 			w.press(Qt::Key_Left, Qt::AltModifier);
 			EXPECT_EQ(w.focus().toStdString(), person.toStdString());
-			w.press(Qt::Key_Up);
+			w.press(Qt::Key_Up);     
 			EXPECT_TRUE(w.focus().startsWith("row: Other Band")) << w.focus().toStdString();
 		}
 		EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
@@ -1478,12 +1601,246 @@ TEST(Window, AnAlbumsPageKeepsWhatIsDoneLessOftenInAMenu) {
 // from there; an ordinary start opens at it once the library has music.
 // The visuals: in the rail, chosen by number, letter or arrow (the choice kept), and the
 // whole screen asked for by F and left by Escape.
+// A window drawn larger bit by bit asks for its covers again only where they need the next of the kept sizes: asked for
+// at each width, they were gone while the edge was dragged.
+TEST(Window, CoversAreNotAskedForAgainAtEveryWidth) {
+	Music music("window-covers");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.settle(300);
+	std::vector<std::unique_ptr<QSignalSpy>> asked;
+	double side = 0;
+	const std::function<void(QQuickItem*)> look = [&](QQuickItem* at) {
+		for (QQuickItem* i : at->childItems()) {
+			if (i->inherits("QQuickImage") && i->isVisible() && QByteArray(at->metaObject()->className()).startsWith("Cover")) {
+				asked.push_back(std::make_unique<QSignalSpy>(i, SIGNAL(sourceSizeChanged())));
+				side = std::max(side, i->width());
+			}
+			look(i);
+		}
+	};
+	look(w.window->contentItem());
+	ASSERT_FALSE(asked.empty());
+	ASSERT_GT(side, 100);
+	const QSize was = w.window->size();
+	for (int step = 1; step <= 10; ++step) {
+		w.window->resize(was.width() + 4 * step, was.height());
+		w.settle(20);
+	}
+	int again = 0;
+	for (const auto& a : asked) again += (int)a->count();
+	EXPECT_EQ(again, 0) << "of " << asked.size() << " covers, the largest " << side << " wide";
+}
+
+// Every item below that one, as they are drawn. (What a Loader made is nobody's child otherwise.)
+std::vector<QQuickItem*> all_in(QQuickItem* top) {
+	std::vector<QQuickItem*> all{top};
+	for (size_t i = 0; i < all.size(); ++i)
+		for (QQuickItem* child : all[i]->childItems()) all.push_back(child);
+	return all;
+}
+
+// Whether the pictures may flash is asked once, before anything moves, and holds for all of them, here and in the window of
+// their own; a button on every picture changes it, and says what a press does.
+TEST(Window, ItIsAskedFirstWhetherThePicturesMayFlash) {
+	Music music("window-flicker");
+	{
+		Window w(music, QString());
+		ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+		const auto seen = [&](const char* name) -> QQuickItem* {
+			for (QWindow* window : QGuiApplication::allWindows())
+				if (auto* q = qobject_cast<QQuickWindow*>(window); q && q->isVisible())
+					for (QQuickItem* i : all_in(q->contentItem()))
+						if (i->isVisible() && i->objectName() == QLatin1String(name)) return i;
+			return nullptr;
+		};
+		SoundPictures* sound = w.playback.sound();
+		w.playback.setSetting(QStringLiteral("visual"), 11);
+		ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("visuals"))));
+		w.settle(200);
+		ASSERT_NE(seen("paceQuestion"), nullptr);
+		EXPECT_EQ(seen("paceSwitch"), nullptr);
+		EXPECT_FALSE(w.playback.tap()->wanted()) << "nothing moves yet";
+		EXPECT_TRUE(sound->calm());
+		w.press(Qt::Key_3);                                            // (another picture answers nothing)
+		EXPECT_NE(seen("paceQuestion"), nullptr);
+		EXPECT_EQ(w.playback.setting(QStringLiteral("flicker")).toString(), QString());
+		// In the window of its own too, which is as small as it can be.
+		ASSERT_TRUE(QMetaObject::invokeMethod(seen("popVisual"), "clicked"));
+		auto* floating = w.window->findChild<QQuickWindow*>(QStringLiteral("floatingVisual"));
+		ASSERT_TRUE(floating && floating->isVisible());
+		floating->resize(320, 180);
+		w.settle(200);
+		EXPECT_FALSE(w.playback.tap()->wanted());
+		for (const char* name : {"livelyAnswer", "calmAnswer"}) {
+			QQuickItem* answer = seen(name);
+			ASSERT_NE(answer, nullptr);
+			EXPECT_EQ(answer->window(), floating);
+			const QRectF place = answer->mapRectToScene(QRectF(0, 0, answer->width(), answer->height()));
+			EXPECT_TRUE(QRectF(0, 0, 320, 180).contains(place)) << name << " at " << place.y();
+		}
+		ASSERT_TRUE(QMetaObject::invokeMethod(seen("livelyAnswer"), "clicked"));
+		EXPECT_EQ(seen("paceQuestion"), nullptr);
+		EXPECT_FALSE(sound->calm());
+		EXPECT_EQ(w.playback.setting(QStringLiteral("flicker")).toString(), QStringLiteral("fast"));
+		EXPECT_TRUE(QTest::qWaitFor([&] { return w.playback.tap()->wanted(); }, 1200));
+		EXPECT_EQ(seen("paceSwitch"), nullptr) << "the picture is all there is in its own window";
+		// There, and on the whole screen, K does it: calm at once, lively only after it was asked.
+		floating->requestActivate();
+		ASSERT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == floating; }));
+		QTest::keyClick(floating, Qt::Key_K);
+		EXPECT_TRUE(sound->calm());
+		EXPECT_EQ(seen("paceQuestion"), nullptr);
+		EXPECT_EQ(w.playback.setting(QStringLiteral("flicker")).toString(), QStringLiteral("calm"));
+		QTest::keyClick(floating, Qt::Key_K);
+		EXPECT_TRUE(sound->calm());
+		ASSERT_NE(seen("paceQuestion"), nullptr);
+		EXPECT_EQ(w.playback.setting(QStringLiteral("flicker")).toString(), QStringLiteral("calm")) << "kept until it is answered";
+		ASSERT_TRUE(QMetaObject::invokeMethod(seen("livelyAnswer"), "clicked"));
+		EXPECT_FALSE(sound->calm());
+		w.window->requestActivate();
+		ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("visuals"))));
+		w.settle(200);
+		EXPECT_EQ(seen("paceQuestion"), nullptr) << "answered there, answered here";
+		for (int picture = 0; picture < 16; ++picture, w.press(Qt::Key_Right)) {
+			const QQuickItem *button = seen("paceSwitch"), *screen = seen("visualScreen");
+			ASSERT_TRUE(button && screen);
+			EXPECT_EQ(button->property("text").toString(), QStringLiteral("Calm"));
+			EXPECT_LE(button->mapToScene({0, button->height()}).y(), screen->mapToScene({0, 0}).y()) << "it covers nothing of the picture";
+		}
+		w.press(Qt::Key_X);
+		ASSERT_TRUE(QTest::qWaitFor([&] { return seen("paceSwitch") != nullptr; }));
+		const auto scope = [&]() -> QQuickItem* {
+			for (QQuickItem* i : w.window->findChildren<QQuickItem*>())
+				if (QByteArray(i->metaObject()->className()).startsWith("Vectorscope") && i->isVisible()) return i;
+			return nullptr;
+		};
+		ASSERT_NE(scope(), nullptr);
+		EXPECT_FALSE(scope()->property("calm").toBool());
+		ASSERT_TRUE(QMetaObject::invokeMethod(seen("paceSwitch"), "clicked"));
+		EXPECT_TRUE(sound->calm());
+		EXPECT_TRUE(scope()->property("calm").toBool());
+		EXPECT_EQ(seen("paceSwitch")->property("text").toString(), QStringLiteral("Lively (may flash)"));
+		EXPECT_EQ(w.playback.setting(QStringLiteral("flicker")).toString(), QStringLiteral("calm"));
+		w.press(Qt::Key_F);
+		w.settle(100);
+		EXPECT_EQ(seen("paceSwitch"), nullptr) << "nothing but the picture on the whole screen";
+		w.press(Qt::Key_K);
+		ASSERT_NE(seen("paceQuestion"), nullptr);
+		ASSERT_TRUE(QMetaObject::invokeMethod(seen("livelyAnswer"), "clicked"));
+		w.press(Qt::Key_K);
+		EXPECT_TRUE(sound->calm());
+		w.press(Qt::Key_Escape);
+		w.settle(100);
+		// Its words are whole where there is room, one word where there is little, and never at the cost of what else is there.
+		for (const char* language : {"en", "de", "hr"})
+			for (const int wide : {900, 1100, 1400}) {
+				w.languages.choose(QString::fromLatin1(language));
+				w.window->resize(wide, 640);
+				w.settle(100);
+				const QQuickItem* button = seen("paceSwitch");
+				ASSERT_NE(button, nullptr);
+				const QString whole = QCoreApplication::translate("Main", "Lively (may flash)"), said = button->property("text").toString();
+				EXPECT_TRUE(said == whole || said == QCoreApplication::translate("Main", "Lively")) << said.toStdString();
+				if (wide == 1400) EXPECT_EQ(said, whole);
+				EXPECT_GE(button->width(), button->implicitWidth() - 0.5) << language << " at " << wide;
+				EXPECT_LE(button->mapToScene({button->width(), 0}).x(), seen("popVisual")->mapToScene({0, 0}).x()) << language << " at " << wide;
+			}
+		w.languages.choose(QStringLiteral("en"));
+		EXPECT_EQ(joined(w.complaints).toStdString(), "");
+	}
+}
+
+// The words and numbers on a picture never lie over one another, however small it is: in the window and in one of its own.
+TEST(Window, TheWordsOnAPictureKeepClearOfEachOther) {
+	Music music("window-picture-words");
+	Window w(music, QString());
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.playback.setSetting(QStringLiteral("flicker"), QStringLiteral("calm"));
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("visuals"))));
+	w.playback.playAlbum(1);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return !w.playback.sound()->property("silent").toBool(); }));
+	w.settle(200);
+	w.playback.togglePause();
+	size_t most = 0;
+	const auto look = [&](QQuickWindow* window, std::initializer_list<QSize> sizes) {
+		for (const QSize& size : sizes) {
+			window->resize(size);
+			for (int picture = 0; picture < 16; ++picture) {
+				w.settle(200);
+				std::vector<std::pair<QString, QRectF>> words;
+				for (QQuickItem* i : all_in(window->contentItem())) {
+					const QString text = i->property("text").toString();
+					if (!i->isVisible() || !i->inherits("QQuickText") || text.trimmed().isEmpty()) continue;
+					// (On the picture, not on a button or in a list beside it; and not of the last one, which goes over into this.)
+					bool under = false, gone = false;
+					double shown = 1;
+					for (QQuickItem* p = i; p; p = p->parentItem())
+						under = under || p->objectName() == QStringLiteral("visualScreen"), shown *= p->opacity(), gone = gone || (p->property("saved").isValid() && p->opacity() < 0.5);
+					const double wide = i->property("contentWidth").toDouble(), high = i->property("contentHeight").toDouble();
+					const int across = i->property("horizontalAlignment").toInt(), down = i->property("verticalAlignment").toInt();
+					const double x = across & Qt::AlignRight ? 1 : across & Qt::AlignHCenter ? 0.5 : 0, y = down & Qt::AlignBottom ? 1 : down & Qt::AlignVCenter ? 0.5 : 0;
+					if (under && !gone && shown > 0.05) words.emplace_back(text, i->mapRectToScene(QRectF((i->width() - wide) * x, (i->height() - high) * y, wide, high)).adjusted(1, high * 0.12, -1, -high * 0.12));
+				}
+				most = std::max(most, words.size());
+				for (size_t a = 0; a < words.size(); ++a)
+					for (size_t b = 0; b < a; ++b)
+						EXPECT_FALSE(words[a].second.intersects(words[b].second))
+							<< "picture " << w.playback.setting(QStringLiteral("visual")).toInt() << " at " << size.width() << " x " << size.height() << ": \"" << words[a].first.toStdString() << "\" and \""
+							<< words[b].first.toStdString() << "\"";
+				QTest::keyClick(window, Qt::Key_Right);
+			}
+		}
+	};
+	look(w.window, {QSize(1280, 800), QSize(900, 560)});
+	w.window->setProperty("detached", true);
+	w.settle(200);
+	auto* floating = w.window->findChild<QQuickWindow*>(QStringLiteral("floatingVisual"));
+	ASSERT_TRUE(floating && floating->isVisible());
+	look(floating, {QSize(560, 315), QSize(576, 324), floating->minimumSize()});
+	EXPECT_GT(most, 12) << "there were pictures with words to look at";
+}
+
+// What is said at the foot of the window (a CD in the drive, for one) comes and goes: a picture to the music
+// would jump to another size both times, so it lies over that; other pages give it room.
+TEST(Window, APictureStaysAsItIsWhenSomethingIsSaid) {
+	Music music("window-said");
+	Window w(music, QString());
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	const auto* pages = w.window->findChild<QQuickItem*>(QStringLiteral("pages"));
+	const auto* said = w.window->findChild<QQuickItem*>(QStringLiteral("said"));
+	ASSERT_NE(pages, nullptr);
+	ASSERT_NE(said, nullptr);
+	w.playback.setSetting(QStringLiteral("visual"), 8);
+	w.playback.setSetting(QStringLiteral("flicker"), QStringLiteral("calm"));
+	for (const bool picture : {true, false}) {
+		SCOPED_TRACE(picture ? "visuals" : "albums");
+		w.playback.dismissMessage();
+		ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, picture ? QStringLiteral("visuals") : QStringLiteral("albums"))));
+		ASSERT_TRUE(QTest::qWaitFor([&] { return !said->isVisible(); }, 2000));
+		w.settle(100);
+		const double before = pages->height();
+		w.playback.noteForListener(QStringLiteral("A CD is in the drive."));
+		ASSERT_TRUE(QTest::qWaitFor([&] { return said->isVisible() && said->height() > 10; }, 2000));
+		w.settle(100);
+		if (picture) {
+			EXPECT_EQ(pages->height(), before);
+		}
+		else EXPECT_NEAR(pages->height(), before - said->height(), 1);
+		EXPECT_NEAR(said->mapToScene({0, said->height()}).y(), pages->mapToScene({0, 0}).y() + before, 1) << "at the foot of the page";
+		w.playback.dismissMessage();
+		w.settle(100);
+		EXPECT_EQ(pages->height(), before);
+	}
+}
+
 TEST(Window, TheVisualsAreChosenByTheKeys) {
 	Music music("window-visuals");
 	Window w(music, QString());
 	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
 	w.settle(200);
 	w.playback.setSetting(QStringLiteral("visual"), 23);   // retired Wormhole
+	w.playback.setSetting(QStringLiteral("flicker"), QStringLiteral("calm"));    // (what is asked first has a test of its own)
 	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("visuals"))));
 	w.settle(200);
 	EXPECT_EQ(w.heading(), QStringLiteral("Visuals"));
@@ -1493,11 +1850,15 @@ TEST(Window, TheVisualsAreChosenByTheKeys) {
 	w.window->show();
 	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.tap()->wanted(); }, 1200));
 	const QStringList words = shown_words(w.window->contentItem());
-	for (const char* name : {"Oscilloscope", "Spectral landscape", "Spectrum bars", "VU meters", "Levels", "Arietta",
-	                         "Album", "Spectrogram", "Vectorscope", "Magnetic field", "Neon Harbour", "Soundstage", "Resonance", "Constellation", "Vinyl", "Pop out",
-	                         "Whole screen"})
-		EXPECT_TRUE(words.contains(QString::fromUtf8(name))) << name;
-	for (const char* name : {"Ink", "Aurora", "Wormhole", "Black hole", "Spectrum", "Liquid metal", "Cymatics", "Oscilloscope art", "Audio DNA"})
+	qsizetype after = -1;
+	for (const char* name : {"Oscilloscope", "Spectral landscape", "Spectrum bars", "VU meters", "Levels", "Spectrogram", "Resonance", "Arietta",
+	                         "Album", "Vinyl", "Vectorscope", "Soundstage", "Constellation", "Neon Harbour", "Neon Boulevard"}) {
+		const qsizetype at = words.indexOf(QString::fromUtf8(name), after + 1);
+		EXPECT_GT(at, after) << name << " is not where it belongs";
+		after = std::max(after, at);
+	}
+	for (const char* name : {"Pop out", "Whole screen"}) EXPECT_TRUE(words.contains(QString::fromUtf8(name))) << name;
+	for (const char* name : {"Magnetic field", "Ink", "Aurora", "Wormhole", "Black hole", "Spectrum", "Liquid metal", "Cymatics", "Oscilloscope art", "Audio DNA"})
 		EXPECT_FALSE(words.contains(QString::fromUtf8(name))) << name;
 	const auto experiments = [&] { return w.window->findChildren<SoundArt*>().size(); };
 	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 11);
@@ -1510,18 +1871,17 @@ TEST(Window, TheVisualsAreChosenByTheKeys) {
 	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 3);
 	w.press(Qt::Key_Right);
 	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 4);
-	w.press(Qt::Key_7);
-	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 6);
-	w.press(Qt::Key_8);
-	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 7);
-	w.press(Qt::Key_9);
-	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 8);
+	// The figures are the first nine buttons, in their order.
+	for (const auto& [key, id] : {std::pair{Qt::Key_6, 7}, {Qt::Key_7, 17}, {Qt::Key_8, 5}, {Qt::Key_9, 6}, {Qt::Key_B, 32}, {Qt::Key_9, 6}}) {
+		w.press(key);
+		EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), id);
+	}
 	ASSERT_TRUE(QTest::qWaitFor([&] { return experiments() == 0; }, 1200));
 	w.press(Qt::Key_L);
 	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 11);
 	EXPECT_EQ(experiments(), 1);
 	w.press(Qt::Key_G);
-	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 13);
+	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 11) << "retired key";
 	w.press(Qt::Key_N);
 	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 22);
 	ASSERT_TRUE(QTest::qWaitFor([&] { return experiments() == 1; }, 1200));
@@ -1542,7 +1902,9 @@ TEST(Window, TheVisualsAreChosenByTheKeys) {
 	w.press(Qt::Key_1);
 	ASSERT_TRUE(QTest::qWaitFor([&] { return experiments() == 0 && stereo() == 0; }, 1200)) << "the old pictures stop after the fade";
 	w.press(Qt::Key_Left);
-	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 20) << "round to the last";
+	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 32) << "round to the last";
+	w.press(Qt::Key_D);
+	EXPECT_EQ(w.playback.setting(QStringLiteral("visual")).toInt(), 32) << "retired key";
 	w.press(Qt::Key_N);
 	// A user resize can be newer than the desktop's last saved geometry.
 	const QSize normal(1037, 661);
@@ -1631,6 +1993,73 @@ TEST(Window, TheVisualsAreChosenByTheKeys) {
 	EXPECT_FALSE(w.playback.tap()->wanted());
 }
 
+// The meters of glass (VuMeters.qml), drawn on a graphics card only: their needles stand at the figure that is read, whatever the
+// size, and their lamps light at a jump to full scale and never because it is loud. (The meter there is without a card does the same.)
+TEST(Window, TheNeedlesPointAtWhatIsReadAndTheLampLightsAtPeaks) {
+	QQmlEngine engine;
+	QQmlComponent component(&engine, "Arietta", "VuMeters");
+	const std::unique_ptr<QQuickItem> meters(qobject_cast<QQuickItem*>(component.create()));
+	ASSERT_NE(meters, nullptr) << component.errorString().toStdString();
+	meters->setSize({1288, 725});
+	const auto needles = [&] {
+		QList<QQuickItem*> found;
+		for (auto* child : meters->childItems())
+			if (child->objectName() == QLatin1String("vuNeedle")) found << child;
+		return found;
+	}();
+	ASSERT_EQ(needles.size(), 2);
+	const auto read = [&](double left, double right, double peak_left = -20, double peak_right = -20) {
+		meters->setProperty("peaks", QVariant::fromValue(QList<qreal>{peak_left, peak_right}));
+		meters->setProperty("values", QVariant::fromValue(QList<qreal>{left, right}));
+	};
+	const auto degrees = [&](int which) { return needles[which]->property("angle").toDouble() * 180 / std::numbers::pi; };
+	// Linear in voltage from -20 VU, fifty degrees left of upright, to +3, as far right of it.
+	read(-20, 3);
+	EXPECT_NEAR(degrees(0), -50, 0.01);
+	EXPECT_NEAR(degrees(1), 50, 0.01);
+	read(0, 20 * std::log10(0.5));
+	EXPECT_NEAR(degrees(0), 18.574, 0.01);
+	EXPECT_NEAR(degrees(1), -50 + 0.4 / (std::pow(10, 0.15) - 0.1) * 100, 0.01);
+	read(-90, 12);
+	EXPECT_NEAR(degrees(0), -52, 0.7) << "at its pin";
+	EXPECT_NEAR(degrees(1), 52, 0.01) << "at its pin";
+	// Each figure is where the needle points at it, on both meters.
+	const std::function<void(QQuickItem*, QList<QQuickItem*>&)> words = [&](QQuickItem* item, QList<QQuickItem*>& found) {
+		if (item->property("text").isValid() && item->property("cx").isValid()) found << item;
+		for (auto* child : item->childItems()) words(child, found);
+	};
+	QList<QQuickItem*> all;
+	words(meters.get(), all);
+	for (const auto& [vu, figure] : {std::pair{-20, "20"}, {-10, "10"}, {-7, "7"}, {-5, "5"}, {-3, "3"}, {-2, "2"}, {-1, "1"}, {0, "0"}, {1, "+1"}, {2, "+2"}, {3, "+3"}}) {
+		read(vu, vu);
+		int there = 0;
+		for (auto* word : all) {
+			if (word->property("text").toString() != QLatin1String(figure)) continue;
+			const double x = word->property("cx").toDouble() - 653, y = 1022 - word->property("cy").toDouble();
+			if (std::hypot(x, y) < 500) continue;                      // (20 of the hundred, on the scale below)
+			EXPECT_NEAR(std::atan2(x, y) * 180 / std::numbers::pi, degrees(0), 0.01) << figure;
+			++there;
+		}
+		EXPECT_EQ(there, 2) << figure;
+	}
+	const auto lamp = [&](int which) { return needles[which]->property("lamp").toDouble(); };
+	const auto lights = [&](int which) { return QTest::qWaitFor([&] { return lamp(which) > 0.5; }, 200); };
+	// Loud all the time, at full scale: no lamp. (The first of it is a jump.)
+	read(1, -6, -0.1, -0.1);
+	EXPECT_TRUE(lights(0));
+	for (int i = 0; i < 400; ++i) read(1 + 0.4 * (i % 3), -6 + 0.4 * (i % 3), -0.1, -0.1);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return lamp(0) == 0 && lamp(1) == 0; }, 1500));
+	for (int i = 0; i < 40; ++i) read(1 + 0.4 * (i % 3), -6 + 0.4 * (i % 3), -0.1, -0.1);
+	EXPECT_FALSE(lights(0)) << "loud, and no jump";
+	read(1, 0, -0.1, -6);
+	EXPECT_FALSE(lights(1)) << "a jump that stays below full scale";
+	read(1, -6, -0.1, -20);
+	read(1, 0, -0.1, -0.2);
+	EXPECT_TRUE(lights(1)) << "a jump to full scale";
+	EXPECT_EQ(lamp(0), 0) << "each its own";
+	ASSERT_TRUE(QTest::qWaitFor([&] { return lamp(1) == 0; }, 1500)) << "and out again, though it is still as loud";
+}
+
 TEST(Window, TheHomePageHasWhatWasPlayedAndAddedLately) {
 	Music music("window-home");
 	qputenv("ARIETTA_CD_DRIVES", "");
@@ -1693,6 +2122,196 @@ TEST(Window, TheHomePageHasWhatWasPlayedAndAddedLately) {
 	    << w.focus().toStdString();
 	w.press(Qt::Key_Space);
 	EXPECT_TRUE(QTest::qWaitFor([&] { return w.playback.trackId() == left.id; }, 5000));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// What is shown of a kind, wherever it is in the window: found by the name the page gives it.
+std::vector<QQuickItem*> shown_named(QQuickItem* from, const QString& name) {
+	std::vector<QQuickItem*> found;
+	if (!from || !from->isVisible()) return found;
+	if (from->objectName() == name) found.push_back(from);
+	for (QQuickItem* child : from->childItems())
+		for (QQuickItem* inside : shown_named(child, name)) found.push_back(inside);
+	return found;
+}
+
+// The home page's headings are calm (the signal's colour is for what matters), an album's name has two lines, and what
+// one goes on with has a picture of a size to see, two beside each other from the smallest window on.
+TEST(Window, TheHomePageHasRoomForNamesAndForWhatOneGoesOnWith) {
+	Music music("window-home-look");
+	music.put("Long Band - Music for Very Long Evenings and the Unreasonably Short Mornings after Them (2022)/01 - Song.wav", 1);
+	qputenv("ARIETTA_CD_DRIVES", "");
+	{
+		arietta::Library library(music.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(library, options);
+		int n = 0;
+		for (const arietta::AlbumRow& a : library.albums()) library.note_left(library.album_tracks(a.id).front().id, 600 + n++, 1500, false);
+	}
+	Window w(music, QStringLiteral("home"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	QObject* theme = w.engine.singletonInstance<QObject*>("Arietta", "Theme");
+	ASSERT_NE(theme, nullptr);
+	for (const QSize& size : {QSize(1280, 800), QSize(900, 560)}) {
+		SCOPED_TRACE(size.width());
+		w.window->resize(size);
+		w.settle(300);
+		int headings = 0;
+		std::function<void(QQuickItem*)> look = [&](QQuickItem* item) {
+			if (!item->isVisible()) return;
+			const QString text = item->property("text").toString();
+			if (text == "Go on" || text == "Added lately") {
+				++headings;
+				EXPECT_EQ(item->property("color").value<QColor>(), theme->property("paper").value<QColor>()) << text.toStdString();
+			}
+			if (text.startsWith("Music for Very Long") && item->property("lineCount").isValid() && item->parentItem()->parentItem()->objectName() == "homeAlbum")
+				EXPECT_EQ(item->property("lineCount").toInt(), 2);
+			for (QQuickItem* child : item->childItems()) look(child);
+		};
+		look(w.window->contentItem());
+		EXPECT_EQ(headings, 2);
+		const auto tiles = shown_named(w.window->contentItem(), "homeAlbum");
+		EXPECT_EQ(tiles.size(), 3u);
+		const auto going = shown_named(w.window->contentItem(), "goingOn");
+		ASSERT_EQ(going.size(), 1u);
+		EXPECT_EQ(going.front()->property("columns").toInt(), 2);
+		std::vector<QQuickItem*> entries;
+		for (QQuickItem* child : going.front()->childItems())
+			if (child->isVisible() && child->height() > 0) entries.push_back(child);
+		ASSERT_EQ(entries.size(), 3u);
+		EXPECT_GE(entries[0]->height(), 72);
+		EXPECT_EQ(entries[0]->y(), entries[1]->y());
+		EXPECT_GE(entries[1]->x(), entries[0]->x() + entries[0]->width());
+		EXPECT_LE(entries[1]->x() + entries[1]->width(), going.front()->width() + 1);
+	}
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// An artist's picture is the cover of one of their own albums, the first by year that has one; where none has, their
+// first letters. Only the tiles in view ask for theirs, whatever the library holds.
+TEST(Window, AnArtistHasThePictureOfAnAlbumOfTheirs) {
+	Music music("window-artists");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	const auto picture = [&](const char* album, QColor colour) {
+		QImage image(60, 60, QImage::Format_RGB32);
+		image.fill(colour);
+		ASSERT_TRUE(image.save(QString::fromStdString((music.dir / "music" / album / "cover.png").generic_string())));
+	};
+	music.put("Many Band - Plain (2001)/01 - Song.wav", 0.2);          // (no picture)
+	music.put("Many Band - Blue (2005)/01 - Song.wav", 0.2);
+	music.put("Many Band - Green (2009)/01 - Song.wav", 0.2);
+	picture("Many Band - Blue (2005)", Qt::blue);
+	picture("Many Band - Green (2009)", Qt::green);
+	qint64 blue = 0;
+	{
+		arietta::Library library(music.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(library, options);
+		for (const arietta::AlbumRow& a : library.albums())
+			if (a.title == "Blue") blue = a.id;
+	}
+	ASSERT_GT(blue, 0);
+	Window w(music, QStringLiteral("artists"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	// A list of names, unless the listener wants tiles; that is kept.
+	EXPECT_EQ(shown_named(w.window->contentItem(), "artistRows").size(), 1u);
+	EXPECT_TRUE(shown_named(w.window->contentItem(), "artistTiles").empty());
+	EXPECT_TRUE(shown_named(w.window->contentItem(), "artistPicture").empty());
+	ASSERT_TRUE(w.tab_to(QStringLiteral("row: Key Band, 1 album  ·  2 tracks"))) << w.focus().toStdString();
+	w.press(Qt::Key_Down);
+	EXPECT_EQ(w.focus().toStdString(), "row: Many Band, 3 albums  ·  3 tracks");
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Tiles"))) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	w.settle(100);
+	EXPECT_TRUE(shown_named(w.window->contentItem(), "artistRows").empty());
+	EXPECT_EQ(w.playback.setting(QStringLiteral("artistsAs")).toString().toStdString(), "tiles");
+	const auto pictures = [&] {
+		std::map<std::string, std::string> of;
+		for (QQuickItem* p : shown_named(w.window->contentItem(), "artistPicture")) of[p->property("name").toString().toStdString()] = p->property("source").toString().toStdString();
+		return of;
+	};
+	auto of = pictures();
+	ASSERT_EQ(of.size(), 3u);
+	EXPECT_TRUE(of["Many Band"].starts_with("image://cover/" + std::to_string(blue) + "?")) << of["Many Band"];
+	EXPECT_EQ(of["Key Band"], "");
+	// The keys: one stop, the arrows from tile to tile, Enter.
+	ASSERT_TRUE(w.tab_to(QStringLiteral("row: Key Band, 1 album  ·  2 tracks"))) << w.focus().toStdString();
+	w.press(Qt::Key_Right);
+	EXPECT_EQ(w.focus().toStdString(), "row: Many Band, 3 albums  ·  3 tracks");
+	w.press(Qt::Key_Return);
+	EXPECT_EQ(w.heading(), "Many Band");
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	EXPECT_EQ(w.focus().toStdString(), "row: Many Band, 3 albums  ·  3 tracks");
+	// The composers too.
+	EXPECT_EQ(w.library.coverOfPerson(w.library.composers()->value(0, "personId").toLongLong(), true), "");
+	// A picture that comes with the next scan is shown.
+	picture("Key Band - Key Album (2020)", Qt::red);
+	w.library.rescan();
+	EXPECT_TRUE(QTest::qWaitFor([&] { return pictures()["Key Band"].starts_with("image://cover/"); }, 15000));
+	// Ten thousand artists: the tiles in view, and few more.
+	QVector<QVariantList> people;
+	for (int i = 0; i < 10000; ++i) people.push_back({(qint64)(100000 + i), QStringLiteral("Band %1").arg(i), 1, 1});
+	w.library.artists()->reset(people);
+	w.settle(300);
+	const auto tiles = shown_named(w.window->contentItem(), "artistTiles");
+	ASSERT_EQ(tiles.size(), 1u);
+	EXPECT_EQ(tiles.front()->property("count").toInt(), 10000);
+	const size_t made = shown_named(w.window->contentItem(), "artistPicture").size();
+	EXPECT_GE(made, 12u);
+	EXPECT_LE(made, 80u);
+	// (The window here has no provider of the library's pictures, main.cpp's: that alone may be said.)
+	EXPECT_TRUE(w.complaints.filter(QRegularExpression(QStringLiteral("^(?!.*Invalid image provider: image://cover).*$"))).isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The outputs in a frame, the one in use marked; what is to be known of players on the network, and where one is
+// added, beside the list where the window has room for both, else under it. Nothing runs out of the page.
+TEST(Window, TheOutputsAreInAFrameWithThePlayersBesideThem) {
+	Music music("window-outputs-frame");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("settings:output"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	(void)QTest::qWaitFor([&] { return !w.playback.listingOutputs(); }, 10000);
+	const auto rows = [&] {
+		w.playback.outputs()->reset({{"default", "", "The system's output", "", false, false}, {"pipewire", "a", "Speakers", "PCM to 96 kHz", false, false},
+		                             {"alsa", "b", "USB DAC", "PCM to 384 kHz, 32 bits, DSD64 to DSD256 as DSD", true, false}, {"network", "http://1", "Living room", "a player on the network", false, true}});
+	};
+	const auto marks = [&] {
+		std::vector<double> at;
+		std::function<void(QQuickItem*)> look = [&](QQuickItem* item) {
+			if (!item->isVisible()) return;
+			if (item->property("text").toString() == "In use" && item->property("caps").toBool()) at.push_back(item->mapToScene({}).y());
+			for (QQuickItem* child : item->childItems()) look(child);
+		};
+		look(w.window->contentItem());
+		return at;
+	};
+	for (const QSize& size : {QSize(1280, 800), QSize(900, 560), QSize(1920, 1080)}) {
+		SCOPED_TRACE(size.width());
+		w.window->resize(size);
+		rows();
+		w.settle(300);
+		const auto outputs = shown_named(w.window->contentItem(), "outputFrame"), players = shown_named(w.window->contentItem(), "playersFrame");
+		ASSERT_EQ(outputs.size(), 1u);
+		ASSERT_EQ(players.size(), 1u);
+		const QRectF list = outputs.front()->mapRectToScene(QRectF(0, 0, outputs.front()->width(), outputs.front()->height()));
+		const QRectF beside = players.front()->mapRectToScene(QRectF(0, 0, players.front()->width(), players.front()->height()));
+		if (size.width() > 900) {
+			EXPECT_EQ(list.top(), beside.top());
+			EXPECT_GT(beside.left(), list.right());
+			EXPECT_GT(list.width(), 540);
+		} else {
+			EXPECT_GT(beside.top(), list.bottom());
+			EXPECT_EQ(list.left(), beside.left());
+		}
+		EXPECT_LE(beside.right(), size.width() - 20);
+		EXPECT_LE(list.right(), size.width() - 20);
+		const auto at = marks();
+		ASSERT_EQ(at.size(), 1u);
+		EXPECT_GT(at.front(), list.top() + list.height() / 2 - 10) << "the third of four";
+		EXPECT_LT(at.front(), list.top() + 0.76 * list.height());
+	}
 	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
 }
 
@@ -2317,7 +2936,7 @@ TEST_P(NoWordIsCut, InAnyLanguage) {
 				for (const QString& word : wrong) where[word] << QStringLiteral("%1 %2 %3").arg(QString::fromLatin1(page)).arg(size.width()).arg(QString::fromLatin1(language));
 				// (To look at them all: a folder for a picture of each. Not of the outputs, which are the computer's own.)
 				const QString pictures = qEnvironmentVariable("ARIETTA_TEST_PICTURES"), name = QString::fromLatin1(page).replace(QRegularExpression(QStringLiteral("[: ]")), QStringLiteral("_"));
-				if (!pictures.isEmpty() && name != QStringLiteral("settings_output"))
+				if (!pictures.isEmpty() && !name.startsWith(QStringLiteral("settings_output")))
 					window->grabWindow().save(QStringLiteral("%1/%2-%3-%4.png").arg(pictures, name).arg(size.width()).arg(QString::fromLatin1(language)));
 			}
 		}
@@ -2334,6 +2953,13 @@ TEST_P(NoWordIsCut, InAnyLanguage) {
 			w.desktop.setMini(false);
 			continue;
 		}
+		// (The number a picture is kept under: 8 is the vectorscope, behind its warning, 32 needs a graphics card, and there is none here.)
+		const int picture = name.startsWith(QStringLiteral("visuals of ")) ? name.section(QLatin1Char(' '), 2, 2).toInt() : 0;
+		if (name.startsWith(QStringLiteral("visuals"))) {
+			Window before(music, QStringLiteral("albums"));
+			before.playback.setSetting(QStringLiteral("visual"), picture);
+			before.playback.setSetting(QStringLiteral("flicker"), name.contains(QStringLiteral("asked")) ? QString() : QStringLiteral("calm"));
+		}
 		Window w(music, name.section(QLatin1Char(' '), 0, 0));
 		ASSERT_NE(w.window, nullptr) << page << ":\n  " << joined(w.complaints).toStdString();
 		if (name.endsWith(QStringLiteral("as a table"))) w.library.setAlbumsView({{QStringLiteral("list"), true}});
@@ -2341,10 +2967,34 @@ TEST_P(NoWordIsCut, InAnyLanguage) {
 			w.library.setTracksView({{QStringLiteral("columns"), QStringList{QStringLiteral("artist"), QStringLiteral("album"), QStringLiteral("year"), QStringLiteral("length"), QStringLiteral("format"), QStringLiteral("rate"), QStringLiteral("bits"),
 			                                                                 QStringLiteral("rating"), QStringLiteral("plays"), QStringLiteral("played"), QStringLiteral("added")}}});
 		if (name.endsWith(QStringLiteral("with a profile"))) ASSERT_TRUE(w.playback.newEq(QStringLiteral("Headphones")));
+		// "Play straight to it", and what is said under it.
+		if (name.contains(QStringLiteral("straight way"))) {
+			arietta::DeviceCaps dac;
+			dac.id = "dac";
+			dac.name = "HD USB Audio Interface";
+			for (const uint32_t rate : {8000, 11025, 16000, 22050, 32000, 44100, 48000, 96000}) dac.rates.push_back(rate);
+			dac.max_bits = 32;
+			w.playback.setDirectWay([dac](const std::string&) { return dac; }, name.endsWith(QStringLiteral("louder")) ? 0.5 : 1.0);
+		}
+		// (What a player elsewhere is sent at the most. Nobody is at this address.)
+		if (name.endsWith(QStringLiteral("a network player"))) w.playback.chooseOutput(QStringLiteral("network"), QStringLiteral("http://127.0.0.1:9/player.xml"));
 		w.playback.playAlbum(1);
 		w.settle(100);
 		w.playback.togglePause();
+		if (name.contains(QStringLiteral("straight way"))) ASSERT_TRUE(QTest::qWaitFor([&] { return !w.playback.straight().isEmpty(); }));
+		if (name.endsWith(QStringLiteral("stopped"))) w.playback.stop();
+		// (What the bar says of the disc lies over the foot of the page, and goes by itself.)
+		if (picture) w.settle(300), w.playback.dismissMessage();
+		if (name.endsWith(QStringLiteral("popped out"))) {
+			w.window->setProperty("detached", true);
+			w.settle(200);
+			auto* floating = w.window->findChild<QQuickWindow*>(QStringLiteral("floatingVisual"));
+			ASSERT_TRUE(floating && floating->isVisible());
+			look(w, floating, page, {QSize(560, 315), floating->minimumSize()});
+			continue;
+		}
 		look(w, w.window, page, {QSize(1280, 800), QSize(900, 560)});
+		if (picture == 4) look(w, w.window, page, {QSize(965, 600), QSize(1000, 560)});
 	}
 	qputenv("ARIETTA_CD_DRIVES", "");
 	QStringList all;
@@ -2355,8 +3005,8 @@ TEST_P(NoWordIsCut, InAnyLanguage) {
 INSTANTIATE_TEST_SUITE_P(Window, NoWordIsCut,
                          ::testing::Values(Look{"Library", {"home", "albums", "albums as a table", "album:1", "tracks", "tracks:chosen", "tracks with every column", "folders", "search:key"}},
                                            Look{"Lists", {"artists", "artist:1", "composers", "playlists", "playlist:1", "rule", "radio", "radio:find:", "queue", "listening"}},
-                                           Look{"Playing", {"now", "lyrics", "visuals", "eq", "eq with a profile", "report", "disc", "disc:names", "mini"}},
-                                           Look{"Settings", {"rip", "names:1", "convert:album:1", "settings:general", "settings:library", "settings:output", "settings:sound", "settings:about"}}),
+                                           Look{"Playing", {"now", "now with a straight way", "now with a straight way, louder", "lyrics", "visuals asked", "visuals asked popped out", "visuals", "visuals of 8", "visuals of 4", "visuals of 4 popped out", "visuals of 6", "visuals of 6 popped out", "visuals of 7", "visuals of 32 stopped", "visuals popped out", "eq", "eq with a profile", "report", "disc", "disc:names", "mini"}},
+                                           Look{"Settings", {"rip", "names:1", "convert:album:1", "settings:general", "settings:library", "settings:output", "settings:output for a network player", "settings:sound", "settings:about"}}),
                          [](const auto& of) { return std::string(of.param.name); });
 
 // The window speaks the language chosen, at once; counted things are counted in English too.
@@ -2448,6 +3098,165 @@ TEST(Window, TheFramesTakeTheColoursOfTheLook) {
 	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "chooseTheme", Q_ARG(QVariant, QStringLiteral("system"))));
 	w.settle(50);
 	EXPECT_TRUE(w.desktop.frameColours().system);
+}
+
+// Which colour a cover has: the hue most of it is in, and how colourful it is; none for one without colour.
+TEST(CoverColour, IsTheHueMostOfTheCoverIsIn) {
+	const auto cover = [](const QColor& ground, const QColor& sign = QColor(), int side = 60) {
+		QImage image(300, 300, QImage::Format_RGB32);
+		image.fill(ground);
+		if (sign.isValid())
+			for (int y = 0; y < side; ++y)
+				for (int x = 0; x < side; ++x) image.setPixelColor(120 + x, 120 + y, sign);
+		return tone_of(image);
+	};
+	const auto degrees = [](const QVector3D& t) { return std::fmod(std::atan2(t.y(), t.x()) * 180 / M_PI + 360, 360.0); };
+	EXPECT_EQ(tone_of(QImage()), QVector3D());
+	for (const char* grey : {"#000000", "#050505", "#7F7F7F", "#FFFFFF", "#FBFBFA"}) EXPECT_LT(cover(QColor(QLatin1String(grey))).length(), 0.08) << grey;
+	// (The hues of OKLab: red 29 degrees, yellow 110, green 142, blue 264.)
+	EXPECT_NEAR(degrees(cover(Qt::red)), 29, 6);
+	EXPECT_NEAR(degrees(cover(Qt::yellow)), 110, 6);
+	EXPECT_NEAR(degrees(cover(Qt::green)), 142, 6);
+	EXPECT_NEAR(degrees(cover(Qt::blue)), 264, 6);
+	EXPECT_GT(cover(Qt::blue).length(), 0.8);
+	EXPECT_LE(cover(Qt::blue).length(), 1.0001);
+	// Arietta's own red is what means something: the ground keeps further away from it.
+	EXPECT_LT(cover(QColor(QStringLiteral("#FF5A36"))).length(), cover(Qt::blue).length());
+	// The average of blue and orange halves is mud; the cover is the colour there is more of.
+	QImage halves(300, 300, QImage::Format_RGB32);
+	halves.fill(QColor(QStringLiteral("#1A4FC0")));
+	for (int y = 0; y < 300; ++y)
+		for (int x = 0; x < 110; ++x) halves.setPixelColor(x, y, QColor(QStringLiteral("#E08020")));
+	EXPECT_NEAR(degrees(tone_of(halves)), 262, 12);
+	// A small sign on black colours the window a little, not as a red cover would.
+	const QVector3D sign = cover(Qt::black, Qt::red, 40);
+	EXPECT_LT(sign.length(), 0.5 * cover(Qt::red).length());
+}
+
+// Whatever the cover, on either ground: what is written can be read (WCAG 2.2: 4.5 : 1) and the red stands out
+// (3 : 1), and without a cover's colour, or with more contrast, the look is the plain one.
+TEST(Window, EveryCoversColourLeavesTheWordsReadable) {
+	Music music("window-tones");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	QObject* theme = w.engine.singletonInstance<QObject*>("Arietta", "Theme");
+	ASSERT_NE(theme, nullptr);
+	const auto colour = [&](const char* name) { return theme->property(name).value<QColor>(); };
+	const std::array<const char*, 4> grounds{"night", "deep", "panel", "raised"};
+	theme->setProperty("glide", 0);
+	const auto take = [&](const QVector3D& tone) {
+		theme->setProperty("tone", tone);
+		for (int i = 0; i < 100 && theme->property("tone").value<QVector3D>() != tone; ++i) QTest::qWait(5);
+		ASSERT_EQ(theme->property("tone").value<QVector3D>(), tone);
+	};
+	for (const bool light : {false, true}) {
+		theme->setProperty("light", light);
+		take({});
+		EXPECT_EQ(colour("night"), QColor(light ? QStringLiteral("#F5F2EB") : QStringLiteral("#131316")));
+		EXPECT_EQ(colour("dim"), QColor(light ? QStringLiteral("#5B5852") : QStringLiteral("#B3AEA4")));
+		EXPECT_EQ(colour("signal"), QColor(light ? QStringLiteral("#C9391A") : QStringLiteral("#FF5A36")));
+		for (int hue = 0; hue < 360; hue += 10)
+			for (const double length : {0.2, 0.6, 1.0}) {
+				take(QVector3D(float(length * std::cos(hue * M_PI / 180)), float(length * std::sin(hue * M_PI / 180)), 0));
+				const auto at = [&] { return ::testing::Message() << (light ? "light" : "dark") << ", hue " << hue << ", length " << length; };
+				for (const char* ground : grounds) {
+					EXPECT_GE(contrast_of(colour("paper"), colour(ground)), 7) << ground << " " << at();
+					EXPECT_GE(contrast_of(colour("dim"), colour(ground)), 4.49) << ground << " " << at();
+					EXPECT_GE(contrast_of(colour("signal"), colour(ground)), 3) << ground << " " << at();
+				}
+				// Where one is, in the rail, and the tabs of the panel beside what plays.
+				EXPECT_GE(contrast_of(colour("signal"), colour("deep")), 4) << at();
+				EXPECT_GE(contrast_of(colour("faint"), colour("night")), light ? 3.7 : 4.49) << at();
+				// The grounds stay the night's, or paper's: never as bright, or as dark, as the cover.
+				EXPECT_EQ(colour("night").lightnessF() > 0.5, light) << at();
+			}
+	}
+	theme->setProperty("light", false);
+	take({});
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The window takes the colour of the cover that plays: whole on "Now playing", a hint on the library's pages, none
+// where the listener wants it plain or more contrast.
+TEST(Window, TakesTheColourOfTheCoverThatPlays) {
+	Music music("window-cover-colour");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	QImage blue(200, 200, QImage::Format_RGB32);
+	blue.fill(QColor(QStringLiteral("#1A4FC0")));
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	QObject* theme = w.engine.singletonInstance<QObject*>("Arietta", "Theme");
+	ASSERT_NE(theme, nullptr);
+	const auto tone = [&] { return theme->property("tone").value<QVector3D>().length(); };
+	const auto comes_to = [&](double length) { return QTest::qWaitFor([&] { return std::abs(tone() - length) < 0.002; }, 5000); };
+	EXPECT_EQ(tone(), 0);
+	auto* cover = w.window->findChild<CoverColour*>(QStringLiteral("coverColour"));
+	ASSERT_NE(cover, nullptr);
+	const QString file = QString::fromStdString((music.dir / "blue.png").generic_string());
+	ASSERT_TRUE(blue.save(file));
+	cover->setFile(file);
+	const double whole = tone_of(blue).length();
+	EXPECT_TRUE(comes_to(0.38 * whole)) << tone();
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("now"))));
+	EXPECT_TRUE(comes_to(whole)) << tone();
+	ASSERT_TRUE(theme->setProperty("artTint", false));
+	EXPECT_TRUE(comes_to(0)) << tone();
+	ASSERT_TRUE(theme->setProperty("artTint", true));
+	EXPECT_TRUE(comes_to(whole)) << tone();
+	ASSERT_TRUE(theme->setProperty("more", true));
+	EXPECT_TRUE(comes_to(0)) << tone();
+	theme->setProperty("more", false);
+	EXPECT_TRUE(comes_to(whole)) << tone();
+	cover->setFile({});
+	EXPECT_TRUE(comes_to(0)) << tone();
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The page of an album is in that album's own colour, all of it, whether it plays or not, as a CD's page is in the
+// disc's; so are the pages opened from it for that album alone. Back on the albums it is a hint of what plays again.
+TEST(Window, AnAlbumsPageHasItsOwnColour) {
+	Music music("window-album-colour");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	QImage green(300, 300, QImage::Format_RGB32), blue(200, 200, QImage::Format_RGB32);
+	green.fill(QColor(QStringLiteral("#1E8A3C")));
+	blue.fill(QColor(QStringLiteral("#1A4FC0")));
+	ASSERT_TRUE(green.save(QString::fromStdString((music.dir / "music/Key Band - Key Album (2020)/cover.png").generic_string())));
+	qint64 album = 0;
+	{
+		arietta::Library library(music.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(library, options);
+		for (const arietta::AlbumRow& a : library.albums())
+			if (a.title == "Key Album" && !a.cover.empty()) album = a.id;
+	}
+	ASSERT_GT(album, 0) << "the album has no picture";
+	Window w(music, QStringLiteral("albums"), false, false, true);
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	QObject* theme = w.engine.singletonInstance<QObject*>("Arietta", "Theme");
+	ASSERT_NE(theme, nullptr);
+	const auto tone = [&] { return theme->property("tone").value<QVector3D>(); };
+	const auto comes_to = [&](const QVector3D& to) { return QTest::qWaitFor([&] { return (tone() - to).length() < 0.02; }, 5000); };
+	auto* played = w.window->findChild<CoverColour*>(QStringLiteral("coverColour"));
+	ASSERT_NE(played, nullptr);
+	const QString file = QString::fromStdString((music.dir / "blue.png").generic_string());
+	ASSERT_TRUE(blue.save(file));
+	played->setFile(file);
+	const QVector3D hint = 0.38f * tone_of(blue), own = tone_of(green);
+	EXPECT_TRUE(comes_to(hint)) << tone().x() << " " << tone().y();
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openAlbum", Q_ARG(QVariant, album)));
+	EXPECT_TRUE(comes_to(own)) << tone().x() << " " << tone().y();
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openNames", Q_ARG(QVariant, album), Q_ARG(QVariant, false), Q_ARG(QVariant, false)));
+	w.settle(600);
+	EXPECT_TRUE(comes_to(own)) << "the page of its names";
+	ASSERT_TRUE(theme->setProperty("more", true));
+	EXPECT_TRUE(comes_to({})) << "more contrast";
+	theme->setProperty("more", false);
+	EXPECT_TRUE(comes_to(own));
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("albums"))));
+	EXPECT_TRUE(comes_to(hint)) << tone().x() << " " << tone().y();
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
 }
 
 TEST(Window, TheAboutPartSaysWhichAriettaThisIs) {
@@ -3046,6 +3855,27 @@ TEST(Window, ADoubleClickOnAnAlbumPlaysItAndAsksNobody) {
 			EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
 		}
 	}
+	// The words typed above narrow the folder, and are gone in the next one.
+	{
+		Window w(music, QStringLiteral("folders"));
+		ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+		w.settle(200);
+		ASSERT_NE(text_saying(w.window->contentItem(), QStringLiteral("0 Deep")), nullptr);
+		ASSERT_TRUE(w.tab_to([](const QString& f) { return f.contains(QStringLiteral("Filter this folder")); })) << w.focus().toStdString();
+		for (const char c : std::string("nosuch")) QTest::keyClick(w.target(), c);
+		ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.folderFolders()->count() == 0; }));
+		w.settle(100);
+		EXPECT_NE(text_saying(w.window->contentItem(), QStringLiteral("Nothing here has these words")), nullptr);
+		w.press(Qt::Key_Escape);
+		ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.folderFolders()->count() > 0; }));
+		for (const char c : std::string("deep")) QTest::keyClick(w.target(), c);
+		ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.folderFolders()->count() == 1; }));
+		w.library.openFolder(w.library.folderFolders()->value(0, "key").toString());
+		w.settle(400);
+		EXPECT_EQ(w.library.folder().value(QStringLiteral("words")).toString(), QString());
+		EXPECT_EQ(text_saying(w.window->contentItem(), QStringLiteral("deep")), nullptr);
+		EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+	}
 	// A double click on a folder opens that folder, not what lies in the same place inside it.
 	{
 		Window w(music, QStringLiteral("folders"));
@@ -3620,6 +4450,20 @@ struct CdInTheWindow {
 		said = ("{\"releases\": [" + edition("rel-a", "Concerts for Piano and Orchestra Nos. 20, 21 and 23", "The Example Philharmonic", "1987", "DE", "The Example Label for Old and New Music", id, 100) + ", "
 		        + edition("rel-b", "Concerts for Piano and Orchestra Nos. 20, 21 and 23", "The Example Philharmonic", "1987", "US", "Example Label", id, 100) + "]}").toUtf8();
 	}
+	// Every album has a picture: a blue one.
+	void with_picture() {
+		QImage blue(64, 64, QImage::Format_RGB32);
+		blue.fill(QColor(QStringLiteral("#1A4FC0")));
+		QByteArray bytes;
+		QBuffer buffer(&bytes);
+		buffer.open(QIODevice::WriteOnly);
+		blue.save(&buffer, "PNG");
+		catalogue.answer = [this, bytes](const QString& path) -> std::pair<int, QByteArray> {
+			if (path.startsWith("/ws/2/discid/")) return {200, said};
+			if (path.startsWith("/caa/")) return {200, bytes};
+			return {404, "{\"error\": \"Not Found\"}"};
+		};
+	}
 	// A disc MusicBrainz does not know, and so many albums it might be.
 	void unknown_among(int albums) {
 		QString all;
@@ -3726,6 +4570,341 @@ TEST(Window, EverythingOnTheCdsPageIsReached) {
 		EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
 	}
 }
+
+// A CD's page looks as an album's does: its name in the head, the title large, the picture as wide as an album's; and
+// the window takes the colour of the disc's own picture there, also when the names and the picture come only then.
+TEST(Window, TheCdsPageIsAsAnAlbumsAndInItsColour) {
+	Music music("window-cd-look");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	QObject* theme = w.engine.singletonInstance<QObject*>("Arietta", "Theme");
+	const auto tone = [&] { return theme->property("tone").value<QVector3D>().length(); };
+	const auto comes_to = [&](double length) { return QTest::qWaitFor([&] { return std::abs(tone() - length) < 0.002; }, 5000); };
+	sized(w, 1280, 800);
+	CdInTheWindow cd(w, "window-cd-look");
+	cd.known();
+	cd.with_picture();
+	cd.shown();
+	EXPECT_EQ(w.heading(), QStringLiteral("CD"));
+	ASSERT_TRUE(QTest::qWaitFor([&] { return !cd.discs->pictureFile().isEmpty(); }, 5000));
+	const double whole = tone_of(QImage(cd.discs->pictureFile())).length();
+	ASSERT_GT(whole, 0.3);
+	EXPECT_TRUE(comes_to(whole)) << tone();                          // (nothing plays: it is the disc's own)
+	// On the pages of the disc over it too, and gone with them.
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openRip"));
+	w.settle(500);
+	EXPECT_TRUE(comes_to(whole)) << tone();
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("albums"))));
+	EXPECT_TRUE(comes_to(0)) << tone();
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The small picture of what plays leads to where it is from: an album's to its album, a CD's to the CD, with the song
+// in view; and where the disc is in no drive any more, to "Now playing". So do the mini player's and the large one.
+TEST(Window, ThePictureOfWhatPlaysLeadsToItsCd) {
+	Music music("window-cd-cover");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	const cd_test::Disc image = cd_test::write_disc("window-cd-cover", std::vector<cd_test::Track>(24, cd_test::Track{"Piece", "", 160}), "A Long Disc", "Band");
+	qputenv("ARIETTA_CD_DRIVES", QByteArray(image.cue.c_str()));
+	Window w(music, QStringLiteral("home"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	sized(w, 1280, 720);
+	w.discs.lookNow();
+	ASSERT_TRUE(w.discs.present());
+	const auto place = [&] { return w.window->property("place").toString(); };
+	// Pressed by the pointer, in the middle of the button of that name.
+	const auto press_on = [&](QQuickWindow* in, const QString& name) {
+		QQuickItem* button = nullptr;
+		std::function<void(QQuickItem*)> look = [&](QQuickItem* item) {
+			if (!item || button || !item->isVisible()) return;
+			QAccessibleInterface* a = QAccessible::queryAccessibleInterface(item);
+			if (a && a->isValid() && item->isEnabled() && a->role() == QAccessible::Button && a->text(QAccessible::Name) == name && item->width() > 0) button = item;
+			for (QQuickItem* child : item->childItems()) look(child);
+		};
+		look(in->contentItem());
+		if (button) QTest::mouseClick(in, Qt::LeftButton, Qt::NoModifier, button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+		w.settle(300);
+		return button != nullptr;
+	};
+	w.discs.play(20);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.playing() && w.playback.discTrack() == 20; }, 8000));
+	w.playback.togglePause();
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.paused(); }, 3000));
+	w.settle();
+	ASSERT_TRUE(press_on(w.window, QStringLiteral("Open the CD")));
+	EXPECT_EQ(place(), QStringLiteral("disc"));
+	QQuickItem* list = nullptr;
+	for (QQuickItem* item : w.window->findChildren<QQuickItem*>())
+		if (item->isVisible() && item->inherits("QQuickListView") && item->property("count").toInt() == 24) list = item;
+	ASSERT_NE(list, nullptr);
+	EXPECT_EQ(list->property("currentIndex").toInt(), 20);
+	const auto* song = list->property("currentItem").value<QQuickItem*>();
+	ASSERT_NE(song, nullptr);
+	EXPECT_GT(share_in_view(song), 0.99);
+	// The album's name beside it, by the keys.
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("home"))));
+	w.settle();
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Open the CD A Long Disc"))) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	EXPECT_EQ(place(), QStringLiteral("disc"));
+	// From "Now playing", and its first step ("the file").
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("now"))));
+	w.settle(300);
+	ASSERT_TRUE(press_on(w.window, w.playback.sourceWords()));
+	EXPECT_EQ(place(), QStringLiteral("disc"));
+	// From the mini player.
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("home"))));
+	w.desktop.setMini(true);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.mini->isVisible() && !w.window->isVisible(); }, 3000));
+	w.settle();
+	ASSERT_TRUE(press_on(w.mini, QStringLiteral("Open the CD")));
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.window->isVisible(); }, 3000));
+	EXPECT_EQ(place(), QStringLiteral("disc"));
+	// Taken out: its page has nothing to show, "Now playing" has.
+	qputenv("ARIETTA_CD_DRIVES", "");
+	w.discs.lookNow();
+	ASSERT_FALSE(w.discs.present());
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("home"))));
+	w.settle();
+	ASSERT_TRUE(press_on(w.window, QStringLiteral("Now playing")));
+	EXPECT_EQ(place(), QStringLiteral("now"));
+	// An album's picture opens the album, as ever.
+	w.playback.playAlbum(1, 0);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.playing() && w.playback.albumId() > 0; }, 5000));
+	w.playback.togglePause();
+	w.settle();
+	ASSERT_TRUE(press_on(w.window, QStringLiteral("Open the album")));
+	EXPECT_EQ(w.library.album().value(QStringLiteral("albumId")).toLongLong(), w.playback.albumId());
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+	for (const char* end : {".cue", ".bin"}) fs::remove(fs::path(image.cue).replace_extension(end));
+}
+
+// The name at the top leads to Home, by the pointer and by the keys.
+TEST(Window, TheNameAtTheTopLeadsHome) {
+	Music music("window-logo");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	const auto place = [&] { return w.window->property("place").toString(); };
+	QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, QPoint(60, 30));
+	w.settle();
+	EXPECT_EQ(place(), QStringLiteral("home"));
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("queue"))));
+	w.settle();
+	ASSERT_TRUE(w.tab_to(QStringLiteral("button: Arietta, to the home page"))) << w.focus().toStdString();
+	w.press(Qt::Key_Space);
+	EXPECT_EQ(place(), QStringLiteral("home"));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The bar has the way to the device in a word or two and the device's name, which alone may be cut; the whole line is
+// what a screen reader says of it. "Now playing" is laid out alike whether it shows the way or the song's words.
+TEST(Window, TheWayInShortInTheBarAndOnePanelBesideTheTrack) {
+	Music music("window-short-way");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("now"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	EXPECT_EQ(w.playback.pathShort(), QString());
+	w.playback.playAlbum(1, 0);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.playing() && !w.playback.pathText().isEmpty(); }, 5000));
+	w.playback.togglePause();
+	w.settle(200);
+	const int before = (int)w.playback.pathStages().size();
+	const auto words = [&](int changes) { return changes == 0 ? QStringLiteral("sent unchanged") : changes == 1 ? QStringLiteral("1 change") : QStringLiteral("%1 changes").arg(changes); };
+	EXPECT_EQ(w.playback.pathShort(), words(before)) << w.playback.pathText().toStdString();
+	ASSERT_TRUE(w.playback.newEq(QStringLiteral("Phones")));
+	w.playback.setEqBand(0, QStringLiteral("bell"), 1000, -6, 1.4, true);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.pathStages().size() == before + 1; }, 5000)) << w.playback.pathText().toStdString();
+	EXPECT_EQ(w.playback.pathShort(), words(before + 1));
+	w.settle(100);
+	auto* line = w.window->findChild<QQuickItem*>(QStringLiteral("pathLine"));
+	ASSERT_NE(line, nullptr);
+	QString shown;
+	for (const QQuickItem* child : line->childItems()) {
+		if (!child->inherits("QQuickText")) continue;
+		shown += child->property("text").toString();
+	}
+	EXPECT_EQ(shown, w.playback.pathShort() + QStringLiteral("  ·  ") + w.playback.pathDevice());
+	bool said = false;
+	for (QQuickItem* child : line->childItems())
+		if (QAccessibleInterface* a = QAccessible::queryAccessibleInterface(child); a && a->isValid()) said = said || a->text(QAccessible::Description).startsWith(w.playback.pathText());
+	EXPECT_TRUE(said) << "the whole line is not said";
+	// The panel.
+	for (const QSize& size : {QSize(2560, 1400), QSize(1920, 1050), QSize(1280, 800), QSize(900, 560)}) {
+		SCOPED_TRACE(size.width());
+		w.window->resize(size);
+		double widths[2] = {};
+		for (const bool lyrics : {false, true}) {
+			auto* panel = w.window->findChild<QQuickItem*>(QStringLiteral("besideTrack"));
+			ASSERT_NE(panel, nullptr);
+			ASSERT_TRUE(QMetaObject::invokeMethod(panel->parentItem(), "chooseWords", Q_ARG(QVariant, lyrics)));
+			w.settle(150);
+			EXPECT_EQ(panel->parentItem()->property("showWords").toBool(), lyrics);
+			widths[lyrics] = panel->width();
+		}
+		EXPECT_GE(widths[0], 270);
+		EXPECT_EQ(widths[0], widths[1]);
+	}
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The way to a player elsewhere on the network, in the language of the window: made of facts, so none of the engine's
+// English is left on the page. What is certain is said first, what nobody here can see once.
+// (ARIETTA_TEST_PICTURES=FOLDER keeps a picture of the page in each language.)
+TEST(Window, TheWayToAPlayerOnTheNetworkIsSaidInTheWindowsLanguage) {
+	Music music("window-network-way");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	fake::Renderer device({.name = "Shelf Player"});
+	Window w(music, QStringLiteral("now"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	std::vector<uint8_t> noise(44100 * 4 * 60);
+	for (size_t i = 0; i < noise.size(); ++i) noise[i] = (uint8_t)(i * 7 + i / 311 % 13);
+	const QUrl file = QUrl::fromLocalFile(QString::fromStdString(test_files::write_file("window-network-way.wav", test_files::wav(2, 44100, 16, noise))));
+	w.playback.chooseOutput(QStringLiteral("network"), QString::fromStdString(device.description()));
+	w.playback.open({file});
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.playing() && w.playback.position() > 0.3; }, 8000)) << w.playback.message().toStdString();
+	struct Said {
+		const char *language, *way, *why, *louder;
+	};
+	const Said all[] = {
+	    {"en", "every sample unchanged to Shelf Player over the network (WAV, 44.1 kHz, 16 bits); its own program plays it from there, and may change the rate or the level, which cannot be seen from here",
+	     "The bars are lit when the device gets exactly what is in the file. The player is sent exactly that. What it hands to its loudspeakers only the player knows, so they are not lit.", "to Shelf Player over the network (WAV, 44.1 kHz, 16 bits, with dither); "},
+	    {"de", "jedes Sample unverändert über das Netzwerk an Shelf Player (WAV, 44,1 kHz, 16 Bit); dort spielt es dessen eigenes Programm ab und kann dabei Abtastrate oder Pegel ändern, was von hier aus nicht zu sehen ist",
+	     "Die Balken leuchten, wenn das Gerät genau das bekommt, was in der Datei steht. Der Player bekommt genau das. Was er an seine Lautsprecher weitergibt, weiß nur er selbst, darum leuchten sie nicht.", "über das Netzwerk an Shelf Player (WAV, 44,1 kHz, 16 Bit, mit Dither); "},
+	    {"hr", "svaki uzorak nepromijenjen putuje mrežom do reproduktora Shelf Player (WAV, 44,1 kHz, 16 bita); tamo ga reproducira njegov vlastiti program, koji može promijeniti frekvenciju uzorkovanja ili razinu, a to se odavde ne vidi",
+	     "Trake su upaljene kad uređaj dobiva točno ono što je u datoteci. Reproduktor dobiva točno to. Što prosljeđuje svojim zvučnicima, zna samo on, pa nisu upaljene.", "mrežom do reproduktora Shelf Player (WAV, 44,1 kHz, 16 bita, uz dither); "}};
+	for (const Said& said : all) {
+		SCOPED_TRACE(said.language);
+		w.languages.choose(QString::fromLatin1(said.language));
+		w.settle(400);
+		EXPECT_EQ(w.playback.devicePath(), QString::fromUtf8(said.way));
+		EXPECT_EQ(w.playback.exactWhy(), QString::fromUtf8(said.why));
+		EXPECT_EQ(w.playback.pathWords(), QString::fromUtf8(said.way));
+		EXPECT_TRUE(w.playback.pathText().startsWith("every sample unchanged to Shelf Player")) << "the engine's own, for the command line";
+		// (On the page a number stays with its unit.)
+		EXPECT_NE(shown_item(w.window->contentItem(), [&](QQuickItem* i) { return i->inherits("QQuickText") && i->property("text").toString().replace(QChar(0xA0), QChar(' ')) == QString::fromUtf8(said.way); }), nullptr) << "not on the page";
+		EXPECT_FALSE(w.playback.bitPerfect());
+		if (const QByteArray to = qgetenv("ARIETTA_TEST_PICTURES"); !to.isEmpty()) EXPECT_TRUE(w.window->grabWindow().save(QString::fromLocal8Bit(to) + QStringLiteral("/now-network-") + QLatin1String(said.language) + QStringLiteral(".png")));
+	}
+	w.playback.setVolumeDb(-6);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.pathShort() != QString() && !w.playback.ownVolume().isEmpty(); }, 8000));
+	for (const Said& said : all) {
+		SCOPED_TRACE(said.language);
+		w.languages.choose(QString::fromLatin1(said.language));
+		w.settle(200);
+		EXPECT_TRUE(w.playback.devicePath().startsWith(QString::fromUtf8(said.louder))) << w.playback.devicePath().toStdString();
+		EXPECT_FALSE(w.playback.exactWhy().contains(w.playback.devicePath()));
+	}
+	w.languages.choose(QStringLiteral("en"));
+	w.playback.stop();
+	// What it is sent at the most is chosen beside the output, for such a player alone.
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "showSettings", Q_ARG(QVariant, QStringLiteral("output"))));
+	w.settle(300);
+	EXPECT_NE(text_saying(w.window->contentItem(), QStringLiteral("Network player: sent at most")), nullptr);
+	EXPECT_NE(text_saying(w.window->contentItem(), QStringLiteral("48 kHz, 16 bits")), nullptr);
+	w.playback.chooseOutput(QStringLiteral("none"), QString());
+	w.settle(200);
+	EXPECT_EQ(text_saying(w.window->contentItem(), QStringLiteral("Network player: sent at most")), nullptr);
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+#ifdef ARIETTA_FAKE_ALSA_PLUGIN
+// Everything "Now playing", the bar and the mini player show of the way is in the window's language (path_words.h), while
+// the line for the command line and the phone stays the engine's. Six channels at 96 kHz through an equaliser and
+// crossfeed to a stand-in of two channels and 16 bits, turned down: most of what can happen at once.
+TEST(Window, TheSignalPathIsSaidInTheWindowsLanguage) {
+	Music music("window-path-words");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	FakeDevices devices("window-path-words", "pcm.arietta_fake_words { type arietta_fake  rates [ 44100 48000 ]  formats [ S16_LE ]  calls_itself \"Example DAC\" }\n");
+	const fs::path profile = music.dir / "Phones ParametricEQ.txt";
+	{
+		const std::string text = "Preamp: -3.0 dB\nFilter 1: ON PK Fc 1000 Hz Gain 2.0 dB Q 1.40\nFilter 2: ON PK Fc 4000 Hz Gain -1.0 dB Q 1.00\n";
+		std::FILE* f = std::fopen(profile.generic_string().c_str(), "wb");
+		std::fwrite(text.data(), 1, text.size(), f);
+		std::fclose(f);
+	}
+	std::vector<uint8_t> quiet(96000 * 6 * 3 * 40);
+	for (size_t i = 0; i < quiet.size(); i += 3) quiet[i] = (uint8_t)(i * 7 + i / 311 % 13);        // the lowest bits only
+	const QUrl file = QUrl::fromLocalFile(QString::fromStdString(test_files::write_file("window-path-words.wav", test_files::wav(6, 96000, 24, quiet))));
+	Window w(music, QStringLiteral("now"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.playback.chooseOutput(QStringLiteral("alsa"), QStringLiteral("arietta_fake_words"));
+	ASSERT_TRUE(w.playback.importEq(QUrl::fromLocalFile(QString::fromStdString(profile.generic_string()))));
+	w.playback.setCrossfeed(2);
+	w.playback.setLevelMode(2);
+	w.playback.setVolumeDb(-6);
+	w.playback.open({file});
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.playing() && w.playback.position() > 0.3 && w.playback.pathStages().size() >= 4 && w.playback.devicePath().contains(QStringLiteral("volume")); }, 10000))
+	    << w.playback.message().toStdString() << " / " << w.playback.pathText().toStdString();
+	w.playback.togglePause();
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.paused(); }, 3000));
+	const QString engine = w.playback.pathText(), source = w.playback.sourceText();
+	ASSERT_EQ(w.playback.pathKinds(), (QStringList{QStringLiteral("downmix"), QStringLiteral("eq"), QStringLiteral("crossfeed"), QStringLiteral("resample")})) << engine.toStdString();
+	struct Expected {
+		const char* language;
+		const char* file;
+		std::vector<const char*> stages;
+		const char* volume;
+		const char* device;
+		const char* not_levelled;      // the step on the page
+		const char* why;               // how the sentence about the bars begins
+		const char* changes;           // in the bar
+	};
+	const std::vector<Expected> all{
+	    {"en", "PCM_S24LE · 24-bit / 96 kHz · 6 ch (taken as 5.1)",
+	     {"5.1 mixed down to stereo by Arietta (without the bass effects channel, 7.7 dB lower so that it cannot clip)", "equalised by Arietta (\"Phones\", 2 filters, 3.0 dB lower so that what it raises cannot clip)",
+	      "crossfeed by Arietta (medium: 700 Hz, 6.0 dB; played 0.8 dB lower to make room for it)", "96 kHz resampled to 48 kHz by Arietta (flat to 21.8 kHz, nothing above 24 kHz)"},
+	     "volume -6.0 dB",
+	     "48 kHz to arietta_fake_words; not bit-perfect: \"arietta_fake_words\" is not a sound device but a filter or virtual output; volume -6.0 dB by Arietta, with noise-shaped dither to 16 bits; not checked yet: what ALSA's plugin “Example DAC” does with the samples",
+	     "not levelled: its loudness is not known", "The bars are lit when the device gets exactly what is in the file. Not here: Arietta changes the sound on its way (5.1 mixed down to stereo by Arietta (", "6 changes"},
+	    {"de", "PCM_S24LE · 24 Bit / 96 kHz · 6 Kan. (als 5.1 genommen)",
+	     {"5.1 von Arietta auf Stereo heruntergemischt (ohne den Basskanal, 7,7 dB leiser, damit nichts übersteuert)", "Ariettas Equalizer („Phones“, 2 Filter, 3,0 dB leiser, damit nichts übersteuert, was angehoben wird)",
+	      "Ariettas Crossfeed (mittel: 700 Hz, 6,0 dB; dafür 0,8 dB leiser gespielt)", "96 kHz von Arietta auf 48 kHz umgerechnet (linear bis 21,8 kHz, nichts über 24 kHz)"},
+	     "Lautstärke -6,0 dB",
+	     "48 kHz an arietta_fake_words; nicht bitgenau: „arietta_fake_words“ ist kein Audiogerät, sondern ein Filter oder eine virtuelle Ausgabe; Ariettas Lautstärke -6,0 dB, mit rauschgeformtem Dither auf 16 Bit; noch nicht geprüft: was das ALSA-Plugin „Example DAC“ mit den Samples macht",
+	     "nicht angeglichen: seine Lautheit ist nicht bekannt", "Die Balken leuchten, wenn das Gerät genau das bekommt, was in der Datei steht. Hier nicht: Arietta verändert den Ton unterwegs (5.1 von Arietta auf Stereo heruntergemischt (", "6 Änderungen"},
+	    {"hr", "PCM_S24LE · 24 bita / 96 kHz · 6 kan. (kao 5.1)",
+	     {"Arietta miješa 5.1 u stereo (bez bas kanala, 7,7 dB tiše, da se zvuk ne bi izobličio)", "Ariettin ekvilizator („Phones“, 2 filtra, 3,0 dB tiše, da se ne bi izobličilo ono što pojačava)", "Ariettin crossfeed (srednji: 700 Hz, 6,0 dB; zbog toga svira 0,8 dB tiše)",
+	      "Arietta preračunava 96 kHz na 48 kHz (bez slabljenja do 21,8 kHz, ništa iznad 24 kHz)"},
+	     "glasnoća -6,0 dB",
+	     "48 kHz na izlaz arietta_fake_words; nije bit-perfect: „arietta_fake_words“ nije zvučni uređaj, nego filtar ili virtualni izlaz; Ariettina glasnoća -6,0 dB, uz dither s oblikovanjem šuma na 16 bita; još nije provjereno: što ALSA-in dodatak „Example DAC“ radi s uzorcima",
+	     "glasnoća nije izjednačena: ne zna se koliko je pjesma glasna", "Trake su upaljene kad uređaj dobiva točno ono što je u datoteci. Ovdje ne: Arietta usput mijenja zvuk (Arietta miješa 5.1 u stereo (", "6 promjena"}};
+	// (On the page a number stays with its unit; a minus sign is the language's own.)
+	const auto plain = [](QString text) { return text.replace(QChar(0xA0), QLatin1Char(' ')).replace(QChar(0x2212), QLatin1Char('-')); };
+	const auto shown = [&](QQuickWindow* window, const QString& text) {
+		return shown_item(window->contentItem(), [&](QQuickItem* i) { return i->inherits("QQuickText") && plain(i->property("text").toString()) == text; }) != nullptr;
+	};
+	for (const Expected& said : all) {
+		SCOPED_TRACE(said.language);
+		w.languages.choose(QString::fromLatin1(said.language));
+		sized(w, 1920, 1080);
+		w.settle(400);
+		if (const QByteArray to = qgetenv("ARIETTA_TEST_PICTURES"); !to.isEmpty())
+			for (const auto& [width, height] : {std::pair{900, 560}, {1920, 1080}}) {
+				sized(w, width, height);
+				w.settle(200);
+				EXPECT_TRUE(w.window->grabWindow().save(QString::fromLocal8Bit(to) + QStringLiteral("/now-words-%1-%2.png").arg(QLatin1String(said.language)).arg(width)));
+			}
+		std::vector<QString> steps{QString::fromUtf8(said.file)};
+		for (const char* stage : said.stages) steps.push_back(QString::fromUtf8(stage));
+		steps.push_back(QString::fromUtf8(said.volume));
+		steps.push_back(QString::fromUtf8(said.device));
+		steps.push_back(QString::fromUtf8(said.not_levelled));
+		for (const QString& step : steps) EXPECT_TRUE(shown(w.window, step)) << "not on the page: " << step.toStdString();
+		QStringList way;
+		for (size_t i = 1; i <= said.stages.size(); ++i) way << steps[i];
+		way << QString::fromUtf8(said.not_levelled) << QString::fromUtf8(said.device);
+		EXPECT_EQ(plain(w.playback.pathWords()).toStdString(), way.join(QStringLiteral("; ")).toStdString());
+		EXPECT_TRUE(plain(w.playback.exactWhy()).startsWith(QString::fromUtf8(said.why))) << w.playback.exactWhy().toStdString();
+		EXPECT_EQ(w.playback.pathShort(), QString::fromUtf8(said.changes));
+		// What is asked for from elsewhere stays the engine's.
+		EXPECT_EQ(w.playback.pathText(), engine);
+		EXPECT_EQ(w.playback.sourceText(), source);
+	}
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+#endif
 
 // The list "Is it one of these?" says which albums it offers: their editions' words took all of its
 // width, and no row had a title.
@@ -4043,7 +5222,7 @@ TEST(Window, WhatNeedsALookOpensByTheKeys) {
 // A library folder the last scan could not reach offers to find it elsewhere; what is there is said
 // beside it, and "Use this place" (by the keys) makes it the folder's place.
 TEST(Window, AFolderThatCannotBeReachedIsFoundElsewhere) {
-	Music music("window-elsewhere");
+	Music music("window-elsewhere", true);
 	qputenv("ARIETTA_CD_DRIVES", "");
 	const fs::path old_place = music.dir / "music", new_place = music.dir / "moved";
 	fs::rename(old_place, new_place);
@@ -4146,6 +5325,99 @@ TEST(Window, AButtonThatOpensAListClosesItAgain) {
 	Window w(music, QStringLiteral("settings:general"));
 	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
 	toggles(w, QStringLiteral("Language"));
+}
+
+// What is chosen from a menu closes it, also where choosing it gives the menu another list: "Output settings…" shows a
+// page that lists the outputs anew, and the entry was gone before it had closed its menu.
+TEST(Window, AMenuClosesAtWhatIsChosenFromIt) {
+	Music music("window-menu-closes");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("home"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	auto* list = w.window->findChild<QObject*>(QStringLiteral("outputList"));
+	ASSERT_NE(list, nullptr);
+	const auto place = [&] { return w.window->property("place").toString(); };
+	// By the keys: the last entry, whatever outputs there are above it.
+	const auto choose_last = [&] {
+		QMetaObject::invokeMethod(list, "open");
+		w.settle();
+		ASSERT_TRUE(list->property("opened").toBool());
+		list->setProperty("currentIndex", list->property("count").toInt() - 1);
+		w.press(Qt::Key_Return);
+		w.settle(300);
+	};
+	choose_last();
+	EXPECT_EQ(place(), QStringLiteral("settings"));
+	EXPECT_FALSE(list->property("visible").toBool());
+	// By the pointer.
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("home"))));
+	QMetaObject::invokeMethod(list, "open");
+	w.settle();
+	QQuickItem* last = nullptr;
+	QMetaObject::invokeMethod(list, "itemAt", Q_RETURN_ARG(QQuickItem*, last), Q_ARG(int, list->property("count").toInt() - 1));
+	ASSERT_NE(last, nullptr);
+	QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, last->mapToScene(QPointF(last->width() / 2, last->height() / 2)).toPoint());
+	w.settle(300);
+	EXPECT_EQ(place(), QStringLiteral("settings"));
+	EXPECT_FALSE(list->property("visible").toBool());
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The players on the network answer seconds after the list of outputs is open. They come on top of it, and it grows
+// upwards: nothing that is shown already moves from under the pointer, and the keys stay where they are.
+TEST(Window, TheListOfOutputsDoesNotMoveWhenThePlayersAnswer) {
+	Music music("window-outputs");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("album:1"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	auto* list = w.window->findChild<QObject*>(QStringLiteral("outputList"));
+	ASSERT_NE(list, nullptr);
+	auto* rows = w.playback.outputs();
+	const auto show = [&](std::initializer_list<QVariantList> more) {
+		QVector<QVariantList> all{{"default", "", "The one in use", "", true, false}, {"pipewire", "a", "Speakers", "", false, false}, {"alsa", "b", "USB DAC", "", false, false}};
+		all.append(QVector<QVariantList>(more));
+		rows->reset(all);
+		w.settle();
+	};
+	const QVariantList first{"network", "http://1", "Living room", "", false, false}, second{"airplay", "2", "Kitchen", "", false, false};
+	show({});
+	QMetaObject::invokeMethod(list, "open");
+	w.settle();
+	show({});                                      // (whatever this computer listed meanwhile)
+	const auto places = [&] {
+		std::map<QString, double> at;
+		const int count = list->property("count").toInt();
+		for (int i = 0; i < count; ++i) {
+			QQuickItem* item = nullptr;
+			QMetaObject::invokeMethod(list, "itemAt", qReturnArg(item), i);
+			if (item) at[item->property("text").toString()] = item->mapToScene({}).y();
+		}
+		return at;
+	};
+	const auto highlighted = [&] {
+		QQuickItem* item = nullptr;
+		QMetaObject::invokeMethod(list, "itemAt", qReturnArg(item), list->property("currentIndex").toInt());
+		return item ? item->property("text").toString() : QString();
+	};
+	const auto before = places();
+	ASSERT_EQ(before.size(), 4u);
+	EXPECT_EQ(highlighted(), "The one in use");
+	QTest::keyClick(w.window, Qt::Key_Down);
+	w.settle();
+	EXPECT_EQ(highlighted(), "Speakers  ·  PipeWire");
+	show({first});
+	const auto one = places();
+	show({first, second});
+	const auto two = places();
+	ASSERT_EQ(two.size(), 6u);
+	for (const auto& [text, y] : before) {
+		EXPECT_NEAR(one.at(text), y, 0.5) << text.toStdString();
+		EXPECT_NEAR(two.at(text), y, 0.5) << text.toStdString();
+		EXPECT_LT(two.at("Living room  ·  UPnP"), y) << "above all that is on this computer";
+	}
+	EXPECT_NEAR(two.at("Living room  ·  UPnP"), one.at("Living room  ·  UPnP"), 0.5);
+	EXPECT_EQ(highlighted(), "Speakers  ·  PipeWire") << "the keys are where they were";
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
 }
 
 // Text fields have the usual menu: a ListenBrainz token copied from its page could not be pasted
@@ -4759,4 +6031,691 @@ TEST(Window, NotesOnAlbumsAndTracksAndWhatAPlaylistHasAlready) {
 	w.settle(200);
 	EXPECT_FALSE(chooser->property("opened").toBool());
 	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+namespace {
+
+// Forty-eight more tracks for the album of a test's music.
+void forty_eight_more(Music& music) {
+	for (int i = 10; i < 58; ++i) music.put("Key Band - Key Album (2020)/" + std::to_string(i) + " - Excerpt " + std::to_string(i) + ".wav", 0.1);
+	arietta::Library lib(music.db.toStdString());
+	arietta::ScanOptions options;
+	options.helper = ARIETTA_PROBE_PATH;
+	arietta::scan(lib, options);
+}
+
+// The list the keys are in.
+QQuickItem* list_of_the_keys(Window& w) {
+	QQuickItem* list = w.target()->activeFocusItem();
+	while (list && !list->property("chosenCount").isValid()) list = list->parentItem();
+	return list;
+}
+
+}  // namespace
+
+// What was searched for is found again whenever the library is read again (every two seconds of a
+// scan): the lists stay where they are.
+TEST(Window, SearchResultsStayWhereTheyAreWhenTheLibraryIsReadAgain) {
+	Music music("window-search-scan");
+	forty_eight_more(music);
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.press(Qt::Key_F, Qt::ControlModifier);
+	for (const char c : std::string("excerpt")) QTest::keyClick(w.target(), c);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.foundTracks()->count() == 48; }, 3000));
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith("row: ") && f.contains("Excerpt"); })) << w.focus().toStdString();
+	QPointer<QQuickItem> list = list_of_the_keys(w);
+	ASSERT_TRUE(list);
+	w.press(Qt::Key_End);
+	w.settle(300);
+	const double at = list->property("contentY").toDouble();
+	ASSERT_GT(at, 0);
+	const QString row = w.focus();
+	music.put("Key Band - Key Album (2020)/90 - Excerpt 90.wav", 0.1);
+	w.library.rescan();
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.foundTracks()->count() == 49; }, 8000));
+	w.settle(200);
+	EXPECT_NEAR(list->property("contentY").toDouble(), at, 45);
+	EXPECT_EQ(w.focus().toStdString(), row.toStdString());
+	// Other words: from the top.
+	w.press(Qt::Key_F, Qt::ControlModifier);
+	w.press(Qt::Key_A, Qt::ControlModifier);
+	for (const char c : std::string("excerpt 1")) QTest::keyClick(w.target(), c);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.foundTracks()->count() == 10; }, 3000));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// A folder that holds folders and tracks, from the keyboard: down from the last folder to the first
+// track and up again, and Tab round the window comes to the tracks.
+TEST(Window, AFoldersTracksAreReachedFromItsFolders) {
+	Music music("window-folder-both");
+	music.put("Mixed/Aa/01 - Inner A.wav", 0.2);
+	music.put("Mixed/Bb/01 - Inner B.wav", 0.2);
+	music.put("Mixed/01 - Loose One.wav", 0.2);
+	music.put("Mixed/02 - Loose Two.wav", 0.2);
+	{
+		arietta::Library lib(music.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(lib, options);
+	}
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("folders"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	for (int i = 0; i < 3 && !w.focus().contains(QStringLiteral("Folder Mixed")); ++i) {
+		ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("row: Folder ")); })) << w.focus().toStdString();
+		for (int down = 0; down < 4 && !w.focus().contains(QStringLiteral("Folder Mixed")); ++down) w.press(Qt::Key_Down);
+		if (w.focus().contains(QStringLiteral("Folder Mixed"))) break;
+		w.press(Qt::Key_Return);
+		w.settle(200);
+	}
+	ASSERT_EQ(w.focus(), QStringLiteral("row: Folder Mixed"));
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.focus() == QStringLiteral("row: Folder Aa"); })) << w.focus().toStdString();
+	w.press(Qt::Key_Down);
+	EXPECT_EQ(w.focus(), QStringLiteral("row: Folder Bb"));
+	w.press(Qt::Key_Down);
+	EXPECT_TRUE(w.focus().contains(QStringLiteral("Loose One"))) << w.focus().toStdString();
+	w.press(Qt::Key_Down);
+	EXPECT_TRUE(w.focus().contains(QStringLiteral("Loose Two"))) << w.focus().toStdString();
+	w.press(Qt::Key_Up);
+	w.press(Qt::Key_Up);
+	EXPECT_EQ(w.focus(), QStringLiteral("row: Folder Bb"));
+	// On with Tab, and round: the tracks are a stop too.
+	bool tracks = false;
+	QStringList stops;
+	for (int i = 0; i < 80 && !tracks; ++i) {
+		w.press(Qt::Key_Tab);
+		w.settle(5);
+		tracks = w.focus().contains(QStringLiteral("Loose"));
+		stops << w.focus();
+	}
+	EXPECT_TRUE(tracks) << "Tab went:\n  " << joined(stops).toStdString();
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The table's headings and the bar for the rows chosen lie over the rows: the row the keys are on is
+// never under them.
+TEST(Window, TheRowTheKeysAreOnIsNeverUnderTheHeadingsOrTheBar) {
+	Music music("window-under-bars");
+	forty_eight_more(music);
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("tracks"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.settle(200);
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("row: ")); })) << w.focus().toStdString();
+	QQuickItem* list = list_of_the_keys(w);
+	ASSERT_NE(list, nullptr);
+	const auto row = [&] {
+		const QQuickItem* now = qvariant_cast<QQuickItem*>(list->property("currentItem"));
+		return now ? now->mapRectToItem(list, now->boundingRect()) : QRectF();
+	};
+	const auto high = [&](const char* bar) {
+		const QQuickItem* i = qvariant_cast<QQuickItem*>(list->property(bar));
+		return i && i->isVisible() ? i->height() : 0.0;
+	};
+	w.press(Qt::Key_End);
+	w.settle(100);
+	for (int i = 0; i < 25; ++i) {
+		w.press(Qt::Key_Up);
+		w.settle(5);
+		ASSERT_GE(row().top(), high("headerItem") - 0.5) << i;
+	}
+	w.press(Qt::Key_Home);
+	w.settle(100);
+	for (int i = 0; i < 25; ++i) {
+		w.press(Qt::Key_Down, Qt::ShiftModifier);
+		w.settle(5);
+		ASSERT_LE(row().bottom(), list->height() - high("footerItem") + 0.5) << i;
+	}
+	EXPECT_GT(high("footerItem"), 0);
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// With Ctrl or Shift held a click chooses the row, also where it falls on a name that leads elsewhere.
+TEST(Window, AClickWithCtrlOnANameChoosesTheRow) {
+	Music music("window-ctrl-name");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("tracks"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.settle(200);
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("row: ")); })) << w.focus().toStdString();
+	QQuickItem* list = list_of_the_keys(w);
+	ASSERT_NE(list, nullptr);
+	ASSERT_EQ(list->property("chosenCount").toInt(), 0);
+	const QString page = w.heading();
+	int chosen = 0;
+	for (const auto& [row, words] : {std::pair{0, "Key Band"}, std::pair{1, "Key Album"}, std::pair{2, "2021"}}) {
+		QQuickItem* there = nullptr;
+		for (int i = 0; i < 3 && !there; ++i) {
+			QQuickItem* line = row_of(list, i);
+			if (!line || list->property("model").value<QObject*>() == nullptr) continue;
+			QQuickItem* name = text_saying(line, QString::fromLatin1(words));
+			if (name && !line->property("picked").toBool()) there = name;
+		}
+		ASSERT_NE(there, nullptr) << words;
+		QTest::mouseClick(w.target(), Qt::LeftButton, Qt::ControlModifier, there->mapToScene(QPointF(words == std::string("2021") ? there->width() - 6 : 6, there->height() / 2)).toPoint());
+		w.settle(50);
+		EXPECT_EQ(w.heading(), page) << words;
+		EXPECT_EQ(list->property("chosenCount").toInt(), ++chosen) << words;
+	}
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// An album's page keeps its place and what was chosen on it while another album is opened over it.
+TEST(Window, AnAlbumsPageKeepsItsPlaceUnderAnother) {
+	Music music("window-album-place");
+	forty_eight_more(music);
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openAlbum", Q_ARG(QVariant, album_called(w.library, QStringLiteral("Key Album")))));
+	w.settle(200);
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("row: 1. First")); })) << w.focus().toStdString();
+	QPointer<QQuickItem> list = list_of_the_keys(w);
+	ASSERT_TRUE(list);
+	w.press(Qt::Key_End);
+	for (int i = 0; i < 4; ++i) w.press(Qt::Key_Up, Qt::ShiftModifier);
+	w.settle(200);
+	ASSERT_EQ(list->property("chosenCount").toInt(), 5);
+	const double at = list->property("contentY").toDouble();
+	const int index = list->property("currentIndex").toInt();
+	ASSERT_GT(at, 0);
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openAlbum", Q_ARG(QVariant, album_called(w.library, QStringLiteral("Other Album")))));
+	w.settle(200);
+	ASSERT_EQ(w.library.albumTracks()->count(), 1);
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	w.settle(300);
+	ASSERT_TRUE(list);
+	EXPECT_EQ(list->property("count").toInt(), 50);
+	EXPECT_EQ(list->property("chosenCount").toInt(), 5);
+	EXPECT_EQ(list->property("currentIndex").toInt(), index);
+	EXPECT_NEAR(list->property("contentY").toDouble(), at, 1);
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// The queue: back from a page opened from it the keys are on the same row, and what its menu does is
+// done to the entry it was opened for, though the queue changed meanwhile.
+TEST(Window, TheQueueKeepsTheKeysAndItsMenuItsEntry) {
+	Music music("window-queue-keys");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("queue"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.playback.queueAlbum(album_called(w.library, QStringLiteral("Key Album")), false);
+	w.playback.queueAlbum(album_called(w.library, QStringLiteral("Other Album")), false);
+	auto* queue = w.playback.queue();
+	ASSERT_TRUE(QTest::qWaitFor([&] { return queue->count() == 3; }, 3000));
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("row: First")); })) << w.focus().toStdString();
+	w.press(Qt::Key_Down);
+	const QString row = w.focus();
+	ASSERT_TRUE(row.startsWith(QStringLiteral("row: Second"))) << row.toStdString();
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openAlbum", Q_ARG(QVariant, album_called(w.library, QStringLiteral("Other Album")))));
+	w.settle(200);
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	w.settle(200);
+	EXPECT_EQ(w.focus().toStdString(), row.toStdString());
+	w.press(Qt::Key_Menu);
+	for (int i = 0; i < 8 && w.focus() != QStringLiteral("menu item: Take out of the queue"); ++i) w.press(Qt::Key_Down);
+	ASSERT_EQ(w.focus(), QStringLiteral("menu item: Take out of the queue"));
+	w.playback.removeEntry(queue->value(0, "entryId").toULongLong());        // from a phone, say
+	ASSERT_TRUE(QTest::qWaitFor([&] { return queue->count() == 2; }, 3000));
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return queue->count() == 1; }, 3000));
+	EXPECT_EQ(queue->value(0, "title").toString(), QStringLiteral("Only"));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// Quitting while files are written asks about those, and then about changes on the page.
+TEST(Window, QuittingAsksAboutThePagesChangesAfterTheWork) {
+	Music music("window-quit-both");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("rule:unplayed"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.settle(200);
+	int quits = 0;
+	QObject::connect(&w.engine, &QQmlEngine::quit, &w.engine, [&] { ++quits; });
+	QObject* quit = w.window->findChild<QObject*>(QStringLiteral("quitQuestion"));
+	QObject* unkept = w.window->findChild<QObject*>(QStringLiteral("unkeptQuestion"));
+	ASSERT_NE(quit, nullptr);
+	ASSERT_NE(unkept, nullptr);
+	ASSERT_TRUE(QMetaObject::invokeMethod(quit, "ask", Q_ARG(QVariant, QStringLiteral("Files are being written."))));
+	w.settle(200);
+	QQuickItem* button = button_saying(qvariant_cast<QQuickItem*>(quit->property("contentItem")), QStringLiteral("Quit"));
+	ASSERT_NE(button, nullptr);
+	QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, middle_of(button));
+	w.settle(200);
+	EXPECT_TRUE(unkept->property("opened").toBool());
+	EXPECT_EQ(quits, 0);
+	ASSERT_TRUE(QMetaObject::invokeMethod(unkept, "answer", Q_ARG(QVariant, false)));
+	w.settle(100);
+	EXPECT_EQ(quits, 1);
+}
+
+// The numbers of an equaliser's filters: thousands as they are written, nothing taken that is no
+// number, and a filter is not changed by going through its fields.
+TEST(Window, AnEqualisersFieldsTakeWhatIsMeant) {
+	Music music("window-eq-numbers");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	const fs::path profile = music.dir / "Room ParametricEQ.txt";
+	{
+		std::FILE* f = std::fopen(profile.generic_string().c_str(), "wb");
+		const std::string text = "Preamp: -3.0 dB\nFilter 1: ON PK Fc 105.4 Hz Gain -3.25 dB Q 0.7071\nFilter 2: ON HSC Fc 8000 Hz Gain 2.0 dB Q 0.70\n";
+		std::fwrite(text.data(), 1, text.size(), f);
+		std::fclose(f);
+	}
+	Window w(music, QStringLiteral("albums"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	ASSERT_TRUE(w.playback.importEq(QUrl::fromLocalFile(QString::fromStdString(profile.generic_string()))));
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openEq"));
+	w.settle(300);
+	RowModel* bands = w.playback.eqBands();
+	ASSERT_TRUE(w.tab_to(QStringLiteral("field: Filter 1, frequency in Hz"))) << w.focus().toStdString();
+	// Gone through with Tab: every control of the rows has a name of its own, and nothing is changed.
+	QStringList stops;
+	for (int i = 0; i < 10; ++i) {
+		stops << w.focus();
+		w.press(Qt::Key_Tab);
+	}
+	EXPECT_EQ(QSet<QString>(stops.begin(), stops.end()).size(), stops.size()) << joined(stops).toStdString();
+	EXPECT_TRUE(stops.contains(QStringLiteral("button: Take out filter 1"))) << joined(stops).toStdString();
+	EXPECT_DOUBLE_EQ(bands->value(0, "hz").toDouble(), 105.4);
+	EXPECT_DOUBLE_EQ(bands->value(0, "gain").toDouble(), -3.25);
+	EXPECT_DOUBLE_EQ(bands->value(0, "q").toDouble(), 0.7071);
+	EXPECT_FALSE(w.playback.eqUnkept());
+	const auto type = [&](const char* text) {
+		EXPECT_TRUE(w.tab_to(QStringLiteral("field: Filter 1, frequency in Hz"))) << w.focus().toStdString();
+		w.press(Qt::Key_A, Qt::ControlModifier);
+		for (const char* c = text; *c; ++c) QTest::keyClick(w.target(), *c);
+		w.press(Qt::Key_Return);
+		return bands->value(0, "hz").toDouble();
+	};
+	EXPECT_DOUBLE_EQ(type("10k"), 10000);
+	EXPECT_DOUBLE_EQ(type("12,000"), 12000);
+	EXPECT_DOUBLE_EQ(type("1.5 kHz"), 1500);
+	EXPECT_DOUBLE_EQ(type("62.5"), 62.5);
+	EXPECT_DOUBLE_EQ(type("250 Hz"), 250);
+	EXPECT_DOUBLE_EQ(type("1-2"), 250);
+	EXPECT_DOUBLE_EQ(type(""), 250);
+	// The kinds are in the window's language.
+	EXPECT_NE(button_saying(w.window->contentItem(), QStringLiteral("high shelf")), nullptr);
+	w.languages.choose(QStringLiteral("de"));
+	w.settle(200);
+	EXPECT_EQ(button_saying(w.window->contentItem(), QStringLiteral("high shelf")), nullptr);
+	EXPECT_EQ(button_saying(w.window->contentItem(), QStringLiteral("bell")), nullptr);
+	w.languages.choose(QStringLiteral("en"));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// What came of a rip, or of writing files, is shown for that disc or album and for no other; and that
+// no database knows a track is said only where one was asked.
+TEST(Window, ResultsBelongToWhatTheyAreOf) {
+	Music music("window-results");
+	const cd_test::Disc one = cd_test::write_disc("window-results-one", {{"Song One", "", 300}, {"Song Two", "", 300}}, "First Disc", "Band");
+	const cd_test::Disc two = cd_test::write_disc("window-results-two", {{"Song Three", "", 450}}, "Second Disc", "Band");
+	qputenv("ARIETTA_CD_DRIVES", QByteArray(one.cue.c_str()));
+	Window w(music, QStringLiteral("rip"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.discs.lookNow();
+	ASSERT_TRUE(w.discs.present());
+	const auto shows = [&](const char* part) {
+		w.settle(100);
+		return shown_words(w.window->contentItem()).join(QStringLiteral(" | ")).contains(QString::fromLatin1(part));
+	};
+	w.ripper.start({{"folder", QUrl::fromLocalFile(QString::fromStdString((music.dir / "rips").generic_string())).toString()}, {"kind", "flac"}});
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.ripper.state().value("state").toString() != "working"; }, 40000));
+	ASSERT_EQ(w.ripper.state().value("state").toString(), "done") << w.ripper.state().value("problem").toString().toStdString();
+	EXPECT_TRUE(shows("Read twice, alike; no database was asked"));
+	EXPECT_FALSE(shows("no database knows it"));
+	qputenv("ARIETTA_CD_DRIVES", QByteArray(two.cue.c_str()));
+	w.discs.lookNow();
+	ASSERT_EQ(w.discs.title(), QStringLiteral("Second Disc"));
+	EXPECT_TRUE(shows("Second Disc"));
+	EXPECT_FALSE(shows("Read twice, alike"));
+	qputenv("ARIETTA_CD_DRIVES", "");
+	w.discs.lookNow();
+
+	const QVariantMap first{{"albumId", album_called(w.library, QStringLiteral("Key Album"))}}, other{{"albumId", album_called(w.library, QStringLiteral("Other Album"))}};
+	w.library.convert(first, {{"kind", "flac"}, {"folder", QString::fromStdString((music.dir / "copies").generic_string())}});
+	w.library.waitForConvert();
+	ASSERT_EQ(w.library.converting().value("state").toString(), "done");
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openConvert", Q_ARG(QVariant, first)));
+	EXPECT_TRUE(shows("2 files made."));
+	w.press(Qt::Key_Left, Qt::AltModifier);
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "openConvert", Q_ARG(QVariant, other)));
+	EXPECT_FALSE(shows("files made."));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// A server's pages from the keyboard: the keys go along from list to list, and back to the row left.
+TEST(Window, AServersListsHandTheKeysOn) {
+	Music music("window-server-keys");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	FakeCatalogue server;
+	keep_a_server(server, music);
+	Window w(music, QStringLiteral("server"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.servers.albums()->count() == 1; }, 5000));
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("row: Server Album")); })) << w.focus().toStdString();
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.servers.tracks()->count() == 2; }, 5000));
+	w.settle(200);
+	EXPECT_TRUE(w.focus().contains(QStringLiteral("Server Song"))) << w.focus().toStdString();
+	w.press(Qt::Key_Down);
+	EXPECT_TRUE(w.focus().contains(QStringLiteral("Server Second"))) << w.focus().toStdString();
+	w.servers.goBack();
+	w.settle(200);
+	EXPECT_TRUE(w.focus().startsWith(QStringLiteral("row: Server Album"))) << w.focus().toStdString();
+}
+
+// On the pictures' page the arrows are the next picture's, but not while the volume has the keys.
+TEST(Window, TheVolumeKeepsItsArrowsOnThePicturesPage) {
+	Music music("window-visuals-volume");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window(music, QStringLiteral("albums")).playback.setSetting(QStringLiteral("flicker"), QStringLiteral("calm"));
+	Window w(music, QStringLiteral("visuals"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	QQuickItem* page = shown_with(w.window->contentItem(), "names");
+	ASSERT_NE(page, nullptr);
+	const int picture = page->property("mode").toInt();
+	ASSERT_TRUE(w.tab_to(QStringLiteral("slider: Volume"))) << w.focus().toStdString();
+	w.press(Qt::Key_Left);
+	w.settle(100);
+	EXPECT_LT(w.playback.volumeDb(), 0);
+	EXPECT_EQ(page->property("mode").toInt(), picture);
+	w.press(Qt::Key_Escape);
+	w.press(Qt::Key_Right);
+	w.settle(100);
+	EXPECT_NE(page->property("mode").toInt(), picture);
+}
+
+// The code for the phone is dark on light in both looks: common readers find no other.
+TEST(Window, TheCodeForThePhoneIsDarkOnLight) {
+	Music music("window-code");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	for (const char* look : {"dark", "light"}) {
+		Window w(music, QStringLiteral("settings:general"));
+		ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+		w.playback.setSetting(QStringLiteral("theme"), QString::fromLatin1(look));
+		// (A door of the test's own, open to this computer alone.)
+		Remote remote(&w.playback, &w.library, QDir::tempPath() + QStringLiteral("/arietta-window-code"), 0, true);
+		w.engine.rootContext()->setContextProperty(QStringLiteral("remote"), &remote);
+		remote.setOn(true);
+		ASSERT_FALSE(remote.qr().isEmpty());
+		w.settle(300);
+		QQuickItem* code = nullptr;
+		const std::function<void(QQuickItem*)> find = [&](QQuickItem* i) {
+			if (i->property("modules").isValid() && i->property("cell").isValid()) code = i;
+			for (QQuickItem* c : i->childItems()) find(c);
+		};
+		find(w.window->contentItem());
+		ASSERT_NE(code, nullptr);
+		const auto grab = code->grabToImage();
+		ASSERT_TRUE(grab);
+		QSignalSpy ready(grab.data(), &QQuickItemGrabResult::ready);
+		if (ready.wait(3000)) {
+			const QImage image = grab->image();
+			EXPECT_GT(qGray(image.pixel(2, 2)), 200) << look;
+			// The corner of its first mark: the fifth module each way, behind four light ones.
+			const double cell = code->property("cell").toDouble() * image.width() / code->width();
+			EXPECT_LT(qGray(image.pixel((int)(4.5 * cell), (int)(4.5 * cell))), 60) << look;
+		} else ADD_FAILURE() << "not drawn: " << look;
+		w.engine.rootContext()->setContextProperty(QStringLiteral("remote"), &w.remote);
+	}
+}
+
+// A menu opened on a track plays that track, also where a filter comes to bear meanwhile (it played the one that had taken its
+// place), and what was typed for one folder does not follow into the next.
+TEST(Window, AFoldersFilterMovesNothingUnderItsMenuAndStaysInItsFolder) {
+	Music music("window-folder-filter");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("folders"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	QQuickItem* field = nullptr;
+	std::function<void(QQuickItem*)> look = [&](QQuickItem* item) {
+		if (item->isVisible() && item->property("hint").toString() == QStringLiteral("Filter this folder")) field = item;
+		for (QQuickItem* child : item->childItems()) look(child);
+	};
+	const auto into = [&](const QString& name) {
+		for (int i = 0; i < 4 && !w.library.folder().value("path").toString().endsWith(name); ++i) {
+			if (!w.tab_to([](const QString& f) { return f.startsWith(QStringLiteral("row: Folder ")); })) return false;
+			if (w.focus().contains(QStringLiteral("Folder Other"))) w.press(Qt::Key_Up);
+			w.press(Qt::Key_Return);
+			w.settle(200);
+		}
+		return w.library.folder().value("path").toString().endsWith(name);
+	};
+	ASSERT_TRUE(into(QStringLiteral("Key Album (2020)"))) << w.focus().toStdString();
+	look(w.window->contentItem());
+	ASSERT_NE(field, nullptr);
+	field->setProperty("text", QStringLiteral("Second"));
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.folderTracks()->count() == 1; }, 3000));
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.contains(QStringLiteral("Second")) && f.startsWith(QStringLiteral("row: ")); })) << w.focus().toStdString();
+	field->setProperty("text", QString());
+	QTest::keyClick(w.window, Qt::Key_F10, Qt::ShiftModifier);
+	ASSERT_EQ(w.library.folderTracks()->count(), 1) << "before the filter has come to bear";
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.library.folderTracks()->count() == 2; }, 3000));
+	w.settle();
+	w.press(Qt::Key_Return);
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.playing(); }, 3000));
+	EXPECT_EQ(w.playback.title(), QStringLiteral("Second"));
+	// The next folder begins without.
+	const QString key = w.library.folder().value("key").toString();
+	field->setProperty("text", QStringLiteral("Key"));
+	w.library.openFolder(key.section(QLatin1Char('/'), 0, 0).section(QLatin1Char('|'), 0, 0) + QStringLiteral("|Other Band - Other Album (2021)"));
+	w.settle(500);
+	EXPECT_EQ(w.library.folderTracks()->count(), 1);
+	EXPECT_TRUE(field->property("text").toString().isEmpty());
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// Two devices of one name are two entries: the keys stay on the one they were on when a player answers.
+TEST(Window, TheListOfOutputsTellsTwoOfOneNameApart) {
+	Music music("window-outputs-twice");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("album:1"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	auto* list = w.window->findChild<QObject*>(QStringLiteral("outputList"));
+	ASSERT_NE(list, nullptr);
+	QVector<QVariantList> all{{"default", "", "The one in use", "", true, false, false}, {"alsa", "a", "USB DAC", "", false, false, false}, {"alsa", "b", "USB DAC", "", false, false, false}};
+	const auto show = [&] { w.playback.outputs()->reset(all), w.settle(); };
+	show();
+	QMetaObject::invokeMethod(list, "open");
+	w.settle();
+	show();
+	QTest::keyClick(w.window, Qt::Key_Down);
+	QTest::keyClick(w.window, Qt::Key_Down);
+	w.settle();
+	const auto on = [&] {
+		QQuickItem* item = nullptr;
+		QMetaObject::invokeMethod(list, "itemAt", qReturnArg(item), list->property("currentIndex").toInt());
+		return item ? item->property("modelData").toMap().value(QStringLiteral("key")).toString() : QString();
+	};
+	ASSERT_EQ(on(), QStringLiteral("alsa|b"));
+	all.push_back({"cast", "c", "Kitchen", "", false, false, false});
+	show();
+	EXPECT_EQ(on(), QStringLiteral("alsa|b"));
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+namespace {
+QRectF on_screen(QQuickItem* item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); }
+QQuickItem* named_in(QQuickItem* item, const QString& name) {
+	if (item->objectName() == name && item->isVisible()) return item;
+	for (QQuickItem* child : item->childItems())
+		if (QQuickItem* found = named_in(child, name)) return found;
+	return nullptr;
+}
+}  // namespace
+
+// In a small window, by the keyboard: the straight way is reached with what it says (that it will be louder), a long list of outputs
+// follows the keys, and the words of a song can be read to their end with the buttons under them.
+TEST(Window, WhatTheKeysComeToIsInView) {
+	Music music("window-keys-in-view");
+	{
+		std::ofstream words(music.dir / "music/Key Band - Key Album (2020)/01 - First.lrc");
+		for (int i = 0; i < 80; ++i) words << "[00:" << (i < 10 ? "0" : "") << i % 60 << ".00]Line " << i << "\n";
+	}
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("now"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.window->resize(900, 560);
+	arietta::DeviceCaps dac;
+	dac.id = "dac", dac.name = "HD USB Audio Interface", dac.max_bits = 32;
+	for (const uint32_t rate : {8000, 44100, 48000, 96000}) dac.rates.push_back(rate);
+	w.playback.setDirectWay([dac](const std::string&) { return dac; }, 0.5);
+	w.playback.playAlbum(1);
+	w.settle(100);
+	w.playback.togglePause();
+	ASSERT_TRUE(QTest::qWaitFor([&] { return !w.playback.straight().isEmpty(); }));
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.endsWith(QStringLiteral(": Play straight to it")); })) << w.focus().toStdString();
+	QQuickItem* on = w.window->activeFocusItem();
+	const QString said = QAccessible::queryAccessibleInterface(on)->text(QAccessible::Description);
+	EXPECT_TRUE(said.contains(QStringLiteral("It will be louder"))) << said.toStdString();
+	QQuickItem* both = on->parentItem()->parentItem();
+	QQuickItem* flick = both;
+	while (flick && !flick->inherits("QQuickFlickable")) flick = flick->parentItem();
+	ASSERT_NE(flick, nullptr);
+	EXPECT_GE(on_screen(both).top(), on_screen(flick).top() - 1);
+	EXPECT_LE(on_screen(both).bottom(), on_screen(flick).bottom() + 1);
+
+	// The words.
+	ASSERT_TRUE(QTest::qWaitFor([&] { return w.playback.lyricsTimed(); }, 5000));
+	QQuickItem* list = nullptr;
+	ASSERT_TRUE(w.tab_to([](const QString& f) { return f.endsWith(QStringLiteral(": Lyrics")); }, true)) << w.focus().toStdString();
+	w.press(Qt::Key_Return);
+	w.settle(300);
+	list = named_in(w.window->contentItem(), QStringLiteral("words"));
+	ASSERT_NE(list, nullptr);
+	for (int i = 0; i < 40 && !list->hasActiveFocus(); ++i) w.press(Qt::Key_Tab);
+	ASSERT_TRUE(list->hasActiveFocus());
+	EXPECT_TRUE(w.focus().startsWith(QStringLiteral("row: Line "))) << w.focus().toStdString();
+	const double at = list->property("contentY").toDouble();
+	w.press(Qt::Key_PageDown);
+	EXPECT_GT(list->property("contentY").toDouble(), at + 100);
+	w.press(Qt::Key_Home);
+	EXPECT_LT(list->property("contentY").toDouble(), at + 10);
+	for (const char* name : {"sooner", "later"}) {
+		ASSERT_TRUE(w.tab_to(QStringLiteral("button: The lines a quarter of a second %1").arg(QLatin1String(name)))) << w.focus().toStdString();
+		w.settle(200);
+		EXPECT_GE(on_screen(w.window->activeFocusItem()).top(), on_screen(list).top()) << name;
+		EXPECT_LE(on_screen(w.window->activeFocusItem()).bottom(), on_screen(list).bottom()) << name;
+	}
+
+	// The outputs.
+	ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "showSettings", Q_ARG(QVariant, QStringLiteral("output"))));
+	(void)QTest::qWaitFor([&] { return !w.playback.listingOutputs(); }, 10000);
+	QVector<QVariantList> rows;
+	for (int i = 1; i <= 25; ++i) rows.push_back({"alsa", QString::number(i), QStringLiteral("Output %1").arg(i), "PCM to 96 kHz", i == 1, false, false});
+	w.playback.outputs()->reset(rows);
+	w.settle(300);
+	for (const int i : {8, 25}) {
+		ASSERT_TRUE(w.tab_to([&](const QString& f) { return f.endsWith(QStringLiteral(": Output %1").arg(i)); })) << w.focus().toStdString();
+		w.settle(100);
+		const QRectF row = on_screen(w.window->activeFocusItem());
+		EXPECT_GE(row.top(), 60) << i;
+		EXPECT_LE(row.bottom(), 560 - 90) << i;
+	}
+	EXPECT_TRUE(w.complaints.isEmpty()) << joined(w.complaints).toStdString();
+}
+
+// What is only there for another kind of output is not offered by the search (it led to a page without it).
+TEST(Window, SettingsSearchOffersOnlyWhatIsThere) {
+	Music music("window-settings-offered");
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QStringLiteral("settings:general"));
+	ASSERT_NE(w.window, nullptr);
+	const auto found = [&](const QString& word) {
+		if (!w.tab_to(QStringLiteral("field: Search settings"))) return -1;
+		w.target()->activeFocusItem()->setProperty("text", word);
+		w.settle(100);
+		QQuickItem* page = w.target()->activeFocusItem();
+		while (page && !page->property("hits").isValid()) page = page->parentItem();
+		return page ? (int)page->property("hits").toList().size() : -1;
+	};
+	EXPECT_EQ(found(QStringLiteral("all in one stream")), 0);
+	EXPECT_EQ(found(QStringLiteral("delay on the receiver")), 0);
+	EXPECT_GT(found(QStringLiteral("crossfeed")), 0);
+	w.playback.chooseOutput(QStringLiteral("network"), QStringLiteral("http://127.0.0.1:9/player.xml"));
+	w.settle(200);
+	EXPECT_GT(found(QStringLiteral("all in one stream")), 0);
+}
+
+// A screen reader gets the readings of Levels.
+TEST(Window, TheLevelsAreSaidToo) {
+	Music music("window-levels-said", true);
+	qputenv("ARIETTA_CD_DRIVES", "");
+	{
+		Window before(music, QString());
+		before.playback.setSetting(QStringLiteral("visual"), 4);
+		before.playback.setSetting(QStringLiteral("flicker"), QStringLiteral("calm"));
+	}
+	Window w(music, QStringLiteral("visuals"));
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	w.playback.playAlbum(1);
+	const auto said = [&] {
+		QQuickItem* item = named_in(w.window->contentItem(), QStringLiteral("levelsSaid"));
+		QAccessibleInterface* a = item ? QAccessible::queryAccessibleInterface(item) : nullptr;
+		return a ? a->text(QAccessible::Name) : QString();
+	};
+	static const QRegularExpression reading(QStringLiteral("^Peak, left: .?[0-9]+\\.[0-9] dB; Peak, right: .?[0-9]+\\.[0-9] dB; Loudness, the last 3 seconds: .?[0-9]+\\.[0-9] LUFS$"));
+	EXPECT_TRUE(QTest::qWaitFor([&] { return said().contains(reading); }, 4000)) << said().toStdString();
+}
+
+// Calm, the album's picture does not go on and off with songs of an eighth of a second; Lively, it is the one that plays.
+TEST(Window, ACalmAlbumChangesOnceASecondAtMost) {
+	Music music("window-album-calm");
+	for (const auto& [folder, colour] : {std::pair{"White", Qt::white}, {"Black", Qt::black}}) {
+		music.put(std::string(folder) + "/01 - Short.wav", 0.125);
+		QImage cover(300, 300, QImage::Format_RGB32);
+		cover.fill(colour);
+		ASSERT_TRUE(cover.save(QString::fromStdString((music.dir / "music" / folder / "cover.png").generic_string())));
+	}
+	{
+		arietta::Library lib(music.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(lib, options);
+	}
+	qputenv("ARIETTA_CD_DRIVES", "");
+	Window w(music, QString(), false, false, true);
+	ASSERT_NE(w.window, nullptr) << joined(w.complaints).toStdString();
+	QVariantList two;
+	{
+		arietta::Library lib(music.db.toStdString());
+		for (const arietta::AlbumRow& a : lib.albums())
+			for (const arietta::TrackRow& t : lib.album_tracks(a.id))
+				if (t.path.find("/White/") != std::string::npos || t.path.find("/Black/") != std::string::npos || t.path.starts_with("White/") || t.path.starts_with("Black/")) two.push_back((qint64)t.id);
+	}
+	ASSERT_EQ(two.size(), 2);
+	QVariantList many;
+	for (int i = 0; i < 60; ++i) many.append(two);
+	w.playback.setSetting(QStringLiteral("visual"), 6);
+	for (const bool lively : {false, true}) {
+		SCOPED_TRACE(lively);
+		w.playback.setSetting(QStringLiteral("flicker"), QStringLiteral("calm"));
+		ASSERT_TRUE(QMetaObject::invokeMethod(w.window, "show", Q_ARG(QVariant, QStringLiteral("visuals"))));
+		w.settle(300);
+		w.playback.property("sound").value<QObject*>()->setProperty("pace", lively ? QStringLiteral("fast") : QStringLiteral("calm"));
+		w.playback.playTracks(many, 0);
+		QQuickItem* sleeve = nullptr;
+		ASSERT_TRUE(QTest::qWaitFor([&] { return (sleeve = named_in(w.window->contentItem(), QStringLiteral("sleeve"))) && sleeve->property("there").toBool(); }, 4000));
+		QString last = sleeve->property("cover").toString();
+		int changes = 0;
+		QElapsedTimer time;
+		time.start();
+		while (time.elapsed() < 3500) {
+			w.settle(10);
+			const QString now = sleeve->property("there").toBool() ? sleeve->property("cover").toString() : QString();
+			changes += now != last;
+			last = now;
+		}
+		if (lively) {
+			EXPECT_GT(changes, 8);
+		} else {
+			EXPECT_LE(changes, 4);
+			EXPECT_GE(changes, 1);
+		}
+		w.playback.stop();
+	}
 }

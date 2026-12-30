@@ -9,16 +9,17 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
 
 #include "engine/windows_text.h"
-#include "engine/m3u.h"
 #include "library/probe.h"
 #include "library/walk.h"
 
@@ -38,6 +39,12 @@ constexpr size_t kMostRoots = MAXIMUM_WAIT_OBJECTS - 1;
 // request is refused as such a system refuses it, with the request marked as pending.
 bool refused_for_tests(const std::string& root) {
 	const char* given = std::getenv("ARIETTA_TEST_WATCH_REFUSED");
+	return given && root == given;
+}
+
+// And one on a file system that takes the request and then answers it with a failure.
+bool fails_for_tests(const std::string& root) {
+	const char* given = std::getenv("ARIETTA_TEST_WATCH_FAILS");
 	return given && root == given;
 }
 
@@ -85,6 +92,7 @@ struct Watched {
 			return false;
 		}
 		waiting = ReadDirectoryChangesW(folder, buffer, sizeof buffer, TRUE, kWhat, nullptr, &asked, nullptr);
+		if (waiting && fails_for_tests(root)) CancelIoEx(folder, &asked);
 		return waiting;
 	}
 };
@@ -103,7 +111,7 @@ bool matters(const std::wstring& inside, bool& folder_maybe, const std::string& 
 	}
 	const std::string name = path.substr(from);
 	std::error_code ec;
-	if (is_audio_file(name) || is_image_file(name) || is_cue_file(name) || is_playlist_file(name)) {
+	if (watched_name(name)) {
 		// What came or changed is there to be read (a watch may report a folder by the name it had
 		// before it was moved out of the library).
 		return action == FILE_ACTION_REMOVED || action == FILE_ACTION_RENAMED_OLD_NAME || fs::exists(fs::path(root) / fs::path(path), ec);
@@ -128,12 +136,13 @@ struct FolderWatch::Impl {
 	std::condition_variable settled;
 	std::vector<std::string> roots;
 	uint64_t asked = 0, done = 0;
-	bool stop = false;
+	std::atomic<bool> stop{false};
 	State state;
 
 	// The thread's own.
 	std::vector<std::unique_ptr<Watched>> watched;
 	std::vector<std::string> watched_roots, unreachable;
+	std::map<std::string, int> failures;           // answers in a row that were none, of each library folder
 
 	// Opens a watch for every library folder that has none (and closes those of folders that are
 	// no longer among them), and counts the folders. Every folder is gone through each time the
@@ -147,9 +156,14 @@ struct FolderWatch::Impl {
 		size_t refused = 0, folders = 0;
 		const std::set<std::string> all(watched_roots.begin(), watched_roots.end());
 		for (const std::string& root : watched_roots) {
+			if (stop) return;
 			std::error_code ec;
 			if (!fs::is_directory(root, ec)) {
 				unreachable.push_back(root);
+				continue;
+			}
+			if (const auto failed = failures.find(root); failed != failures.end() && failed->second >= 2) {
+				++refused;
 				continue;
 			}
 			std::unique_ptr<Watched> w;
@@ -181,7 +195,7 @@ struct FolderWatch::Impl {
 			try {
 				walk_folders(root, others, [&](const WalkedFolder&) {
 					++folders;
-					return true;
+					return !stop;
 				});
 			} catch (const std::exception&) {
 				// Nothing on a disk may end the program from this thread. The watch is there all the same.
@@ -199,10 +213,13 @@ struct FolderWatch::Impl {
 		DWORD got = 0;
 		w.waiting = false;   // its answer is taken now, whatever it is
 		if (!GetOverlappedResult(w.folder, &w.asked, &got, FALSE)) {
-			// The folder itself went away (or its drive did).
+			// The folder itself went away (or its drive did). Or its file system takes the request and cannot keep it:
+			// asked again at once each time, that would go through the whole folder for ever.
+			++failures[w.root];
 			again = true;
 			return true;
 		}
+		failures.erase(w.root);
 		bool counts = false;
 		if (got == 0) {
 			// More happened than fitted into the buffer.
@@ -250,6 +267,7 @@ struct FolderWatch::Impl {
 				if (stop) break;
 				if (asked != done) {
 					watched_roots = roots;
+					failures.clear();
 					acting_on = asked;
 					again = true;
 				}
@@ -320,15 +338,18 @@ FolderWatch::FolderWatch(std::function<void()> changed, Options options) : impl_
 }
 
 FolderWatch::~FolderWatch() {
+	stop();
+	if (impl_->thread.joinable()) impl_->thread.join();
+	if (impl_->wake) CloseHandle(impl_->wake);
+}
+
+void FolderWatch::stop() {
 	{
 		const std::lock_guard<std::mutex> lock(impl_->mutex);
 		impl_->stop = true;
+		impl_->settled.notify_all();
 	}
-	if (impl_->thread.joinable()) {
-		SetEvent(impl_->wake);
-		impl_->thread.join();
-	}
-	if (impl_->wake) CloseHandle(impl_->wake);
+	if (impl_->wake) SetEvent(impl_->wake);
 }
 
 bool FolderWatch::available() { return true; }

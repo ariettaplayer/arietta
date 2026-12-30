@@ -18,6 +18,7 @@ Item {
     id: page
     property var albumId: 0
     readonly property string heading: qsTr("Edit tags")
+    readonly property string ownPicture: library.coverOfAlbum(albumId)     // (the window is in its colour)
     signal kept(var albumId)           // done: the album the tracks are in now (its number may be another)
 
     property var names: ({})           // as the library has them now
@@ -54,7 +55,7 @@ Item {
     }
     Component.onCompleted: {
         load()
-        if (askAtOnce) plan = library.namesPlan(albumId)
+        if (askAtOnce) library.lookAtNames(albumId)
         if (lookUpAtOnce) lookUp()
     }
     Component.onDestruction: lookup.clear()
@@ -162,6 +163,7 @@ Item {
                 if ((now.tracks ?? []).length > 0 && JSON.stringify(now) !== JSON.stringify(page.names)) page.load()
             }
         }
+        function onNamesPlanned(album, plan) { if (album === page.albumId) page.plan = plan }
         function onNamesWritten(written, already, kept, stopped) {
             page.plan = null
             page.rereading = true
@@ -180,7 +182,7 @@ Item {
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: Theme.edge
         anchors.topMargin: 16
         contentHeight: all.implicitHeight + 24
         clip: true
@@ -327,7 +329,7 @@ Item {
                             anchors.fill: parent
                             anchors.margins: 1
                             visible: page.foundPicture.length > 0
-                            source: page.foundPicture.length > 0 ? "file://" + page.foundPicture : ""
+                            source: lookup.chosen.pictureUrl ?? ""
                             sourceSize.width: 192
                             sourceSize.height: 192
                             fillMode: Image.PreserveAspectFit
@@ -386,7 +388,7 @@ Item {
                     onClicked: {
                         page.outcome = ""
                         page.outcomeKept = []
-                        page.plan = library.namesPlan(page.albumId)
+                        library.lookAtNames(page.albumId)
                     }
                 }
                 Label2 {

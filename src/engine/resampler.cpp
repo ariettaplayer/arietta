@@ -148,13 +148,15 @@ std::vector<double> intermediate_phase(const std::vector<double>& symmetric) {
 Resampler::Resampler(unsigned channels, uint32_t in_rate, uint32_t out_rate, const Options& options)
 	: Resampler(channels, in_rate, out_rate, options, 0.0, false) {}
 
-Resampler::Resampler(unsigned channels, uint32_t in_rate, uint32_t out_rate, const Options& options, double content_hz, bool alone)
+Resampler::Resampler(unsigned channels, uint32_t in_rate, uint32_t out_rate, const Options& options, double content_hz, bool alone, double removed_hz)
 	: channels_(channels), in_rate_(in_rate), out_rate_(out_rate) {
 	if (channels == 0 || channels > 64 || in_rate == 0 || out_rate == 0) return;
 	// (Above the lower half rate the filter may only reach when the rate goes up, and then not
 	// into the copy of what it keeps; where an earlier step left nothing above `content_hz`, up to
 	// the first copy of that.)
-	const double highest = content_hz > 0 ? (in_rate - content_hz) / (std::min(in_rate, out_rate) / 2.0)
+	// And going down where a later step removes all above `removed_hz`: as far as what comes back lies above that.
+	const double highest = removed_hz > 0 && out_rate < in_rate ? (out_rate - removed_hz) / (out_rate / 2.0)
+	                     : content_hz > 0 ? (in_rate - content_hz) / (std::min(in_rate, out_rate) / 2.0)
 	                                      : out_rate > in_rate ? 2.0 - options.pass : 1.0;
 	if (!(options.pass > 0 && options.pass < options.stop && options.stop <= highest + 1e-12)) return;
 	const uint32_t common = std::gcd(in_rate, out_rate);
@@ -240,6 +242,29 @@ Resampler::Resampler(unsigned channels, uint32_t in_rate, uint32_t out_rate, con
 }
 
 void Resampler::in_two_steps(const Options& options) {
+	// Far down (384 or 768 kHz to 44.1): first to twice the rate asked for, through a short filter that is flat to where
+	// the one asked for stops, and then with that one. The long filter run at the high rate, and higher still for the
+	// step up below, took longer than the music lasts.
+	if ((uint64_t)out_rate_ * 2 < in_rate_ && out_rate_ <= UINT32_MAX / 2) {
+		const uint32_t middle = out_rate_ * 2;
+		Options down;
+		down.pass = stop_hz_ / (middle / 2.0);
+		down.stop = (middle - stop_hz_) / (middle / 2.0);
+		down.stop_db = options.stop_db;
+		down.minimum_phase = down.intermediate_phase = false;
+		first_.reset(new Resampler(channels_, in_rate_, middle, down, 0.0, true, stop_hz_));
+		second_.reset(new Resampler(channels_, middle, out_rate_, options, 0.0, true));
+		if (first_->valid() && second_->valid()) {
+			minimum_ = second_->minimum_;
+			intermediate_ = second_->intermediate_;
+			per_phase_ = first_->per_phase_ + second_->per_phase_;
+			valid_ = true;
+			reset();
+			return;
+		}
+		first_.reset();
+		second_.reset();
+	}
 	// The whole number k that costs least to run (multiplications for each frame that comes in)
 	// with both tables within bounds. The first step is filtered at the band asked for, in Hz; the
 	// second flat to where the first stops and gone from the first copy of that at the rate k times.

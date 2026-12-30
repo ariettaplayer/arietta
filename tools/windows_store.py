@@ -14,8 +14,9 @@ stand-ins are used, for trying the package only:
     Windows with "Developer Mode" on (Settings, System, For developers), in PowerShell, in OUT.folder:
         Add-AppxPackage -Register AppxManifest.xml
 
-The Store takes no version that begins with 0, and wants 0 as the fourth number: 0.6.4 is 1.6.4.0 there, 1.0.0
-will be 2.0.0.0.
+The Store takes no version that begins with 0, and wants 0 as the fourth number: 1.0.0 is 1.0.0.0 there. A package of
+a version before that, for trying it only, is 1.6.4.0 for 0.6.4: nothing of the kind may ever be submitted, since the
+Store and Windows take it for newer than 1.0.0 (such a trial is removed before 1.0.0 is installed).
 """
 import argparse
 import os
@@ -38,7 +39,7 @@ PICTURES = [('StoreLogo', 50, 50, 50), ('StoreLogo.scale-200', 100, 100, 100), (
 
 def store_version(version):
     first, second, third = (int(n) for n in version.split('.'))
-    return f'{first + 1}.{second}.{third}.0'
+    return f'{max(first, 1)}.{second}.{third}.0'
 
 
 def manifest(name, publisher, publisher_name, display_name):

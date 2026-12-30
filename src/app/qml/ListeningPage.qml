@@ -152,7 +152,7 @@ Item {
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: Theme.edge
         anchors.topMargin: 16
         contentHeight: all.implicitHeight + 24
         clip: true
@@ -423,6 +423,14 @@ Item {
                                           : qsTr("A record is kept of what you listen to: what, when and for how long."))
                                  : (since ? qsTr("No record is kept of what you listen to; what is shown is from before.") : qsTr("No record is kept of what you listen to.")))
                       + (page.kept || since ? " " + qsTr("The record is in Arietta's library on this computer and goes nowhere else.") : "")
+            }
+            Label2 {
+                readonly property var services: (listenbrainz.on ? ["ListenBrainz"] : []).concat(lastfm.on ? ["Last.fm"] : [])
+                visible: services.length > 0
+                Layout.fillWidth: true
+                Layout.maximumWidth: 860
+                wrapMode: Text.Wrap
+                text: qsTr("Whatever is kept here, what you listen to is also sent to the service you connected: %1.").arg(services.join(", "))
             }
             Flow {
                 Layout.fillWidth: true

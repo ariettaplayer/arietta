@@ -90,6 +90,7 @@ public:
 	int largest = 24;
 	std::map<int32_t, Fault> faults;       // by the disc's own sector
 	arietta::DriveIdentity who{"TEST", "FAKE DRIVE", "1.0"};
+	double q_takes = 0.003;                 // seconds a command for the sub-channel alone takes
 	int q_shift = 0;                       // gives the Q of a sector this far away
 	int own_control = 0;                   // a control of its own in the Q's first four bits (from own_control_from on)
 	int own_control_from = 1;              // the first track it does that for
@@ -270,7 +271,7 @@ public:
 
 	bool read_q(int32_t lsn, uint8_t q[12]) override {
 		++commands;
-		now_ += 0.003;
+		now_ += q_takes;
 		return make_q(lsn + q_shift, q);
 	}
 
@@ -324,6 +325,9 @@ public:
 		return out;
 	}
 	const RipDisc& disc() const { return disc_; }
+
+	// Other luck than the usual.
+	void seed(unsigned with) { chance_.seed(with); }
 
 private:
 	int in_a_row_ = 0, hollow_from_ = 0, hollow_n_ = 0, hollow_count_ = 0;

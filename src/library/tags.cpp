@@ -451,13 +451,18 @@ int rating_from_text(const std::string& written) {
 }
 
 bool read_tags(const std::string& path, Tags& t, FileAudio* audio, std::vector<Picture>* pictures, std::string* error, bool* has_picture) {
-	t = Tags{};
 	// Opened to be read and nothing else (given a name, TagLib asks to write first).
 	TagLib::FileStream stream(path.c_str(), true);
+	return read_tags(stream, t, audio, pictures, error, has_picture);
+}
+
+bool read_tags(TagLib::IOStream& stream, Tags& t, FileAudio* audio, std::vector<Picture>* pictures, std::string* error, bool* has_picture) {
+	t = Tags{};
 	if (!stream.isOpen()) {
 		if (error) *error = "the file cannot be opened";
 		return false;
 	}
+	stream.seek(0);                    // (some of TagLib's readers begin where the stream stands)
 	TagLib::FileRef ref(&stream, true, TagLib::AudioProperties::Average);
 	if (ref.isNull() || !ref.file() || !ref.file()->isValid()) {
 		if (error) *error = "not a kind of file whose tags can be read, or damaged";

@@ -29,4 +29,21 @@ inline bool seek_on(std::FILE* f, uint64_t by) {
 #endif
 }
 
+inline bool seek_to_end(std::FILE* f) {
+#ifdef _WIN32
+	return _fseeki64(f, 0, SEEK_END) == 0;
+#else
+	return fseeko(f, 0, SEEK_END) == 0;
+#endif
+}
+
+// Where it is; below 0: nobody can say.
+inline int64_t told(std::FILE* f) {
+#ifdef _WIN32
+	return (int64_t)_ftelli64(f);
+#else
+	return (int64_t)ftello(f);
+#endif
+}
+
 }  // namespace arietta

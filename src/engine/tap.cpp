@@ -18,6 +18,8 @@ namespace {
 constexpr double kKeep = 20000.0 / 44100.0;
 // The copy's rate is the stream's, halved while that leaves at least this.
 constexpr double kLowestRate = 32000.0;
+// The wide copy's, which has all that is to be seen up to 40 kHz.
+constexpr double kLowestWide = 88200.0;
 
 float le_s16(const uint8_t* p) { return (float)(int16_t)(uint16_t)(p[0] | (p[1] << 8)) * (1.0f / 32768.0f); }
 float le_s32(const uint8_t* p) {
@@ -98,9 +100,18 @@ double TapFeed::rate_for(const AudioFormat& fmt) {
 	return rate;
 }
 
+double TapFeed::wide_rate_for(const AudioFormat& fmt) {
+	const double least = rate_for(fmt);
+	if (least == 0) return 0;
+	double rate = fmt.kind == SampleKind::DSD ? fmt.rate / 8.0 : (double)fmt.rate;
+	while (rate / 2 >= kLowestWide) rate /= 2;
+	return rate > least ? rate : 0;
+}
+
 TapFeed::TapFeed(const AudioFormat& fmt) : fmt_(fmt) {
 	rate_ = rate_for(fmt);
 	if (rate_ == 0) return;
+	wide_rate_ = wide_rate_for(fmt);
 	const uint32_t ch = fmt.channels;
 
 	// What of each channel goes to the left and to the right.
@@ -151,9 +162,14 @@ TapFeed::TapFeed(const AudioFormat& fmt) : fmt_(fmt) {
 		delay_ += (double)(8 * (reach_ - 1) - middle) / fmt.rate;
 		rate = fmt.rate / 8.0;
 	}
+	wide_delay_ = delay_;
 	while (rate > rate_ * 1.5) {
-		halvers_.push_back({Halver(rate, kKeep * rate_), Halver(rate, kKeep * rate_)});
+		// (What comes before the wide copy leaves whole what that is to show.)
+		const bool wide = wide_rate_ > 0 && rate > wide_rate_ * 1.5;
+		const double keep = kKeep * (wide ? wide_rate_ : rate_);
+		halvers_.push_back({Halver(rate, keep), Halver(rate, keep)});
 		delay_ += halvers_.back()[0].delay_seconds();
+		if (wide) wide_after_ = halvers_.size(), wide_delay_ = delay_;
 		rate /= 2;
 	}
 }
@@ -164,7 +180,8 @@ void TapFeed::reset() {
 	if (!last_.empty()) std::fill(last_.begin(), last_.end(), fmt_.silence_byte());
 }
 
-void TapFeed::run(const uint8_t* data, size_t bytes, std::vector<float>& left, std::vector<float>& right) {
+void TapFeed::run(const uint8_t* data, size_t bytes, std::vector<float>& left, std::vector<float>& right,
+                  std::vector<float>* wide_left, std::vector<float>* wide_right) {
 	if (rate_ == 0) return;
 	const uint32_t ch = fmt_.channels;
 	const size_t frame = fmt_.frame_bytes();
@@ -235,10 +252,14 @@ void TapFeed::run(const uint8_t* data, size_t bytes, std::vector<float>& left, s
 		}
 	}
 
-	for (auto& stage : halvers_) {
+	for (size_t stage = 0; stage < halvers_.size(); ++stage) {
+		if (stage == wide_after_ && wide_rate_ > 0 && wide_left && wide_right) {
+			wide_left->insert(wide_left->end(), a_[0].begin(), a_[0].end());
+			wide_right->insert(wide_right->end(), a_[1].begin(), a_[1].end());
+		}
 		for (int side = 0; side < 2; ++side) {
 			b_[side].clear();
-			stage[(size_t)side].run(a_[side].data(), a_[side].size(), b_[side]);
+			halvers_[stage][(size_t)side].run(a_[side].data(), a_[side].size(), b_[side]);
 			a_[side].swap(b_[side]);
 		}
 	}
@@ -262,13 +283,11 @@ void Tap::want(bool wanted) {
 	// with what is written next; switched off, it is let go of.
 	started_ = false;
 	stretch_ = 0;
-	have_ = 0;
 	seen_.clear();
 	if (!wanted) {
 		feed_.reset();
-		std::vector<float>().swap(left_);
-		std::vector<float>().swap(right_);
-		size_ = 0;
+		copy_ = {};
+		wide_ = {};
 		return;
 	}
 	const size_t frame = fmt_.frame_bytes();
@@ -339,16 +358,11 @@ void Tap::fresh_stretch(double at) {
 	if (!feed_) feed_ = std::make_unique<TapFeed>(fmt_);
 	else feed_->reset();
 	if (feed_->rate() == 0) return;
-	const size_t size = (size_t)(kSeconds * feed_->rate());
-	if (size != size_) {
-		size_ = size;
-		left_.assign(size_, 0.0f);
-		right_.assign(size_, 0.0f);
-	}
+	copy_.begin((size_t)(kSeconds * feed_->rate()));
+	wide_.begin((size_t)(kSeconds * feed_->wide_rate()));
 	stretch_ = ++stretches_;
 	started_ = true;
 	start_ = at;
-	have_ = 0;
 	seen_.clear();
 	step_ = 0;
 	last_at_ = 0;
@@ -375,26 +389,43 @@ void Tap::keep_raw(const uint8_t* data, size_t bytes, double at) {
 		raw_have_ += count;
 	}
 }
+
 void Tap::copy(const uint8_t* data, size_t bytes) {
-	new_left_.clear();
-	new_right_.clear();
-	feed_->run(data, bytes, new_left_, new_right_);
-	const size_t n = new_left_.size();
+	for (Ring* ring : {&copy_, &wide_})
+		for (auto& side : ring->fresh) side.clear();
+	feed_->run(data, bytes, copy_.fresh[0], copy_.fresh[1], &wide_.fresh[0], &wide_.fresh[1]);
+	copy_.put();
+	wide_.put();
+}
+
+void Tap::Ring::begin(size_t samples) {
+	have = 0;
+	if (samples == size) return;
+	size = samples;
+	if (size == 0) std::vector<float>().swap(left), std::vector<float>().swap(right);
+	left.assign(size, 0.0f);
+	right.assign(size, 0.0f);
+}
+
+void Tap::Ring::put() {
+	const size_t n = fresh[0].size();
+	if (size == 0) return;
 	size_t done = 0;
 	// More than the ring holds at once: only the end of it is kept.
-	if (n > size_) {
-		done = n - size_;
-		have_ += (int64_t)done;
+	if (n > size) {
+		done = n - size;
+		have += (int64_t)done;
 	}
 	while (done < n) {
-		const size_t to = (size_t)(have_ % (int64_t)size_);
-		const size_t count = std::min(n - done, size_ - to);
-		std::memcpy(left_.data() + to, new_left_.data() + done, count * sizeof(float));
-		std::memcpy(right_.data() + to, new_right_.data() + done, count * sizeof(float));
+		const size_t to = (size_t)(have % (int64_t)size);
+		const size_t count = std::min(n - done, size - to);
+		std::memcpy(left.data() + to, fresh[0].data() + done, count * sizeof(float));
+		std::memcpy(right.data() + to, fresh[1].data() + done, count * sizeof(float));
 		done += count;
-		have_ += (int64_t)count;
+		have += (int64_t)count;
 	}
 }
+
 void Tap::put(const void* who, const uint8_t* data, size_t bytes, double at) {
 	std::lock_guard lock(mutex_);
 	if (who != who_ || !open_) return;
@@ -413,7 +444,7 @@ TapMoment Tap::moment(double now) {
 	if (!open_ || !started_ || !feed_) return m;
 	m.stretch = stretch_;
 	m.rate = feed_->rate();
-	m.have = have_;
+	m.have = copy_.have;
 	m.paused = paused_;
 	m.dsd = fmt_.kind == SampleKind::DSD;
 	const double played = played_now();
@@ -441,40 +472,56 @@ TapMoment Tap::moment(double now) {
 	m.heard = (at - start_ + feed_->delay_seconds()) * m.rate;
 	// Below zero where the copy began later than what is being heard (somebody began to look in
 	// mid-stream): there is silence to look at until the listener gets there.
-	m.heard = std::min(m.heard, (double)have_);
+	m.heard = std::min(m.heard, (double)m.have);
+	m.wide_rate = m.rate, m.wide_heard = m.heard;
+	if (feed_->wide_rate() > 0) {
+		m.wide_rate = feed_->wide_rate();
+		m.wide_heard = std::min((at - start_ + feed_->wide_delay_seconds()) * m.wide_rate, (double)wide_.have);
+	}
 	return m;
 }
 
 bool Tap::read(uint64_t stretch, int64_t from, size_t count, float* left, float* right) const {
 	std::lock_guard lock(mutex_);
 	const bool is = started_ && stretch != 0 && stretch == stretch_;
+	copy_.read(is, from, count, left, right);
+	return is;
+}
+
+bool Tap::read_wide(uint64_t stretch, int64_t from, size_t count, float* left, float* right) const {
+	std::lock_guard lock(mutex_);
+	const bool is = started_ && stretch != 0 && stretch == stretch_;
+	(wide_.size > 0 ? wide_ : copy_).read(is, from, count, left, right);
+	return is;
+}
+
+void Tap::Ring::read(bool is, int64_t from, size_t count, float* l, float* r) const {
 	// The output writer shares this lock. Copy the available part in at
 	// most two spans, padding before the oldest frame and past the newest.
-	const int64_t oldest = std::max<int64_t>(0, have_ - (int64_t)size_);
+	const int64_t oldest = std::max<int64_t>(0, have - (int64_t)size);
 	size_t done = 0;
 	if (is && from < oldest) {
 		done = (size_t)std::min<uint64_t>(count, uint64_t(oldest) - uint64_t(from));
-		std::fill_n(left, done, 0.f);
-		std::fill_n(right, done, 0.f);
+		std::fill_n(l, done, 0.f);
+		std::fill_n(r, done, 0.f);
 		from = oldest;
 	}
-	if (is && done < count && from < have_) {
-		size_t place = (size_t)(from % (int64_t)size_);
-		size_t remaining = std::min(count - done, (size_t)(have_ - from));
+	if (is && done < count && from < have) {
+		size_t place = (size_t)(from % (int64_t)size);
+		size_t remaining = std::min(count - done, (size_t)(have - from));
 		while (remaining) {
-			const size_t n = std::min(remaining, size_ - place);
-			std::copy_n(left_.data() + place, n, left + done);
-			std::copy_n(right_.data() + place, n, right + done);
+			const size_t n = std::min(remaining, size - place);
+			std::copy_n(left.data() + place, n, l + done);
+			std::copy_n(right.data() + place, n, r + done);
 			done += n;
 			remaining -= n;
 			place = 0;
 		}
 	}
 	if (done < count) {
-		std::fill_n(left + done, count - done, 0.f);
-		std::fill_n(right + done, count - done, 0.f);
+		std::fill_n(l + done, count - done, 0.f);
+		std::fill_n(r + done, count - done, 0.f);
 	}
-	return is;
 }
 
 // --- TapOutput ---

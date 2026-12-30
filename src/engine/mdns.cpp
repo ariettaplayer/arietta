@@ -157,6 +157,8 @@ void MdnsAnswers::read(std::string_view bytes, const std::string& from) {
 		if (data + length > bytes.size()) return;
 		at = data + length;
 		const auto entry = [&](const std::string& whole) -> Known* {
+			// (A house full of printers and telephones must not use up the room there is.)
+			if (!wanted_.empty() && std::none_of(wanted_.begin(), wanted_.end(), [&](const std::string& kind) { return of_kind(whole, kind); })) return nullptr;
 			const std::string key = lower(whole);
 			auto it = known_.find(key);
 			if (it == known_.end()) {
@@ -214,7 +216,7 @@ std::vector<MdnsService> MdnsAnswers::services(const std::vector<std::string>& k
 }
 
 std::vector<MdnsService> mdns_find(const std::vector<std::string>& kinds, int wait_ms, uint16_t from_port, const std::string& to) {
-	MdnsAnswers answers;
+	MdnsAnswers answers(kinds);
 	std::random_device random;
 	const std::string question = mdns_question(kinds, (uint16_t)random());
 	const std::vector<std::string> mine = net::own_addresses();

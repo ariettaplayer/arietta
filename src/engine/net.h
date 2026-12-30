@@ -50,6 +50,9 @@ public:
 
 	bool valid() const { return fd_ >= 0; }
 	void close();
+	// Ends the connection for both sides and leaves the object as it is: another thread that reads or
+	// writes on it sees at once that it is over (which close() must not be used for).
+	void hang_up() const;
 	// Says that nothing more is sent, reads away what the other side still sends (for at most
 	// `timeout_ms`, or until it leaves), then closes. A socket closed with what the other side
 	// sent still unread ends with a reset, and Windows then throws away what was written to it
@@ -137,5 +140,9 @@ private:
 // The addresses this computer has on its networks ("192.168.1.20"), without the one that only
 // means "this computer itself".
 std::vector<std::string> own_addresses();
+
+// Of these, the one this computer reaches the outside by, or "" (nothing is sent to find it out): the one
+// other devices on its network reach it at, where it has others for virtual machines and the like.
+std::string outward_address();
 
 }  // namespace arietta::net

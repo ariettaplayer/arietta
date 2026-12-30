@@ -3,8 +3,10 @@
 #include "engine/encoder.h"
 
 #include "engine/channel_mask.h"
+#include "engine/file_seek.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -68,10 +70,46 @@ std::string ffmpeg_error(int code) {
 	return text;
 }
 
+// FFmpeg's writing into a file that is open already. The first thing that goes wrong is kept until the end: not every
+// container's writer asks what became of a jump back to its head, and one that did not get there writes on where it is.
+struct Into {
+	std::FILE* file = nullptr;
+	int error = 0;
+	int failed() {
+		if (error == 0) error = AVERROR(errno != 0 ? errno : EIO);
+		return error;
+	}
+};
+
+#if LIBAVFORMAT_VERSION_MAJOR >= 61
+int put_into(void* opaque, const uint8_t* data, int bytes) {
+#else
+int put_into(void* opaque, uint8_t* data, int bytes) {
+#endif
+	auto& into = *static_cast<Into*>(opaque);
+	errno = 0;
+	return into.error == 0 && std::fwrite(data, 1, (size_t)bytes, into.file) == (size_t)bytes ? bytes : into.failed();
+}
+
+int64_t move_in(void* opaque, int64_t offset, int whence) {
+	auto& into = *static_cast<Into*>(opaque);
+	std::FILE* const file = into.file;
+	errno = 0;
+	const int64_t at = told(file);
+	const bool ended = (whence & (AVSEEK_SIZE | SEEK_END)) != 0 && seek_to_end(file);
+	const int64_t end = ended ? told(file) : 0;
+	if (at < 0 || end < 0) return into.failed();
+	if (whence & AVSEEK_SIZE) return seek_to(file, (uint64_t)at) ? end : into.failed();
+	const int64_t to = offset + ((whence & ~AVSEEK_FORCE) == SEEK_SET ? 0 : (whence & ~AVSEEK_FORCE) == SEEK_CUR ? at : end);
+	if (to < 0) return AVERROR(EINVAL);
+	return into.error == 0 && seek_to(file, (uint64_t)to) ? to : into.failed();
+}
+
 }  // namespace
 
 struct Encoder::Impl {
 	std::string path;
+	Into into;                         // somebody else's file; then there is no path
 	AudioFormat in;
 	bool lossless = false;
 	AVFormatContext* oc = nullptr;
@@ -89,12 +127,18 @@ struct Encoder::Impl {
 	std::vector<unsigned> order;
 
 	~Impl() {
-		if (oc && oc->pb && !(oc->oformat->flags & AVFMT_NOFILE)) avio_closep(&oc->pb);
+		if (oc && oc->pb && into.file) let_go();
+		else if (oc && oc->pb && !(oc->oformat->flags & AVFMT_NOFILE)) avio_closep(&oc->pb);
 		if (!finished && !path.empty()) std::remove(path.c_str());
 		av_packet_free(&packet);
 		av_frame_free(&frame);
 		avcodec_free_context(&ctx);
 		avformat_free_context(oc);
+	}
+
+	void let_go() {
+		av_freep(&oc->pb->buffer);
+		avio_context_free(&oc->pb);
 	}
 
 	// The samples of `frames` frames from `data` into the encoder's frame, in its own form.
@@ -162,7 +206,11 @@ struct Encoder::Impl {
 	}
 };
 
-Encoder::Encoder(const std::string& path, const AudioFormat& in, const EncodeOptions& options) : impl_(std::make_unique<Impl>()) {
+Encoder::Encoder(const std::string& path, const AudioFormat& in, const EncodeOptions& options) : impl_(std::make_unique<Impl>()) { begin(path, nullptr, in, options); }
+
+Encoder::Encoder(std::FILE* into, const AudioFormat& in, const EncodeOptions& options) : impl_(std::make_unique<Impl>()) { begin(std::string("new") + encode_kind(options.as).ending, into, in, options); }
+
+void Encoder::begin(const std::string& path, std::FILE* into, const AudioFormat& in, const EncodeOptions& options) {
 	Impl& m = *impl_;
 	const EncodeKind& kind = encode_kind(options.as);
 	if (in.kind != SampleKind::PCM || in.channels == 0 || in.channels > kMaxChannels || in.rate == 0) throw std::runtime_error("only PCM can be encoded");
@@ -266,11 +314,23 @@ Encoder::Encoder(const std::string& path, const AudioFormat& in, const EncodeOpt
 	if (e < 0) throw std::runtime_error("the encoder's settings could not be handed on (" + ffmpeg_error(e) + ")");
 	m.st->time_base = m.ctx->time_base;
 
-	if (!(m.oc->oformat->flags & AVFMT_NOFILE)) {
-		e = avio_open(&m.oc->pb, path.c_str(), AVIO_FLAG_WRITE);
-		if (e < 0) throw std::runtime_error("the file could not be made (" + ffmpeg_error(e) + ")");
+	if (into) {
+		m.into.file = into;
+		constexpr int kBuffer = 64 * 1024;
+		auto* buffer = static_cast<unsigned char*>(av_malloc(kBuffer));
+		m.oc->pb = buffer ? avio_alloc_context(buffer, kBuffer, 1, &m.into, nullptr, put_into, move_in) : nullptr;
+		if (!m.oc->pb) {
+			av_free(buffer);
+			throw std::runtime_error("out of memory");
+		}
+		m.oc->flags |= AVFMT_FLAG_CUSTOM_IO;
+	} else {
+		if (!(m.oc->oformat->flags & AVFMT_NOFILE)) {
+			e = avio_open(&m.oc->pb, path.c_str(), AVIO_FLAG_WRITE);
+			if (e < 0) throw std::runtime_error("the file could not be made (" + ffmpeg_error(e) + ")");
+		}
+		m.path = path;                 // from here on, a file that is not finished is removed
 	}
-	m.path = path;                     // from here on, a file that is not finished is removed
 	AVDictionary* mux = nullptr;
 	if (options.as == EncodeAs::Mp3) av_dict_set(&mux, "id3v2_version", "3", 0);     // what car radios and phones read
 	// MP4 says how much of the last frame is music in the movie's time scale, which is milliseconds
@@ -335,8 +395,13 @@ void Encoder::finish() {
 	if (m.oc->pb && !(m.oc->oformat->flags & AVFMT_NOFILE)) {
 		// (What the last writes met is asked for here: not every FFmpeg says it when it closes.)
 		avio_flush(m.oc->pb);
-		e = m.oc->pb->error;
-		if (e < 0) throw std::runtime_error("the end of the file could not be written (" + ffmpeg_error(e) + ")");
+		e = m.into.error < 0 ? m.into.error : m.oc->pb->error;
+		if (e < 0 || (m.into.file && std::fflush(m.into.file) != 0)) throw std::runtime_error("the end of the file could not be written (" + ffmpeg_error(e < 0 ? e : AVERROR(errno)) + ")");
+		if (m.into.file) {
+			m.let_go();
+			m.finished = true;
+			return;
+		}
 		e = avio_closep(&m.oc->pb);
 		if (e < 0) throw std::runtime_error("the file could not be closed (" + ffmpeg_error(e) + ")");
 	}

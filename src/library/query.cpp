@@ -222,7 +222,7 @@ struct Parser {
 	std::vector<Token> tokens;
 	size_t at = 0;
 	const RuleContext* context = nullptr;
-	std::vector<std::string> within = {};   // the playlists whose rules are being read, the outermost first
+	std::vector<int64_t> within = {};   // the playlists whose rules are being read, the outermost first
 	int* readings = nullptr;           // how many rules of playlists the whole reading has read so far
 
 	const Token& peek(size_t ahead = 0) const { return tokens[std::min(at + ahead, tokens.size() - 1)]; }
@@ -354,8 +354,10 @@ struct Parser {
 		std::string sql;
 		if (folded.empty() && !typed.empty()) {
 			// Signs only ("%", "?!"): folding leaves nothing of them, and nothing is in every text.
-			// Such a text is looked for as it is written; names of people and genres hold none.
-			sql = field.kind == TextKind::Column ? text_test(field.column, how, typed) : "0";
+			// Such a text is looked for as it is written; names of genres hold none, and
+			// people whose names are such signs ("!!!") are known by them.
+			const auto credited = [&] { return "t.id IN (SELECT c.track FROM people p CROSS JOIN credits c ON c.person = p.id AND c.role = " + std::to_string(field.role) + " WHERE " + text_test("p.key", how, typed) + ")"; };
+			sql = field.kind == TextKind::Column ? text_test(field.column, how, typed) : field.kind == TextKind::Genre ? "0" : credited();
 		} else if (field.kind == TextKind::Column) {
 			sql = text_test(std::string("fold(") + field.column + ")", how, folded);
 		} else if (field.kind == TextKind::Genre) {
@@ -507,12 +509,15 @@ struct Parser {
 		const Token& name_token = peek();
 		const std::string name = text_value("in");
 		const std::string folded = fold(name);
-		if (folded.empty()) throw Fail{name_token.at, "a playlist is named here"};
+		if (folded.empty() && name.find_first_not_of(' ') == std::string::npos) throw Fail{name_token.at, "a playlist is named here"};
 		if (context && context->playlist) {
 			std::string rule;
-			const int kind = context->playlist(folded, rule);
+			int64_t id = 0;
+			const int kind = context->playlist(name, id, rule);
 			if (kind == 0) throw Fail{name_token.at, "there is no playlist called \"" + name + "\""};
-			if (kind == 2) return in_rule(name_token.at, name, folded, rule);
+			if (kind == 2) return in_rule(name_token.at, name, id, rule);
+			q.values.emplace_back(id);
+			return "t.id IN (SELECT track FROM playlist_items WHERE playlist = ? AND track IS NOT NULL)";
 		}
 		q.values.emplace_back(folded);
 		// The one of that name the lookup took: the listener's own before one found in a folder.
@@ -529,8 +534,8 @@ struct Parser {
 	// What a playlist that keeps itself finds, with its order and its limit, as a statement of its
 	// own inside this rule. Its values are those of its conditions, in their order (an order holds
 	// none), so they go here, at the place of the statement.
-	std::string in_rule(size_t place, const std::string& name, const std::string& folded, const std::string& rule) {
-		if (std::find(within.begin(), within.end(), folded) != within.end())
+	std::string in_rule(size_t place, const std::string& name, int64_t id, const std::string& rule) {
+		if (std::find(within.begin(), within.end(), id) != within.end())
 			throw Fail{place, "the playlist \"" + name + "\" asks, by way of its own rule, for what is in itself: that has no end"};
 		if (within.size() >= kDeepestPlaylists)
 			throw Fail{place, "playlists go deeper within each other's rules here than a rule may (" + std::to_string(kDeepestPlaylists) + ")"};
@@ -541,7 +546,7 @@ struct Parser {
 		inner.context = context;
 		inner.readings = readings;
 		inner.within = within;
-		inner.within.push_back(folded);
+		inner.within.push_back(id);
 		try {
 			inner.rule();
 		} catch (const Fail& fail) {
@@ -716,7 +721,7 @@ bool parse_query(std::string_view text, int64_t now, TrackQuery& out, QueryError
 		parser.context = context;
 		int readings = 0;
 		parser.readings = &readings;
-		if (context && !context->self.empty()) parser.within.push_back(context->self);
+		if (context && context->self) parser.within.push_back(context->self);
 		parser.rule();
 		return true;
 	} catch (const Fail& fail) {

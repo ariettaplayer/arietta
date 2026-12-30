@@ -112,7 +112,9 @@ size_t DsfSource::read(uint8_t* dst, size_t max_bytes) {
 
 bool DsfSource::seek(double seconds) {
 	if (seconds < 0) seconds = 0;
-	uint64_t p = (uint64_t)(seconds * format_.rate / 8.0);
+	// To the nearest byte, as the parts of a file are counted (RangeSource): a place given in seconds
+	// may lie a hair before the byte it means.
+	uint64_t p = (uint64_t)std::llround(std::min(seconds * format_.rate / 8.0, (double)total_));
 	if (p > total_) p = total_;
 	pos_ = p;
 	return true;

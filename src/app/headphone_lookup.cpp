@@ -148,10 +148,8 @@ void HeadphoneLookup::say(const QString& words, bool failed) {
 
 void HeadphoneLookup::ask(const QString& address, qint64 largest,
                           std::function<void(int, const QByteArray&, bool, const QString&)> done) {
-	QNetworkRequest request{QUrl(address)};
-	request.setHeader(QNetworkRequest::UserAgentHeader, web_agent());
+	QNetworkRequest request = web_request(QUrl(address));
 	request.setTransferTimeout(kWait);
-	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 	QNetworkReply* reply = net_.get(request);
 	reply_ = reply;
 	// Read as it comes, and let go of once it is longer than such a file can be.
@@ -174,7 +172,7 @@ void HeadphoneLookup::ask(const QString& address, qint64 largest,
 		read();
 		const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		const bool cut = reply->property("cut").toBool();
-		done(status, *body, cut, reply->error() != QNetworkReply::NoError && status == 0 && !cut ? reply->errorString() : QString());
+		done(status, *body, cut, !cut && ((reply->error() != QNetworkReply::NoError && status == 0) || web_broke_off(reply)) ? reply->errorString() : QString());
 	});
 }
 

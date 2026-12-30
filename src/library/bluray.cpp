@@ -43,13 +43,19 @@ std::vector<std::string> clips(std::string_view b) {
 }
 }  // namespace
 
-std::map<std::string, BluRayTrack> bluray_tracks(const fs::path& path_to_folder) {
+std::map<std::string, BluRayTrack> bluray_tracks(const fs::path& path_to_folder, bool* unsure) {
+	const auto cannot_tell = [&] {
+		if (unsure) *unsure = true;
+	};
 	const auto folder = path_to_folder.has_filename() ? path_to_folder : path_to_folder.parent_path();
 	std::map<std::string, BluRayTrack> result;
 	if (folder.filename() != "STREAM" || folder.parent_path().filename() != "BDMV") return result;
 	const auto directory = folder.parent_path() / "PLAYLIST";
 	std::error_code ec;
-	if (!fs::is_directory(fs::symlink_status(directory, ec))) return result;
+	const fs::file_type is = fs::symlink_status(directory, ec).type();
+	if (is == fs::file_type::none) cannot_tell();
+	if (is != fs::file_type::directory) return result;
+	ec.clear();
 	std::vector<fs::path> lists;
 	for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
 		const auto& path = it->path();
@@ -58,12 +64,17 @@ std::map<std::string, BluRayTrack> bluray_tracks(const fs::path& path_to_folder)
 		lists.push_back(path);
 		if (lists.size() > 256) return {};
 	}
+	if (ec) cannot_tell();
 	std::sort(lists.begin(), lists.end());
 	for (const auto& path : lists) {
 		const auto size = fs::file_size(path, ec);
+		if (ec) cannot_tell();
 		if (ec || size > 256 * 1024) continue;
 		std::string data((size_t)size, 0);
-		if (!std::ifstream(path, std::ios::binary).read(data.data(), (std::streamsize)size)) continue;
+		if (!std::ifstream(path, std::ios::binary).read(data.data(), (std::streamsize)size)) {
+			cannot_tell();
+			continue;
+		}
 		const auto files = clips(data);
 		if (std::any_of(files.begin(), files.end(), [&](const auto& name) {
 			    return result.contains(name) || !fs::is_regular_file(fs::symlink_status(folder / name, ec));

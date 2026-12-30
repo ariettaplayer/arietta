@@ -275,6 +275,49 @@ TEST(Cue, ASheetDoesNotLeadToAnotherComputer) {
 	EXPECT_EQ(sheet.tracks[0].file, (dir / "album.wav").generic_string());
 }
 
+// What a sheet for a set says: the files in the folders below it, which disc it is of how many, and a
+// data track whose name is not the album's.
+TEST(Cue, ASetsSheetAndADataTrack) {
+	const fs::path dir = folder("cue-set");
+	fs::create_directories(dir / "CD1");
+	put(dir / "CD1" / "01 One.flac", "x");
+	put(dir / "01 One.flac", "another");
+	put(dir / "02 Two.flac", "x");
+	CueSheet sheet;
+	ASSERT_TRUE(parse_cue("PERFORMER \"Band\"\nTITLE \"Real Album\"\nREM DISCNUMBER 2\nREM TOTALDISCS 3\nFILE \"CD1\\01 One.wav\" WAVE\n"
+	                      "  TRACK 01 MODE1/2352\n    TITLE \"Data Track\"\n    PERFORMER \"Nobody\"\n    INDEX 01 00:00:00\n"
+	                      "  TRACK 02 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:02:00\nFILE \"CD9\\02 Two.wav\" WAVE\n  TRACK 03 AUDIO\n    INDEX 01 00:00:00\n"
+	                      "FILE \"..\\02 Two.wav\" WAVE\n  TRACK 04 AUDIO\n    INDEX 01 00:00:00\n", dir.generic_string(), sheet));
+	EXPECT_EQ(sheet.title, "Real Album");
+	EXPECT_EQ(sheet.performer, "Band");
+	EXPECT_EQ(sheet.disc, 2);
+	EXPECT_EQ(sheet.discs, 3);
+	ASSERT_EQ(sheet.tracks.size(), 3u);
+	EXPECT_EQ(sheet.tracks[0].title, "One");
+	EXPECT_EQ(sheet.tracks[0].file, (dir / "CD1" / "01 One.flac").generic_string());
+	EXPECT_EQ(sheet.tracks[1].file, (dir / "02 Two.flac").generic_string());       // no such folder here: beside the sheet, as ever
+	EXPECT_EQ(sheet.tracks[2].file, (dir / "02 Two.flac").generic_string());       // never out of the sheet's folder
+}
+
+// A sheet left over in a folder of loose songs, its own files gone, is looked at for each of them: the
+// folder was gone through for every missing file under every code page.
+TEST(Cue, AnOldSheetAmongManyFilesCostsLittle) {
+	const fs::path dir = folder("cue-many");
+	for (int i = 0; i < 2000; ++i) put(dir / ("Loose Song " + std::to_string(i) + ".mp3"), "x");
+	std::string sheet = "TITLE \"P\xF8\xED\x9Ati\"\n";
+	for (int i = 1; i <= 12; ++i) sheet += "FILE \"" + std::to_string(i) + " P\xEDse\xF2.wav\" WAVE\nTRACK " + std::to_string(i) + " AUDIO\nINDEX 01 00:00:00\n";
+	put(dir / "old.cue", sheet);
+	const auto began = std::chrono::steady_clock::now();
+	for (int i = 0; i < 10; ++i) EXPECT_EQ(cue_beside((dir / ("Loose Song " + std::to_string(i) + ".mp3")).generic_string()), "");
+	const double each = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count() / 10;
+	std::printf("one old sheet among 2000 files: %.1f ms a song\n", each * 1000);
+#ifdef _WIN32
+	EXPECT_LT(each, 1.0);                          // (under Wine every look at a file costs several times what it does on Linux)
+#else
+	EXPECT_LT(each, 0.25);
+#endif
+}
+
 TEST(Cue, ReadsASheet) {
 	const fs::path dir = folder("cue-reads");
 	put(dir / "album.cue", kSheet);
@@ -382,6 +425,175 @@ TEST(Cue, FindsTheSheetOfAFile) {
 	EXPECT_EQ(cue_beside((dir / "album.flac").generic_string()), (dir / "album.cue").generic_string());
 	put(dir / "single.flac", "x");
 	EXPECT_EQ(cue_beside((dir / "single.flac").generic_string()), "");    // no sheet names it
+}
+
+// Two files of one name, one beside the sheet and one in the folder below that the sheet names: the sheet is that
+// one's alone. (Matched by their names, the file above was played as the one below, and the library cut it up by the
+// other's tracks.)
+TEST(Cue, ASheetIsTheFilesItNamesAndNotAnothersOfThatName) {
+	const fs::path dir = folder("cue-two-of-a-name");
+	fs::create_directories(dir / "CD1");
+	const Bytes above = test_files::wav(2, 44100, 16, album_audio()), below = test_files::wav(2, 44100, 16, Bytes(3 * 44100 * 4, 7));
+	put(dir / "album.wav", above);
+	put(dir / "CD1" / "album.wav", below);
+	const std::string a = (dir / "album.wav").generic_string(), b = (dir / "CD1" / "album.wav").generic_string();
+	const std::string sheet = "TITLE \"The Set\"\nFILE \"CD1\\album.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    PERFORMER \"Band\"\n    FLAGS PRE\n    INDEX 01 00:00:00\n"
+	                          "  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 00:01:00\n";
+	for (const char* name : {"set.cue", "album.cue"}) {              // (a sheet called like the file above says no more about it)
+		SCOPED_TRACE(name);
+		fs::remove(dir / "set.cue");
+		put(dir / name, sheet);
+		EXPECT_EQ(cue_beside(a), "");
+		const std::vector<TrackRef> whole = expand_path(a);
+		ASSERT_EQ(whole.size(), 1u);
+		EXPECT_EQ(whole[0].path, a);
+		EXPECT_EQ(whole[0].subtrack, -1);
+		const FileRecord record = probe_file(a);
+		ASSERT_EQ(record.tracks.size(), 1u) << record.problem;
+		EXPECT_EQ(record.tracks[0].subtrack, -1);
+		EXPECT_FALSE(open_source({a})->emphasised());
+		// The sheet itself is the file below, each track by its name and with its pre-emphasis.
+		const std::vector<TrackRef> parts = expand_path((dir / name).generic_string());
+		ASSERT_EQ(parts.size(), 2u);
+		EXPECT_EQ(parts[0].path, b);
+		const auto one = open_source(parts[0]), two = open_source(parts[1]);
+		EXPECT_EQ(one->info().title, "One");
+		EXPECT_EQ(one->info().artist, "Band");
+		EXPECT_EQ(one->info().album, "The Set");
+		EXPECT_TRUE(one->emphasised());
+		EXPECT_EQ(two->info().title, "Two");
+		EXPECT_EQ(two->info().track_number, 2u);
+		EXPECT_FALSE(two->emphasised());
+	}
+	// The file above has a sheet of its own as well: each its own.
+	put(dir / "mine.cue", "TITLE \"Mine\"\nFILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"First\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Second\"\n    INDEX 01 00:04:00\n");
+	const std::vector<TrackRef> mine = expand_path(a);
+	ASSERT_EQ(mine.size(), 2u);
+	EXPECT_EQ(mine[1].path, a);
+	EXPECT_DOUBLE_EQ(mine[1].from, 4.0);
+	EXPECT_EQ(open_source(mine[1])->info().title, "Second");
+	const FileRecord record = probe_file(a);
+	ASSERT_EQ(record.tracks.size(), 2u);
+	EXPECT_EQ(record.tracks[1].tags.album, "Mine");
+}
+
+// A file cut up by one sheet, and another way by others: each part has what its own sheet says of it, its name and
+// above all its pre-emphasis. (Of the part of that number the other one spoke of other music.)
+TEST(Cue, APartIsWhatTheSheetThatCutsItSoSays) {
+	const fs::path dir = folder("cue-two-sheets");
+	fs::create_directories(dir / "CD1");
+	put(dir / "CD1" / "record.wav", test_files::wav(2, 44100, 16, Bytes(5 * 44100 * 4, 7)));
+	const auto sheet = [](const char* file, const char* first, const char* second, const char* at, bool pre) {
+		return std::string("FILE \"") + file + "\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"" + first + "\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"" + second + "\"\n" + (pre ? "    FLAGS PRE\n" : "") + "    INDEX 01 00:" + at + ":00\n";
+	};
+	put(dir / "set.cue", sheet("CD1/record.wav", "Intro", "Right", "02", true));
+	const auto said = [&](const fs::path& cue) {
+		const std::vector<TrackRef> parts = expand_path(cue.generic_string());
+		EXPECT_EQ(parts.size(), 2u);
+		const auto part = open_source(parts.back());
+		return part->info().title + (part->emphasised() ? " (pre-emphasis)" : "");
+	};
+	EXPECT_EQ(said(dir / "set.cue"), "Right (pre-emphasis)");
+	put(dir / "CD1" / "record.cue", sheet("record.wav", "Start", "Other", "03", false));
+	EXPECT_EQ(said(dir / "set.cue"), "Right (pre-emphasis)");
+	EXPECT_EQ(said(dir / "CD1" / "record.cue"), "Other");
+	// Two more beside it.
+	put(dir / "CD1" / "a third.cue", sheet("record.wav", "One", "Third", "04", true));
+	put(dir / "CD1" / "b fourth.cue", sheet("record.wav", "One", "Fourth", "01", false));
+	EXPECT_EQ(said(dir / "set.cue"), "Right (pre-emphasis)");
+	EXPECT_EQ(said(dir / "CD1" / "record.cue"), "Other");
+	EXPECT_EQ(said(dir / "CD1" / "a third.cue"), "Third (pre-emphasis)");
+	EXPECT_EQ(said(dir / "CD1" / "b fourth.cue"), "Fourth");
+	// Its own sheet changed since (a little later now): the name still, the sound left as it is.
+	TrackRef since = expand_path((dir / "CD1" / "a third.cue").generic_string()).back();
+	for (const char* name : {"record.cue", "b fourth.cue"}) fs::remove(dir / "CD1" / name);
+	fs::remove(dir / "set.cue");
+	since.from -= 0.5;
+	const auto part = open_source(since);
+	EXPECT_EQ(part->info().title, "Third");
+	EXPECT_FALSE(part->emphasised());
+}
+
+// The sheet the listener opened is the one that speaks, wherever the music lies under it and whatever other sheets lie
+// nearer to it (one that takes the whole file for a single track among them), also for a file that is one track.
+TEST(Cue, TheSheetOpenedSpeaksForItsPartsWhereverTheyLie) {
+	const fs::path dir = folder("cue-opened");
+	fs::create_directories(dir / "CD1" / "audio");
+	const Bytes music = test_files::wav(2, 44100, 16, Bytes(3 * 44100 * 4, 7));
+	for (const char* name : {"CD1/record.wav", "CD1/audio/record.wav", "CD1/audio/single.wav"}) put(dir / name, music);
+	const auto sheet = [](const std::string& file, const char* first, const char* second) {
+		return "FILE \"" + file + "\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"" + first + "\"\n    FLAGS PRE\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"" + second + "\"\n    INDEX 01 00:01:00\n";
+	};
+	const auto said = [&](const fs::path& cue) {
+		std::string all;
+		for (const TrackRef& part : expand_path(cue.generic_string())) {
+			const auto source = open_source(part);
+			all += source->info().title + (source->emphasised() ? " (pre-emphasis)" : "") + ", ";
+		}
+		return all;
+	};
+	put(dir / "deep.cue", sheet("CD1/audio/record.wav", "One", "Two"));
+	EXPECT_EQ(said(dir / "deep.cue"), "One (pre-emphasis), Two, ");
+	put(dir / "set.cue", sheet("CD1/record.wav", "One", "Two"));
+	put(dir / "CD1" / "record.cue", "FILE \"record.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"Local\"\n    INDEX 01 00:00:00\n");
+	EXPECT_EQ(said(dir / "set.cue"), "One (pre-emphasis), Two, ");
+	put(dir / "set.cue", sheet("CD1/record.wav", "Un", "Deux"));     // (cut the same by one nearer to it)
+	put(dir / "CD1" / "record.cue", sheet("record.wav", "Uno", "Due"));
+	EXPECT_EQ(said(dir / "set.cue"), "Un (pre-emphasis), Deux, ");
+	EXPECT_EQ(said(dir / "CD1" / "record.cue"), "Uno (pre-emphasis), Due, ");
+	put(dir / "singles.cue", "FILE \"CD1/audio/single.wav\" WAVE\n  TRACK 01 AUDIO\n    FLAGS PRE\n    INDEX 01 00:00:00\n");
+	const std::vector<TrackRef> single = expand_path((dir / "singles.cue").generic_string());
+	ASSERT_EQ(single.size(), 1u);
+	EXPECT_TRUE(open_source(single[0])->emphasised());
+	// Gone since: as if none had been opened.
+	fs::remove(dir / "singles.cue");
+	EXPECT_FALSE(open_source(single[0])->emphasised());
+}
+
+// The sheet of a set, above the folders of its discs, a file per track: what it says of a track holds for the file.
+TEST(Cue, ASetsSheetSaysWhichOfTheFilesBelowHavePreEmphasis) {
+	const fs::path dir = folder("cue-set-above");
+	fs::create_directories(dir / "CD1");
+	for (const char* name : {"01.wav", "02.wav"}) put(dir / "CD1" / name, test_files::wav(2, 44100, 16, Bytes(44100 * 4, 3)));
+	put(dir / "set.cue", "FILE \"CD1/01.wav\" WAVE\n  TRACK 01 AUDIO\n    FLAGS PRE\n    INDEX 01 00:00:00\nFILE \"CD1/02.wav\" WAVE\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n");
+	EXPECT_TRUE(open_source({(dir / "CD1" / "01.wav").generic_string()})->emphasised());
+	EXPECT_FALSE(open_source({(dir / "CD1" / "02.wav").generic_string()})->emphasised());
+	// One beside the file counts first.
+	put(dir / "CD1" / "disc.cue", "FILE \"01.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+	EXPECT_FALSE(open_source({(dir / "CD1" / "01.wav").generic_string()})->emphasised());
+}
+
+// An album copied with a sheet that names its file by the whole of its first place, which is still there: the copy is
+// cut into its tracks too, and is what plays.
+TEST(Cue, ACopiedAlbumsSheetIsTheCopysToo) {
+	const fs::path first = folder("cue-first-place"), copy = folder("cue-copied-place");
+	const Bytes audio = test_files::wav(2, 44100, 16, album_audio());
+	const std::string named = (first / "album.wav").generic_string(), here = (copy / "album.wav").generic_string();
+	const std::string sheet = "FILE \"" + named + "\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 00:02:00\n";
+	for (const fs::path& dir : {first, copy}) {
+		put(dir / "album.wav", audio);
+		put(dir / "album.cue", sheet);
+	}
+	const std::vector<TrackRef> parts = expand_path(here);
+	ASSERT_EQ(parts.size(), 2u);
+	EXPECT_EQ(parts[0].path, here);
+	EXPECT_EQ(parts[1].path, here);
+	EXPECT_EQ(open_source(parts[1])->info().title, "Two");
+	EXPECT_EQ(probe_file(here).tracks.size(), 2u);
+	EXPECT_EQ(expand_path(named).size(), 2u);
+}
+
+// A sheet that comes back to a file it has left counts that file's tracks on, as everything that opens them does.
+TEST(Cue, ASheetThatComesBackToAFile) {
+	const fs::path dir = folder("cue-comes-back");
+	for (const char* name : {"a.wav", "b.wav"}) put(dir / name, test_files::wav(2, 44100, 16, album_audio()));
+	put(dir / "mix.cue", "FILE \"a.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:01:00\nFILE \"b.wav\" WAVE\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 00:00:00\n"
+	                     "FILE \"a.wav\" WAVE\n  TRACK 03 AUDIO\n    TITLE \"Three\"\n    INDEX 01 00:03:00\n");
+	const std::vector<TrackRef> parts = expand_path((dir / "mix.cue").generic_string());
+	ASSERT_EQ(parts.size(), 3u);
+	EXPECT_EQ(parts[2].subtrack, 1);
+	EXPECT_DOUBLE_EQ(parts[2].from, 3.0);
+	EXPECT_EQ(open_source(parts[2])->info().title, "Three");
 }
 
 // The sheet may be kept inside the audio file, as a tag: the file is then its tracks by itself.
@@ -600,4 +812,24 @@ TEST(Cue, TheLibrarysReaderMakesTheSameTracks) {
 	EXPECT_EQ(decoded.tracks[1].isrc, "");
 	EXPECT_EQ(decoded.tracks[0].isrc, "USABC7200001");
 	EXPECT_EQ(expand_path((dir / "album.w64").generic_string()).size(), 3u);
+}
+
+// The tracks of a sheet in one DSD file, each cut at a seventy-fifth of a second: every part is the file's bytes
+// from its place on, whichever way the seconds of a sheet are rounded. (One cut in seventeen came out a frame early.)
+TEST(Cue, ThePartsOfADsdFileMeetToTheByte) {
+	constexpr size_t frame = 2 * 2822400 / 8 / 75, frames = 75 * 12;
+	Bytes dsd(frame * frames);
+	uint32_t x = 5;
+	for (uint8_t& b : dsd) b = (uint8_t)((x = x * 1664525u + 1013904223u) >> 24);
+	for (const std::string& file : {test_files::write_file("parts.dff", test_files::dsdiff_plain(2, dsd)), test_files::write_file("parts.dsf", test_files::dsf(2, dsd))})
+		for (size_t from = 1; from + 1 < frames; ++from) {
+			TrackRef part{file};
+			part.subtrack = 1;
+			// As a sheet gives it: minutes, seconds and frames.
+			part.from = (double)(from / 75) + (double)(from % 75) / 75.0;
+			part.to = (double)((from + 1) / 75) + (double)((from + 1) % 75) / 75.0;
+			const Bytes got = test_files::read_all(*open_source(part));
+			ASSERT_EQ(got.size(), frame) << file << " " << from;
+			ASSERT_TRUE(std::equal(got.begin(), got.end(), dsd.begin() + (long)(from * frame))) << file << " from frame " << from;
+		}
 }

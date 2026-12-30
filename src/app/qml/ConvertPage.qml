@@ -16,12 +16,14 @@ Item {
     id: page
     property var what: ({})            // {albumId, otherForm}, {playlistId} or {tracks: [ids]}
     readonly property string heading: qsTr("Written as other files")
+    readonly property string ownPicture: what.albumId > 0 ? library.coverOfAlbum(what.albumId) : ""      // (the window is in its colour)
     readonly property var about: library.convertWhat(what)
     readonly property var kinds: library.convertKinds()
     property var chosen: Object.assign({ kind: "flac", kbps: 0, rate: 0, bits: 0, stereo: false, folder: "", inStep: false }, playback.setting("convert", {}))
     readonly property var kind: kinds.find(k => k.id === chosen.kind) ?? kinds[0]
     readonly property var becomes: library.convertBecomes(what, chosen)
-    readonly property var job: library.converting
+    // What came of the last writing is shown for what was written alone.
+    readonly property var job: library.converting.state === "working" || library.convertedFor(what) ? library.converting : ({})
     readonly property bool working: job.state === "working"
     property bool again: false
     // What writing would do in the folder chosen, asked again after each choice and each job. It
@@ -50,7 +52,10 @@ Item {
     })
     function folderText(url) {
         const s = String(url)
-        return s.startsWith("file://") ? decodeURIComponent(s.slice(7)) : s
+        if (!s.startsWith("file://")) return s
+        // (On Windows "file:///C:/Music" is C:/Music, and "file://nas/music" is //nas/music.)
+        const place = decodeURIComponent(s.slice(7))
+        return /^\/[A-Za-z]:/.test(place) ? place.slice(1) : place.startsWith("/") ? place : "//" + place
     }
 
     FolderDialog {
@@ -62,7 +67,7 @@ Item {
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: Theme.edge
         anchors.topMargin: 16
         contentHeight: all.implicitHeight + 24
         clip: true

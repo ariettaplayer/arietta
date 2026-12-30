@@ -50,8 +50,10 @@ public:
 	void give_up_front(size_t bytes, size_t frame, std::vector<uint8_t>& out);
 	// The next track begins in the same stream, of format `stream`: the next `extra` bytes that
 	// come are still the track before's (what its stages held), then the next one's are laid over
-	// all that is held. Returns the length of the fade in bytes.
-	size_t begin(const AudioFormat& stream, size_t extra);
+	// all that is held. The first `plain` of the bytes that come go out as they are before that
+	// (where the stages held more than the fade is long; nothing is held then). Returns the length
+	// of the fade in bytes.
+	size_t begin(const AudioFormat& stream, size_t extra, size_t plain = 0);
 	// What to write for `bytes` of what comes now.
 	void mix(const uint8_t* data, size_t bytes, std::vector<uint8_t>& out);
 	// What is left: what is held, as it is (no next track after all), or the rest of the fade with
@@ -62,6 +64,7 @@ private:
 	std::vector<uint8_t> held_;
 	bool mixing_ = false;
 	AudioFormat format_;
+	size_t plain_ = 0;            // bytes still to go out as they are before the fade
 	size_t extra_ = 0;            // bytes still to be added to what is held
 	size_t done_ = 0;             // bytes of the fade written
 	size_t length_ = 0;           // the fade's whole length in bytes, once begun (held_ with extra_)

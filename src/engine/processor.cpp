@@ -111,6 +111,12 @@ void as_doubles(AudioFormat& f) {
 	bool can_take_doubles() const override { return true; }          \
 	void take_doubles() override { as_doubles(in_); }
 
+// How much a filter rings before a sound, as the phrases count it: 0 as much as behind it, 1 little, 2 not at all.
+template <typename Filter>
+double ringing_of(const Filter& filter) {
+	return filter.minimum_phase() ? 2.0 : filter.intermediate_phase() ? 1.0 : 0.0;
+}
+
 class DsdToPcmProcessor final : public Processor {
 public:
 	const char* kind() const override { return "dsd-to-pcm"; }
@@ -132,12 +138,8 @@ public:
 		const uint64_t due = fed_bits_ * out_.rate / in_.rate;
 		return due > given_ ? (size_t)(due - given_) : 0;
 	}
-	std::string description() const override {
-		char buf[200];
-		std::snprintf(buf, sizeof buf, "DSD%u converted to %.1f kHz PCM by Arietta (flat to %.0f kHz, nothing above %.0f kHz%s)",
-		              dsd_multiple(in_.rate), out_.rate / 1000.0, converter_.pass_hz() / 1000.0, converter_.stop_hz() / 1000.0,
-		              choice_.gain_db > 0.05 ? ", 6 dB up: the reference level at full scale" : "");
-		return buf;
+	Fact said() const override {
+		return fact(Phrase::DsdToPcm, {(double)dsd_multiple(in_.rate), (double)out_.rate, converter_.pass_hz(), converter_.stop_hz(), choice_.gain_db > 0.05 ? 1.0 : 0.0});
 	}
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		samples_.clear();
@@ -193,9 +195,9 @@ public:
 	}
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
-		const std::string source = in_.pcm == PcmFormat::F32 || in_.pcm == PcmFormat::F64 ? "float audio" : std::to_string(significant_bits(in_)) + "-bit audio";
-		return source + " reduced to " + std::to_string(out_.bits) + (dither_.shaped() ? " bits with noise-shaped dither by Arietta" : " bits with dither by Arietta");
+	Fact said() const override {
+		const bool floats = in_.pcm == PcmFormat::F32 || in_.pcm == PcmFormat::F64;
+		return fact(Phrase::Dithered, {floats ? 0.0 : (double)significant_bits(in_), (double)out_.bits, dither_.shaped() ? 1.0 : 0.0});
 	}
 	bool shapes() const override { return dither_.shaped(); }
 	bool can_take_doubles() const override { return true; }
@@ -254,12 +256,8 @@ public:
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
 	size_t held_frames() const override { return resampler_.held(); }
-	std::string description() const override {
-		char buf[160];
-		std::snprintf(buf, sizeof buf, "%.1f kHz resampled to %.1f kHz by Arietta (flat to %.1f kHz, nothing above %.1f kHz%s)",
-		              in_.rate / 1000.0, out_.rate / 1000.0, resampler_.pass_hz() / 1000.0, resampler_.stop_hz() / 1000.0,
-		              resampler_.minimum_phase() ? ", no ringing before a sound" : resampler_.intermediate_phase() ? ", little ringing before a sound" : "");
-		return buf;
+	Fact said() const override {
+		return fact(Phrase::Resampled, {(double)in_.rate, (double)out_.rate, resampler_.pass_hz(), resampler_.stop_hz(), ringing_of(resampler_)});
 	}
 	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
@@ -319,11 +317,11 @@ public:
 	ChainProcessor(std::unique_ptr<Processor> first, std::unique_ptr<Processor> second) : first_(std::move(first)), second_(std::move(second)) {}
 	const AudioFormat& input_format() const override { return first_->input_format(); }
 	const AudioFormat& output_format() const override { return second_->output_format(); }
-	std::string description() const override {
+	Fact said() const override {
 		const std::string a = first_->description(), b = second_->description();
 		return a.empty() ? b : b.empty() ? a : a + "; " + b;
 	}
-	void describe(std::vector<std::string>& stages, std::vector<std::string>& kinds) const override {
+	void describe(std::vector<Fact>& stages, std::vector<std::string>& kinds) const override {
 		first_->describe(stages, kinds);
 		second_->describe(stages, kinds);
 	}
@@ -413,13 +411,11 @@ public:
 	}
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
-		const std::string from = layout_name(in_.speakers(), in_.channels);
+	Fact said() const override {
 		switch (plan_.how) {
-		case LayoutPlan::How::MonoOnBoth: return "one channel, sent to the left and the right loudspeaker alike";
-		case LayoutPlan::How::Placed:
-			return from + " placed among the device's " + std::to_string(plan_.channels) + " channels (the others stay silent)";
-		default: return "channels put in the device's order";
+		case LayoutPlan::How::MonoOnBoth: return fact(Phrase::MonoOnBoth);
+		case LayoutPlan::How::Placed: return fact(Phrase::Placed, {(double)plan_.channels}, {layout_name(in_.speakers(), in_.channels)});
+		default: return fact(Phrase::DeviceOrder);
 		}
 	}
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
@@ -463,9 +459,7 @@ public:
 	}
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
-		std::string notes = matrix_.lfe_dropped ? "without the bass effects channel" : matrix_.lfe_mixed ? "with the bass effects channel" : "";
-		const auto add = [&](const std::string& note) { notes += (notes.empty() ? "" : ", ") + note; };
+	Fact said() const override {
 		// Levels other than the usual ones are said where they matter for these channels.
 		const auto holds = [&](std::initializer_list<Channel> any) {
 			for (uint32_t i = 0; i < in_.channels && i < kMaxChannels; ++i)
@@ -473,25 +467,12 @@ public:
 					if (in_.speakers()[i] == c) return true;
 			return false;
 		};
-		char level[64];
-		if (levels_.centre_db != -3 && holds({Channel::FC})) {
-			std::snprintf(level, sizeof level, "the centre at %.1f dB", levels_.centre_db);
-			add(level);
-		}
-		if (levels_.surround_db != -3 && holds({Channel::SL, Channel::SR, Channel::BL, Channel::BR, Channel::BC})) {
-			if (levels_.surround_db <= -90) add("the surrounds left out");
-			else {
-				std::snprintf(level, sizeof level, "the surrounds at %.1f dB", levels_.surround_db);
-				add(level);
-			}
-		}
-		if (matrix_.lowered_db > 0.05) {
-			char lowered[48];
-			std::snprintf(lowered, sizeof lowered, "%.1f dB lower so that it cannot clip", matrix_.lowered_db);
-			notes += (notes.empty() ? "" : ", ") + std::string(lowered);
-		}
-		return layout_name(in_.speakers(), in_.channels) + " mixed down to " + layout_name(out_.layout, out_.channels) + " by Arietta" +
-		       (notes.empty() ? "" : " (" + notes + ")");
+		const bool centre = levels_.centre_db != -3 && holds({Channel::FC});
+		const bool surrounds = levels_.surround_db != -3 && holds({Channel::SL, Channel::SR, Channel::BL, Channel::BR, Channel::BC});
+		return fact(Phrase::MixedDown,
+		           {matrix_.lfe_dropped ? 1.0 : matrix_.lfe_mixed ? 2.0 : 0.0, centre ? 1.0 : 0.0, levels_.centre_db, !surrounds ? 0.0 : levels_.surround_db <= -90 ? 2.0 : 1.0, levels_.surround_db,
+		            matrix_.lowered_db > 0.05 ? matrix_.lowered_db : 0.0},
+		           {layout_name(in_.speakers(), in_.channels), layout_name(out_.layout, out_.channels)});
 	}
 	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
@@ -532,8 +513,8 @@ public:
 	}
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override { return {}; }
-	void describe(std::vector<std::string>& stages, std::vector<std::string>& kinds) const override {
+	Fact said() const override { return {}; }
+	void describe(std::vector<Fact>& stages, std::vector<std::string>& kinds) const override {
 		stages.push_back(kLevelStage);
 		kinds.push_back("level");
 	}
@@ -613,14 +594,8 @@ public:
 	}
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
-		char said[320];
-		const std::string name = profile_->name.empty() ? std::string() : "\"" + profile_->name + "\", ";
-		if (eq_.headroom_db() < -0.05)
-			std::snprintf(said, sizeof said, "equalised by Arietta (%s%zu filter%s, %.1f dB lower so that what it raises cannot clip)", name.c_str(), eq_.bands(), eq_.bands() == 1 ? "" : "s",
-			              -eq_.headroom_db());
-		else std::snprintf(said, sizeof said, "equalised by Arietta (%s%zu filter%s)", name.c_str(), eq_.bands(), eq_.bands() == 1 ? "" : "s");
-		return said;
+	Fact said() const override {
+		return fact(Phrase::Equalised, {(double)eq_.bands(), eq_.headroom_db() < -0.05 ? -eq_.headroom_db() : 0.0}, {profile_->name});
 	}
 	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
@@ -662,29 +637,9 @@ public:
 	}
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
-		char part[160];
-		std::string said = "correction filter applied by Arietta (";
-		if (!correction_->name.empty()) said += "\"" + correction_->name + "\", ";
-		std::snprintf(part, sizeof part, "%zu point%s", ready_->points, ready_->points == 1 ? "" : "s");
-		said += part;
-		if (ready_->made_for != in_.rate) {
-			std::snprintf(part, sizeof part, ", made for %.1f kHz and brought to %.1f kHz", ready_->made_for / 1000.0, in_.rate / 1000.0);
-			said += part;
-			if (ready_->top_hz > 0) {
-				std::snprintf(part, sizeof part, " so that nothing above %.1f kHz comes through", ready_->top_hz / 1000.0);
-				said += part;
-			}
-			if (ready_->edge_hz > 0) {
-				std::snprintf(part, sizeof part, ", which lowers what lies above %.1f kHz", ready_->edge_hz / 1000.0);
-				said += part;
-			}
-		}
-		if (ready_->lowered_db < -0.05) {
-			std::snprintf(part, sizeof part, ", %.1f dB lower so that what it raises cannot clip", -ready_->lowered_db);
-			said += part;
-		}
-		return said + ")";
+	Fact said() const override {
+		return fact(Phrase::Corrected, {(double)ready_->points, (double)ready_->made_for, (double)in_.rate, ready_->top_hz, ready_->edge_hz, ready_->lowered_db < -0.05 ? -ready_->lowered_db : 0.0},
+		           {correction_->name});
 	}
 	size_t held_frames() const override { return convolver_.held(); }
 	ARIETTA_DOUBLES_IN_AND_OUT
@@ -721,9 +676,7 @@ public:
 	const char* kind() const override { return "mono"; }
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
-		return "stereo mixed to mono by Arietta";
-	}
+	Fact said() const override { return fact(Phrase::MadeMono); }
 	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
@@ -753,12 +706,7 @@ public:
 	}
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
-		char said[200];
-		std::snprintf(said, sizeof said, "crossfeed by Arietta (%s%.0f Hz, %.1f dB; played %.1f dB lower to make room for it)", setting_.name.empty() ? "" : (setting_.name + ": ").c_str(), setting_.hz,
-		              setting_.db, -feed_.lowered_db());
-		return said;
-	}
+	Fact said() const override { return fact(Phrase::Crossfed, {setting_.hz, setting_.db, -feed_.lowered_db()}, {setting_.name}); }
 	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const size_t count = pcm_to_doubles(in_, in, bytes, work_);
@@ -805,12 +753,9 @@ public:
 	bool valid() const { return converter_.valid(); }
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
-		char said[360];
-		std::snprintf(said, sizeof said, "%.1f kHz PCM made into DSD%u by Arietta (full scale at the DSD reference level, flat to %.1f kHz%s, a modulator of order %u that %skeeps its noise out of the band below %.0f kHz)",
-		              in_.rate / 1000.0, dsd_multiple(out_.rate), converter_.pass_hz() / 1000.0, converter_.minimum_phase() ? " with no ringing before a sound" : converter_.intermediate_phase() ? " with little ringing before a sound" : "", converter_.design().order,
-		              converter_.looks_ahead() ? "looks 64 samples ahead and " : "", converter_.band_hz() / 1000.0);
-		return said;
+	Fact said() const override {
+		return fact(Phrase::MadeIntoDsd, {(double)in_.rate, (double)dsd_multiple(out_.rate), converter_.pass_hz(), ringing_of(converter_), (double)converter_.design().order, converter_.looks_ahead() ? 1.0 : 0.0,
+		                                 converter_.band_hz()});
 	}
 	size_t held_frames() const override { return converter_.held(); }
 	bool can_take_doubles() const override { return true; }
@@ -907,13 +852,10 @@ public:
 	const char* kind() const override { return "volume"; }
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override {
+	Fact said() const override {
 		const double g = gain_->load();
 		if (g == 1.0) return {};
-		if (g <= 0.0) return "silenced by Arietta's volume, before the DSD is made anew";
-		char said[160];
-		std::snprintf(said, sizeof said, "the volume at %.1f dB by Arietta, before the DSD is made anew (a change is heard as late as what is queued)", 20.0 * std::log10(g));
-		return said;
+		return g <= 0.0 ? fact(Phrase::SilentBeforeDsd) : fact(Phrase::VolumeBeforeDsd, {20.0 * std::log10(g)});
 	}
 	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
@@ -963,7 +905,7 @@ public:
 	}
 	const AudioFormat& input_format() const override { return in_; }
 	const AudioFormat& output_format() const override { return out_; }
-	std::string description() const override { return "de-emphasis by Arietta (the disc was mastered with pre-emphasis, a treble boost)"; }
+	Fact said() const override { return fact(Phrase::Deemphasised); }
 	ARIETTA_DOUBLES_IN_AND_OUT
 	void process(const uint8_t* in, size_t bytes, std::vector<uint8_t>& out) override {
 		const TinyAsZero tiny;

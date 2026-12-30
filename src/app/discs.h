@@ -43,6 +43,7 @@ class Discs : public QObject {
 	Q_PROPERTY(QString artist READ artist NOTIFY changed)
 	Q_PROPERTY(QString year READ year NOTIFY changed)
 	Q_PROPERTY(QString picture READ picture NOTIFY changed)                 // an address for an Image; "" if none
+	Q_PROPERTY(QString pictureFile READ pictureFile NOTIFY changed)         // the same as a file
 	// One for each track: "index", "number", "title", "artist", "seconds".
 	Q_PROPERTY(QVariantList tracks READ tracks NOTIFY changed)
 	Q_PROPERTY(double seconds READ seconds NOTIFY changed)
@@ -71,6 +72,7 @@ public:
 	QString artist() const { return artist_; }
 	QString year() const { return year_; }
 	QString picture() const;
+	QString pictureFile() const { return picture_; }
 	QVariantList tracks() const;
 	double seconds() const { return disc_.seconds(); }
 	QString namesFrom() const { return names_from_; }

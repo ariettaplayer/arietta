@@ -136,8 +136,10 @@ LoudnessMeter::LoudnessMeter(uint32_t rate, const std::vector<Channel>& speakers
 	k_weighting(rate, shelf, highpass);
 	shelf_ = {shelf[0], shelf[1], shelf[2], shelf[3], shelf[4]};
 	highpass_ = {highpass[0], highpass[1], highpass[2], highpass[3], highpass[4]};
+	// Loudspeakers beside the listener count more; those behind them do not where there are both (BS.1770: up to 120 degrees).
+	const bool sides = std::any_of(speakers.begin(), speakers.end(), [](Channel c) { return c == Channel::SL || c == Channel::SR; });
 	for (const Channel c : speakers) {
-		const bool surround = c == Channel::SL || c == Channel::SR || c == Channel::BL || c == Channel::BR;
+		const bool surround = c == Channel::SL || c == Channel::SR || (!sides && (c == Channel::BL || c == Channel::BR));
 		// A file with one channel is heard from both loudspeakers: it counts twice, as the same
 		// music in two channels would (which is also how ReplayGain has it). Whatever the file
 		// calls that channel.

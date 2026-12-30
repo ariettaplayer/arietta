@@ -8,7 +8,6 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
-#include <fstream>
 #include <random>
 #include <sstream>
 
@@ -26,7 +25,8 @@ int64_t now_ms() {
 
 constexpr int kHandshakeMs = 5000;
 constexpr int kSendMs = 5000;
-constexpr int kMostGreeting = 8;
+constexpr int kMostGreeting = 32;      // at once, and of one address:
+constexpr int kMostGreetingFromOne = 4;
 constexpr size_t kReadAhead = 256 << 10;       // samples read from the connection before they are played
 
 }  // namespace
@@ -52,6 +52,7 @@ public:
 	const std::string& sender() const { return sender_; }
 	bool over() const { return over_.load(); }
 
+	// run() and end() are called with the server's taking_ held, or by the last who has it.
 	void run() {
 		controlling_ = std::thread([this] { control_loop(); });
 		working_ = std::thread([this] { work_loop(); });
@@ -90,7 +91,8 @@ private:
 	struct Action {
 		Kind kind;
 		uint32_t n = 0;
-		double gain = 1.0;
+		uint32_t stream = 0;                   // whose pause it is
+		double gain = 1.0;                     // (with `n`, its number)
 	};
 	struct Item {
 		explicit Item(Kind k) : kind(k) {}
@@ -99,6 +101,7 @@ private:
 		std::vector<uint8_t> bytes;
 		size_t at = 0;
 		AudioFormat format;
+		Action volume{Kind::Gain};             // what a stream begins at
 	};
 
 	void finish_with(const std::string& why) {
@@ -130,12 +133,12 @@ private:
 			Action a{m.kind};
 			switch (m.kind) {
 			case Kind::Discard: a.n = r.u32(); break;
-			case Kind::Pause: a.n = r.u8(); break;
-			case Kind::Gain:
-				a.gain = r.f64();
-				if (!(a.gain >= 0 && a.gain <= 16)) r.spoil();
+			case Kind::Pause:
+				a.n = r.u8();
+				a.stream = r.u32();
 				break;
-			case Kind::AskCaps: break;
+			case Kind::Gain: a = volume_from(r); break;
+			case Kind::AskCaps: a.n = r.u32(); break;
 			case Kind::Bye:
 				finish_with("\"" + sender_ + "\" left.");
 				return;
@@ -151,13 +154,26 @@ private:
 		}
 	}
 
+	static Action volume_from(wire::Reader& r) {
+		Action a{Kind::Gain};
+		a.gain = r.f64();
+		a.n = r.u32();
+		if (!(a.gain >= 0 && a.gain <= 16)) r.spoil();
+		return a;
+	}
+
+	// The output's count of bytes, in bytes of what is sent: it may count what goes to the device (DSD over
+	// PCM: a 32-bit word for each two bytes of DSD).
+	uint64_t as_sent(uint64_t bytes) const { return counts_ == 1 ? bytes : (uint64_t)std::llround((double)bytes / counts_); }
+
 	void say_status() {
 		Status s;
+		s.taken = taken_;
 		s.stream = stream_;
 		s.generation = generation_;
 		s.received = received_;
 		const bool open = out_ && out_->is_open();
-		s.played = open ? out_->played_bytes() - base_played_ : 0;
+		s.played = open ? as_sent(out_->played_bytes() - base_played_) : 0;
 		s.finish = finish_taken_;
 		s.finished = open && finish_taken_ > 0 && !audio_since_finish_ && pending_bytes_ == 0 && out_->finished();
 		s.starved = open ? out_->starved_seconds() : 0;
@@ -210,13 +226,18 @@ private:
 		switch (a.kind) {
 		case Kind::Discard: discard_to(a.n); break;
 		case Kind::Pause:
-			if (out_ && out_->is_open()) out_->set_paused(a.n != 0);
+			// (It may come after the stream it was asked of was closed and the next one opened.)
+			if (out_ && out_->is_open() && a.stream == stream_) out_->set_paused(a.n != 0);
 			break;
 		case Kind::Gain:
+			// (It may come after the stream that was opened with a newer one.)
+			if (a.n <= volume_n_) break;
+			volume_n_ = a.n;
 			if (out_) out_->set_gain(a.gain);
 			break;
 		case Kind::AskCaps: {
 			wire::Writer w;
+			w.u32(a.n);
 			put(w, out_ ? out_->capabilities() : DeviceCaps{});
 			send(control_, Kind::Caps, w, kSendMs);
 			break;
@@ -227,6 +248,7 @@ private:
 
 	// A message of the audio connection: false if it is the end of the session.
 	bool take_audio(const Message& m) {
+		++taken_;
 		wire::Reader r(m.body);
 		Item item{m.kind};
 		switch (m.kind) {
@@ -236,6 +258,7 @@ private:
 				finish_with("\"" + sender_ + "\" sent a format this endpoint does not know.");
 				return false;
 			}
+			item.volume = volume_from(r);
 			break;
 		case Kind::Close: item.n = r.u32(); break;
 		case Kind::Finish:
@@ -288,10 +311,16 @@ private:
 			received_ = 0;
 			finish_taken_ = 0;
 			audio_since_finish_ = false;
+			// Nothing is heard at another volume than the one that was set when it was asked for, or since.
+			apply(i.volume);
+			// (That it was asked for has come: the device may take long to open.)
+			say_status();
 			std::string error = out_why_;
 			bool ok = false;
 			if (out_) ok = out_->open(i.format, &error);
 			base_played_ = 0;
+			const double sent = i.format.frame_rate() * (double)i.format.frame_bytes(), counted = ok ? out_->bytes_per_second() : 0;
+			counts_ = sent > 0 && counted > 0 ? counted / sent : 1;
 			path_said_.clear();
 			// The path first: the sender's open() returns at "Opened", and what plays there is
 			// planned from the path at once (as with every output, open returns with it settled).
@@ -328,13 +357,13 @@ private:
 				const double queued = (double)(out_->written_bytes() - out_->played_bytes());
 				const double room = server_.options_.lead_seconds * bps - queued;
 				if (room < (double)frame) return false;
-				n = std::min(n, (size_t)room);
+				n = std::min(n, (size_t)as_sent((uint64_t)room));
 			}
 			if (n >= frame) n -= n % frame;
 			abort_ = false;
 			const uint64_t before = out_->written_bytes();
 			const bool ok = out_->write(i.bytes.data() + i.at, n, abort_);
-			const size_t done = ok ? n : (size_t)std::min<uint64_t>(n, out_->written_bytes() - before);
+			const size_t done = ok ? n : (size_t)std::min<uint64_t>(n, as_sent(out_->written_bytes() - before));
 			i.at += done;
 			pending_bytes_ -= done;
 			audio_since_finish_ = true;
@@ -403,7 +432,10 @@ private:
 	size_t pending_bytes_ = 0;
 	uint32_t stream_ = 0, generation_ = 0, finish_taken_ = 0;
 	uint64_t received_ = 0, base_played_ = 0;
+	double counts_ = 1;                        // of the output's bytes, how many to one that is sent
 	bool audio_since_finish_ = false;
+	uint32_t volume_n_ = 0;                    // the number of the volume its output has (0: none yet)
+	uint32_t taken_ = 0;                       // messages of the audio connection, in this session
 	int64_t said_at_ = 0, path_at_ = 0;
 	std::string path_said_;
 };
@@ -417,7 +449,12 @@ void Server::tell(const std::string& words) const {
 }
 
 bool Server::load_keys(std::string* error) {
-	std::ifstream in(options_.keys_file);
+	std::string text;
+	if (!read_keys_file(options_.keys_file, text)) {
+		if (error) *error = "its keys are in " + options_.keys_file + ", which cannot be read";
+		return false;
+	}
+	std::istringstream in(text);
 	bool have_id = false;
 	std::string line;
 	while (std::getline(in, line)) {
@@ -448,21 +485,9 @@ bool Server::load_keys(std::string* error) {
 }
 
 bool Server::save_keys() {
-	std::error_code ec;
-	const fs::path file(options_.keys_file);
-	if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
-	const fs::path writing = file.string() + ".writing";
-	{
-		std::ofstream out(writing, std::ios::trunc);
-		if (!out) return false;
-		fs::permissions(writing, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
-		out << "endpoint " << id_text(id_) << '\n';
-		for (const auto& [sender, known] : keys_) out << "sender " << id_text(sender) << ' ' << hex(known.key.data(), known.key.size()) << ' ' << known.name << '\n';
-		out.flush();
-		if (!out) return false;
-	}
-	fs::rename(writing, file, ec);
-	return !ec;
+	std::string text = "endpoint " + id_text(id_) + '\n';
+	for (const auto& [sender, known] : keys_) text += "sender " + id_text(sender) + ' ' + hex(known.key.data(), known.key.size()) + ' ' + known.name + '\n';
+	return write_keys_file(options_.keys_file, text);
 }
 
 void Server::new_figures() {
@@ -517,9 +542,10 @@ void Server::accept_loop() {
 	while (!stopping_) {
 		net::Stream s = listener_.accept(200);
 		{
-			// A session that ended by itself is let go of.
+			// A session that ended by itself is let go of (later, while somebody is taking the endpoint).
 			std::shared_ptr<Session> ended;
-			{
+			const std::unique_lock taking(taking_, std::try_to_lock);
+			if (taking) {
 				std::lock_guard lock(mutex_);
 				if (session_ && session_->over()) ended.swap(session_);
 			}
@@ -540,9 +566,16 @@ void Server::accept_loop() {
 				if (g.thread.joinable()) g.thread.join();
 		}
 		if (!s.valid()) continue;
-		if (greeting_ >= kMostGreeting || !local_address(s.peer_address())) continue;   // closed as it goes
+		const std::string from = s.peer_address();
+		if (greeting_ >= kMostGreeting || !local_address(from)) continue;   // closed as it goes
+		{
+			// One computer with connections that say nothing keeps nobody else away.
+			std::lock_guard lock(mutex_);
+			if (std::count_if(greeters_.begin(), greeters_.end(), [&](const Greeter& g) { return g.from == from && !g.over->load(); }) >= kMostGreetingFromOne) continue;
+		}
 		++greeting_;
 		Greeter g;
+		g.from = from;
 		// (A thread the system will not give is a connection turned away, not the endpoint's end.)
 		try {
 			g.thread = std::thread([this, over = g.over, s = std::move(s)]() mutable {
@@ -588,8 +621,8 @@ void Server::greet(net::Stream s) {
 	const uint16_t version = r.u16();
 	if (r.bad()) return;
 	if (version != kVersion) {
-		refuse("This endpoint speaks version " + std::to_string(kVersion) + " of Arietta's protocol, and this Arietta version " + std::to_string(version) +
-		       ": the two must be of releases that speak the same.");
+		refuse(version < kVersion ? "This endpoint is of a newer release of Arietta than the one that plays to it: put the newer one there too."
+		                          : "This endpoint is of an older release of Arietta than the one that plays to it: put the newer one here too.");
 		return;
 	}
 	Id sender{};
@@ -669,13 +702,15 @@ void Server::greet(net::Stream s) {
 			}
 		}
 		if (!known) {
-			refuse("This endpoint does not know this Arietta: pair it with the figures the endpoint shows.");
+			refuse(kUnknownSender);
 			return;
 		}
 	} else {
 		return;
 	}
 	// A sender proven: it takes the endpoint (another one is told so, and lets go of the output first).
+	// One at a time, from here until its session has begun: the next to come ends a session that runs.
+	std::lock_guard taking(taking_);
 	std::shared_ptr<Session> old;
 	{
 		std::lock_guard lock(mutex_);

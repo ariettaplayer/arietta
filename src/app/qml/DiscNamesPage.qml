@@ -10,6 +10,7 @@ import QtQuick.Layouts
 Item {
     id: page
     readonly property string heading: qsTr("The CD's names")
+    readonly property bool ofDisc: true          // in the colour of the disc's picture (Main.qml)
     property var start: discs.names()
     property int changes: 0
     // The disc the names shown are for: another put in (or none) leaves what was typed as it is,
@@ -65,7 +66,7 @@ Item {
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.margins: 28
+        anchors.margins: Theme.edge
         contentHeight: all.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds

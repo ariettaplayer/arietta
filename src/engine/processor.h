@@ -14,6 +14,7 @@
 #include "engine/audio_format.h"
 #include "engine/downmix.h"
 #include "engine/dsd_to_pcm.h"
+#include "engine/phrase.h"
 
 namespace arietta {
 
@@ -22,17 +23,18 @@ public:
 	virtual ~Processor() = default;
 	virtual const AudioFormat& input_format() const = 0;
 	virtual const AudioFormat& output_format() const = 0;
-	// For the signal path display, e.g. "DSD64 converted to 176.4 kHz PCM by Arietta".
-	virtual std::string description() const = 0;
+	// For the signal path display, e.g. "DSD64 converted to 176.4 kHz PCM by Arietta": as facts with their English words.
+	virtual Fact said() const = 0;
+	std::string description() const { return said().words; }
 	// What kind of stage it is, for a window that leads from a step of the way to the setting
 	// behind it (never from the words): "dsd-to-pcm", "dither", "resample", "arrange",
 	// "downmix", "level", "eq", "correction", "crossfeed", "to-dsd", "deemphasis", "speed".
 	virtual const char* kind() const { return ""; }
 	// The same as a list: one entry for each stage at work (a chain has several), and its kind
 	// at the same place in `kinds`.
-	virtual void describe(std::vector<std::string>& stages, std::vector<std::string>& kinds) const {
-		if (std::string said = description(); !said.empty()) {
-			stages.push_back(std::move(said));
+	virtual void describe(std::vector<Fact>& stages, std::vector<std::string>& kinds) const {
+		if (Fact what = said(); !what.empty()) {
+			stages.push_back(std::move(what));
 			kinds.push_back(kind());
 		}
 	}

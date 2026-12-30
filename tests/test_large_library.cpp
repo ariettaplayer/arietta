@@ -120,6 +120,18 @@ TEST(LargeLibrary, WhatAListenerWaitsFor) {
 	time("every album, for the grid", 1.0, [&] { all_albums = lib.albums(); });
 	ASSERT_EQ((int)all_albums.size(), albums);
 	time("the album artists", 1.0, [&] { EXPECT_EQ((int)lib.people(Role::AlbumArtist).size(), albums / albums_per_artist); });
+	// (Each artist's tile asks when it comes into view, LibraryStore::coverOfPerson: a window full of them.)
+	const std::vector<PersonRow> people = lib.people(Role::AlbumArtist);
+	time("the pictures of forty artists", 0.1, [&] {
+		for (size_t i = 0; i < 40 && i < people.size(); ++i) {
+			AlbumQuery first;
+			first.person = people[i].id;
+			first.order = AlbumQuery::Order::Year;
+			first.pictured = true;
+			first.limit = 1;
+			lib.albums(first);
+		}
+	});
 	time("a composer's works with their recordings", 0.5, [&] {
 		const std::vector<PersonRow> composers = lib.people(Role::Composer);
 		ASSERT_EQ(composers.size(), 10u);

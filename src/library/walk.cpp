@@ -6,6 +6,9 @@
 #include <cstdlib>
 
 #include "engine/path_text.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -17,7 +20,57 @@ bool made_nameless(const std::string& name) {
 	const char* given = std::getenv("ARIETTA_TEST_NAMELESS");
 	return given && name.starts_with(given);
 }
+
+#ifdef _WIN32
+// The C++ library knows no links on Windows. A link is told by the tag of its reparse point (a symbolic link, or a
+// junction, which a volume mounted in a folder is too); a folder kept in a cloud has such a point as well and is none.
+bool is_link(const fs::directory_entry& entry) {
+	WIN32_FIND_DATAW found;
+	const HANDLE h = FindFirstFileW(entry.path().c_str(), &found);
+	if (h == INVALID_HANDLE_VALUE) return false;
+	FindClose(h);
+	return (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (found.dwReserved0 == IO_REPARSE_TAG_SYMLINK || found.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT);
+}
+#else
+bool is_link(const fs::directory_entry& entry) {
+	std::error_code e;
+	return entry.is_symlink(e);
+}
+#endif
 }  // namespace
+
+bool is_a_link(const fs::path& path) {
+	std::error_code e;
+#ifdef _WIN32
+	return is_link(fs::directory_entry(path, e));
+#else
+	return fs::is_symlink(path, e);
+#endif
+}
+
+#ifdef _WIN32
+bool real_place(const fs::path& path, std::string& real) {
+	const HANDLE h = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return false;
+	std::wstring name(1024, L'\0');
+	DWORD kind = VOLUME_NAME_DOS, n = GetFinalPathNameByHandleW(h, name.data(), (DWORD)name.size(), kind);
+	if (n == 0) n = GetFinalPathNameByHandleW(h, name.data(), (DWORD)name.size(), kind = VOLUME_NAME_GUID);      // a volume without a letter
+	if (n > name.size()) {
+		name.resize(n);
+		n = GetFinalPathNameByHandleW(h, name.data(), (DWORD)name.size(), kind);
+	}
+	CloseHandle(h);
+	if (n == 0 || n > name.size()) return false;
+	name.resize(n);
+	return listed_name(fs::path(name), real);
+}
+#else
+bool real_place(const fs::path& path, std::string& real) {
+	std::error_code e;
+	const fs::path place = fs::canonical(path, e);
+	return !e && listed_name(place, real);
+}
+#endif
 
 void walk_folders(const fs::path& root, const std::set<std::string>& other_roots, const std::function<bool(const WalkedFolder&)>& visit,
                   std::vector<std::string>* unlisted) {
@@ -30,9 +83,8 @@ void walk_folders(const fs::path& root, const std::set<std::string>& other_roots
 		std::string real;              // where it really is, for folders reached through a link; else empty
 		int depth;
 	};
-	std::error_code root_error;
 	std::string real_root;
-	listed_name(fs::canonical(root, root_error), real_root);
+	const bool root_known = real_place(root, real_root);
 	const auto within = [](const std::string& path, const std::string& folder) {
 		return path == folder || (path.size() > folder.size() && path.compare(0, folder.size(), folder) == 0 && path[folder.size()] == '/');
 	};
@@ -68,15 +120,15 @@ void walk_folders(const fs::path& root, const std::set<std::string>& other_roots
 			if (!entry.is_directory(e)) {
 				// A link that leads nowhere now (a disk linked in and not mounted) or cannot be followed.
 				std::error_code l;
-				if (e || (entry.is_symlink(l) && !fs::exists(entry.path(), l))) not_listed(inside);
+				if (e || (is_link(entry) && !fs::exists(entry.path(), l))) not_listed(inside);
 				continue;
 			}
 			if (level.depth >= 64 || other_roots.count(entry.path().generic_string())) continue;
 			std::string real;
-			if (entry.is_symlink(e)) {
-				if (!listed_name(fs::canonical(entry.path(), e), real)) e = std::make_error_code(std::errc::invalid_argument);
-				if (e) not_listed(inside);
-				if (e || root_error || within(real, real_root) || within(real_root, real)) continue;
+			if (is_link(entry)) {
+				const bool known = real_place(entry.path(), real);
+				if (!known) not_listed(inside);
+				if (!known || !root_known || within(real, real_root) || within(real_root, real)) continue;
 			} else if (!level.real.empty()) {
 				real = level.real + "/" + name;
 			}

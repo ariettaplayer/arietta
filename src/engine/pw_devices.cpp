@@ -525,6 +525,10 @@ std::vector<DeviceCaps> ask(Lister& l, std::string* error) {
 		if (s.has_pcm)
 			for (uint32_t r : system_rates)
 				if (s.pcm_rates.takes(r)) s.caps.rates.push_back(r);
+		if (s.has_pcm)
+			for (uint32_t r : kUsualRates)
+				if (s.pcm_rates.takes(r)) s.caps.own_rates.push_back(r);
+		s.caps.further_part = !s.part_of.empty() && !(s.part_channels.size() == 2 && s.all_channels.size() >= 2 && s.part_channels[0] == s.all_channels[0] && s.part_channels[1] == s.all_channels[1]);
 		if (s.has_dsd)
 			for (uint32_t r : kDsdRates)
 				if (s.dsd_byte_rates.takes(r / 8)) s.caps.dsd_rates.push_back(r);

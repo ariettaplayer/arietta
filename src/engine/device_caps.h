@@ -26,6 +26,7 @@ struct DeviceLayout {
 
 struct DeviceCaps {
 	std::string id;                    // what selects it (for PipeWire: the node name, as for --target)
+	std::string device_id;             // which device it leads to now, where the id does not say (ALSA's "default")
 	std::string name;                  // for people
 	bool hardware = false;             // a sound device, not a filter or a virtual output
 	bool is_default = false;
@@ -41,6 +42,9 @@ struct DeviceCaps {
 	// The arrangements of channels it offers: how many, and which loudspeaker each one is, in the
 	// device's own order. A place the device gives no name is Unknown. Empty: nothing is known.
 	std::vector<DeviceLayout> layouts;
+	// DSD made into PCM goes out at this rate at the most, where that is less than what it takes (a player
+	// on the network, of which nobody knows beforehand what it can play); 0: whatever `rates` allow.
+	uint32_t most_from_dsd = 0;
 	// Native DSD: the DSD rates it takes (2822400 = DSD64, ...), lowest first. Empty: none.
 	std::vector<uint32_t> dsd_rates;
 	// Why it takes no more channels than it does, where that is not for want of loudspeakers
@@ -75,12 +79,22 @@ struct DeviceCaps {
 	// These abilities as far as they go with audio of so many bits and channels: the rates left for
 	// it; where none is, those left for fewer bits, and no more than those bits.
 	DeviceCaps for_audio(unsigned bits, uint32_t channels) const;
+	// The rates the device itself takes, also those a sound system may not switch it to (for the direct
+	// way to the same device: direct_way). Empty: not known apart from `rates`.
+	std::vector<uint32_t> own_rates;
+	// It is not the first two outputs of its card, where the direct way puts two channels.
+	bool further_part = false;
 	// Which of a sound card's outputs it is, where that needs saying, in words for the listener.
 	// A card with four outputs that the sound system offers as two outputs of two channels each:
 	// "outputs 1 and 2 of 4". The same card taken whole and directly: "4 line outputs: two
 	// channels play on outputs 1 and 2". Empty for an ordinary device.
 	std::string part;
 };
+
+// Whether a device that is played to directly gets this audio exactly as the file has it, as far as is
+// known of the device: its rate, its bits, a place for each channel, and for DSD its rate as DSD. Never
+// for what is decoded to floating samples (MP3, AAC, Opus), which has none of its own to keep.
+bool takes_as_it_is(const DeviceCaps& device, const AudioFormat& audio);
 
 // The fewest bits (16, 24 or 32) a device's samples must have to carry this PCM; `float_to_16`:
 // floating samples may go out in 16 (Output::set_float_bits).

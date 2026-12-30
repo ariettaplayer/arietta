@@ -59,7 +59,7 @@ Item {
 
     Row {
         id: views
-        x: 24
+        x: Theme.edge
         y: 16
         spacing: 8
         TextButton { choice: true; text: qsTr("Kept stations"); lit: !page.finding; onClicked: page.finding = false }
@@ -68,9 +68,9 @@ Item {
     // In as many lines as the window asks for: the lists below begin under them.
     Flow {
         id: tools
-        x: 24
+        x: Theme.edge
         y: 62
-        width: parent.width - 48
+        width: parent.width - 2 * Theme.edge
         spacing: 8
         visible: !page.finding
         Field {
@@ -97,7 +97,7 @@ Item {
         visible: !page.finding && library.stations.count === 0
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: qsTr("No stations yet.\nGive a station's name and the address of its stream (stations show it as a link to listen with, or hand it out as a .pls or .m3u file),\nor take in such a file, or find one in the directory.\nArietta goes on the network only while a station plays, and when you search the directory.")
+        text: qsTr("No stations yet.\nGive a station's name and the address of its stream (stations show it as a link to listen with, or hand it out as a .pls or .m3u file),\nor take in such a file, or find one in the directory.\nFor radio, Arietta goes on the network only while a station plays, and when you search the directory.")
         font.pixelSize: Theme.normal + 2
         lineHeight: 1.4
     }
@@ -105,7 +105,7 @@ Item {
     KeyedList {
         id: list
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.margins: Theme.edge - 12
         anchors.topMargin: tools.y + tools.height + 16
         visible: !page.finding
         model: library.stations
@@ -142,7 +142,7 @@ Item {
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: list.rightClickedAt(row.index, row) }
             Text {
                 id: title
-                x: 14
+                x: 12
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, parent.width - 560)
                 text: row.name
@@ -206,9 +206,9 @@ Item {
     // --- The directory ------------------------------------------------------------------------
     Flow {
         id: finder
-        x: 24
+        x: Theme.edge
         y: 62
-        width: parent.width - 48
+        width: parent.width - 2 * Theme.edge
         spacing: 8
         visible: page.finding
         property bool byGenre: false
@@ -225,7 +225,7 @@ Item {
     }
     Label2 {
         id: foundSaid
-        x: 26
+        x: Theme.edge
         y: finder.y + finder.height + 8
         width: parent.width - 52
         visible: page.finding
@@ -247,17 +247,23 @@ Item {
     KeyedList {
         id: foundList
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.margins: Theme.edge - 12
         anchors.topMargin: finder.y + finder.height + 36
         visible: page.finding
         model: stationFinder.found
         name: qsTr("Stations found")
         onChosen: index => stationFinder.play(index)
         onMenuAsked: (index, over) => {
-            const deeds = [{ text: qsTr("Play"), act: () => stationFinder.play(index) },
-                           { text: qsTr("Play next"), act: () => stationFinder.queue(index, true) },
-                           { text: qsTr("Add to the queue"), act: () => stationFinder.queue(index, false) }]
-            if (!over.kept) deeds.push({ text: qsTr("Keep the station"), act: () => stationFinder.keep(index) })
+            // (Another search may have been answered while the menu was open: the station it was opened on, or none.)
+            const key = model.value(index, "key")
+            const its = deed => () => {
+                const at = model.value(index, "key") === key ? index : model.values("key").indexOf(key)
+                if (at >= 0) deed(at)
+            }
+            const deeds = [{ text: qsTr("Play"), act: its(at => stationFinder.play(at)) },
+                           { text: qsTr("Play next"), act: its(at => stationFinder.queue(at, true)) },
+                           { text: qsTr("Add to the queue"), act: its(at => stationFinder.queue(at, false)) }]
+            if (!over.kept) deeds.push({ text: qsTr("Keep the station"), act: its(at => stationFinder.keep(at)) })
             offer(deeds, over)
         }
         clip: true
@@ -286,7 +292,7 @@ Item {
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: foundList.rightClickedAt(hit.index, hit) }
             Text {
                 id: hitName
-                x: 14
+                x: 12
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, parent.width - 640)
                 text: hit.name

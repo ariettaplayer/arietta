@@ -192,8 +192,8 @@
         <translation>GNU General Public License</translation>
     </message>
     <message>
-        <source>ASIO compatible</source>
-        <translation>ASIO compatible</translation>
+        <source>Names of albums and discs come from MusicBrainz (its names CC0, its genres CC BY-NC-SA 3.0), rips are checked against AccurateRip and the CUETools database, stations come from radio-browser.info and the words of songs from LRCLIB: each only when you ask for it, but for the names of a CD, which are looked up when it is put in. SACD, DSD, Dolby, DTS, Google Cast, AirPlay and other names of formats and products are trademarks of their owners; Arietta is not affiliated with any of them.</source>
+        <translation>Nazivi albuma i diskova dolaze iz MusicBrainza (njegovi nazivi CC0, žanrovi CC BY-NC-SA 3.0), ripovi se provjeravaju prema AccurateRipu i bazi CUETools, postaje dolaze s radio-browser.info, a stihovi pjesama iz LRCLIB-a: svako samo kad to zatražite, osim naziva CD-a, koji se traže čim se umetne. SACD, DSD, Dolby, DTS, Google Cast, AirPlay i drugi nazivi formata i proizvoda žigovi su svojih vlasnika; Arietta nije povezana ni s jednim od njih.</translation>
     </message>
     <message>
         <source>ASIO is a registered trademark of Steinberg Media Technologies GmbH.</source>
@@ -202,10 +202,6 @@
     <message>
         <source>Made with</source>
         <translation>Izrađeno s</translation>
-    </message>
-    <message>
-        <source>Names of albums and discs come from MusicBrainz (its names CC0, its genres CC BY-NC-SA 3.0), rips are checked against AccurateRip and the CUETools database, stations come from radio-browser.info and the words of songs from LRCLIB: each only when you ask for it. SACD, DSD, Dolby, DTS, Google Cast, AirPlay and other names of formats and products are trademarks of their owners; Arietta is not affiliated with any of them.</source>
-        <translation>Nazivi albuma i diskova dolaze iz MusicBrainza (njegovi nazivi CC0, žanrovi CC BY-NC-SA 3.0), ripovi se provjeravaju prema AccurateRipu i bazi CUETools, postaje dolaze s radio-browser.info, a stihovi pjesama iz LRCLIB-a: svako samo kad to zatražite. SACD, DSD, Dolby, DTS, Google Cast, AirPlay i drugi nazivi formata i proizvoda žigovi su svojih vlasnika; Arietta nije povezana ni s jednim od njih.</translation>
     </message>
     <message>
         <source>On this computer</source>
@@ -570,6 +566,10 @@
         <translation>Prikaži sve</translation>
     </message>
     <message>
+        <source>Where is your music?</source>
+        <translation>Gdje je vaša glazba?</translation>
+    </message>
+    <message>
         <source>Tell Arietta where your music is.</source>
         <translation>Recite Arietti gdje je vaša glazba.</translation>
     </message>
@@ -583,6 +583,25 @@
     <message>
         <source>Open artist %1</source>
         <translation>Otvori izvođača %1</translation>
+    </message>
+</context>
+<context>
+    <name>ArtistPage</name>
+    <message numerus="yes">
+        <source>%n album(s)</source>
+        <translation>
+            <numerusform>%n album</numerusform>
+            <numerusform>%n albuma</numerusform>
+            <numerusform>%n albuma</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s)</source>
+        <translation>
+            <numerusform>%n pjesma</numerusform>
+            <numerusform>%n pjesme</numerusform>
+            <numerusform>%n pjesama</numerusform>
+        </translation>
     </message>
 </context>
 <context>
@@ -608,6 +627,14 @@
         <translation>Svi skladatelji</translation>
     </message>
     <message>
+        <source>List</source>
+        <translation>Popis</translation>
+    </message>
+    <message>
+        <source>Tiles</source>
+        <translation>Pločice</translation>
+    </message>
+    <message>
         <source>No composer of classical music was found. A composer is listed here for a track that names its work (the WORK tag, which MusicBrainz Picard writes for classical recordings) or whose genre is classical music. “Every composer” lists the writers of songs too.</source>
         <translation>Nije pronađen nijedan skladatelj klasične glazbe. Skladatelj se ovdje navodi za pjesmu koja navodi svoje djelo (oznaka WORK, koju MusicBrainz Picard upisuje za klasične snimke) ili čiji je žanr klasična glazba. „Svi skladatelji“ navodi i autore pjesama.</translation>
     </message>
@@ -626,6 +653,13 @@
             <numerusform>%n pjesme</numerusform>
             <numerusform>%n pjesama</numerusform>
         </translation>
+    </message>
+</context>
+<context>
+    <name>AsioLogo</name>
+    <message>
+        <source>ASIO compatible</source>
+        <translation>Kompatibilno s ASIO-om</translation>
     </message>
 </context>
 <context>
@@ -1138,6 +1172,10 @@
 <context>
     <name>DiscPage</name>
     <message>
+        <source>CD</source>
+        <translation>CD</translation>
+    </message>
+    <message>
         <source>Arietta was built without libcdio, which reads audio CDs.</source>
         <translation>Arietta je izgrađena bez biblioteke libcdio, koja čita audio CD-ove.</translation>
     </message>
@@ -1345,6 +1383,1714 @@
     </message>
 </context>
 <context>
+    <name>EngineWords</name>
+    <message>
+        <source>the sound system changed outputs during playback. A brief interruption is possible.</source>
+        <translation>zvučni sustav promijenio je izlaz tijekom reprodukcije. Moguć je kratak prekid.</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale in decoding, as loud masters do in lossy files (measured by Arietta, it is played just low enough for them)</source>
+        <translation>Broj uzoraka iznad pune skale pri dekodiranju: %1. To se događa kad se glasno masterirane snimke komprimiraju s gubicima. Arietta je izmjerila vršne razine i smanjuje glasnoću samo koliko je potrebno</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale behind %2</source>
+        <translation>Broj uzoraka iznad pune skale: %1. Mjereno nakon sljedeće faze obrade: %2</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale in the conversion from DSD</source>
+        <translation>broj uzoraka iznad pune skale pri pretvorbi iz DSD-a: %1</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale in the conversion from DSD (6 dB up)</source>
+        <translation>broj uzoraka iznad pune skale pri pretvorbi iz DSD-a uz pojačanje od 6 dB: %1</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) were at or beyond full scale and were clipped in the reduction to %2 bits</source>
+        <translation>Broj uzoraka na granici pune skale ili iznad nje koji su odrezani pri smanjenju dubine na %2 bita: %1</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) went above full scale after resampling</source>
+        <translation>broj uzoraka iznad pune skale nakon promjene frekvencije uzorkovanja: %1</translation>
+    </message>
+    <message>
+        <source>%1 sample(s) were louder than DSD can carry and were rounded off</source>
+        <translation>Broj uzoraka izvan raspona DSD-a kod kojih su vrhovi signala zaobljeni: %1</translation>
+    </message>
+    <message>
+        <source>%1 time(s) the modulator that makes the DSD was driven too hard and distorted for a moment</source>
+        <translation>Broj preopterećenja modulatora za DSD pri kojima se zvuk nakratko izobličio: %1</translation>
+    </message>
+    <message>
+        <source>the output ran out of audio for %1 in total</source>
+        <translation>Izlaz je ukupno %1 bio bez zvučnih podataka</translation>
+    </message>
+    <message>
+        <source>recovered from %1 device underrun</source>
+        <translation>Reprodukcija je nastavljena nakon %1 prekida zbog praznog međuspremnika uređaja</translation>
+    </message>
+    <message>
+        <source>recovered from %1 device underruns</source>
+        <translation>Broj prekida zbog praznog međuspremnika uređaja nakon kojih je reprodukcija nastavljena: %1</translation>
+    </message>
+    <message>
+        <source>native DSD has no volume in the player: the volume stays at full, the DAC&apos;s own applies</source>
+        <translation>Pri reprodukciji izvornog DSD-a glasnoća u programu ostaje na najvišoj razini. Glasnoću podesite na DAC-u</translation>
+    </message>
+    <message>
+        <source>%1; carrying on another way</source>
+        <translation>%1. Reprodukcija se nastavlja na drugi način</translation>
+    </message>
+    <message>
+        <source>output failed: %1</source>
+        <translation>izlaz je zakazao: %1</translation>
+    </message>
+    <message>
+        <source>this output does not take the %1 stream as it is now (%2); decoding it here instead</source>
+        <translation>Ovaj izlaz trenutačno ne prihvaća neizmijenjeni tok u formatu %1 (%2). Arietta ga zato sama dekodira</translation>
+    </message>
+    <message>
+        <source>a station is heard as it comes, at its own speed and pitch</source>
+        <translation>Program radijske postaje reproducira se izvornom brzinom i bez promjene visine tona</translation>
+    </message>
+    <message>
+        <source>this output has no loudspeakers for all the channels of this audio (%1)</source>
+        <translation>Na ovom izlazu nema odgovarajućih zvučnika za sve kanale snimke (%1)</translation>
+    </message>
+    <message>
+        <source>%1, and this audio is %2</source>
+        <translation>%1. Raspored kanala snimke: %2</translation>
+    </message>
+    <message>
+        <source>%1; Arietta mixes it down to %2 itself</source>
+        <translation>%1. Arietta sama smanjuje broj kanala miješanjem. Ciljni raspored kanala: %2</translation>
+    </message>
+    <message>
+        <source>%1; Arietta mixes it down to %2 itself, for which the DSD is converted to PCM</source>
+        <translation>%1. Arietta pretvara DSD u PCM i sama smanjuje broj kanala miješanjem. Ciljni raspored kanala: %2</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which DSD as DSD cannot follow: the DSD is converted to PCM for that and made into %1 again</source>
+        <translation>Glasnoća je smanjena. Budući da se pri izravnoj reprodukciji DSD-a glasnoća ne može mijenjati, Arietta pretvara DSD u PCM, a zatim ponovno u %1</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which DSD as DSD cannot follow: converting DSD to PCM meanwhile</source>
+        <translation>Dok je glasnoća smanjena, Arietta pretvara DSD u PCM jer se pri izravnoj reprodukciji DSD-a glasnoća ne može mijenjati</translation>
+    </message>
+    <message>
+        <source>%1 is on: the DSD is converted to PCM for that and made into %2 again</source>
+        <translation>Uključeno: %1. Radi obrade Arietta pretvara DSD u PCM, a zatim ponovno u %2</translation>
+    </message>
+    <message>
+        <source>%1 are on: the DSD is converted to PCM for that and made into %2 again</source>
+        <translation>Uključeno: %1. Radi obrade Arietta pretvara DSD u PCM, a zatim ponovno u %2</translation>
+    </message>
+    <message>
+        <source>%1 is on and works on PCM only: converting DSD to PCM meanwhile</source>
+        <translation>Uključeno: %1. Ta funkcija zahtijeva PCM. Dok je uključena, Arietta pretvara DSD u PCM</translation>
+    </message>
+    <message>
+        <source>%1 are on and work on PCM only: converting DSD to PCM meanwhile</source>
+        <translation>Uključeno: %1. Te funkcije zahtijevaju PCM. Dok su uključene, Arietta pretvara DSD u PCM</translation>
+    </message>
+    <message>
+        <source>playing DSD as loud as the rest: it is converted to PCM for that and made into %1 again</source>
+        <translation>Kako bi glasnoću snimke u formatu DSD uskladila s glasnoćom ostalih snimaka, Arietta pretvara DSD u PCM, a zatim ponovno u %1</translation>
+    </message>
+    <message>
+        <source>playing DSD as loud as the rest means converting it to PCM, as asked</source>
+        <translation>Kako bi prema vašem odabiru izjednačila glasnoću snimaka u formatu DSD s glasnoćom ostalih snimaka, Arietta pretvara DSD u PCM</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, and the device&apos;s own volume cannot follow it now: the DSD is converted to PCM for that and made into %1 again</source>
+        <translation>Glasnoća je smanjena, ali je trenutačno nije moguće prilagoditi na samom uređaju. Arietta zato pretvara DSD u PCM, a zatim ponovno u %1</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, and the device&apos;s own volume cannot follow it now: converting DSD to PCM meanwhile</source>
+        <translation>Glasnoća je smanjena, ali je trenutačno nije moguće prilagoditi na samom uređaju. Arietta zato privremeno pretvara DSD u PCM</translation>
+    </message>
+    <message>
+        <source>%1 does not reach DSD that goes out as DSD</source>
+        <translation>Pri izravnom slanju DSD-a sljedeća funkcija nema učinka: %1</translation>
+    </message>
+    <message>
+        <source>%1 do not reach DSD that goes out as DSD</source>
+        <translation>Pri izravnom slanju DSD-a sljedeće funkcije nemaju učinka: %1</translation>
+    </message>
+    <message>
+        <source>this output does not take native DSD now (%1); converting DSD to PCM instead</source>
+        <translation>ovaj izlaz sada ne prima izvorni DSD (%1); umjesto toga DSD se pretvara u PCM</translation>
+    </message>
+    <message>
+        <source>this output does not take native DSD now (%1); converting DSD to PCM instead, and that to %2</source>
+        <translation>Ovaj izlaz trenutačno ne prihvaća izvorni DSD (%1). Arietta zato pretvara DSD najprije u PCM, a zatim u %2</translation>
+    </message>
+    <message>
+        <source>upsampling to %1 was asked for, which this output does not take: %2 goes out as it is</source>
+        <translation>Ovaj izlaz ne podržava zatraženo povećanje frekvencije uzorkovanja na %1. Frekvencija ostaje %2</translation>
+    </message>
+    <message>
+        <source>this DSD format cannot be converted to PCM</source>
+        <translation>ovaj se DSD format ne može pretvoriti u PCM</translation>
+    </message>
+    <message>
+        <source>the correction filter cannot be brought to %1: this is played without it</source>
+        <translation>Korekcijski filtar nije moguće prilagoditi frekvenciji uzorkovanja od %1. Reprodukcija se nastavlja bez tog filtra</translation>
+    </message>
+    <message>
+        <source>the correction filter is made for %1 channels and this audio has %2: it is played without it</source>
+        <translation>Broj se kanala razlikuje (korekcijski filtar: %1, snimka: %2). Reprodukcija se nastavlja bez tog filtra</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which DSD cannot follow: playing PCM meanwhile</source>
+        <translation>Budući da se glasnoća DSD-a ne može prilagoditi, Arietta reproducira PCM dok je glasnoća smanjena</translation>
+    </message>
+    <message>
+        <source>this output does not take %1 now (%2): playing PCM instead</source>
+        <translation>Ovaj izlaz trenutačno ne prihvaća %1 (%2). Arietta umjesto toga reproducira PCM</translation>
+    </message>
+    <message>
+        <source>%1 PCM cannot be made into %2: playing PCM instead</source>
+        <translation>PCM s frekvencijom uzorkovanja od %1 nije moguće pretvoriti u %2. Arietta umjesto toga reproducira PCM</translation>
+    </message>
+    <message>
+        <source>the sound system runs at %1 and would resample this %2 audio; Arietta does it instead, with its own filter</source>
+        <translation>Zvučni sustav radi na %1 pa bi promijenio izvornu frekvenciju uzorkovanja od %2. Arietta tu promjenu obavlja vlastitim filtrom</translation>
+    </message>
+    <message>
+        <source>this output does not take this audio at %1; Arietta resamples to %2, with its own filter</source>
+        <translation>Ovaj izlaz ne prihvaća ovu snimku pri frekvenciji uzorkovanja od %1. Arietta vlastitim filtrom mijenja frekvenciju uzorkovanja na %2</translation>
+    </message>
+    <message>
+        <source>this output cannot run at %1; Arietta resamples to %2, with its own filter</source>
+        <translation>Ovaj izlaz ne podržava frekvenciju uzorkovanja od %1. Arietta vlastitim filtrom mijenja frekvenciju uzorkovanja na %2</translation>
+    </message>
+    <message>
+        <source>reducing the audio to %1 bits with dither, as asked</source>
+        <translation>Arietta prema vašem odabiru smanjuje dubinu uzorka na %1 bita uz dithering</translation>
+    </message>
+    <message>
+        <source>the device takes %1 bits; Arietta reduces the audio to %2 bits with dither, instead of letting the sound system round the rest away</source>
+        <translation>Uređaj prihvaća %1 bita. Arietta uz dithering smanjuje dubinu uzorka na %2 bita umjesto da zvučni sustav zaokruži vrijednosti uzoraka</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which a stream handed to the receiver as it is cannot follow: the %1 stream is decoded here meanwhile</source>
+        <translation>Pri slanju neizmijenjenog toka prijamniku glasnoća se ne može prilagoditi. Dok je glasnoća smanjena, Arietta sama dekodira tok u formatu %1</translation>
+    </message>
+    <message>
+        <source>the volume is turned down, which a stream handed to the receiver as it is cannot follow: the %1 stream is decoded here meanwhile, without %2</source>
+        <translation>Pri slanju neizmijenjenog toka prijamniku glasnoća se ne može prilagoditi. Dok je glasnoća smanjena, Arietta sama dekodira tok u formatu %1, bez podrške za %2</translation>
+    </message>
+    <message>
+        <source>%1 is on, which a stream handed to the receiver as it is would go past: the %2 stream is decoded here meanwhile</source>
+        <translation>Uključeno: %1. Pri slanju neizmijenjenog toka prijamniku ta funkcija ne bi imala učinka. Arietta zato privremeno sama dekodira tok u formatu %2</translation>
+    </message>
+    <message>
+        <source>%1 are on, which a stream handed to the receiver as it is would go past: the %2 stream is decoded here meanwhile</source>
+        <translation>Uključeno: %1. Pri slanju neizmijenjenog toka prijamniku te funkcije ne bi imale učinka. Arietta zato privremeno sama dekodira tok u formatu %2</translation>
+    </message>
+    <message>
+        <source>%1 is on, which a stream handed to the receiver as it is would go past: the %2 stream is decoded here meanwhile, without %3</source>
+        <translation>Uključeno: %1. Pri slanju neizmijenjenog toka prijamniku ta funkcija ne bi imala učinka. Arietta zato privremeno sama dekodira tok u formatu %2, bez podrške za %3</translation>
+    </message>
+    <message>
+        <source>%1 are on, which a stream handed to the receiver as it is would go past: the %2 stream is decoded here meanwhile, without %3</source>
+        <translation>Uključeno: %1. Pri slanju neizmijenjenog toka prijamniku te funkcije ne bi imale učinka. Arietta zato privremeno sama dekodira tok u formatu %2, bez podrške za %3</translation>
+    </message>
+    <message>
+        <source>The receiver is given the DTS core of this DTS-HD track, without what DTS-HD adds to it: it decodes DTS, and not DTS-HD over this output</source>
+        <translation>Prijamnik prima samo osnovni DTS tok ove zvučne staze u formatu DTS-HD, bez proširenja DTS-HD. Preko ovog izlaza može dekodirati samo DTS</translation>
+    </message>
+    <message>
+        <source>The receiver is given the DTS core of this DTS-HD track, without what DTS-HD adds to it (DTS:X among it): it decodes DTS, and not DTS-HD over this output</source>
+        <translation>Prijamnik prima samo osnovni DTS tok ove zvučne staze u formatu DTS-HD. Izostavljena su proširenja DTS-HD, uključujući DTS:X. Preko ovog izlaza može dekodirati samo DTS</translation>
+    </message>
+    <message>
+        <source>%1 piece(s) of audio are damaged or missing (skipped or played as silence)</source>
+        <translation>Broj oštećenih ili izgubljenih dijelova snimke koje je Arietta preskočila ili zamijenila tišinom: %1</translation>
+    </message>
+    <message>
+        <source>its audio changes its kind again and again (%1, %2), as damaged data does; it ends here</source>
+        <translation>Format zvuka stalno se mijenja (%1, %2). To upućuje na oštećene podatke. Reprodukcija ovdje završava</translation>
+    </message>
+    <message>
+        <source>the audio changes from %1 to %2 here; it plays on in a stream of that kind</source>
+        <translation>Format zvuka ovdje se mijenja iz %1 u %2. Reprodukcija se nastavlja u toku novog formata</translation>
+    </message>
+    <message>
+        <source>the station changed its kind of audio; it plays on as it sends it now</source>
+        <translation>Postaja je promijenila format zvuka. Reprodukcija se nastavlja u novom formatu</translation>
+    </message>
+    <message>
+        <source>the equaliser</source>
+        <translation>ekvilizator</translation>
+    </message>
+    <message>
+        <source>the correction filter</source>
+        <translation>korekcijski filtar</translation>
+    </message>
+    <message>
+        <source>the mono mix</source>
+        <translation>miješanje u mono</translation>
+    </message>
+    <message>
+        <source>the crossfeed</source>
+        <translation>crossfeed</translation>
+    </message>
+    <message>
+        <source>the change of speed</source>
+        <translation>promjena brzine</translation>
+    </message>
+    <message>
+        <source>the change of pitch</source>
+        <translation>promjena visine tona</translation>
+    </message>
+    <message>
+        <source>the de-emphasis</source>
+        <translation>de-emphasis</translation>
+    </message>
+    <message>
+        <source>a track on a server</source>
+        <translation>pjesma na poslužitelju</translation>
+    </message>
+    <message>
+        <source>cannot connect to PipeWire: %1</source>
+        <translation>nije se moguće povezati sa sustavom PipeWire (%1)</translation>
+    </message>
+    <message>
+        <source>timed out waiting for PipeWire to accept the stream</source>
+        <translation>PipeWire nije na vrijeme prihvatio tok</translation>
+    </message>
+    <message>
+        <source>the path to the device could not be checked</source>
+        <translation>Nije bilo moguće provjeriti put signala do uređaja</translation>
+    </message>
+    <message>
+        <source>the chosen output (%1) is no longer there (unplugged or switched off?)</source>
+        <translation>odabranog izlaza (%1) više nema (iskopčan ili isključen?)</translation>
+    </message>
+    <message>
+        <source>the connection to the sound system was lost</source>
+        <translation>veza sa zvučnim sustavom je prekinuta</translation>
+    </message>
+    <message>
+        <source>the default output is another one now, which does not take this DSD</source>
+        <translation>Novi zadani izlaz ne podržava ovaj format DSD-a</translation>
+    </message>
+    <message>
+        <source>DSD over PCM had to stop: %1</source>
+        <translation>Prijenos DSD-a preko PCM-a morao se prekinuti: %1</translation>
+    </message>
+    <message>
+        <source>DSD over PCM is not possible: %1</source>
+        <translation>DSD preko PCM-a nije moguć: %1</translation>
+    </message>
+    <message>
+        <source>the output now takes DSD another way (%1 before, %2 now)</source>
+        <translation>Promijenio se format podataka DSD-a na ovom izlazu (prije %1, sada %2)</translation>
+    </message>
+    <message>
+        <source>the output stopped taking audio (was the device unplugged or switched off?)</source>
+        <translation>izlaz više ne prima zvuk (je li uređaj iskopčan ili isključen?)</translation>
+    </message>
+    <message>
+        <source>the device stopped taking audio (was it unplugged or switched off?)</source>
+        <translation>uređaj više ne prima zvuk (je li iskopčan ili isključen?)</translation>
+    </message>
+    <message>
+        <source>the device %1 is in use by another program</source>
+        <translation>drugi program već koristi uređaj „%1“</translation>
+    </message>
+    <message>
+        <source>the device %1 is in use: %2</source>
+        <translation>uređaj %1 je u upotrebi: %2</translation>
+    </message>
+    <message>
+        <source>there is no device %1</source>
+        <translation>ne postoji uređaj %1</translation>
+    </message>
+    <message>
+        <source>the device %1 leads to PipeWire, which is not running</source>
+        <translation>Uređaj „%1“ koristi PipeWire, ali PipeWire nije pokrenut</translation>
+    </message>
+    <message>
+        <source>cannot open %1: %2</source>
+        <translation>%1 se ne može otvoriti: %2</translation>
+    </message>
+    <message>
+        <source>cannot open %1</source>
+        <translation>%1 se ne može otvoriti</translation>
+    </message>
+    <message>
+        <source>the device %1 cannot be set up</source>
+        <translation>uređaj %1 ne može se podesiti</translation>
+    </message>
+    <message>
+        <source>it needs a hardware device (&quot;hw:...&quot;), which passes the samples on untouched; %1 is not one</source>
+        <translation>Potreban je hardverski uređaj („hw:...“) koji prosljeđuje neizmijenjene uzorke. „%1“ ne ispunjava taj uvjet</translation>
+    </message>
+    <message>
+        <source>it needs a hardware device (&quot;hw:...&quot;), which passes the words on untouched; %1 is not one</source>
+        <translation>Potreban je hardverski uređaj („hw:...“) koji prosljeđuje neizmijenjene podatkovne riječi. „%1“ ne ispunjava taj uvjet</translation>
+    </message>
+    <message>
+        <source>it is allowed for another output, not for &quot;%1&quot;</source>
+        <translation>Prijenos DSD-a preko PCM-a dopušten je za drugi izlaz, a ne za „%1“</translation>
+    </message>
+    <message>
+        <source>this output cannot be marked as carrying data and not sound, without which no stream is handed to a receiver</source>
+        <translation>Na ovom izlazu nije moguće označiti da se prenose podaci umjesto zvučnog signala. Bez te oznake Arietta ne šalje tok prijamniku</translation>
+    </message>
+    <message>
+        <source>the device %1 does not take native DSD</source>
+        <translation>uređaj %1 ne prima izvorni DSD</translation>
+    </message>
+    <message>
+        <source>%1: its clock is not valid at that rate (set to an outside clock that is not there?)</source>
+        <translation>%1. Takt uređaja nije valjan pri toj frekvenciji uzorkovanja. Je li odabran vanjski izvor takta koji ne šalje signal?</translation>
+    </message>
+    <message>
+        <source>the device refused the settings: %1</source>
+        <translation>uređaj je odbio postavke: %1</translation>
+    </message>
+    <message>
+        <source>the device reports no buffer</source>
+        <translation>Uređaj ne prijavljuje valjanu veličinu međuspremnika</translation>
+    </message>
+    <message>
+        <source>the device has its channels in another order (%1) than the audio (%2)</source>
+        <translation>Redoslijed kanala na uređaju (%1) razlikuje se od redoslijeda u snimci (%2)</translation>
+    </message>
+    <message>
+        <source>the device does not start (%1)</source>
+        <translation>uređaj se ne pokreće (%1)</translation>
+    </message>
+    <message>
+        <source>the device does not start: %1</source>
+        <translation>uređaj se ne pokreće: %1</translation>
+    </message>
+    <message>
+        <source>the device is gone (unplugged or switched off?)</source>
+        <translation>Uređaj više nije dostupan. Je li iskopčan ili isključen?</translation>
+    </message>
+    <message>
+        <source>the device reported: %1</source>
+        <translation>uređaj javlja: %1</translation>
+    </message>
+    <message>
+        <source>the sound card (%1) whose output %2 is connected to is not there</source>
+        <translation>nema zvučne kartice (%1) na čiji je izlaz priključen uređaj „%2“</translation>
+    </message>
+    <message>
+        <source>more than one output of this computer has a %1 connected, and by name they cannot be told apart: choose one of them anew</source>
+        <translation>Na više izlaza ovog računala priključeni su uređaji s istim nazivom „%1“. Ponovno odaberite željeni izlaz</translation>
+    </message>
+    <message>
+        <source>%1 is not connected at the moment: it is switched off or in standby, or its cable is out. Nothing is played anywhere else instead</source>
+        <translation>Uređaj „%1“ trenutačno nije povezan. Možda je isključen ili u stanju pripravnosti ili je kabel iskopčan. Arietta neće preusmjeriti reprodukciju na drugi izlaz</translation>
+    </message>
+    <message>
+        <source>ALSA&apos;s default device: %1</source>
+        <translation>ALSA-in zadani uređaj: %1</translation>
+    </message>
+    <message>
+        <source>%1 holds the device and will not let go of it</source>
+        <translation>%1 koristi uređaj i ne oslobađa ga</translation>
+    </message>
+    <message>
+        <source>%1 holds the device and did not give it up</source>
+        <translation>Uređaj nije oslobođen. I dalje ga koristi %1</translation>
+    </message>
+    <message>
+        <source>another program</source>
+        <translation>drugi program</translation>
+    </message>
+    <message>
+        <source>PipeWire offers no outputs</source>
+        <translation>PipeWire ne nudi nijedan izlaz</translation>
+    </message>
+    <message>
+        <source>PipeWire is not there (%1)</source>
+        <translation>PipeWire nije dostupan (%1)</translation>
+    </message>
+    <message>
+        <source>ASIO® drivers are Windows&apos; (there are none on Linux)</source>
+        <translation>Upravljački programi za ASIO® dostupni su samo u sustavu Windows. Nema ih za Linux</translation>
+    </message>
+    <message>
+        <source>the device is in use (another program has it to itself, or, for the exclusive way, other programs play through it)</source>
+        <translation>Uređaj je zauzet. Drugi program ima isključiv pristup uređaju ili ga drugi programi koriste za reprodukciju pa isključiv pristup nije moguć</translation>
+    </message>
+    <message>
+        <source>Windows&apos; sound settings do not let programs have this device to themselves (its properties, Advanced: &quot;Allow applications to take exclusive control of this device&quot;)</source>
+        <translation>Postavke zvuka u sustavu Windows ne dopuštaju aplikacijama isključiv pristup ovom uređaju. U svojstvima uređaja na kartici „Dodatno“ provjerite postavku za isključivu kontrolu nad uređajem</translation>
+    </message>
+    <message>
+        <source>the device does not take this format</source>
+        <translation>Uređaj ne podržava ovaj format</translation>
+    </message>
+    <message>
+        <source>the device is gone (unplugged, switched off or disabled?)</source>
+        <translation>Uređaj više nije dostupan. Je li iskopčan, isključen ili onemogućen?</translation>
+    </message>
+    <message>
+        <source>the device&apos;s settings were changed while it played</source>
+        <translation>postavke uređaja promijenjene su tijekom reprodukcije</translation>
+    </message>
+    <message>
+        <source>Windows&apos; audio service is not running</source>
+        <translation>servis za zvuk u sustavu Windows nije pokrenut</translation>
+    </message>
+    <message>
+        <source>Windows could not open the device</source>
+        <translation>Windows nije uspio otvoriti uređaj</translation>
+    </message>
+    <message>
+        <source>Windows&apos; audio engine is overloaded</source>
+        <translation>modul za obradu zvuka u sustavu Windows preopterećen je</translation>
+    </message>
+    <message>
+        <source>out of memory</source>
+        <translation>nema dovoljno memorije</translation>
+    </message>
+    <message>
+        <source>access denied</source>
+        <translation>pristup odbijen</translation>
+    </message>
+    <message>
+        <source>streams for a receiver to decode do not go through this output yet</source>
+        <translation>Ovaj izlaz još ne podržava prosljeđivanje tokova prijamniku na dekodiranje</translation>
+    </message>
+    <message>
+        <source>Windows has no native DSD, and DSD over PCM is not switched on for this output</source>
+        <translation>Windows ne podržava izvorni DSD. Prijenos DSD-a preko PCM-a nije uključen za ovaj izlaz</translation>
+    </message>
+    <message>
+        <source>DSD over PCM needs the device to itself (the exclusive way): through Windows&apos; audio engine it cannot be kept intact</source>
+        <translation>Za prijenos DSD-a preko PCM-a potreban je isključiv pristup uređaju. Pri zajedničkom korištenju uređaja Windowsov modul za obradu zvuka ne može proslijediti tok bez izmjena</translation>
+    </message>
+    <message>
+        <source>this DSD rate cannot be sent as DSD over PCM</source>
+        <translation>Pri ovoj frekvenciji uzorkovanja DSD nije moguće prenositi preko PCM-a</translation>
+    </message>
+    <message>
+        <source>the device cannot wake Arietta (%1)</source>
+        <translation>Uređaj ne može obavijestiti Ariettu kada su mu potrebni zvučni podaci (%1)</translation>
+    </message>
+    <message>
+        <source>the device takes no audio (%1)</source>
+        <translation>uređaj ne prima zvuk (%1)</translation>
+    </message>
+    <message>
+        <source>Windows&apos; COM could not be started for the sound</source>
+        <translation>Nije bilo moguće inicijalizirati COM u sustavu Windows za reprodukciju zvuka</translation>
+    </message>
+    <message>
+        <source>Windows&apos; list of sound devices cannot be read (%1)</source>
+        <translation>popis zvučnih uređaja Windowsa ne može se pročitati (%1)</translation>
+    </message>
+    <message>
+        <source>Windows has no sound output to play to</source>
+        <translation>U sustavu Windows nema dostupnog izlaza za reprodukciju zvuka</translation>
+    </message>
+    <message>
+        <source>this output is not there (unplugged, switched off or disabled?)</source>
+        <translation>Izlaz nije pronađen. Je li uređaj iskopčan, isključen ili onemogućen?</translation>
+    </message>
+    <message>
+        <source>this output is not available now (unplugged, switched off or disabled?)</source>
+        <translation>ovaj izlaz sada nije dostupan (iskopčan, isključen ili onemogućen?)</translation>
+    </message>
+    <message>
+        <source>the device cannot be opened (%1)</source>
+        <translation>uređaj se ne može otvoriti (%1)</translation>
+    </message>
+    <message>
+        <source>the device cannot be asked for its format (%1)</source>
+        <translation>Nije moguće dohvatiti podatke o formatu uređaja (%1)</translation>
+    </message>
+    <message>
+        <source>the device would not open (%1)</source>
+        <translation>uređaj nije bilo moguće otvoriti (%1)</translation>
+    </message>
+    <message>
+        <source>the device does not take the carrier of DSD over PCM (%1, 24 bits)</source>
+        <translation>Uređaj ne podržava format PCM potreban za prijenos DSD-a preko PCM-a (%1, 24 bita)</translation>
+    </message>
+    <message>
+        <source>Windows&apos; default output is now %1; the music goes on there</source>
+        <translation>Zadani izlaz u sustavu Windows sada je %1. Reprodukcija se nastavlja na tom izlazu</translation>
+    </message>
+    <message>
+        <source>another one</source>
+        <translation>drugi</translation>
+    </message>
+    <message>
+        <source>the device would not start again after the pause (%1)</source>
+        <translation>uređaj se nakon pauze nije ponovno pokrenuo (%1)</translation>
+    </message>
+    <message>
+        <source>the device would not start again after the pause</source>
+        <translation>uređaj se nakon pauze nije ponovno pokrenuo</translation>
+    </message>
+    <message>
+        <source>there is no ASIO® driver called &quot;%1&quot; (uninstalled?)</source>
+        <translation>Nema upravljačkog programa za ASIO® pod nazivom „%1“. Je li uklonjen?</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver &quot;%1&quot; is registered wrongly</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ pogrešno je registriran</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver &quot;%1&quot; would not start: %2</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ nije se pokrenuo (%2)</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver &quot;%1&quot; would not start</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ nije se pokrenuo</translation>
+    </message>
+    <message>
+        <source>no ASIO® driver is installed</source>
+        <translation>Nije instaliran nijedan upravljački program za ASIO®</translation>
+    </message>
+    <message>
+        <source>streams for a receiver to decode do not go through an ASIO® driver</source>
+        <translation>Upravljački program za ASIO® ne može prosljeđivati tokove prijamniku na dekodiranje</translation>
+    </message>
+    <message>
+        <source>the ASIO® output takes one or two channels, and the audio has %1</source>
+        <translation>Izlaz ASIO® podržava samo jedan ili dva kanala. Broj kanala snimke: %1</translation>
+    </message>
+    <message>
+        <source>Windows&apos; COM could not be started for the ASIO® driver</source>
+        <translation>Inicijalizacija Windowsove komponente COM za upravljački program za ASIO® nije uspjela</translation>
+    </message>
+    <message>
+        <source>another ASIO® driver plays in Arietta now</source>
+        <translation>Arietta trenutačno za reprodukciju koristi drugi upravljački program za ASIO®</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver takes no native DSD at %1</source>
+        <translation>Upravljački program za ASIO® ne podržava izvorni DSD pri frekvenciji od %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver takes no native DSD</source>
+        <translation>Upravljački program za ASIO® ne podržava izvorni DSD</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver does not take the carrier of DSD over PCM (%1)</source>
+        <translation>Upravljački program za ASIO® ne podržava format PCM potreban za prijenos DSD-a preko PCM-a (%1)</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver does not take %1</source>
+        <translation>Upravljački program za ASIO® ne podržava frekvenciju uzorkovanja od %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not be set to %1</source>
+        <translation>Upravljački program za ASIO® nije bilo moguće postaviti na %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver does not say what its outputs take</source>
+        <translation>Upravljački program za ASIO® ne navodi koje formate uzoraka podržavaju njegovi izlazi</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver takes samples of a kind Arietta does not write (ASIO&apos;s type %1)</source>
+        <translation>Upravljački program za ASIO® očekuje format uzoraka koji Arietta ne može zapisati (tip ASIO %1)</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver&apos;s DSD mode takes %1</source>
+        <translation>U načinu rada za DSD upravljački program za ASIO® očekuje format %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver takes DSD in its PCM mode</source>
+        <translation>Upravljački program za ASIO® u načinu rada za PCM očekuje DSD</translation>
+    </message>
+    <message>
+        <source>DSD over PCM needs 24 bits or more in whole numbers, and the ASIO® driver takes %1</source>
+        <translation>Za prijenos DSD-a preko PCM-a potrebni su cjelobrojni uzorci od najmanje 24 bita. Upravljački program za ASIO® prihvaća %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver names no buffer size</source>
+        <translation>Upravljački program za ASIO® ne navodi veličinu međuspremnika</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver&apos;s buffer is no whole number of bytes of DSD</source>
+        <translation>Veličina međuspremnika upravljačkog programa za ASIO® ne odgovara cijelom broju bajtova DSD-a</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not make its buffers: %1</source>
+        <translation>Upravljački program za ASIO® nije uspio stvoriti međuspremnike (%1)</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not make its buffers</source>
+        <translation>Upravljački program za ASIO® nije uspio stvoriti međuspremnike</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver made no buffers</source>
+        <translation>Upravljački program za ASIO® nije osigurao potrebne međuspremnike</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not start: %1</source>
+        <translation>Upravljački program za ASIO® nije se pokrenuo (%1)</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not start</source>
+        <translation>Upravljački program za ASIO® nije se pokrenuo</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver asked to be opened again (its settings were changed?)</source>
+        <translation>Upravljački program za ASIO® zatražio je ponovno otvaranje. Jesu li mu promijenjene postavke?</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver lost its clock</source>
+        <translation>Upravljački program za ASIO® izgubio je takt</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver now runs at %1, set from outside Arietta</source>
+        <translation>Frekvencija uzorkovanja upravljačkog programa za ASIO® promijenjena je izvan Ariette i sada iznosi %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver stopped asking for audio (was the device unplugged or switched off?)</source>
+        <translation>Upravljački program za ASIO® više ne traži zvučne podatke. Je li uređaj iskopčan ili isključen?</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver would not start again after the pause</source>
+        <translation>Upravljački program za ASIO® nakon pauze nije se ponovno pokrenuo</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver stopped taking audio (was the device unplugged or switched off?)</source>
+        <translation>Upravljački program za ASIO® više ne prima zvučne podatke. Je li uređaj iskopčan ili isključen?</translation>
+    </message>
+    <message>
+        <source>%1. It played none of what it was sent (%2). It may show the reason on its own screen; what it is sent at the most is a choice under Settings, Output (&quot;Sent at most&quot;)</source>
+        <translation>%1. Uređaj nije reproducirao nijedan od poslanih formata (%2). Razlog je možda prikazan na zaslonu uređaja. Gornju granicu možete odabrati u postavkama pod „Izlaz“ → „Najviši format slanja“</translation>
+    </message>
+    <message>
+        <source>DSD is not sent as DSD to this network player</source>
+        <translation>Ovom mrežnom playeru DSD se ne šalje u izvornom formatu</translation>
+    </message>
+    <message>
+        <source>%1 is above what is sent to this network player as DSD</source>
+        <translation>%1 premašuje najveću dopuštenu frekvenciju uzorkovanja DSD-a za ovaj mrežni uređaj</translation>
+    </message>
+    <message>
+        <source>%1 does not say that it takes DSD</source>
+        <translation>%1 ne navodi da prima DSD</translation>
+    </message>
+    <message>
+        <source>%1 says it takes DSD and did not play %2 when it was sent it</source>
+        <translation>Uređaj „%1“ navodi da podržava DSD, ali nije reproducirao poslane podatke u formatu %2</translation>
+    </message>
+    <message>
+        <source>%1 did not play %2 when it was sent it</source>
+        <translation>Uređaj „%1“ nije reproducirao poslane podatke u formatu %2</translation>
+    </message>
+    <message>
+        <source>a network player</source>
+        <translation>mrežni player</translation>
+    </message>
+    <message>
+        <source>The network player</source>
+        <translation>Mrežni player</translation>
+    </message>
+    <message>
+        <source>%1 is sent two channels over the network (network players take no more)</source>
+        <translation>%1 mrežom dobiva dva kanala (mrežni playeri ne primaju više)</translation>
+    </message>
+    <message>
+        <source>a coded stream is not sent to a player on the network</source>
+        <translation>Kodirani tok ne šalje se mrežnom playeru</translation>
+    </message>
+    <message>
+        <source>no network player is chosen</source>
+        <translation>Nije odabran mrežni player</translation>
+    </message>
+    <message>
+        <source>%1 cannot be reached: %2</source>
+        <translation>Povezivanje nije uspjelo (%1). Razlog: %2</translation>
+    </message>
+    <message>
+        <source>a network player is sent DSD in two channels</source>
+        <translation>Mrežnom playeru šalje se samo dvokanalni DSD</translation>
+    </message>
+    <message>
+        <source>a network player is sent two channels</source>
+        <translation>Mrežnom playeru šalju se najviše dva kanala</translation>
+    </message>
+    <message>
+        <source>the rate is above what is sent to this network player</source>
+        <translation>Frekvencija uzorkovanja premašuje granicu postavljenu za ovaj mrežni player</translation>
+    </message>
+    <message>
+        <source>%1; at the next try it is sent nothing above %2</source>
+        <translation>%1; pri sljedećem pokušaju šalje se najviše %2</translation>
+    </message>
+    <message>
+        <source>48 kHz and 16 bits</source>
+        <translation>48 kHz i 16 bita</translation>
+    </message>
+    <message>
+        <source>%1. It has not looked at it either: it may be busy, or still be starting its program for this. &quot;Play&quot; tries again</source>
+        <translation>%1. Uređaj nije ni zatražio podatke. Možda je zauzet ili još pokreće aplikaciju za reprodukciju. Za ponovni pokušaj odaberite „Reproduciraj“</translation>
+    </message>
+    <message>
+        <source>%1 went to the next track before this one was over; from now on it is told of each when its time has come</source>
+        <translation>Uređaj „%1“ prešao je na sljedeću pjesmu prije završetka trenutačne. Arietta će ubuduće svaku pjesmu najaviti tek kad dođe na red</translation>
+    </message>
+    <message>
+        <source>%1 cannot be reached (%2). If it stays that way, switch it off and on: its network part may have stopped</source>
+        <translation>Uređaj „%1“ nije dostupan (%2). Ako se problem nastavi, isključite uređaj pa ga ponovno uključite. Mrežni modul možda više ne reagira</translation>
+    </message>
+    <message>
+        <source>it answers nothing that makes sense</source>
+        <translation>nerazumljiv odgovor uređaja</translation>
+    </message>
+    <message>
+        <source>%1 did not take what it was sent (%2)</source>
+        <translation>Uređaj „%1“ nije prihvatio poslane podatke (%2)</translation>
+    </message>
+    <message>
+        <source>%1 does not answer any more. If it does not come back by itself, switch it off and on: its network part may have stopped</source>
+        <translation>%1 više ne odgovara. Ako uređaj i dalje ne reagira, isključite ga pa ga ponovno uključite. Mrežni modul možda više ne reagira</translation>
+    </message>
+    <message>
+        <source>%1 did not come for what it was told to fetch (%2)</source>
+        <translation>Uređaj „%1“ nije preuzeo tražene zvučne podatke (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it cannot play what it was sent (%2)</source>
+        <translation>%1 javlja da ne može reproducirati poslane podatke (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it plays, and has not fetched what it would need for that (%2)</source>
+        <translation>Uređaj „%1“ javlja da je reprodukcija u tijeku, ali nije preuzeo potrebne podatke (%2)</translation>
+    </message>
+    <message>
+        <source>%1 was told to fetch the music from this computer and has not come for it. A firewall on this computer is the usual reason: it must let the player in at port %2 (with ufw: %3)</source>
+        <translation>Uređaj „%1“ nije preuzeo glazbu s ovog računala iako je dobio uputu da to učini. Najčešći je uzrok vatrozid na ovom računalu. Dopustite dolazne veze s uređaja na priključku %2 (uz ufw: %3)</translation>
+    </message>
+    <message>
+        <source>%1 took the beginning of what it was sent and paused by itself (%2)</source>
+        <translation>Uređaj „%1“ preuzeo je početak toka i samostalno pauzirao reprodukciju (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it plays, and has got no further for a while (%2)</source>
+        <translation>%1 javlja da je reprodukcija u tijeku, ali se položaj reprodukcije već neko vrijeme ne mijenja (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it plays, and has got no further for a while (%2). It was given the same once more, and stood still again: it may be showing something else</source>
+        <translation>%1 javlja da je reprodukcija u tijeku, ali se položaj reprodukcije već neko vrijeme ne mijenja (%2). Nakon ponovnog slanja istih podataka reprodukcija je opet zastala. Možda uređaj prikazuje nešto drugo</translation>
+    </message>
+    <message>
+        <source>%1 has let go of what it was sent after its beginning (%2)</source>
+        <translation>Uređaj „%1“ prekinuo je prijam toka ubrzo nakon početka (%2)</translation>
+    </message>
+    <message>
+        <source>%1 says that it plays, and has only taken the beginning of what it was sent (%2)</source>
+        <translation>Uređaj „%1“ javlja da je reprodukcija u tijeku, ali je preuzeo samo početak toka (%2)</translation>
+    </message>
+    <message>
+        <source>%1 played something else when it last said what it plays (another program plays to it), and has got no further with the music from here</source>
+        <translation>Prema posljednjoj obavijesti uređaj „%1“ reproducirao je sadržaj iz drugog programa. Reprodukcija glazbe iz Ariette ne napreduje</translation>
+    </message>
+    <message>
+        <source>%1 has got no further for %2 seconds (%3)</source>
+        <translation>Na uređaju „%1“ reprodukcija stoji već %2 s (%3)</translation>
+    </message>
+    <message>
+        <source>%1 has been filling up for %2 seconds and does not begin to play what it was sent (%3)</source>
+        <translation>Uređaj „%1“ već %2 s puni međuspremnik, ali reprodukcija poslanih podataka još nije počela (%3)</translation>
+    </message>
+    <message>
+        <source>%1 plays something else now (another program plays to it)</source>
+        <translation>%1 sada reproducira drugi sadržaj koji šalje drugi program</translation>
+    </message>
+    <message>
+        <source>%1 stopped playing what it was sent (%2)</source>
+        <translation>Uređaj „%1“ prestao je reproducirati poslane podatke (%2)</translation>
+    </message>
+    <message>
+        <source>%1 was stopped at its own controls, or something else plays on it now: paused here, and &quot;play&quot; goes on from this place</source>
+        <translation>Reprodukcija je zaustavljena na uređaju „%1“ ili se na njemu sada reproducira nešto drugo. Arietta je pauzirala reprodukciju. Za nastavak s ovog mjesta odaberite „Reproduciraj“</translation>
+    </message>
+    <message>
+        <source>%1 stopped after %2 seconds (%3): at its own controls, or because it cannot play that. Paused here, and &quot;play&quot; goes on from this place%4</source>
+        <translation>Reprodukcija na uređaju „%1“ prestala je nakon %2 s (%3). Zaustavljena je na uređaju ili uređaj ne može reproducirati taj format. Arietta je pauzirala reprodukciju. Odaberite „Reproduciraj“ za nastavak s ovog mjesta%4</translation>
+    </message>
+    <message>
+        <source>%1 stopped after %2 seconds (%3): at its own controls, or because it cannot play that. Paused here, and &quot;play&quot; goes on from this place</source>
+        <translation>Reprodukcija na uređaju „%1“ prestala je nakon %2 s (%3). Zaustavljena je na uređaju ili uređaj ne može reproducirati taj format. Arietta je pauzirala reprodukciju. Odaberite „Reproduciraj“ za nastavak s ovog mjesta</translation>
+    </message>
+    <message>
+        <source>, with something else than this</source>
+        <translation>, ovaj put u drugom formatu</translation>
+    </message>
+    <message>
+        <source>, with nothing above %1</source>
+        <translation>, s najviše %1</translation>
+    </message>
+    <message>
+        <source>, sent in another form</source>
+        <translation>. Arietta će tada poslati podatke u drugom obliku</translation>
+    </message>
+    <message>
+        <source>. If it shows an error, it can be sent less (Settings, Output)</source>
+        <translation>. Ako uređaj prikazuje pogrešku, u postavkama pod „Izlaz“ možete sniziti gornju granicu prijenosa</translation>
+    </message>
+    <message>
+        <source>%1 let go of the stream during the pause; it is sent the music anew from the same place</source>
+        <translation>Uređaj „%1“ tijekom pauze prekinuo je prijam toka. Arietta ponovno šalje glazbu s istog mjesta</translation>
+    </message>
+    <message>
+        <source>%1 did not go on after the jump; it is sent the music anew from the same place</source>
+        <translation>Uređaj „%1“ nije nastavio nakon skoka. Arietta ponovno šalje glazbu s istog mjesta</translation>
+    </message>
+    <message>
+        <source>DSD as it is to %1 over the network</source>
+        <translation>neizmijenjeni DSD mrežom na uređaj „%1“</translation>
+    </message>
+    <message>
+        <source>it answered, but not as a Cast device does</source>
+        <translation>Uređaj je poslao odgovor koji nije uobičajen za uređaje Cast</translation>
+    </message>
+    <message>
+        <source>no address was given</source>
+        <translation>nije navedena adresa</translation>
+    </message>
+    <message>
+        <source>its media player could not be started</source>
+        <translation>Nije bilo moguće pokrenuti aplikaciju za reprodukciju na uređaju</translation>
+    </message>
+    <message>
+        <source>it did not load it (%1)</source>
+        <translation>Uređaj nije učitao sadržaj (%1)</translation>
+    </message>
+    <message>
+        <source>the endpoint &quot;%1&quot;: %2</source>
+        <translation>krajnja točka „%1“: %2</translation>
+    </message>
+    <message>
+        <source>the endpoint at %1: %2</source>
+        <translation>krajnja točka na adresi %1: %2</translation>
+    </message>
+    <message>
+        <source>this Arietta&apos;s keys are in %1, which cannot be read</source>
+        <translation>Nije moguće pročitati datoteku „%1“ s ključevima ove instalacije Ariette</translation>
+    </message>
+    <message>
+        <source>this Arietta&apos;s keys cannot be kept in %1</source>
+        <translation>Ključeve ove instalacije Ariette nije moguće spremiti u datoteku „%1“</translation>
+    </message>
+    <message>
+        <source>it cannot be reached (%1)</source>
+        <translation>nije dostupna (%1)</translation>
+    </message>
+    <message>
+        <source>it stopped answering</source>
+        <translation>prestala je odgovarati</translation>
+    </message>
+    <message>
+        <source>it has not been paired with this Arietta yet: type the six figures it shows</source>
+        <translation>Krajnja točka još nije uparena s ovom instalacijom Ariette. Upišite šest znamenki prikazanih na krajnjoj točki</translation>
+    </message>
+    <message>
+        <source>it did not answer</source>
+        <translation>nije odgovorila</translation>
+    </message>
+    <message>
+        <source>it does not answer as an endpoint of Arietta does</source>
+        <translation>Primljeni odgovor nije u očekivanom formatu za krajnju točku Ariette</translation>
+    </message>
+    <message>
+        <source>this Arietta&apos;s keys, in %1, became others meanwhile, and its key is not kept: type the figures it shows now</source>
+        <translation>U međuvremenu su se promijenili ključevi ove instalacije Ariette u datoteci „%1“. Ključ krajnje točke nije spremljen. Upišite znamenke koje krajnja točka sada prikazuje</translation>
+    </message>
+    <message>
+        <source>its key cannot be kept in %1</source>
+        <translation>njezin se ključ ne može spremiti u %1</translation>
+    </message>
+    <message>
+        <source>another endpoint answered at its address</source>
+        <translation>na njezinoj je adresi odgovorila druga krajnja točka</translation>
+    </message>
+    <message>
+        <source>it did not say whether it could play %1</source>
+        <translation>Krajnja točka nije javila podržava li reprodukciju formata %1</translation>
+    </message>
+    <message>
+        <source>&quot;%1&quot; is no address</source>
+        <translation>„%1“ nije adresa</translation>
+    </message>
+    <message>
+        <source>nothing answers at port %1 (%2)</source>
+        <translation>na priključku %1 ništa ne odgovara (%2)</translation>
+    </message>
+    <message>
+        <source>This endpoint is of a newer release of Arietta than the one that plays to it: put the newer one there too.</source>
+        <translation>Na ovoj je krajnjoj točki instalirana novija verzija Ariette nego na računalu koje šalje zvuk. Instalirajte noviju verziju i na tom računalu.</translation>
+    </message>
+    <message>
+        <source>This endpoint is of an older release of Arietta than the one that plays to it: put the newer one here too.</source>
+        <translation>Na ovoj je krajnjoj točki instalirana starija verzija Ariette nego na računalu koje šalje zvuk. Instalirajte noviju verziju i na ovoj krajnjoj točki.</translation>
+    </message>
+    <message>
+        <source>This endpoint has no such session.</source>
+        <translation>Ova krajnja točka nema takvu sesiju.</translation>
+    </message>
+    <message>
+        <source>Pairing with this endpoint is shut after too many wrong figures: start the endpoint again for new ones.</source>
+        <translation>Uparivanje s ovom krajnjom točkom blokirano je nakon previše neuspjelih pokušaja. Ponovno pokrenite krajnju točku da biste dobili novi kod.</translation>
+    </message>
+    <message>
+        <source>Pairing with this endpoint is shut for a minute after five wrong figures.</source>
+        <translation>Uparivanje s ovom krajnjom točkom zaključano je na minutu nakon pet pogrešnih pokušaja.</translation>
+    </message>
+    <message>
+        <source>Those are not the figures this endpoint shows.</source>
+        <translation>To nisu znamenke koje prikazuje ova krajnja točka.</translation>
+    </message>
+    <message>
+        <source>This endpoint does not know this Arietta: pair it with the figures the endpoint shows.</source>
+        <translation>Ova krajnja točka ne prepoznaje ovu instalaciju Ariette. Za uparivanje upišite kod prikazan na krajnjoj točki.</translation>
+    </message>
+    <message>
+        <source>this endpoint has no output to play to</source>
+        <translation>Na ovoj krajnjoj točki nema dostupnog izlaza za reprodukciju zvuka</translation>
+    </message>
+    <message>
+        <source>it answered nothing</source>
+        <translation>nema odgovora uređaja</translation>
+    </message>
+    <message>
+        <source>it answered, but not as an AirPlay receiver does</source>
+        <translation>Uređaj je poslao odgovor koji nije uobičajen za prijamnike AirPlay</translation>
+    </message>
+    <message>
+        <source>%1 did not answer (%2)</source>
+        <translation>uređaj „%1“ nije odgovorio (%2)</translation>
+    </message>
+    <message>
+        <source>%1 asks for a password, which Arietta cannot give it yet</source>
+        <translation>%1 traži lozinku. Arietta još ne može slati lozinke</translation>
+    </message>
+    <message>
+        <source>%1 is playing from another device now</source>
+        <translation>%1 trenutačno reproducira zvuk s drugog uređaja</translation>
+    </message>
+    <message>
+        <source>%1 said no to %2 (%3)</source>
+        <translation>Uređaj „%1“ odbio je zahtjev (%3). Radnja: %2</translation>
+    </message>
+    <message>
+        <source>being asked what it does</source>
+        <translation>upit o podržanim funkcijama</translation>
+    </message>
+    <message>
+        <source>being introduced (auth-setup)</source>
+        <translation>postavljanje autentifikacije (auth-setup)</translation>
+    </message>
+    <message>
+        <source>no port of this computer could be had for AirPlay&apos;s packets</source>
+        <translation>Na ovom računalu nije bilo moguće rezervirati priključak za pakete protokola AirPlay</translation>
+    </message>
+    <message>
+        <source>a stream of Apple Lossless (44.1 kHz, 16 bits)</source>
+        <translation>tok u formatu Apple Lossless (44,1 kHz, 16 bita)</translation>
+    </message>
+    <message>
+        <source>%1 did not answer (where the stream is to go). Such a receiver asks this computer the time first, at port %2 (UDP), and nothing came: if a firewall runs here, it must let that port in from the local network</source>
+        <translation>Uređaj „%1“ nije odgovorio na upit o odredištu toka. Takav prijamnik najprije šalje ovom računalu upit o vremenu na UDP priključak %2. Upit nije stigao. Ako je na računalu uključen vatrozid, dopustite na tom priključku dolazne UDP pakete iz lokalne mreže</translation>
+    </message>
+    <message>
+        <source>where the stream is to go</source>
+        <translation>upit o odredištu toka</translation>
+    </message>
+    <message>
+        <source>%1 did not say where the stream is to go</source>
+        <translation>Uređaj „%1“ nije naveo odredište toka</translation>
+    </message>
+    <message>
+        <source>being told to play</source>
+        <translation>nalog za reprodukciju</translation>
+    </message>
+    <message>
+        <source>%1 is sent PCM by AirPlay</source>
+        <translation>%1 preko AirPlaya dobiva PCM</translation>
+    </message>
+    <message>
+        <source>AirPlay carries 44.1 kHz in two channels</source>
+        <translation>AirPlay prenosi dva kanala uz frekvenciju uzorkovanja od 44,1 kHz</translation>
+    </message>
+    <message>
+        <source>%1 takes AirPlay 2&apos;s encrypted streams only, which Arietta does not send</source>
+        <translation>%1 prima samo šifrirane tokove AirPlaya 2, a Arietta ih ne šalje</translation>
+    </message>
+    <message>
+        <source>%1 ended the connection (switched off, or playing from another device now?)</source>
+        <translation>Uređaj „%1“ prekinuo je vezu. Je li isključen ili sada reproducira zvuk s drugog uređaja?</translation>
+    </message>
+    <message>
+        <source>%1 no longer answers (switched off, or taken by another device?)</source>
+        <translation>Uređaj „%1“ više ne odgovara. Je li isključen ili ga upotrebljava drugi uređaj?</translation>
+    </message>
+    <message>
+        <source>an AirPlay receiver</source>
+        <translation>prijamnik AirPlay</translation>
+    </message>
+    <message>
+        <source>%1 is sent two channels by AirPlay (it carries no more)</source>
+        <translation>%1 preko AirPlaya prima dva kanala. AirPlay ne podržava više od dva kanala</translation>
+    </message>
+    <message>
+        <source>this file is named %1, but what is in it could not be told for certain (at a guess %2); it is damaged or wrongly named</source>
+        <translation>Datoteka ima nastavak %1. Format nije bilo moguće pouzdano utvrditi (vjerojatno %2). Datoteka je oštećena ili pogrešno nazvana</translation>
+    </message>
+    <message>
+        <source>this file holds no audio that can be told for certain (at a guess %1, which is what damaged data often looks like)</source>
+        <translation>U ovoj datoteci nije bilo moguće pouzdano prepoznati zvučne podatke. Pretpostavljeni je format %1, ali i oštećeni podaci često nalikuju tom formatu</translation>
+    </message>
+    <message>
+        <source>this FFmpeg cannot read DVD program streams</source>
+        <translation>Ova verzija FFmpega ne može čitati programske tokove MPEG s DVD-a</translation>
+    </message>
+    <message>
+        <source>cannot read stream info (%1): %2</source>
+        <translation>podaci o toku ne mogu se pročitati (%1): %2</translation>
+    </message>
+    <message>
+        <source>cannot read stream info (%1)</source>
+        <translation>podaci o toku ne mogu se pročitati (%1)</translation>
+    </message>
+    <message>
+        <source>no playable audio stream: %1</source>
+        <translation>nema zvučnog toka koji se može reproducirati: %1</translation>
+    </message>
+    <message>
+        <source>no playable audio stream</source>
+        <translation>nema zvučnog toka koji se može reproducirati</translation>
+    </message>
+    <message>
+        <source>no audio stream</source>
+        <translation>nema zvučnog toka</translation>
+    </message>
+    <message>
+        <source>this FFmpeg cannot read the LPCM of a DVD-Audio disc (FFmpeg 9 or later can)</source>
+        <translation>Ova verzija FFmpega ne može čitati LPCM s diska DVD-Audio. Potreban je FFmpeg 9 ili noviji</translation>
+    </message>
+    <message>
+        <source>decoder setup failed</source>
+        <translation>dekoder se nije mogao podesiti</translation>
+    </message>
+    <message>
+        <source>cannot open decoder (%1)</source>
+        <translation>dekoder se ne može otvoriti (%1)</translation>
+    </message>
+    <message>
+        <source>unsupported channel count or rate</source>
+        <translation>Nije podržan ovaj broj kanala ili nije podržana ova frekvencija uzorkovanja</translation>
+    </message>
+    <message>
+        <source>no audio could be decoded</source>
+        <translation>Nije bilo moguće dekodirati zvučne podatke</translation>
+    </message>
+    <message>
+        <source>decoder produced no usable audio</source>
+        <translation>Dekoder nije proizveo upotrebljive zvučne podatke</translation>
+    </message>
+    <message>
+        <source>it says that it has %1 samples a second, which is no rate of music</source>
+        <translation>Navedena frekvencija uzorkovanja previsoka je za glazbu (broj uzoraka u sekundi: %1)</translation>
+    </message>
+    <message>
+        <source>unsupported sample format</source>
+        <translation>format uzoraka nije podržan</translation>
+    </message>
+    <message>
+        <source>stream changed format mid-track, at a place it does not say</source>
+        <translation>Format toka promijenio se tijekom reprodukcije pjesme na nepoznatom mjestu</translation>
+    </message>
+    <message>
+        <source>decoding failed: %1</source>
+        <translation>dekodiranje nije uspjelo: %1</translation>
+    </message>
+    <message>
+        <source>it can no longer be read (%1)</source>
+        <translation>više se ne može čitati (%1)</translation>
+    </message>
+    <message>
+        <source>it comes as %1, which is not played from the network</source>
+        <translation>Primljeni podaci u formatu su %1. Reprodukcija tog formata preko mreže nije podržana</translation>
+    </message>
+    <message>
+        <source>the server did not take a jump</source>
+        <translation>Poslužitelj nije dopustio prelazak na traženo mjesto u snimci</translation>
+    </message>
+    <message>
+        <source>the file ended early</source>
+        <translation>datoteka je završila prerano</translation>
+    </message>
+    <message>
+        <source>it ended its stream</source>
+        <translation>postaja je završila prijenos toka</translation>
+    </message>
+    <message>
+        <source>the station stopped sending audio (%1)</source>
+        <translation>postaja je prestala slati zvuk (%1)</translation>
+    </message>
+    <message>
+        <source>the station could not be reached (%1)</source>
+        <translation>postaja nije bila dostupna (%1)</translation>
+    </message>
+    <message>
+        <source>not an address of a station: %1</source>
+        <translation>nije adresa postaje: %1</translation>
+    </message>
+    <message>
+        <source>the drive %1 could not be opened (is a disc in it?)</source>
+        <translation>pogon %1 nije se mogao otvoriti (je li disk u njemu?)</translation>
+    </message>
+    <message>
+        <source>the disc in %1 could not be read</source>
+        <translation>disk u pogonu %1 nije se mogao pročitati</translation>
+    </message>
+    <message>
+        <source>the disc in %1 holds no music</source>
+        <translation>na disku u pogonu %1 nema glazbe</translation>
+    </message>
+    <message>
+        <source>another disc is in the drive now</source>
+        <translation>u pogonu je sada drugi disk</translation>
+    </message>
+    <message>
+        <source>the disc can no longer be read</source>
+        <translation>disk se više ne može čitati</translation>
+    </message>
+    <message>
+        <source>not a track of a disc: %1</source>
+        <translation>nije zapis s diska: %1</translation>
+    </message>
+    <message>
+        <source>the disc has no track %1</source>
+        <translation>na disku nema zapisa broj %1</translation>
+    </message>
+    <message>
+        <source>its samples change their kind in the middle (another rate or other channels), and what they carry ends there</source>
+        <translation>Tijekom reprodukcije mijenja se format uzoraka (frekvencija uzorkovanja ili kanali). Ugrađeni tok završava na tom mjestu</translation>
+    </message>
+    <message>
+        <source>this file carries %1 in its samples, which cannot be decoded here</source>
+        <translation>Uzorci u ovoj datoteci sadrže %1. Arietta ovdje ne može dekodirati taj tok</translation>
+    </message>
+    <message>
+        <source>this file carries %1 in its samples, and no frame of it could be decoded</source>
+        <translation>Uzorci u ovoj datoteci sadrže %1. Nije bilo moguće dekodirati nijedan okvir</translation>
+    </message>
+    <message>
+        <source>the beginning of the track cannot be reached</source>
+        <translation>početak pjesme nije dostupan</translation>
+    </message>
+    <message>
+        <source>the file could not be read on</source>
+        <translation>datoteka se nije mogla dalje čitati</translation>
+    </message>
+    <message>
+        <source>this file carries no stream in its samples</source>
+        <translation>Uzorci u ovoj datoteci ne sadrže ugrađeni tok</translation>
+    </message>
+    <message>
+        <source>not a readable SACD image: %1</source>
+        <translation>nije čitljiva slika diska SACD: %1</translation>
+    </message>
+    <message>
+        <source>not a readable DSDIFF file: %1</source>
+        <translation>nije čitljiva datoteka u formatu DSDIFF: %1</translation>
+    </message>
+    <message>
+        <source>no such track on the disc: %1</source>
+        <translation>te pjesme nema na disku: %1</translation>
+    </message>
+    <message>
+        <source>cannot select track %1</source>
+        <translation>pjesma se ne može odabrati: %1</translation>
+    </message>
+    <message>
+        <source>the image file is cut short and ends before this track: %1</source>
+        <translation>Slika diska nepotpuna je i završava prije ovog zapisa: %1</translation>
+    </message>
+    <message>
+        <source>cannot read DSDIFF track: %1</source>
+        <translation>nije moguće pročitati zapis u formatu DSDIFF: %1</translation>
+    </message>
+    <message>
+        <source>unsupported SACD stream parameters in %1</source>
+        <translation>nepodržani parametri zvučnog toka SACD-a u datoteci %1</translation>
+    </message>
+    <message>
+        <source>not a valid DSF file (%1): %2</source>
+        <translation>neispravna datoteka u formatu DSF (%1): %2</translation>
+    </message>
+    <message>
+        <source>not a kind of game music Game Music Emu knows</source>
+        <translation>Game Music Emu ne prepoznaje ovaj format glazbe iz videoigara</translation>
+    </message>
+    <message>
+        <source>the emulator stopped: %1</source>
+        <translation>emulator je stao: %1</translation>
+    </message>
+    <message>
+        <source>Game Music Emu failed on this file (its helper process ended)</source>
+        <translation>Game Music Emu nije uspio obraditi ovu datoteku. Pomoćni proces završio je s radom</translation>
+    </message>
+    <message>
+        <source>Game Music Emu took longer than %1 s on this file and was stopped</source>
+        <translation>Obrada ove datoteke trajala je dulje od %1 s pa je Game Music Emu zaustavljen</translation>
+    </message>
+    <message>
+        <source>a file of game music without songs</source>
+        <translation>Datoteka s glazbom iz videoigre ne sadrži nijednu pjesmu</translation>
+    </message>
+    <message>
+        <source>this Arietta is built without Game Music Emu</source>
+        <translation>Ova verzija Ariette ne uključuje podršku za Game Music Emu</translation>
+    </message>
+    <message>
+        <source>the server this track is on is not known here (any more)</source>
+        <translation>Arietta ne prepoznaje poslužitelj na kojem se nalazi ova pjesma</translation>
+    </message>
+    <message>
+        <source>cannot go to the start of this part of the file</source>
+        <translation>početak ovog dijela datoteke nije dostupan</translation>
+    </message>
+    <message>
+        <source>no such DVD track</source>
+        <translation>na DVD-u nema tog zapisa</translation>
+    </message>
+    <message>
+        <source>the encrypted connection failed</source>
+        <translation>šifrirana veza nije uspjela</translation>
+    </message>
+    <message>
+        <source>No such file or directory</source>
+        <translation>datoteka ili mapa ne postoji</translation>
+    </message>
+    <message>
+        <source>Permission denied</source>
+        <translation>nema dopuštenja</translation>
+    </message>
+    <message>
+        <source>Input/output error</source>
+        <translation>pogreška pri čitanju ili pisanju</translation>
+    </message>
+    <message>
+        <source>Invalid data found when processing input</source>
+        <translation>Pri obradi ulaznih podataka pronađeni su neispravni podaci</translation>
+    </message>
+    <message>
+        <source>End of file</source>
+        <translation>kraj datoteke</translation>
+    </message>
+    <message>
+        <source>Connection refused</source>
+        <translation>veza odbijena</translation>
+    </message>
+    <message>
+        <source>Connection reset by peer</source>
+        <translation>Udaljeno računalo prisilno je prekinulo vezu</translation>
+    </message>
+    <message>
+        <source>Connection timed out</source>
+        <translation>isteklo je vrijeme za povezivanje</translation>
+    </message>
+    <message>
+        <source>No route to host</source>
+        <translation>nema mrežne rute do odredišnog računala</translation>
+    </message>
+    <message>
+        <source>Network is unreachable</source>
+        <translation>mreža nije dostupna</translation>
+    </message>
+    <message>
+        <source>No such device</source>
+        <translation>uređaj ne postoji</translation>
+    </message>
+    <message>
+        <source>Device or resource busy</source>
+        <translation>zauzet je uređaj ili resurs</translation>
+    </message>
+    <message>
+        <source>Invalid argument</source>
+        <translation>neispravan argument</translation>
+    </message>
+    <message>
+        <source>Server returned 404 Not Found</source>
+        <translation>Poslužitelj nije pronašao traženi sadržaj (404)</translation>
+    </message>
+    <message>
+        <source>Server returned 403 Forbidden (access denied)</source>
+        <translation>poslužitelj odbija pristup (403)</translation>
+    </message>
+    <message>
+        <source>Server returned 401 Unauthorized (authorization failed)</source>
+        <translation>Poslužitelj je odbio zahtjev jer prijava nedostaje ili nije valjana (401)</translation>
+    </message>
+    <message>
+        <source>Server returned 5XX Server Error reply</source>
+        <translation>pogreška na poslužitelju (5XX)</translation>
+    </message>
+    <message>
+        <source>cannot open decoder (%1): %2</source>
+        <translation>dekoder se ne može otvoriti (%1): %2</translation>
+    </message>
+    <message>
+        <source>%1 is not audio a filter can be read from</source>
+        <translation>Datoteka „%1“ ne sadrži zvučne podatke iz kojih se može učitati filtar</translation>
+    </message>
+    <message>
+        <source>%1 is longer than thirty seconds: that is not a filter</source>
+        <translation>%1 traje dulje od trideset sekundi: to nije filtar</translation>
+    </message>
+    <message>
+        <source>%1 changes its kind of audio in the middle: that is not a filter</source>
+        <translation>U datoteci „%1“ mijenja se format zvuka. To nije filtar</translation>
+    </message>
+    <message>
+        <source>%1 holds no audio</source>
+        <translation>u datoteci „%1“ nema zvučnih podataka</translation>
+    </message>
+    <message>
+        <source>no file was named</source>
+        <translation>nije navedena datoteka</translation>
+    </message>
+    <message>
+        <source>several of the files are for %1 and %2 holds more than one channel: it cannot be told which filter is for which channel</source>
+        <translation>više je datoteka za %1, a %2 sadrži više od jednog kanala: ne može se odrediti koji je filtar za koji kanal</translation>
+    </message>
+    <message>
+        <source>the files for %1 hold only silence</source>
+        <translation>datoteke za %1 sadrže samo tišinu</translation>
+    </message>
+    <message>
+        <source>the files for %1 hold filters for %2 channel(s), those for %3 for %4: they do not belong together</source>
+        <translation>Broj kanala filtara razlikuje se (%1: %2, %3: %4). Datoteke se ne mogu upotrebljavati zajedno</translation>
+    </message>
+    <message>
+        <source>no description of a player is at that address (the device said %1)</source>
+        <translation>Na toj adresi nema opisa uređaja za reprodukciju (odgovor uređaja: %1)</translation>
+    </message>
+    <message>
+        <source>the device at that address describes itself at a length no player does</source>
+        <translation>Opis uređaja na toj adresi predugačak je za opis uređaja za reprodukciju</translation>
+    </message>
+    <message>
+        <source>the device at that address is no player (it has no part that plays what it is told to)</source>
+        <translation>Uređaj na toj adresi nije mrežni player. Nema uslugu za daljinsko upravljanje reprodukcijom</translation>
+    </message>
+    <message>
+        <source>the player at that address does not say where it takes orders</source>
+        <translation>Uređaj za reprodukciju na toj adresi ne navodi adresu za slanje upravljačkih naredbi</translation>
+    </message>
+    <message>
+        <source>&quot;%1&quot; is no address of a device on the network (it would look like 192.168.1.20)</source>
+        <translation>„%1“ nije valjana mrežna adresa uređaja. Primjer valjane adrese: 192.168.1.20</translation>
+    </message>
+    <message>
+        <source>nothing answered at %1 (is the player switched on, and is that its address?)</source>
+        <translation>Na adresi %1 nema odgovora. Je li uređaj za reprodukciju uključen i je li to njegova adresa?</translation>
+    </message>
+    <message>
+        <source>there is a device at %1, but no description of a player was found at the usual places; if you know the address of its description, give that</source>
+        <translation>Na adresi %1 pronađen je uređaj, ali na uobičajenim mjestima nema opisa uređaja za reprodukciju. Ako znate adresu opisa, upišite je</translation>
+    </message>
+    <message>
+        <source>the drive could not be opened</source>
+        <translation>pogon se nije mogao otvoriti</translation>
+    </message>
+    <message>
+        <source>an image of a disc has no tray</source>
+        <translation>slika diska nema ladicu</translation>
+    </message>
+    <message>
+        <source>the system does not allow it</source>
+        <translation>sustav to ne dopušta</translation>
+    </message>
+    <message>
+        <source>the drive cannot open its tray by itself</source>
+        <translation>pogon ne može sam otvoriti ladicu</translation>
+    </message>
+    <message>
+        <source>the drive did not open (a program may be using it)</source>
+        <translation>pogon se nije otvorio (možda ga koristi neki program)</translation>
+    </message>
+    <message>
+        <source>the playlist could not be read</source>
+        <translation>popis za reprodukciju nije se mogao pročitati</translation>
+    </message>
+    <message>
+        <source>names nothing Arietta plays</source>
+        <translation>ne sadrži zapise koje Arietta može reproducirati</translation>
+    </message>
+    <message>
+        <source>is not there</source>
+        <translation>ne postoji</translation>
+    </message>
+    <message>
+        <source>the cue sheet could not be read</source>
+        <translation>datoteku CUE nije bilo moguće pročitati</translation>
+    </message>
+    <message>
+        <source>nothing could be read from it</source>
+        <translation>ništa se nije moglo pročitati</translation>
+    </message>
+    <message>
+        <source>cannot read %1</source>
+        <translation>%1 se ne može pročitati</translation>
+    </message>
+    <message>
+        <source>%1 is longer than any equaliser profile</source>
+        <translation>Datoteka „%1“ prevelika je za profil ekvilizatora</translation>
+    </message>
+    <message>
+        <source>%1 could not be read</source>
+        <translation>datoteka „%1“ nije se mogla pročitati</translation>
+    </message>
+    <message>
+        <source>no filters in %1 (the text files of Equalizer APO and AutoEq are what is read: lines like &quot;Filter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4&quot;)</source>
+        <translation>nema filtara u %1 (čitaju se tekstne datoteke za Equalizer APO i AutoEq: retci poput „Filter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4“)</translation>
+    </message>
+    <message>
+        <source>not a track of a server: %1</source>
+        <translation>nije pjesma s poslužitelja: %1</translation>
+    </message>
+    <message>
+        <source>%1; DSD over PCM is not possible either: %2</source>
+        <translation>%1; ni DSD preko PCM-a nije moguć: %2</translation>
+    </message>
+    <message>
+        <source>%1; and DSD over PCM: %2</source>
+        <translation>%1; a DSD preko PCM-a: %2</translation>
+    </message>
+    <message>
+        <source>%1 did not take what it was sent (%2): %3</source>
+        <translation>Uređaj „%1“ nije prihvatio poslane podatke (%2): %3</translation>
+    </message>
+    <message>
+        <source>it did not start its media player in time</source>
+        <translation>Program za reprodukciju na uređaju nije se pokrenuo na vrijeme</translation>
+    </message>
+    <message>
+        <source>bare samples</source>
+        <translation>sami uzorci</translation>
+    </message>
+    <message>
+        <source>WAV without a length</source>
+        <translation>WAV bez duljine</translation>
+    </message>
+    <message>
+        <source>WAV as %1</source>
+        <translation>WAV kao %1</translation>
+    </message>
+    <message>
+        <source>%1 as a DSF stream</source>
+        <translation>%1 kao DSF tok</translation>
+    </message>
+    <message>
+        <source>%1 as a DSDIFF stream</source>
+        <translation>%1 kao DSDIFF tok</translation>
+    </message>
+    <message>
+        <source>%1 bits</source>
+        <translation>%1 bita</translation>
+    </message>
+    <message>
+        <source>the audio has %1 channels</source>
+        <translation>Broj kanala snimke nije podržan: %1</translation>
+    </message>
+    <message>
+        <source>the device takes no sample format that carries %1 bits</source>
+        <translation>Uređaj ne podržava nijedan format uzoraka s %1 bita</translation>
+    </message>
+    <message>
+        <source>the device does not take %1 channels</source>
+        <translation>Uređaj ne podržava taj broj kanala: %1</translation>
+    </message>
+    <message>
+        <source>the device does not take DSD%1</source>
+        <translation>Uređaj ne podržava DSD%1</translation>
+    </message>
+    <message>
+        <source>the device does not run at %1</source>
+        <translation>Uređaj ne podržava frekvenciju uzorkovanja od %1</translation>
+    </message>
+    <message>
+        <source>the device does not take %1 bits in %2 channels at %3</source>
+        <translation>Uređaj ne podržava ovu kombinaciju: %1 bita, broj kanala: %2, %3</translation>
+    </message>
+    <message>
+        <source>the device lists %1 and refuses it when it is set (%2)</source>
+        <translation>Uređaj navodi da podržava %1, ali odbija tu frekvenciju uzorkovanja pri postavljanju (%2)</translation>
+    </message>
+    <message>
+        <source>the device does not take %1 with %2 channels and %3 bits or more</source>
+        <translation>Uređaj ne podržava ovu kombinaciju: %1, broj kanala: %2, najmanje %3 bita</translation>
+    </message>
+    <message>
+        <source>the device would not start</source>
+        <translation>Uređaj se nije pokrenuo</translation>
+    </message>
+    <message>
+        <source>Windows reported error %1</source>
+        <translation>Windows je prijavio pogrešku %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver &quot;%1&quot; could not be loaded (%2)</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ nije se mogao učitati (%2)</translation>
+    </message>
+    <message>
+        <source>the device has %1 outputs</source>
+        <translation>Uređaj nema dovoljno izlaznih kanala: %1</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” asked to be opened again (its settings were changed?)</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ zatražio je ponovno otvaranje. Jesu li mu promijenjene postavke?</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” lost its clock</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ izgubio je signal takta</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” now runs at %2, set from outside Arietta</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ sada radi na %2. Frekvencija uzorkovanja promijenjena je izvan Ariette</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” stopped asking for audio (was the device unplugged or switched off?)</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ više ne traži zvučne podatke. Je li uređaj iskopčan ili isključen?</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” would not start again after the pause</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ nije se ponovno pokrenuo nakon pauze</translation>
+    </message>
+    <message>
+        <source>the ASIO® driver “%1” stopped taking audio (was the device unplugged or switched off?)</source>
+        <translation>Upravljački program za ASIO® pod nazivom „%1“ više ne prima zvučne podatke. Je li uređaj iskopčan ili isključen?</translation>
+    </message>
+    <message>
+        <source>cannot create a PipeWire stream</source>
+        <translation>Nije bilo moguće stvoriti tok u sustavu PipeWire</translation>
+    </message>
+    <message>
+        <source>stream error</source>
+        <translation>pogreška u toku</translation>
+    </message>
+    <message>
+        <source>%1 does not take DSD%2 as DSD</source>
+        <translation>%1: izravna reprodukcija formata DSD%2 nije podržana</translation>
+    </message>
+    <message>
+        <source>native DSD needs %1 to itself, and %2 has a stream open on it</source>
+        <translation>Za izvorni DSD potreban je isključiv pristup uređaju (%1). Trenutačno ga koristi %2</translation>
+    </message>
+    <message>
+        <source>native DSD needs %1 to itself, and %2 have a stream open on it</source>
+        <translation>Za izvorni DSD potreban je isključiv pristup uređaju (%1). Trenutačno ga koriste: %2</translation>
+    </message>
+    <message>
+        <source>%1 — the chosen output (%2) cannot take native DSD right now</source>
+        <translation>%1. Odabrani izlaz (%2) trenutačno ne može reproducirati izvorni DSD</translation>
+    </message>
+    <message>
+        <source>%1 — no free native-DSD output. Something else is connected to the DAC (another app playing or holding a stream open, an EQ filter), or the output does not support DSD</source>
+        <translation>%1. Nema slobodnog izlaza za izvorni DSD. DAC koristi drugi program ili ekvilizator ili izlaz ne podržava DSD</translation>
+    </message>
+    <message>
+        <source>a coded stream is handed to a receiver only directly, not through the sound system</source>
+        <translation>Tok se prijamniku može slati samo izravno, a ne preko zvučnog sustava</translation>
+    </message>
+    <message>
+        <source>the endpoint &quot;%1&quot; stopped answering (was it switched off, or the network lost?)</source>
+        <translation>Krajnja točka „%1“ više ne odgovara. Je li isključena ili je prekinuta mrežna veza?</translation>
+    </message>
+    <message>
+        <source>the endpoint at %1 stopped answering (was it switched off, or the network lost?)</source>
+        <translation>Krajnja točka na adresi %1 više ne odgovara. Je li isključena ili je prekinuta mrežna veza?</translation>
+    </message>
+    <message>
+        <source>the endpoint &quot;%1&quot; is there, and the audio does not come through to it any more</source>
+        <translation>Krajnja točka „%1“ dostupna je, ali do nje više ne stižu zvučni podaci</translation>
+    </message>
+    <message>
+        <source>the endpoint at %1 is there, and the audio does not come through to it any more</source>
+        <translation>Krajnja točka na adresi %1 dostupna je, ali do nje više ne stižu zvučni podaci</translation>
+    </message>
+    <message>
+        <source>the endpoint &quot;%1&quot; stopped taking the audio (was it switched off, or the network lost?)</source>
+        <translation>Krajnja točka „%1“ više ne prima zvučne podatke. Je li isključena ili je prekinuta mrežna veza?</translation>
+    </message>
+    <message>
+        <source>the endpoint at %1 stopped taking the audio (was it switched off, or the network lost?)</source>
+        <translation>Krajnja točka na adresi %1 više ne prima zvučne podatke. Je li isključena ili je prekinuta mrežna veza?</translation>
+    </message>
+    <message>
+        <source>it is an endpoint of an older release than this Arietta, and the two do not play together: put this release on its computer too</source>
+        <translation>Ondje je starija verzija, koja ne radi s ovom verzijom Ariette. Na to računalo instalirajte istu verziju</translation>
+    </message>
+    <message>
+        <source>it is an endpoint of a newer release than this Arietta, and the two do not play together: put that release here too</source>
+        <translation>Ondje je novija verzija, koja ne radi s ovom verzijom Ariette. Na ovo računalo instalirajte istu verziju</translation>
+    </message>
+    <message>
+        <source>it could not prove that it is the endpoint this Arietta was paired with</source>
+        <translation>Krajnja točka nije mogla dokazati da je uparena s ovom Ariettom</translation>
+    </message>
+    <message>
+        <source>it refused</source>
+        <translation>Veza je odbijena</translation>
+    </message>
+    <message>
+        <source>it let go of this Arietta</source>
+        <translation>Krajnja točka prekinula je vezu s ovom Ariettom</translation>
+    </message>
+    <message>
+        <source>Another Arietta, &quot;%1&quot;, plays to this endpoint now.</source>
+        <translation>Ovu krajnju točku sada koristi druga Arietta („%1“).</translation>
+    </message>
+    <message>
+        <source>the connection to it was lost</source>
+        <translation>veza je prekinuta</translation>
+    </message>
+    <message>
+        <source>it did not answer in time</source>
+        <translation>nije stigao odgovor na vrijeme</translation>
+    </message>
+    <message>
+        <source>it did not start its media player (%1)</source>
+        <translation>Program za reprodukciju na uređaju nije se pokrenuo (%1)</translation>
+    </message>
+    <message>
+        <source>its audio changes its kind here (another rate or other channels), and from the network it is played up to here</source>
+        <translation>Format zvuka ovdje se mijenja (druga frekvencija uzorkovanja ili broj kanala). Glazba s mreže reproducira se samo do ovog mjesta</translation>
+    </message>
+    <message>
+        <source>this file is named %1, but holds no audio that can be told for certain (at a guess %2, which is what damaged data often looks like)</source>
+        <translation>Nastavak ove datoteke je %1, ali njezin zvučni sadržaj nije moguće pouzdano prepoznati (možda %2, što je često kod oštećenih podataka)</translation>
+    </message>
+    <message>
+        <source>LSB first</source>
+        <translation>najprije LSB</translation>
+    </message>
+    <message>
+        <source>No such device or address</source>
+        <translation>uređaj ili adresa ne postoji</translation>
+    </message>
+    <message>
+        <source>target not found</source>
+        <translation>odredište nije pronađeno</translation>
+    </message>
+    <message>
+        <source>%1 and %2</source>
+        <comment>names</comment>
+        <translation>%1 i %2</translation>
+    </message>
+</context>
+<context>
     <name>EqCurve</name>
     <message>
         <source>The curve of &quot;%1&quot;</source>
@@ -1360,6 +3106,38 @@
     <message>
         <source>The equaliser “%1” was changed.</source>
         <translation>Ekvilizator „%1“ je promijenjen.</translation>
+    </message>
+    <message>
+        <source>bell</source>
+        <translation>zvono</translation>
+    </message>
+    <message>
+        <source>low shelf</source>
+        <translation>niska polica</translation>
+    </message>
+    <message>
+        <source>high shelf</source>
+        <translation>visoka polica</translation>
+    </message>
+    <message>
+        <source>high-pass</source>
+        <translation>visokopropusni</translation>
+    </message>
+    <message>
+        <source>low-pass</source>
+        <translation>niskopropusni</translation>
+    </message>
+    <message>
+        <source>notch</source>
+        <translation>usječni</translation>
+    </message>
+    <message>
+        <source>band-pass</source>
+        <translation>pojasnopropusni</translation>
+    </message>
+    <message>
+        <source>all-pass</source>
+        <translation>svepropusni</translation>
     </message>
     <message>
         <source>An equaliser&apos;s profile</source>
@@ -1418,12 +3196,32 @@
         <translation>Kao prije</translation>
     </message>
     <message>
+        <source>Filter %1: %2</source>
+        <translation>Filtar %1: %2</translation>
+    </message>
+    <message>
+        <source>Filter %1, frequency in Hz</source>
+        <translation>Filtar %1, frekvencija u Hz</translation>
+    </message>
+    <message>
+        <source>Filter %1, level in dB</source>
+        <translation>Filtar %1, razina u dB</translation>
+    </message>
+    <message>
+        <source>Filter %1, Q</source>
+        <translation>Filtar %1, Q</translation>
+    </message>
+    <message>
         <source>Q (higher: narrower)</source>
         <translation>Q (više: uže)</translation>
     </message>
     <message>
         <source>Take out</source>
         <translation>Ukloni</translation>
+    </message>
+    <message>
+        <source>Take out filter %1</source>
+        <translation>Ukloni filtar %1</translation>
     </message>
     <message>
         <source>Add a filter</source>
@@ -1453,6 +3251,10 @@
         <translation>Gore u %1</translation>
     </message>
     <message>
+        <source>Filter this folder</source>
+        <translation>Filtriraj ovu mapu</translation>
+    </message>
+    <message>
         <source>Play all in it</source>
         <translation>Reproduciraj sve u njoj</translation>
     </message>
@@ -1469,6 +3271,10 @@
         <translation>Ovdje nema ničega</translation>
     </message>
     <message>
+        <source>Nothing here has these words</source>
+        <translation>Ovdje ništa ne sadrži te riječi</translation>
+    </message>
+    <message>
         <source>Open</source>
         <translation>Otvori</translation>
     </message>
@@ -1479,6 +3285,10 @@
     <message>
         <source>Add to the queue</source>
         <translation>Dodaj u red</translation>
+    </message>
+    <message>
+        <source>Add to a playlist…</source>
+        <translation>Dodaj u popis za reprodukciju…</translation>
     </message>
     <message>
         <source>Folder %1</source>
@@ -1573,6 +3383,13 @@
     <message>
         <source>What you add and play is here to go back to: the albums played and added lately, and long tracks left in the middle, to go on where you were.</source>
         <translation>Ovdje je ono što dodajete i reproducirate, da se možete vratiti: nedavno reproducirani i dodani albumi te duge pjesme ostavljene na pola, da nastavite gdje ste stali.</translation>
+    </message>
+</context>
+<context>
+    <name>InUse</name>
+    <message>
+        <source>In use</source>
+        <translation>U upotrebi</translation>
     </message>
 </context>
 <context>
@@ -1708,6 +3525,14 @@
         <source>The library could not note what was sent (%1); sending goes on later.</source>
         <translation>Zbirka nije mogla zabilježiti što je poslano (%1); slanje se nastavlja kasnije.</translation>
     </message>
+    <message numerus="yes">
+        <source>Last.fm takes no more scrobbles today: %n wait(s) and will be sent later.</source>
+        <translation>
+            <numerusform>Last.fm danas više ne prima scrobbleove: %n čeka i bit će poslan kasnije.</numerusform>
+            <numerusform>Last.fm danas više ne prima scrobbleove: %n čekaju i bit će poslani kasnije.</numerusform>
+            <numerusform>Last.fm danas više ne prima scrobbleove: %n čeka i bit će poslano kasnije.</numerusform>
+        </translation>
+    </message>
     <message>
         <source>Everything heard is scrobbled.</source>
         <translation>Sve poslušano je poslano.</translation>
@@ -1718,6 +3543,14 @@
             <numerusform>Slanje: još čeka %n slušanje.</numerusform>
             <numerusform>Slanje: još čekaju %n slušanja.</numerusform>
             <numerusform>Slanje: još čeka %n slušanja.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Last.fm did not take %n scrobble(s): heard more than two weeks before, or without a name it knows.</source>
+        <translation>
+            <numerusform>Last.fm nije primio %n scrobble: slušano prije više od dva tjedna ili bez imena koje poznaje.</numerusform>
+            <numerusform>Last.fm nije primio %n scrobblea: slušano prije više od dva tjedna ili bez imena koje poznaje.</numerusform>
+            <numerusform>Last.fm nije primio %n scrobbleova: slušano prije više od dva tjedna ili bez imena koje poznaje.</numerusform>
         </translation>
     </message>
     <message>
@@ -1952,6 +3785,10 @@
         <translation>ova se mapa nije mogla pročitati, pa je glazba koju zbirka u njoj poznaje ostavljena kakva je bila</translation>
     </message>
     <message>
+        <source>%1: this file could not be looked at, so what the library knows of it is left as it was</source>
+        <translation>%1: ova se datoteka nije mogla pogledati, pa je ono što zbirka o njoj zna ostavljeno kakvo je bilo</translation>
+    </message>
+    <message>
         <source>%1: left out, because part of its name is not a letter. Give it another name to have it in the library.</source>
         <translation>%1: izostavljeno jer dio naziva nije valjan znak. Dajte mu drugi naziv da bi ušlo u zbirku.</translation>
     </message>
@@ -2002,6 +3839,10 @@
     <message>
         <source>%1 becomes %2</source>
         <translation>%1 postaje %2</translation>
+    </message>
+    <message>
+        <source>Nothing would be made or removed: Arietta keeps a record in this folder of what it made there (%1), and what lies under that name is not one it can read.</source>
+        <translation>Ništa se ne bi izradilo ni uklonilo: Arietta u ovoj mapi vodi zapis o tome što je u njoj izradila (%1), a ono što je pod tim imenom ne može pročitati.</translation>
     </message>
     <message numerus="yes">
         <source>%n file(s) to make.</source>
@@ -2180,6 +4021,10 @@
         <source>gone since %1</source>
         <comment>a file not found any more</comment>
         <translation>nema je od %1</translation>
+    </message>
+    <message>
+        <source>this file could not be looked at, so what the library knows of it is left as it was</source>
+        <translation>ova se datoteka nije mogla pogledati, pa je ono što zbirka o njoj zna ostavljeno kakvo je bilo</translation>
     </message>
     <message>
         <source>%1 by %2</source>
@@ -2637,6 +4482,10 @@
         <translation>Zapis je u Ariettinoj zbirci na ovom računalu i ne ide nikamo drugamo.</translation>
     </message>
     <message>
+        <source>Whatever is kept here, what you listen to is also sent to the service you connected: %1.</source>
+        <translation>Bez obzira na to što se ovdje bilježi, ono što slušate šalje se i usluzi s kojom ste povezani: %1.</translation>
+    </message>
+    <message>
         <source>Keep no record</source>
         <translation>Ne vodi zapis</translation>
     </message>
@@ -2686,6 +4535,42 @@
     <message>
         <source>The catalogue could not be reached (%1). Is this computer on the internet?</source>
         <translation>Katalog nije dostupan (%1). Je li ovo računalo spojeno na internet?</translation>
+    </message>
+    <message>
+        <source>this very disc, by its table of contents</source>
+        <translation>upravo ovaj disk, prema popisu njegova sadržaja</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s), as yours</source>
+        <translation>
+            <numerusform>%n pjesma, kao kod vas</numerusform>
+            <numerusform>%n pjesme, kao kod vas</numerusform>
+            <numerusform>%n pjesama, kao kod vas</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n track(s) (yours has %1)</source>
+        <translation>
+            <numerusform>%n pjesma (kod vas %1)</numerusform>
+            <numerusform>%n pjesme (kod vas %1)</numerusform>
+            <numerusform>%n pjesama (kod vas %1)</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>lengths within %n second(s)</source>
+        <translation>
+            <numerusform>trajanja se podudaraju do na %n sekundu</numerusform>
+            <numerusform>trajanja se podudaraju do na %n sekunde</numerusform>
+            <numerusform>trajanja se podudaraju do na %n sekundi</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>lengths differ by up to %n second(s)</source>
+        <translation>
+            <numerusform>trajanja se razlikuju do %n sekunde</numerusform>
+            <numerusform>trajanja se razlikuju do %n sekunde</numerusform>
+            <numerusform>trajanja se razlikuju do %n sekundi</numerusform>
+        </translation>
     </message>
     <message>
         <source>disc %1 of %2</source>
@@ -2894,6 +4779,10 @@
         <translation>Zapisuju se datoteke: izlaskom se zapisivanje prekida gdje jest, sa završenim datotekama.</translation>
     </message>
     <message>
+        <source>Arietta, to the home page</source>
+        <translation>Arietta, na početnu stranicu</translation>
+    </message>
+    <message>
         <source>Home</source>
         <translation>Početna</translation>
     </message>
@@ -2964,6 +4853,26 @@
     <message>
         <source>Hide navigation (F11)</source>
         <translation>Sakrij navigaciju (F11)</translation>
+    </message>
+    <message>
+        <source>Calm</source>
+        <translation>Mirno</translation>
+    </message>
+    <message>
+        <source>Lively (may flash)</source>
+        <translation>Živahno (može bljeskati)</translation>
+    </message>
+    <message>
+        <source>Lively</source>
+        <translation>Živahno</translation>
+    </message>
+    <message>
+        <source>Holds the pictures back wherever they would flash too often.</source>
+        <translation>Obuzdava slike ondje gdje bi prečesto bljeskale.</translation>
+    </message>
+    <message>
+        <source>Quicker and brighter. With some music it flashes many times a second, which can trigger seizures in people with photosensitive epilepsy, even in some who never had one before.</source>
+        <translation>Brže i svjetlije. Uz neku glazbu bljeska mnogo puta u sekundi, što može izazvati napadaje kod osoba s fotosenzitivnom epilepsijom, pa i kod nekih koje ih nikad prije nisu imale.</translation>
     </message>
     <message>
         <source>Search</source>
@@ -3067,6 +4976,14 @@
     <message>
         <source>Open the album</source>
         <translation>Otvori album</translation>
+    </message>
+    <message>
+        <source>Open the CD</source>
+        <translation>Otvori CD</translation>
+    </message>
+    <message>
+        <source>Now playing</source>
+        <translation>Sada svira</translation>
     </message>
     <message>
         <source>Nothing is playing</source>
@@ -3478,6 +5395,18 @@
         <translation>Put signala, bit-perfect</translation>
     </message>
     <message>
+        <source>Open the CD</source>
+        <translation>Otvori CD</translation>
+    </message>
+    <message>
+        <source>Now playing</source>
+        <translation>Sada svira</translation>
+    </message>
+    <message>
+        <source>Open the CD %1</source>
+        <translation>Otvori CD %1</translation>
+    </message>
+    <message>
         <source>Signal path</source>
         <translation>Put signala</translation>
     </message>
@@ -3540,6 +5469,10 @@
     <message>
         <source>Choose output</source>
         <translation>Odaberite izlaz</translation>
+    </message>
+    <message>
+        <source>no answer</source>
+        <translation>ne odgovara</translation>
     </message>
     <message>
         <source>Looking for outputs…</source>
@@ -3617,12 +5550,32 @@
         <translation>Sljedeće (nakon zaustavljanja: ova je pjesma zasad posljednja)</translation>
     </message>
     <message>
+        <source>Open the CD</source>
+        <translation>Otvori CD</translation>
+    </message>
+    <message>
+        <source>Open the CD %1</source>
+        <translation>Otvori CD %1</translation>
+    </message>
+    <message>
         <source>Next</source>
         <translation>Sljedeće</translation>
     </message>
     <message>
         <source>Play %1</source>
         <translation>Reproduciraj %1</translation>
+    </message>
+    <message>
+        <source>Play straight to it</source>
+        <translation>Sviraj izravno</translation>
+    </message>
+    <message>
+        <source>%1 then gets exactly what is in the file, and other programs cannot use it meanwhile. It will be louder, since your system turns it down now: playback pauses first.</source>
+        <translation>%1 tada dobiva točno ono što je u datoteci, a drugi ga programi za to vrijeme ne mogu koristiti. Bit će glasnije jer ga vaš sustav sada stišava: reprodukcija se najprije pauzira.</translation>
+    </message>
+    <message>
+        <source>%1 then gets exactly what is in the file. Other programs cannot use it meanwhile.</source>
+        <translation>%1 tada dobiva točno ono što je u datoteci. Drugi ga programi za to vrijeme ne mogu koristiti.</translation>
     </message>
     <message>
         <source>This song&apos;s files have no words.</source>
@@ -3725,12 +5678,724 @@
         <translation>Otvara ekvilizator</translation>
     </message>
     <message>
+        <source>Opens the CD</source>
+        <translation>Otvara CD</translation>
+    </message>
+    <message>
         <source>Opens Settings, Sound</source>
         <translation>Otvara Postavke, Zvuk</translation>
     </message>
     <message>
         <source>Opens Settings, Output</source>
         <translation>Otvara Postavke, Izlaz</translation>
+    </message>
+</context>
+<context>
+    <name>PathWords</name>
+    <message>
+        <source>&quot;%1&quot;</source>
+        <comment>a name</comment>
+        <translation>„%1“</translation>
+    </message>
+    <message>
+        <source>%1 and %2</source>
+        <comment>names</comment>
+        <translation>%1 i %2</translation>
+    </message>
+    <message>
+        <source>mono</source>
+        <translation>mono</translation>
+    </message>
+    <message>
+        <source>stereo</source>
+        <translation>stereo</translation>
+    </message>
+    <message>
+        <source>quad</source>
+        <translation>kvadro</translation>
+    </message>
+    <message>
+        <source>silent</source>
+        <translation>−∞ dB</translation>
+    </message>
+    <message>
+        <source>just below full</source>
+        <translation>malo ispod pune</translation>
+    </message>
+    <message>
+        <source>just above full</source>
+        <translation>malo iznad pune</translation>
+    </message>
+    <message>
+        <source>at full</source>
+        <translation>puna</translation>
+    </message>
+    <message>
+        <source>%1 dB</source>
+        <translation>%1 dB</translation>
+    </message>
+    <message>
+        <source>%1 to %2</source>
+        <comment>from the lowest channel to the highest</comment>
+        <translation>od %1 do %2</translation>
+    </message>
+    <message>
+        <source>%1 to %2</source>
+        <comment>what goes to which device</comment>
+        <translation>%1 na izlaz %2</translation>
+    </message>
+    <message>
+        <source>DSD converted to PCM by FFmpeg</source>
+        <translation>FFmpeg je DSD pretvorio u PCM</translation>
+    </message>
+    <message>
+        <source>flat to %1 kHz</source>
+        <translation>bez slabljenja do %1 kHz</translation>
+    </message>
+    <message>
+        <source>nothing above %1 kHz</source>
+        <translation>ništa iznad %1 kHz</translation>
+    </message>
+    <message>
+        <source>6 dB up: the reference level at full scale</source>
+        <translation>6 dB glasnije: referentna razina na punoj skali</translation>
+    </message>
+    <message>
+        <source>DSD%1 converted to %2 kHz PCM by Arietta (%3)</source>
+        <translation>Arietta pretvara DSD%1 u PCM na %2 kHz (%3)</translation>
+    </message>
+    <message>
+        <source>float audio reduced to %1 bits with noise-shaped dither by Arietta</source>
+        <translation>Arietta svodi zvuk s float na %1 bita, uz dither s oblikovanjem šuma</translation>
+    </message>
+    <message>
+        <source>float audio reduced to %1 bits with dither by Arietta</source>
+        <translation>Arietta svodi zvuk s float na %1 bita, uz dither</translation>
+    </message>
+    <message>
+        <source>%1-bit audio reduced to %2 bits with noise-shaped dither by Arietta</source>
+        <translation>Arietta svodi %1 bita na %2, uz dither s oblikovanjem šuma</translation>
+    </message>
+    <message>
+        <source>%1-bit audio reduced to %2 bits with dither by Arietta</source>
+        <translation>Arietta svodi %1 bita na %2, uz dither</translation>
+    </message>
+    <message>
+        <source>little ringing before a sound</source>
+        <translation>malo titranja ispred zvuka</translation>
+    </message>
+    <message>
+        <source>no ringing before a sound</source>
+        <translation>bez titranja ispred zvuka</translation>
+    </message>
+    <message>
+        <source>%1 kHz resampled to %2 kHz by Arietta (%3)</source>
+        <translation>Arietta preračunava %1 kHz na %2 kHz (%3)</translation>
+    </message>
+    <message>
+        <source>one channel, sent to the left and the right loudspeaker alike</source>
+        <translation>jedan kanal, jednako na lijevi i desni zvučnik</translation>
+    </message>
+    <message>
+        <source>%1 placed among the device&apos;s %2 channels (the others stay silent)</source>
+        <translation>%1 na odgovarajućim kanalima uređaja, kojih je %2 (ostali su tihi)</translation>
+    </message>
+    <message>
+        <source>channels put in the device&apos;s order</source>
+        <translation>kanali složeni redom koji traži uređaj</translation>
+    </message>
+    <message>
+        <source>without the bass effects channel</source>
+        <translation>bez bas kanala</translation>
+    </message>
+    <message>
+        <source>with the bass effects channel</source>
+        <translation>s bas kanalom</translation>
+    </message>
+    <message>
+        <source>the centre at %1 dB</source>
+        <translation>središnji kanal na %1 dB</translation>
+    </message>
+    <message>
+        <source>the surrounds left out</source>
+        <translation>bez surround kanala</translation>
+    </message>
+    <message>
+        <source>the surrounds at %1 dB</source>
+        <translation>surround kanali na %1 dB</translation>
+    </message>
+    <message>
+        <source>%1 dB lower so that it cannot clip</source>
+        <translation>%1 dB tiše, da se zvuk ne bi izobličio</translation>
+    </message>
+    <message>
+        <source>%1 mixed down to %2 by Arietta</source>
+        <translation>Arietta miješa %1 u %2</translation>
+    </message>
+    <message>
+        <source>%1 mixed down to %2 by Arietta (%3)</source>
+        <translation>Arietta miješa %1 u %2 (%3)</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n filter(s)</source>
+        <translation>
+            <numerusform>%n filtar</numerusform>
+            <numerusform>%n filtra</numerusform>
+            <numerusform>%n filtara</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>%1 dB lower so that what it raises cannot clip</source>
+        <translation>%1 dB tiše, da se ne bi izobličilo ono što pojačava</translation>
+    </message>
+    <message>
+        <source>equalised by Arietta (%1)</source>
+        <translation>Ariettin ekvilizator (%1)</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n point(s)</source>
+        <comment>of a filter</comment>
+        <translation>
+            <numerusform>%n točka</numerusform>
+            <numerusform>%n točke</numerusform>
+            <numerusform>%n točaka</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>made for %1 kHz and brought to %2 kHz so that nothing above %3 kHz comes through</source>
+        <translation>izrađen za %1 kHz i preračunan na %2 kHz, pa ništa iznad %3 kHz ne prolazi</translation>
+    </message>
+    <message>
+        <source>made for %1 kHz and brought to %2 kHz</source>
+        <translation>izrađen za %1 kHz i preračunan na %2 kHz</translation>
+    </message>
+    <message>
+        <source>which lowers what lies above %1 kHz</source>
+        <translation>što stišava sve iznad %1 kHz</translation>
+    </message>
+    <message>
+        <source>correction filter applied by Arietta (%1)</source>
+        <translation>Ariettin filtar korekcije (%1)</translation>
+    </message>
+    <message>
+        <source>stereo mixed to mono by Arietta</source>
+        <translation>Arietta miješa stereo u mono</translation>
+    </message>
+    <message>
+        <source>%1 Hz, %2 dB; played %3 dB lower to make room for it</source>
+        <translation>%1 Hz, %2 dB; zbog toga svira %3 dB tiše</translation>
+    </message>
+    <message>
+        <source>crossfeed by Arietta (%1)</source>
+        <translation>Ariettin crossfeed (%1)</translation>
+    </message>
+    <message>
+        <source>light: %1</source>
+        <comment>crossfeed</comment>
+        <translation>lagan: %1</translation>
+    </message>
+    <message>
+        <source>medium: %1</source>
+        <comment>crossfeed</comment>
+        <translation>srednji: %1</translation>
+    </message>
+    <message>
+        <source>strong: %1</source>
+        <comment>crossfeed</comment>
+        <translation>jak: %1</translation>
+    </message>
+    <message>
+        <source>full scale at the DSD reference level</source>
+        <translation>puna skala na referentnoj razini DSD-a</translation>
+    </message>
+    <message>
+        <source>flat to %1 kHz with little ringing before a sound</source>
+        <translation>bez slabljenja do %1 kHz i s malo titranja ispred zvuka</translation>
+    </message>
+    <message>
+        <source>flat to %1 kHz with no ringing before a sound</source>
+        <translation>bez slabljenja do %1 kHz i bez titranja ispred zvuka</translation>
+    </message>
+    <message>
+        <source>a modulator of order %1 that looks 64 samples ahead and keeps its noise out of the band below %2 kHz</source>
+        <translation>modulator reda %1 koji gleda 64 uzorka unaprijed i drži svoj šum izvan područja ispod %2 kHz</translation>
+    </message>
+    <message>
+        <source>a modulator of order %1 that keeps its noise out of the band below %2 kHz</source>
+        <translation>modulator reda %1 koji drži svoj šum izvan područja ispod %2 kHz</translation>
+    </message>
+    <message>
+        <source>%1 kHz PCM made into DSD%2 by Arietta (%3)</source>
+        <translation>Arietta pretvara PCM na %1 kHz u DSD%2 (%3)</translation>
+    </message>
+    <message>
+        <source>the volume at %1 dB by Arietta, before the DSD is made anew (a change is heard as late as what is queued)</source>
+        <translation>Ariettina glasnoća %1 dB, prije nego što DSD ponovno nastane (promjena se čuje tek iza onoga što je već pripremljeno)</translation>
+    </message>
+    <message>
+        <source>silenced by Arietta&apos;s volume, before the DSD is made anew</source>
+        <translation>Arietta je potpuno utišana, prije nego što DSD ponovno nastane</translation>
+    </message>
+    <message>
+        <source>de-emphasis by Arietta (the disc was mastered with pre-emphasis, a treble boost)</source>
+        <translation>Ariettin de-emphasis (disk je snimljen s pre-emphasisom, pojačanim visokim tonovima)</translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 semitone(s) higher</source>
+        <translation>
+            <numerusform>%1 poluton više</numerusform>
+            <numerusform>%1 polutona više</numerusform>
+            <numerusform>%1 polutonova više</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1 semitone(s) lower</source>
+        <translation>
+            <numerusform>%1 poluton niže</numerusform>
+            <numerusform>%1 polutona niže</numerusform>
+            <numerusform>%1 polutonova niže</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>%1, at its own speed (Rubber Band)</source>
+        <comment>semitones higher or lower</comment>
+        <translation>%1, ne mijenja brzinu (Rubber Band)</translation>
+    </message>
+    <message>
+        <source>played at %1 times its speed, at its own pitch (Rubber Band)</source>
+        <translation>brzina reprodukcije %1×, ne mijenja visinu tona (Rubber Band)</translation>
+    </message>
+    <message>
+        <source>played at %1 times its speed, %2 (Rubber Band)</source>
+        <translation>brzina reprodukcije %1×, %2 (Rubber Band)</translation>
+    </message>
+    <message>
+        <source>laid over the end of the track before (a crossfade of %1 s)</source>
+        <translation>počinje preko kraja prethodne pjesme (pretapanje od %1 s)</translation>
+    </message>
+    <message>
+        <source>the album&apos;s loudness; %1 dB would clip</source>
+        <translation>prema glasnoći albuma; %1 dB bi izazvalo izobličenje zvuka</translation>
+    </message>
+    <message>
+        <source>the track&apos;s loudness; %1 dB would clip</source>
+        <translation>prema glasnoći pjesme; %1 dB bi izazvalo izobličenje zvuka</translation>
+    </message>
+    <message>
+        <source>the album&apos;s loudness</source>
+        <translation>prema glasnoći albuma</translation>
+    </message>
+    <message>
+        <source>the track&apos;s loudness</source>
+        <translation>prema glasnoći pjesme</translation>
+    </message>
+    <message>
+        <source>%1 dB lower by Arietta (%2)</source>
+        <translation>Arietta svira %1 dB tiše (%2)</translation>
+    </message>
+    <message>
+        <source>%1 dB higher by Arietta (%2)</source>
+        <translation>Arietta svira %1 dB glasnije (%2)</translation>
+    </message>
+    <message>
+        <source>room for the album&apos;s peaks, which go above full scale in or between the samples of its lossy files</source>
+        <translation>mjesto za vrhove albuma, koji u uzorcima njegovih datoteka s gubicima ili između njih prelaze punu skalu</translation>
+    </message>
+    <message>
+        <source>room for its peaks, which go above full scale in or between the samples of this lossy file</source>
+        <translation>mjesto za vrhove, koji u uzorcima ove datoteke s gubicima ili između njih prelaze punu skalu</translation>
+    </message>
+    <message>
+        <source>room for the album&apos;s peaks between samples at the new rate</source>
+        <translation>mjesto za vrhove albuma između uzoraka na novoj frekvenciji</translation>
+    </message>
+    <message>
+        <source>room for the peaks between its samples, which its new rate brings out</source>
+        <translation>mjesto za vrhove između uzoraka, koji izlaze na vidjelo na novoj frekvenciji</translation>
+    </message>
+    <message>
+        <source>a disc in the drive is not measured</source>
+        <translation>disk u pogonu se ne mjeri</translation>
+    </message>
+    <message>
+        <source>its loudness is not known</source>
+        <translation>ne zna se koliko je pjesma glasna</translation>
+    </message>
+    <message>
+        <source>DSD goes out as DSD</source>
+        <translation>DSD izlazi kao DSD</translation>
+    </message>
+    <message>
+        <source>no sound: playing into nothing</source>
+        <translation>bez zvuka: svira u prazno</translation>
+    </message>
+    <message>
+        <source>native DSD</source>
+        <translation>izvorni DSD</translation>
+    </message>
+    <message>
+        <source>native DSD (%1)</source>
+        <translation>izvorni DSD (%1)</translation>
+    </message>
+    <message>
+        <source>DSD over PCM (DoP, %1 kHz)</source>
+        <translation>DSD preko PCM-a (DoP, %1 kHz)</translation>
+    </message>
+    <message>
+        <source>%1 stream</source>
+        <comment>Dolby Digital</comment>
+        <translation>%1 tok</translation>
+    </message>
+    <message>
+        <source>%1 stream with %2</source>
+        <comment>Dolby Digital Plus, Atmos</comment>
+        <translation>%1 tok s %2</translation>
+    </message>
+    <message>
+        <source>%1, as the file has it, for the receiver to decode</source>
+        <comment>a stream</comment>
+        <translation>%1, kakav je u datoteci, dekodira ga prijamnik</translation>
+    </message>
+    <message>
+        <source>bit-perfect</source>
+        <translation>bit-perfect</translation>
+    </message>
+    <message>
+        <source>unprocessed</source>
+        <translation>neobrađeno</translation>
+    </message>
+    <message>
+        <source>%1 (%2 kHz)</source>
+        <comment>bit-perfect to a device</comment>
+        <translation>%1 (%2 kHz)</translation>
+    </message>
+    <message>
+        <source>%1 (%2 kHz, %3)</source>
+        <comment>bit-perfect to a device</comment>
+        <translation>%1 (%2 kHz, %3)</translation>
+    </message>
+    <message>
+        <source>%1 kHz</source>
+        <translation>%1 kHz</translation>
+    </message>
+    <message>
+        <source>it goes out over Bluetooth, which compresses it</source>
+        <translation>ide preko Bluetootha, koji ga komprimira</translation>
+    </message>
+    <message>
+        <source>%1 is not a sound device but a filter or virtual output</source>
+        <translation>%1 nije zvučni uređaj, nego filtar ili virtualni izlaz</translation>
+    </message>
+    <message>
+        <source>encoded to %1 by ALSA, which leaves things out</source>
+        <translation>ALSA ga kodira u %1, a pritom se nešto gubi</translation>
+    </message>
+    <message>
+        <source>the device was not opened for DSD</source>
+        <translation>uređaj nije otvoren za DSD</translation>
+    </message>
+    <message>
+        <source>it is allowed for another output, not for %1</source>
+        <comment>DSD over PCM</comment>
+        <translation>dopušteno je za drugi izlaz, ne za %1</translation>
+    </message>
+    <message>
+        <source>it goes to %1 as well</source>
+        <translation>ide i na %1</translation>
+    </message>
+    <message>
+        <source>its channels are not linked one to one</source>
+        <translation>kanali nisu povezani jedan na jedan</translation>
+    </message>
+    <message>
+        <source>resampled by the sound system, %1 kHz to %2 kHz</source>
+        <translation>zvučni sustav ga preračunava s %1 kHz na %2 kHz</translation>
+    </message>
+    <message>
+        <source>resampled by the sound system to follow the clock of %1</source>
+        <translation>zvučni sustav ga preračunava da bi pratio takt uređaja %1</translation>
+    </message>
+    <message>
+        <source>the device is open for DSD, not for PCM</source>
+        <translation>uređaj je otvoren za DSD, a ne za PCM</translation>
+    </message>
+    <message>
+        <source>the device runs at %1 kHz, so its driver resamples</source>
+        <translation>uređaj radi na %1 kHz, pa ga preračunava njegov upravljački program</translation>
+    </message>
+    <message>
+        <source>the device format %1 carries %2 of the %3 bits</source>
+        <translation>u format uređaja %1 stane %2 od %3 bita</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n channel(s) sent to a %1-channel output</source>
+        <translation>
+            <numerusform>%n kanal ide na izlaz s %1 kanala</numerusform>
+            <numerusform>%n kanala idu na izlaz s %1 kanala</numerusform>
+            <numerusform>%n kanala ide na izlaz s %1 kanala</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>%1 channels are mixed to %2</source>
+        <translation>kanali se miješaju: %1 u %2</translation>
+    </message>
+    <message>
+        <source>the audio is for %1, the device has %2: the sound system mixes the channels</source>
+        <translation>zvuk je za %1, a uređaj ima %2: zvučni sustav miješa kanale</translation>
+    </message>
+    <message>
+        <source>the sound system keeps 24 of the 32 bits</source>
+        <translation>zvučni sustav zadržava 24 od 32 bita</translation>
+    </message>
+    <message>
+        <source>muted by Arietta</source>
+        <translation>Arietta je utišana</translation>
+    </message>
+    <message>
+        <source>volume %1 by Arietta</source>
+        <translation>Ariettina glasnoća %1</translation>
+    </message>
+    <message>
+        <source>volume %1 by Arietta, with noise-shaped dither to %2 bits</source>
+        <translation>Ariettina glasnoća %1, uz dither s oblikovanjem šuma na %2 bita</translation>
+    </message>
+    <message>
+        <source>volume %1 by Arietta, with dither to %2 bits</source>
+        <translation>Ariettina glasnoća %1, uz dither na %2 bita</translation>
+    </message>
+    <message>
+        <source>reduced to %1 bits with noise-shaped dither by Arietta</source>
+        <translation>Arietta svodi na %1 bita, uz dither s oblikovanjem šuma</translation>
+    </message>
+    <message>
+        <source>reduced to %1 bits with dither by Arietta</source>
+        <translation>Arietta svodi na %1 bita, uz dither</translation>
+    </message>
+    <message>
+        <source>volume gliding back to full</source>
+        <translation>glasnoća se vraća na punu</translation>
+    </message>
+    <message>
+        <source>the stream is muted</source>
+        <comment>Arietta&apos;s, in the sound system&apos;s mixer</comment>
+        <translation>Arietta je utišana u zvučnom sustavu</translation>
+    </message>
+    <message>
+        <source>stream volume %1</source>
+        <comment>Arietta&apos;s, in the sound system&apos;s mixer</comment>
+        <translation>glasnoća Ariette u zvučnom sustavu %1</translation>
+    </message>
+    <message>
+        <source>the device is muted in software</source>
+        <translation>uređaj je softverski utišan</translation>
+    </message>
+    <message>
+        <source>device volume %1 applied in software</source>
+        <translation>glasnoća uređaja %1, softverski</translation>
+    </message>
+    <message>
+        <source>the sound system adds noise to the lowest bits (its setting %1)</source>
+        <translation>zvučni sustav dodaje šum najnižim bitovima (njegova postavka %1)</translation>
+    </message>
+    <message>
+        <source>the sound system has a filter of its own in the way (its setting %1)</source>
+        <translation>zvučni sustav na putu ima vlastiti filtar (njegova postavka %1)</translation>
+    </message>
+    <message>
+        <source>the sound system dithers it (its setting %1)</source>
+        <translation>zvučni sustav dodaje dither (njegova postavka %1)</translation>
+    </message>
+    <message>
+        <source>Windows&apos; own sounds</source>
+        <translation>zvukovi sustava Windows</translation>
+    </message>
+    <message>
+        <source>another program</source>
+        <translation>drugi program</translation>
+    </message>
+    <message>
+        <source>shared with %1</source>
+        <comment>other programs</comment>
+        <translation>dijeli se s: %1</translation>
+    </message>
+    <message>
+        <source>%1 is given what %2 is given</source>
+        <comment>outputs</comment>
+        <translation>%1 dobiva isto što i %2</translation>
+    </message>
+    <message>
+        <source>%1 are given what %2 is given</source>
+        <comment>outputs</comment>
+        <translation>%1 dobivaju isto što i %2</translation>
+    </message>
+    <message>
+        <source>the output device</source>
+        <translation>izlazni uređaj</translation>
+    </message>
+    <message>
+        <source>the device format</source>
+        <translation>format uređaja</translation>
+    </message>
+    <message numerus="yes">
+        <source>the links of all %1 channels (there are %n)</source>
+        <translation>
+            <numerusform>veze svih kanala, kojih je %1 (postoji %n)</numerusform>
+            <numerusform>veze svih kanala, kojih je %1 (postoje %n)</numerusform>
+            <numerusform>veze svih kanala, kojih je %1 (postoji ih %n)</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>the rate of the sound system</source>
+        <translation>frekvencija zvučnog sustava</translation>
+    </message>
+    <message>
+        <source>whose clock the device follows</source>
+        <translation>čiji takt uređaj prati</translation>
+    </message>
+    <message>
+        <source>the rate of the device</source>
+        <translation>frekvencija uređaja</translation>
+    </message>
+    <message>
+        <source>the stream volume</source>
+        <comment>Arietta&apos;s, in the sound system&apos;s mixer</comment>
+        <translation>glasnoća Ariette u zvučnom sustavu</translation>
+    </message>
+    <message>
+        <source>the device volume</source>
+        <translation>glasnoća uređaja</translation>
+    </message>
+    <message>
+        <source>Windows&apos; sound effects for %1</source>
+        <translation>zvučni efekti sustava Windows za %1</translation>
+    </message>
+    <message>
+        <source>what Windows&apos; audio engine does to the loudest samples (its limiter)</source>
+        <translation>što zvučni mehanizam sustava Windows radi s najglasnijim uzorcima (njegov limiter)</translation>
+    </message>
+    <message>
+        <source>the volume of ALSA&apos;s softvol plugin</source>
+        <translation>glasnoća ALSA-ina dodatka softvol</translation>
+    </message>
+    <message>
+        <source>what ALSA&apos;s plugin “%1” does with the samples</source>
+        <translation>što ALSA-in dodatak „%1“ radi s uzorcima</translation>
+    </message>
+    <message>
+        <source>what %1 does with the samples (it may mix in other programs&apos; sound and change the rate and the volume)</source>
+        <translation>što %1 radi s uzorcima (možda dodaje zvuk drugih programa te mijenja frekvenciju i glasnoću)</translation>
+    </message>
+    <message>
+        <source>other programs&apos; sound that ALSA&apos;s mixer (dmix) may add</source>
+        <translation>zvuk drugih programa koji možda dodaje ALSA-in mikser (dmix)</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (it hands it on to Windows&apos; own sound system)</source>
+        <translation>što %1 radi sa zvukom (prosljeđuje ga zvučnom sustavu Windowsa)</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (it hands it on to Windows&apos; audio engine)</source>
+        <translation>što %1 radi sa zvukom (prosljeđuje ga zvučnom mehanizmu Windowsa)</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (no driver of the device&apos;s maker: it reaches the device through Windows&apos; kernel streaming)</source>
+        <translation>što %1 radi sa zvukom (nije upravljački program proizvođača: do uređaja dolazi preko kernel streaminga sustava Windows)</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (it hands it on to JACK)</source>
+        <translation>što %1 radi sa zvukom (prosljeđuje ga JACK-u)</translation>
+    </message>
+    <message>
+        <source>what %1 does with the sound (a mixer)</source>
+        <translation>što %1 radi sa zvukom (mikser)</translation>
+    </message>
+    <message>
+        <source>direct and exclusive, no sound system in between</source>
+        <translation>izravno, zaobilazi zvučni sustav OS-a</translation>
+    </message>
+    <message>
+        <source>through its ASIO® driver: nothing of Windows&apos; in between</source>
+        <translation>kroz svoj ASIO® upravljački program, mimo zvučnog sustava Windowsa</translation>
+    </message>
+    <message>
+        <source>through the ASIO® driver %1</source>
+        <translation>kroz ASIO® upravljački program %1</translation>
+    </message>
+    <message>
+        <source>exclusive: nothing of Windows&apos; in between</source>
+        <translation>isključivo, mimo zvučnog sustava Windowsa</translation>
+    </message>
+    <message>
+        <source>through Windows&apos; audio engine, shared</source>
+        <translation>kroz zvučni mehanizam Windowsa, dijeljeno</translation>
+    </message>
+    <message>
+        <source>the device&apos;s own volume control is muted</source>
+        <translation>vlastita glasnoća uređaja je utišana</translation>
+    </message>
+    <message>
+        <source>the device&apos;s own volume control at %1 dB</source>
+        <translation>vlastita glasnoća uređaja na %1 dB</translation>
+    </message>
+    <message>
+        <source>the device&apos;s own volume control at %1 to %2 dB</source>
+        <translation>vlastita glasnoća uređaja od %1 do %2 dB</translation>
+    </message>
+    <message>
+        <source>%1, set there by Arietta for DSD</source>
+        <comment>the device&apos;s own volume control</comment>
+        <translation>%1, tako ju je za DSD namjestila Arietta</translation>
+    </message>
+    <message>
+        <source>%1; not bit-perfect: %2</source>
+        <comment>the way to the device</comment>
+        <translation>%1; nije bit-perfect: %2</translation>
+    </message>
+    <message>
+        <source>%1; not checked yet: %2</source>
+        <comment>the way to the device</comment>
+        <translation>%1; još nije provjereno: %2</translation>
+    </message>
+    <message>
+        <source>%1; then %2</source>
+        <comment>the way to the device</comment>
+        <translation>%1; zatim %2</translation>
+    </message>
+    <message>
+        <source>to Arietta&apos;s endpoint %1 over the network, every byte checked on arrival</source>
+        <translation>mrežom do Ariettine krajnje točke %1, svaki se bajt provjerava pri dolasku</translation>
+    </message>
+    <message>
+        <source>%1; on Arietta&apos;s endpoint %2 over the network, every byte checked on arrival</source>
+        <comment>the way to the device</comment>
+        <translation>%1; na Ariettinoj krajnjoj točki %2, mrežom, svaki se bajt provjerava pri dolasku</translation>
+    </message>
+    <message>
+        <source>%1 · %2 kHz · %3 ch</source>
+        <comment>a coded stream, its rate, its channels</comment>
+        <translation>%1 · %2 kHz · %3 kan.</translation>
+    </message>
+    <message>
+        <source>%1, with %2</source>
+        <comment>a coded stream, Atmos</comment>
+        <translation>%1, s %2</translation>
+    </message>
+    <message>
+        <source>DSD%1 · %2 MHz · %3 ch</source>
+        <translation>DSD%1 · %2 MHz · %3 kan.</translation>
+    </message>
+    <message>
+        <source>%1-bit float / %2 kHz · %3 ch</source>
+        <translation>%1 bita, float / %2 kHz · %3 kan.</translation>
+    </message>
+    <message>
+        <source>%1-bit / %2 kHz · %3 ch</source>
+        <translation>%1 bita / %2 kHz · %3 kan.</translation>
+    </message>
+    <message>
+        <source>taken as %1</source>
+        <comment>loudspeakers the file does not name</comment>
+        <translation>kao %1</translation>
     </message>
 </context>
 <context>
@@ -3781,7 +6446,7 @@
     </message>
     <message>
         <source>%1 as the file has it, for the receiver to decode</source>
-        <translation>%1 kakav je u datoteci, da ga dekodira prijamnik</translation>
+        <translation>%1 kakav je u datoteci, dekodira ga prijamnik</translation>
     </message>
     <message>
         <source>and</source>
@@ -3852,6 +6517,18 @@
         <translation>Trenutačno se ne može utvrditi koji je uređaj zadani izlaz sustava, pa se DSD preko PCM-a za njega ne može uključiti.</translation>
     </message>
     <message>
+        <source>At an earlier try this player did not play more than 96 kHz, so it is sent no more. Choose again to try anew.</source>
+        <translation>Ovaj reproduktor pri ranijem pokušaju nije reproducirao više od 96 kHz, pa mu se više od toga ne šalje. Odaberite ponovno za novi pokušaj.</translation>
+    </message>
+    <message>
+        <source>At an earlier try this player did not play more than 48 kHz and 16 bits, so it is sent no more. Choose again to try anew.</source>
+        <translation>Ovaj reproduktor pri ranijem pokušaju nije reproducirao više od 48 kHz i 16 bita, pa mu se više od toga ne šalje. Odaberite ponovno za novi pokušaj.</translation>
+    </message>
+    <message>
+        <source>At an earlier try this player did not play the DSD it says it takes, so it is sent PCM. Choose again to try anew.</source>
+        <translation>Ovaj reproduktor pri ranijem pokušaju nije reproducirao DSD za koji kaže da ga prima, pa mu se šalje PCM. Odaberite ponovno za novi pokušaj.</translation>
+    </message>
+    <message>
         <source>The system&apos;s default output</source>
         <translation>Zadani izlaz sustava</translation>
     </message>
@@ -3865,7 +6542,7 @@
     </message>
     <message>
         <source>directly and exclusively, past the sound system · </source>
-        <translation>izravno i isključivo, mimo zvučnog sustava · </translation>
+        <translation>izravno, zaobilazi zvučni sustav OS-a · </translation>
     </message>
     <message>
         <source>through its ASIO® driver, to the device alone</source>
@@ -4120,6 +6797,66 @@
         <translation>glasnoća %1 dB</translation>
     </message>
     <message>
+        <source>WAV, %1 kHz, %2 bits</source>
+        <translation>WAV, %1 kHz, %2 bita</translation>
+    </message>
+    <message>
+        <source>WAV without a length, %1 kHz, %2 bits</source>
+        <translation>WAV bez navedene duljine, %1 kHz, %2 bita</translation>
+    </message>
+    <message>
+        <source>bare samples, %1 kHz, %2 bits</source>
+        <translation>goli uzorci, %1 kHz, %2 bita</translation>
+    </message>
+    <message>
+        <source>Apple Lossless, %1 kHz, %2 bits</source>
+        <translation>Apple Lossless, %1 kHz, %2 bita</translation>
+    </message>
+    <message>
+        <source>DSD%1 as a stream of the kind %2</source>
+        <translation>DSD%1 kao tok vrste %2</translation>
+    </message>
+    <message>
+        <source>the DSD unchanged to %1 over the network (%2); its own program plays it from there, and may make it into PCM, which cannot be seen from here</source>
+        <translation>DSD nepromijenjen putuje mrežom do reproduktora %1 (%2); tamo ga reproducira njegov vlastiti program, koji ga možda pretvara u PCM, a to se odavde ne vidi</translation>
+    </message>
+    <message>
+        <source>every sample unchanged to %1 over the network (%2); its own program plays it from there, and may change the rate or the level, which cannot be seen from here</source>
+        <translation>svaki uzorak nepromijenjen putuje mrežom do reproduktora %1 (%2); tamo ga reproducira njegov vlastiti program, koji može promijeniti frekvenciju uzorkovanja ili razinu, a to se odavde ne vidi</translation>
+    </message>
+    <message>
+        <source>as it comes from here to %1 over the network (%2); its own program plays it from there, and may change the rate or the level, which cannot be seen from here</source>
+        <translation>onako kako odavde izlazi, putuje mrežom do reproduktora %1 (%2); tamo ga reproducira njegov vlastiti program, koji može promijeniti frekvenciju uzorkovanja ili razinu, a to se odavde ne vidi</translation>
+    </message>
+    <message>
+        <source>to %1 over the network (%2, with dither); its own program plays it from there, and may change the rate or the level, which cannot be seen from here</source>
+        <translation>mrežom do reproduktora %1 (%2, uz dither); tamo ga reproducira njegov vlastiti program, koji može promijeniti frekvenciju uzorkovanja ili razinu, a to se odavde ne vidi</translation>
+    </message>
+    <message>
+        <source>not levelled: %1</source>
+        <translation>glasnoća nije izjednačena: %1</translation>
+    </message>
+    <message>
+        <source>bit-perfect</source>
+        <translation>bit-perfect</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s)</source>
+        <translation>
+            <numerusform>%n promjena</numerusform>
+            <numerusform>%n promjene</numerusform>
+            <numerusform>%n promjena</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>unprocessed</source>
+        <translation>neobrađeno</translation>
+    </message>
+    <message>
+        <source>sent unchanged</source>
+        <translation>poslano nepromijenjeno</translation>
+    </message>
+    <message>
         <source>“Everything equally loud” leaves this track at its own level: %1.</source>
         <translation>„Sve jednako glasno“ ostavlja ovu pjesmu na njezinoj vlastitoj razini: %1.</translation>
     </message>
@@ -4162,6 +6899,14 @@
     <message>
         <source>A file like this one has no such samples: they are worked out while it plays (as for every MP3, AAC or Opus file) and rounded for the device. Nothing else is done to them.</source>
         <translation>Ovakva datoteka nema takvih uzoraka: izračunavaju se tijekom reprodukcije (kao za svaku MP3, AAC ili Opus datoteku) i zaokružuju za uređaj. Ništa im se drugo ne radi.</translation>
+    </message>
+    <message>
+        <source>The player is sent exactly that. What it hands to its loudspeakers only the player knows, so they are not lit.</source>
+        <translation>Reproduktor dobiva točno to. Što prosljeđuje svojim zvučnicima, zna samo on, pa nisu upaljene.</translation>
+    </message>
+    <message>
+        <source>Not here: the last step says what Arietta does to the sound for this player.</source>
+        <translation>Ovdje ne: zadnji korak kaže što Arietta mijenja u zvuku za ovaj reproduktor.</translation>
     </message>
     <message>
         <source>Not here, because of what happens behind Arietta: %1.</source>
@@ -4595,6 +7340,14 @@
         <source>Since %1 (%2), on this output</source>
         <translation>Od %1 (%2), na ovom izlazu</translation>
     </message>
+    <message>
+        <source>Paused, because it will be louder now: your system had turned %1 down, and nothing does that on the straight way. Turn down your amplifier or headphones, then press play.</source>
+        <translation>Pauzirano jer će sada biti glasnije: vaš je sustav stišavao %1, a na izravnom putu to više ništa ne čini. Stišajte pojačalo ili slušalice pa pritisnite reprodukciju.</translation>
+    </message>
+    <message>
+        <source>Playing straight to %1. Other programs cannot use it meanwhile. To go back, choose another output beside the volume.</source>
+        <translation>Svira izravno na %1. Drugi ga programi za to vrijeme ne mogu koristiti. Za povratak odaberite drugi izlaz pokraj glasnoće.</translation>
+    </message>
 </context>
 <context>
     <name>PlaylistChooser</name>
@@ -4736,6 +7489,10 @@
     <message>
         <source>Another name</source>
         <translation>Drugi naziv</translation>
+    </message>
+    <message>
+        <source>Another playlist has that name</source>
+        <translation>Drugi popis za reprodukciju već ima to ime</translation>
     </message>
     <message>
         <source>Write as a file</source>
@@ -5053,17 +7810,17 @@ Datoteke popisa u mapama s glazbom pojavljuju se ovdje same od sebe.</translatio
     </message>
     <message>
         <source>Take in a station file</source>
-        <translation>Preuzmi datoteku postaje</translation>
+        <translation>Uvezi datoteku postaje</translation>
     </message>
     <message>
         <source>No stations yet.
 Give a station&apos;s name and the address of its stream (stations show it as a link to listen with, or hand it out as a .pls or .m3u file),
 or take in such a file, or find one in the directory.
-Arietta goes on the network only while a station plays, and when you search the directory.</source>
+For radio, Arietta goes on the network only while a station plays, and when you search the directory.</source>
         <translation>Još nema postaja.
 Unesite ime postaje i adresu njezina streama (postaje je prikazuju kao poveznicu za slušanje ili je daju kao datoteku .pls ili .m3u),
-ili preuzmite takvu datoteku, ili je pronađite u imeniku.
-Arietta izlazi na mrežu samo dok postaja svira i kad pretražujete imenik.</translation>
+ili uvezite takvu datoteku, ili je pronađite u imeniku.
+Za radio Arietta izlazi na mrežu samo dok postaja svira i kad pretražujete imenik.</translation>
     </message>
     <message>
         <source>Stations</source>
@@ -5119,7 +7876,7 @@ Arietta izlazi na mrežu samo dok postaja svira i kad pretražujete imenik.</tra
     </message>
     <message>
         <source>A genre: jazz, classical, news...</source>
-        <translation>Žanr: jazz, klasična, vijesti...</translation>
+        <translation>Žanr (na engleskom): jazz, classical, news...</translation>
     </message>
     <message>
         <source>Words of its name</source>
@@ -5475,12 +8232,32 @@ Ono što ovdje upišete šalje mu se kad tražite, i ništa drugo; reprodukcija 
         </translation>
     </message>
     <message>
+        <source>Read twice, alike; no database was asked</source>
+        <translation>Pročitano dvaput, jednako; nijedna baza nije pitana</translation>
+    </message>
+    <message>
+        <source>Read twice, alike; no database could be reached</source>
+        <translation>Pročitano dvaput, jednako; nijedna baza nije bila dostupna</translation>
+    </message>
+    <message>
         <source>Read twice, alike; no database knows it</source>
         <translation>Pročitano dvaput, jednako; nijedna baza ga ne poznaje</translation>
     </message>
     <message>
+        <source>Proved by the databases, but for sectors at the end of the disc that were read once for certain</source>
+        <translation>Potvrđeno u bazama podataka, osim sektora na rubu diska koji su samo jednom pouzdano pročitani</translation>
+    </message>
+    <message>
+        <source>Read once, every doubt settled; no database was asked</source>
+        <translation>Pročitano jednom, sve nejasnoće razriješene; nijedna baza nije pitana</translation>
+    </message>
+    <message>
         <source>Read once, every doubt settled; no database knows it</source>
         <translation>Pročitano jednom, sve sumnje razriješene; nijedna baza ga ne poznaje</translation>
+    </message>
+    <message>
+        <source>Read once, every doubt settled; no database could be reached</source>
+        <translation>Pročitano jednom, sve nejasnoće razriješene; nijedna baza nije bila dostupna</translation>
     </message>
     <message numerus="yes">
         <source>Mended with the CUETools database (%n sample(s) put right) as far as its parity reaches, but not proven: the log says where</source>
@@ -5597,6 +8374,10 @@ Ono što ovdje upišete šalje mu se kad tražite, i ništa drugo; reprodukcija 
     <message>
         <source>They are asked by the disc&apos;s table of contents, which is the same for every copy of the pressing; nothing else is sent.</source>
         <translation>Pitaju se prema sadržaju diska, koji je isti za svaki primjerak izdanja; ništa drugo se ne šalje.</translation>
+    </message>
+    <message>
+        <source>Without them nothing proves a track; the rip cannot be compared with anybody else&apos;s.</source>
+        <translation>Bez njih ništa ne potvrđuje pjesmu; rip se ne može usporediti ni s čijim drugim.</translation>
     </message>
     <message>
         <source>Without them nothing proves a track, so every track is read twice; the rip cannot be compared with anybody else&apos;s.</source>
@@ -5838,6 +8619,17 @@ Ono što ovdje upišete šalje mu se kad tražite, i ništa drugo; reprodukcija 
     </message>
 </context>
 <context>
+    <name>ScopeLines</name>
+    <message>
+        <source>R</source>
+        <translation>D</translation>
+    </message>
+    <message>
+        <source>L</source>
+        <translation>L</translation>
+    </message>
+</context>
+<context>
     <name>SearchPage</name>
     <message>
         <source>Search</source>
@@ -6014,6 +8806,10 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     <message>
         <source>The server said: %1</source>
         <translation>Poslužitelj je rekao: %1</translation>
+    </message>
+    <message>
+        <source>What it answered was far too long for a music server.</source>
+        <translation>Odgovor je bio predug za glazbeni poslužitelj.</translation>
     </message>
     <message>
         <source>The server could not be reached (%1).</source>
@@ -6273,8 +9069,8 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
         <translation>Zbijen</translation>
     </message>
     <message>
-        <source>Now playing background</source>
-        <translation>Pozadina stranice Sada svira</translation>
+        <source>Colour of the window</source>
+        <translation>Boja prozora</translation>
     </message>
     <message>
         <source>Plain</source>
@@ -6383,6 +9179,26 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     <message>
         <source>Every track begins at its beginning.</source>
         <translation>Svaka pjesma počinje od početka.</translation>
+    </message>
+    <message>
+        <source>The computer while music plays</source>
+        <translation>Računalo dok glazba svira</translation>
+    </message>
+    <message>
+        <source>May go to sleep</source>
+        <translation>Smije u mirovanje</translation>
+    </message>
+    <message>
+        <source>Stays awake</source>
+        <translation>Ostaje budno</translation>
+    </message>
+    <message>
+        <source>The computer does not go to sleep by itself in the middle of an album. The screen still turns off as you have set it, and you can put the computer to sleep yourself at any time. Paused or at the end of the queue, it goes to sleep as usual.</source>
+        <translation>Računalo ne odlazi samo u mirovanje usred albuma. Zaslon se i dalje isključuje kako ste postavili, a računalo u svakom trenutku možete sami staviti u mirovanje. Kad je glazba pauzirana ili na kraju reda, odlazi u mirovanje kao i inače.</translation>
+    </message>
+    <message>
+        <source>The computer goes to sleep when your system says so, also while music plays.</source>
+        <translation>Računalo odlazi u mirovanje kad to odredi vaš sustav, i dok glazba svira.</translation>
     </message>
     <message>
         <source>New releases</source>
@@ -6665,6 +9481,14 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
         <translation>pretraživanje</translation>
     </message>
     <message>
+        <source>K</source>
+        <translation>K</translation>
+    </message>
+    <message>
+        <source>in Visuals: calm pictures, or lively ones that may flash</source>
+        <translation>u vizualizacijama: mirne slike ili živahne, koje mogu bljeskati</translation>
+    </message>
+    <message>
         <source>Ctrl+M</source>
         <translation>Ctrl+M</translation>
     </message>
@@ -6937,6 +9761,14 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
         <translation>Prethodni profil…</translation>
     </message>
     <message>
+        <source>Your first library…</source>
+        <translation>Vaša prva zbirka…</translation>
+    </message>
+    <message>
+        <source>Restart with the library you had before any backup was restored? The current profile will stay on disk.</source>
+        <translation>Ponovno pokrenuti sa zbirkom koju ste imali prije prvog vraćanja sigurnosne kopije? Sadašnji profil ostaje na disku.</translation>
+    </message>
+    <message>
         <source>Restart with the previous profile? The current profile will stay on disk.</source>
         <translation>Ponovno pokrenuti s prethodnim profilom? Trenutačni profil ostaje na disku.</translation>
     </message>
@@ -7161,8 +9993,8 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
         <translation>Izvješće o izlazu koji se koristi</translation>
     </message>
     <message>
-        <source>ASIO compatible</source>
-        <translation>Kompatibilno s ASIO</translation>
+        <source>no answer</source>
+        <translation>ne odgovara</translation>
     </message>
     <message>
         <source>An ASIO® driver in the list is the device maker&apos;s own way to the device alone, with nothing of Windows&apos; in between. Arietta plays two channels through it, on its first two outputs, and native DSD where the driver takes it. ASIO is a registered trademark of Steinberg Media Technologies GmbH.</source>
@@ -7415,6 +10247,58 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     <message>
         <source>The receiver plays the music this long after it is sent, so a jump, a resume or the first track take this long to be heard. Shorter needs a network that delays and loses less: if the sound drops out, choose more. Where the receiver says it needs more, it gets more.</source>
         <translation>Prijamnik svira glazbu toliko nakon što je poslana, pa skok, nastavak ili prva pjesma toliko kasne. Kraće traži mrežu koja manje kasni i manje gubi: ako zvuk prekida, odaberite više. Gdje prijamnik kaže da mu treba više, dobiva više.</translation>
+    </message>
+    <message>
+        <source>Network player: sent at most</source>
+        <translation>Mrežni reproduktor: šalje se najviše</translation>
+    </message>
+    <message>
+        <source>As the music has it</source>
+        <translation>Kao u izvorniku</translation>
+    </message>
+    <message>
+        <source>96 kHz, 24 bits</source>
+        <translation>96 kHz, 24 bita</translation>
+    </message>
+    <message>
+        <source>48 kHz, 16 bits</source>
+        <translation>48 kHz, 16 bita</translation>
+    </message>
+    <message>
+        <source>Choose less if the player shows an error or stays silent: not every one says what it cannot play. PCM goes out as the file has it, as far as the player is known to take it, and DSD as DSD where the player says it takes that, else as PCM at 88.2 or 96 kHz.</source>
+        <translation>Odaberite manje ako reproduktor prikaže pogrešku ili ostane nijem: ne kaže svaki što ne može reproducirati. PCM se šalje kakav je u datoteci, koliko se zna da ga reproduktor prima, a DSD kao DSD ako reproduktor kaže da ga prima, inače kao PCM na 88,2 ili 96 kHz.</translation>
+    </message>
+    <message>
+        <source>What is above this is resampled by Arietta, and DSD goes out as PCM. Choose more if the player plays everything it is sent.</source>
+        <translation>Što je iznad toga, Arietta preračunava, a DSD se šalje kao PCM. Odaberite više ako reproduktor reproducira sve što mu se pošalje.</translation>
+    </message>
+    <message>
+        <source>Network player: tracks</source>
+        <translation>Mrežni reproduktor: pjesme</translation>
+    </message>
+    <message>
+        <source>Each by itself</source>
+        <translation>Svaka zasebno</translation>
+    </message>
+    <message>
+        <source>All in one stream</source>
+        <translation>Sve u jednom toku</translation>
+    </message>
+    <message>
+        <source>Joined where the music runs on</source>
+        <translation>Spojeno gdje se glazba nastavlja</translation>
+    </message>
+    <message>
+        <source>The player gets one stream without an end: never a gap, but it shows neither the title nor the time of what plays.</source>
+        <translation>Reproduktor dobiva jedan tok bez kraja: nikad nema prekida, ali ne prikazuje ni naziv ni vrijeme onoga što svira.</translation>
+    </message>
+    <message>
+        <source>The player shows each track with its title, cover and time. Between tracks that run on into each other there is a short gap where the player does not fetch the next one ahead.</source>
+        <translation>Reproduktor prikazuje svaku pjesmu s nazivom, omotom i vremenom. Između pjesama koje se nastavljaju jedna na drugu čuje se kratak prekid ako reproduktor ne dohvaća sljedeću unaprijed.</translation>
+    </message>
+    <message>
+        <source>Tracks that run on into each other are sent as one piece, without a gap: the player shows their titles together and the time of all of them. Once it has shown that it goes from one track to the next without a gap, each goes by itself.</source>
+        <translation>Pjesme koje se nastavljaju jedna na drugu šalju se kao jedna cjelina, bez stanke: uređaj prikazuje njihove naslove zajedno i ukupno trajanje. Kad se pokaže da uređaj s pjesme na pjesmu prelazi bez stanke, svaka se šalje zasebno.</translation>
     </message>
     <message>
         <source>DoP: DSD over PCM</source>
@@ -8036,6 +10920,13 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
 </context>
 <context>
+    <name>StayAwake</name>
+    <message>
+        <source>Music is playing</source>
+        <translation>Glazba svira</translation>
+    </message>
+</context>
+<context>
     <name>Tools</name>
     <message>
         <source>A quote in the command is not closed.</source>
@@ -8308,14 +11199,17 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     </message>
 </context>
 <context>
+    <name>TubeBars</name>
+    <message>
+        <source>%1k</source>
+        <translation>%1k</translation>
+    </message>
+</context>
+<context>
     <name>VisualsPage</name>
     <message>
         <source>Album</source>
         <translation>Album</translation>
-    </message>
-    <message>
-        <source>Magnetic field</source>
-        <translation>Magnetsko polje</translation>
     </message>
     <message>
         <source>Neon Harbour</source>
@@ -8328,6 +11222,10 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     <message>
         <source>Vectorscope</source>
         <translation>Vektorskop</translation>
+    </message>
+    <message>
+        <source>It can be changed at any time, with the button above the picture or the K key.</source>
+        <translation>To se može promijeniti u svakom trenutku: gumbom iznad slike ili tipkom K.</translation>
     </message>
     <message>
         <source>Mid</source>
@@ -8394,14 +11292,6 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
         <translation>%1k</translation>
     </message>
     <message>
-        <source>+%1</source>
-        <translation>+%1</translation>
-    </message>
-    <message>
-        <source>VU</source>
-        <translation>VU</translation>
-    </message>
-    <message>
         <source>A picture of what is heard. Use the arrow keys to change it.</source>
         <translation>Slika zvuka koji čujete. Mijenjajte je tipkama sa strelicama.</translation>
     </message>
@@ -8416,6 +11306,58 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
     <message>
         <source>R</source>
         <translation>D</translation>
+    </message>
+    <message>
+        <source>Calm</source>
+        <translation>Mirno</translation>
+    </message>
+    <message>
+        <source>Neon Boulevard</source>
+        <translation>Neonski bulevar</translation>
+    </message>
+    <message>
+        <source>This picture needs a graphics card that Arietta can draw with, and there is none here.</source>
+        <translation>Za ovu sliku potrebna je grafička kartica s kojom Arietta može crtati, a ovdje je nema.</translation>
+    </message>
+    <message>
+        <source>Lively (may flash)</source>
+        <translation>Živahno (može bljeskati)</translation>
+    </message>
+    <message>
+        <source>Holds the pictures back wherever they would flash too often.</source>
+        <translation>Obuzdava slike ondje gdje bi prečesto bljeskale.</translation>
+    </message>
+    <message>
+        <source>May the pictures flash?</source>
+        <translation>Smiju li slike bljeskati?</translation>
+    </message>
+    <message>
+        <source>They follow the music closely, and with some music they then flash many times a second. That can trigger seizures in people with photosensitive epilepsy, even in some who never had one before.</source>
+        <translation>Slike pomno prate glazbu, pa uz neku glazbu bljeskaju mnogo puta u sekundi. To može izazvati napadaje kod osoba s fotosenzitivnom epilepsijom, pa i kod nekih koje ih nikad prije nisu imale.</translation>
+    </message>
+    <message>
+        <source>Peak, left: %1 dB</source>
+        <translation>Vršna razina lijevo: %1 dB</translation>
+    </message>
+    <message>
+        <source>Peak, right: %1 dB</source>
+        <translation>Vršna razina desno: %1 dB</translation>
+    </message>
+    <message>
+        <source>Loudness, the last 3 seconds: %1 LUFS</source>
+        <translation>Glasnoća, zadnje 3 sekunde: %1 LUFS</translation>
+    </message>
+    <message>
+        <source>peak, dB</source>
+        <translation>vršna razina, dB</translation>
+    </message>
+    <message>
+        <source>Loudness, the last 3 seconds</source>
+        <translation>Glasnoća, zadnje 3 sekunde</translation>
+    </message>
+    <message>
+        <source>a minute ago</source>
+        <translation>prije minutu</translation>
     </message>
     <message>
         <source>C</source>
@@ -8445,6 +11387,81 @@ Vlastiti poslužitelj, Jellyfin ili onaj koji govori Subsonic API (Navidrome, Go
         <source>B</source>
         <comment>the note</comment>
         <translation>H</translation>
+    </message>
+    <message>
+        <source>C♯</source>
+        <translation>Cis</translation>
+    </message>
+    <message>
+        <source>E♭</source>
+        <translation>Es</translation>
+    </message>
+    <message>
+        <source>F♯</source>
+        <translation>Fis</translation>
+    </message>
+    <message>
+        <source>A♭</source>
+        <translation>As</translation>
+    </message>
+    <message>
+        <source>B♭</source>
+        <comment>the note</comment>
+        <translation>B</translation>
+    </message>
+    <message>
+        <source>%1 major</source>
+        <translation>%1-dur</translation>
+    </message>
+    <message>
+        <source>%1 minor</source>
+        <translation>%1-mol</translation>
+    </message>
+    <message>
+        <source>%1 seventh</source>
+        <translation>%1 septakord</translation>
+    </message>
+    <message>
+        <source>%1 major seventh</source>
+        <translation>%1-dur s velikom septimom</translation>
+    </message>
+    <message>
+        <source>%1 minor seventh</source>
+        <translation>%1-mol septakord</translation>
+    </message>
+    <message>
+        <source>%1 diminished</source>
+        <translation>%1 smanjeni</translation>
+    </message>
+</context>
+<context>
+    <name>VuDial</name>
+    <message>
+        <source>+%1</source>
+        <translation>+%1</translation>
+    </message>
+    <message>
+        <source>Peak</source>
+        <translation>Vrh</translation>
+    </message>
+</context>
+<context>
+    <name>VuMeters</name>
+    <message>
+        <source>+%1</source>
+        <translation>+%1</translation>
+    </message>
+    <message>
+        <source>R</source>
+        <translation>D</translation>
+    </message>
+    <message>
+        <source>L</source>
+        <translation>L</translation>
+    </message>
+    <message>
+        <source>Peak</source>
+        <translation>Vrh</translation>
     </message>
 </context>
 </TS>

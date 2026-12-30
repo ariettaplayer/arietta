@@ -46,6 +46,9 @@ std::string signature();
 struct ConvertTrack {
 	TrackRef ref;
 	std::string out;                   // the file to make (one that is there is replaced)
+	// Not empty: a name (working_copy_name) the new file is made under, where nothing may be, and left under for
+	// the caller to put in its place, or not. `out` is not touched then.
+	std::string work;
 	// The listener's corrections, over what the file's own tags say; the library's reading of the
 	// rest with a "?" in front of the field ("?title"), for where the file says nothing (a part of a
 	// file, a disc image, names guessed from folders). Also the measured loudness ("track_gain" ...),
@@ -68,6 +71,7 @@ struct ConvertResult {
 	std::string problem;
 	std::string made;                  // converted_label() of what was written
 	double seconds = 0;
+	std::string sum;                   // the new file's SHA-256, in figures
 	std::vector<std::string> notes;    // what the stages had to say (samples clipped ...)
 };
 
@@ -89,16 +93,26 @@ struct ConvertPlan {
 	size_t foreign = 0;                // there, not made here (or changed since): left, unless `replace`
 	size_t library = 0;                // there, and a file of the library's own music: left, always
 	size_t removed = 0;                // made here before for these owners alone and no longer part of it (in step)
+	std::string refused;               // why nothing would be done at all (the folder's record is not one of ours)
 };
 
 // The job: tracks of the library into a folder of their own, "Album artist/Album/01 Title.opus".
 //
-// What the converter made in a folder is written down in it (`.arietta-converted`: the file, the
-// music it was made from with its size and time, the choices it was made with, and what it was
-// made for). So a later job into the same folder makes anew what is out of date (the music file
-// changed, other choices) and leaves the rest; and a job "in step" removes what it made before for
-// the same thing (a playlist, an album) and that no longer belongs to it. A file the converter did
-// not make is never removed, nor made anew unless `replace`.
+// What the converter made in a folder is written down in it (`.arietta-converted`: the file with its
+// length and a sum of its bytes, the music it was made from with its size and time, the choices it was made
+// with, and what it was made for). So a later job into the same folder makes anew what is out of date (the
+// music file changed, other choices) and leaves the rest; and a job "in step" removes what it made before for
+// the same thing (a playlist, an album) and that no longer belongs to it.
+//
+// A file the converter did not make is never removed, nor made anew unless `replace`:
+// - before a file goes or another takes its place, its bytes are what the record says, to the last. The plan goes by
+//   the length alone, which costs no reading, so a job may leave more than was planned;
+// - a file an Arietta before 1.0.0 made is known by its length only: it is never removed, and one that gives way to
+//   a new version stays beside it with a number;
+// - one that has come to a new file's name since the plan was made stays, whatever was asked;
+// - nothing is done in a folder that leads out of the one chosen by a link, or under a record it cannot read;
+// - what is there of a track goes only once the file that takes its place is there, also where tracks trade names;
+// - one job at a time has the folder, and one that was broken off is put right by the next (convert_folder.h).
 struct ConvertJob {
 	std::vector<int64_t> tracks;       // the library's tracks, in order
 	// What each track is there for ("playlist:12", "album:5"), one for each track; empty: nothing.

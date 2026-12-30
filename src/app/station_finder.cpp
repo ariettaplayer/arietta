@@ -25,7 +25,6 @@ namespace {
 constexpr qint64 kLargest = 4 << 20;                         // what is read of an answer at most
 constexpr int kWait = 15000;                                  // for a server to answer
 
-QByteArray agent() { return web_agent(); }
 
 QString text_of(const QJsonValue& v) {
 	if (v.isString()) return v.toString().simplified();
@@ -104,14 +103,13 @@ void StationFinder::servers_then_ask() {
 void StationFinder::ask() {
 	QUrl url(server() + QStringLiteral("/json/stations/search"));
 	QUrlQuery q;
-	q.addQueryItem(by_genre_ ? QStringLiteral("tag") : QStringLiteral("name"), words_);
+	q.addQueryItem(by_genre_ ? QStringLiteral("tag") : QStringLiteral("name"), QString::fromLatin1(QUrl::toPercentEncoding(words_)));      // (a "+" left as it is arrives as a space)
 	q.addQueryItem(QStringLiteral("limit"), QString::number(kMost));
 	q.addQueryItem(QStringLiteral("hidebroken"), QStringLiteral("true"));
 	q.addQueryItem(QStringLiteral("order"), QStringLiteral("clickcount"));
 	q.addQueryItem(QStringLiteral("reverse"), QStringLiteral("true"));
 	url.setQuery(q);
-	QNetworkRequest request(url);
-	request.setHeader(QNetworkRequest::UserAgentHeader, agent());
+	QNetworkRequest request = web_request(url);
 	request.setTransferTimeout(kWait);
 	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 	reply_ = net_.get(request);
@@ -195,8 +193,7 @@ void StationFinder::markKept() {
 void StationFinder::clicked(const QString& key) {
 	// The directory's count of what is played (it asks every program for this). Nothing waits
 	// for the answer, and nothing is said if there is none.
-	QNetworkRequest request(QUrl(server() + QStringLiteral("/json/url/") + QString::fromLatin1(QUrl::toPercentEncoding(key))));
-	request.setHeader(QNetworkRequest::UserAgentHeader, agent());
+	QNetworkRequest request = web_request(QUrl(server() + QStringLiteral("/json/url/") + QString::fromLatin1(QUrl::toPercentEncoding(key))));
 	request.setTransferTimeout(kWait);
 	QNetworkReply* reply = net_.get(request);
 	connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);

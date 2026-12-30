@@ -8,12 +8,17 @@
 #include <cmath>
 
 namespace {
-// Match the trace and halo on the Visuals page.
-constexpr QRgb ground = 0xff131316, trace = 0xfff3efe7, halo = 0xffff5a36;
+// (The landscape in the colours it has on the graphics card, land.vert.)
+constexpr QRgb ground = 0xff131316, trace = 0xffffecc4, halo = 0xffff8a3c;
 constexpr int columns = 1440, depth = 810;
-constexpr double spacing = 0.095;  // seconds between ridges
-constexpr int rows = 49;
 float unit(float x) { return std::clamp(x, 0.f, 1.f); }
+// 1 as it comes, 0 before it is gone.
+QRgb aged(float n) {
+	constexpr int of[][3] = {{120, 62, 170}, {190, 62, 150}, {240, 84, 96}, {255, 120, 60}, {255, 176, 78}};
+	const float x = unit(n) * 3.999f, t = x - float(int(x));
+	const auto &a = of[int(x)], &b = of[int(x) + 1];
+	return qRgb(int(float(a[0]) + t * float(b[0] - a[0])), int(float(a[1]) + t * float(b[1] - a[1])), int(float(a[2]) + t * float(b[2] - a[2])));
+}
 }
 
 SoundArt::SoundArt(QQuickItem* parent) : QQuickPaintedItem(parent) {
@@ -24,41 +29,21 @@ SoundArt::SoundArt(QQuickItem* parent) : QQuickPaintedItem(parent) {
 void SoundArt::capture(SoundPictures* sound, int picture) {
 	if (!sound) return;
 	const auto now = sound->position();
-	const bool reset = picture != picture_ || sound->stretch() != stretch_ || now < at_;
+	const bool reset = picture != picture_ || sound->stretch() != stretch_ || now < at_ || sound->top() != top_;
 	if (!reset && now == at_) return;
 	const double dt = reset ? 0 : std::min(now - at_, 0.1);
 	if (reset) {
-		if (picture != NeonHarbour) skyline_ = {};
+		if (picture == Landscape) skyline_ = {};
 		ridges_.clear();
 		phase_ = 0;
 		setTextureSize(picture == Landscape ? QSize(columns, depth) : QSize(lightWidth, lightHeight));
 	}
 	picture_ = picture;
+	top_ = sound->top();
 	stretch_ = sound->stretch();
 	at_ = now;
 	if (stretch_ && picture == Landscape) {
-		const auto curve = sound->curve();
-		if (curve.size() != SoundPictures::kBands) return;
-		Ridge next{now, {}};
-		for (int i = 0; i < SoundPictures::kBands; ++i) {
-			const auto v = unit(float((500 - curve[i].y()) / 440));
-			next.heights[i] = v * v;
-		}
-		// Interpolate between actual observations, never backfill a new song.
-		if (!ridges_.empty()) {
-			const Ridge last = ridges_.back();
-			ridges_.pop_back();
-			if (now - last.time > rows * spacing) ridges_.clear();
-			else for (double t = std::ceil(last.time / spacing - 1e-8) * spacing; t < now - 1e-9; t += spacing) {
-				Ridge row{t, {}};
-				const double f = (t - last.time) / (now - last.time);
-				for (size_t i = 0; i < row.heights.size(); ++i)
-					row.heights[i] = float(last.heights[i] + f * (next.heights[i] - last.heights[i]));
-				ridges_.push_back(row);
-			}
-		}
-		ridges_.push_back(next);
-		while (now - ridges_.front().time > rows * spacing) ridges_.pop_front();
+		ridges_.add(*sound);
 	} else if (stretch_) {
 		// The lamp levels are already smoothed and span over 60 dB. Bring out
 		// changes relative to the passage, even on a fairly constant master.
@@ -73,7 +58,6 @@ void SoundArt::capture(SoundPictures* sound, int picture) {
 		bass_ += follow * (band(0) - bass_);
 		middle_ += follow * (band(1) - middle_);
 		treble_ += follow * (band(2) - treble_);
-		balance_ += follow * (float((levels[3] + levels[4] - levels[0] - levels[1]) * 0.5) - balance_);
 		kick_ += follow * (float(sound->beat()) - kick_);
 
 		// Let standing notes keep the waves travelling. The RMS gate takes
@@ -84,8 +68,7 @@ void SoundArt::capture(SoundPictures* sound, int picture) {
 
 		// Smooth each channel's spectrum in audio time.
 		const auto ls = sound->leftCurve(), rs = sound->rightCurve();
-		const double smoothing = picture == NeonHarbour ? 0.032 : 0.095;
-		const float response = reset ? 1.f : float(1 - std::exp(-dt / smoothing));
+		const float response = reset ? 1.f : float(1 - std::exp(-dt / 0.032));
 		for (int i = 0; i < SoundPictures::kBands; ++i) {
 			leftSpectrum_[i] += response * (unit(float((250 - ls.value(i).y()) / 235)) - leftSpectrum_[i]);
 			rightSpectrum_[i] += response * (unit(float((rs.value(i).y() - 250) / 235)) - rightSpectrum_[i]);
@@ -97,8 +80,7 @@ void SoundArt::capture(SoundPictures* sound, int picture) {
 void SoundArt::paint(QPainter* painter) {
 	if (!stretch_) { painter->fillRect(boundingRect(), QColor::fromRgb(ground)); return; }
 	if (picture_ == Landscape) landscape();
-	else if (picture_ == NeonHarbour) harbour();
-	else drawLight();
+	else harbour();
 	painter->drawImage(boundingRect(), image_);
 }
 
@@ -121,17 +103,18 @@ void SoundArt::landscape() {
 	// foreground peaks hide more distant lines without repainting the valleys.
 	std::array<float, columns> horizon;
 	horizon.fill(depth);
-	for (auto it = ridges_.rbegin(); it != ridges_.rend(); ++it) {
-		const double age = (at_ - it->time) / (rows * spacing);
+	const auto& ridges = ridges_.all();
+	for (auto it = ridges.rbegin(); it != ridges.rend(); ++it) {
+		const double age = (at_ - it->time) / ridges_.seconds();
 		const double perspective = 1 / (1 + 1.5 * age);
 		const double front = (perspective - 0.4) / 0.6;
 		const double base = depth * (0.36 + 0.54 * front);
 		const double span = columns * (0.54 + 0.4 * front);
 		const double start = (columns - span) / 2;
 		const double step = span / (SoundPictures::kBands - 1);
-		// The live line stays white. Earlier ridges start red and fade with distance.
-		const bool live = it == ridges_.rbegin();
-		const QRgb ink = live ? trace : halo;
+		// The live line is the brightest. Earlier ridges go from gold through rose to violet, and fade with distance.
+		const bool live = it == ridges.rbegin();
+		const QRgb ink = live ? trace : aged(float(front));
 		const float strength = live ? 1.f : float(0.13 + 0.87 * front);
 		const float red = strength * (qRed(ink) - qRed(ground));
 		const float green = strength * (qGreen(ink) - qGreen(ground));
@@ -139,7 +122,7 @@ void SoundArt::landscape() {
 		float y = float(base);
 		for (int i = 1; i < SoundPictures::kBands; ++i) {
 			const double u = double(i) / (SoundPictures::kBands - 1);
-			const double taper = std::min({1., u * 15, (1 - u) * 15});
+			const double taper = std::min({1., u * 40, (1 - u) * 40});      // (three bands at either end)
 			const float end = float(base - depth * 0.59 * perspective * taper * it->heights[i]);
 			const float slope = float((end - y) / step);
 			const float radius = (live ? 1.35f : float(0.55 + 0.33 * front)) * std::sqrt(1 + slope * slope);

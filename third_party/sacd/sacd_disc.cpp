@@ -431,9 +431,14 @@ bool sacd_disc_t::open(sacd_media_t* _sacd_media, open_mode_e _mode) {
 		}
 		sb_handle.area[sb_handle.area_count].area_data_size = (size_t)sb_handle.master_toc->area_2_toc_size * SACD_LSN_SIZE;
 		if (!read_blocks_raw(sb_handle.master_toc->area_2_toc_1_start, sb_handle.master_toc->area_2_toc_size, sb_handle.area[sb_handle.area_count].area_data)) {
+			// Arietta: an image cut short before the second area's table keeps its first area
+			// (upstream closed the disc and said it was open).
 			sb_handle.master_toc->area_2_toc_1_start = 0;
+			free(sb_handle.area[sb_handle.area_count].area_data);
+			sb_handle.area[sb_handle.area_count].area_data = 0;
+			if (sb_handle.area_count > 0) return true;
 			close();
-			return true;
+			return false;
 		}
 		if (read_area_toc(sb_handle.area_count)) {
 			sb_handle.area_count++;

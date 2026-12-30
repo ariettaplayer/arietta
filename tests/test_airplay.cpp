@@ -157,7 +157,7 @@ TEST(AirPlayOutput, TheReceiverHearsEverySample) {
 	EXPECT_TRUE(caps.dsd_rates.empty());
 	std::string why;
 	ASSERT_TRUE(out.open(pcm16(), &why)) << why;
-	EXPECT_EQ(out.path().text, "as it is to Test AirPlay over the network by AirPlay (Apple Lossless, 44.1 kHz, 16 bits); what the receiver does with it cannot be seen from here");
+	EXPECT_EQ(out.path().text, "as it is to Test AirPlay over the network by AirPlay (Apple Lossless, 44.1 kHz, 16 bits); its own program plays it from there, and may change the rate or the level, which cannot be seen from here");
 	EXPECT_TRUE(out.path().unchanged);
 	EXPECT_FALSE(out.path().exact);
 	EXPECT_EQ(receiver.orders(), (std::vector<std::string>{"OPTIONS", "ANNOUNCE", "SETUP", "RECORD"}));
@@ -226,6 +226,7 @@ TEST(AirPlayOutput, TheReceiverIsToldTheTimeBeforeItAnswersSetup) {
 	// Another output meanwhile (the port taken) asks at any other, and is told the time too.
 	o = to(second);
 	o.timing_port = port;
+	o.port_wait_ms = 200;
 	AirPlayOutput two(o);
 	ASSERT_TRUE(two.open(pcm16(), &why)) << why;
 	EXPECT_NE(second.client_timing_port(), port);
@@ -251,6 +252,28 @@ TEST(AirPlayOutput, TheReceiverIsToldTheTimeBeforeItAnswersSetup) {
 	                   " (UDP), and nothing came: if a firewall runs here, it must let that port in from the local network");
 	ASSERT_TRUE(probe.open(port, nullptr, false, true));          // let go of after a failure too
 	probe.close();
+}
+
+// An output chosen while the outputs are being listed: the search for players has the port for the time (some seconds), and the
+// questions of a receiver at any other port do not get through a firewall. The port is waited for.
+TEST(AirPlayOutput, ThePortForTheTimeIsWaitedForWhileASearchHasIt) {
+	net::Packets search;
+	ASSERT_TRUE(search.open(0));
+	const uint16_t port = search.port();
+	fake::AirPlay receiver;
+	AirPlayOutput::Options o = to(receiver);
+	o.timing_port = port;
+	AirPlayOutput out(o);
+	std::thread ends([&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+		search.close();
+	});
+	std::string why;
+	const bool open = out.open(pcm16(), &why);
+	ends.join();
+	ASSERT_TRUE(open) << why;
+	EXPECT_EQ(receiver.client_timing_port(), port);
+	out.close();
 }
 
 TEST(AirPlayOutput, TheDelayIsTheListenersOrWhatTheReceiverNeeds) {
@@ -328,6 +351,41 @@ TEST(AirPlayOutput, PausesAndJumpsLoseNothing) {
 	EXPECT_TRUE(receiver.faults().empty()) << receiver.faults()[0];
 }
 
+// A receiver that takes its time to answer (to the order that keeps the session, to what its display shows)
+// gets the music without a gap meanwhile; one that hangs holds up whoever leaves it for a moment only.
+TEST(AirPlayOutput, SlowAnswersMakeNoGapInTheMusic) {
+	std::atomic<bool> hangs{false};
+	fake::AirPlay receiver({.slow_orders_ms = 1000, .hangs = &hangs});
+	AirPlayOutput::Options o = to(receiver);
+	o.keep_alive_ms = 700;
+	AirPlayOutput out(o);
+	std::string why;
+	ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+	const std::vector<int16_t> music = counted(44100 * 4, 7);
+	std::thread writes([&] { write_all(out, music); });
+	Output::Heard heard;
+	heard.title = "A song";
+	heard.length = 4;
+	out.now_heard(heard);
+	writes.join();
+	out.finish();
+	EXPECT_TRUE(wait_for([&] { return out.finished(); }, 9000));
+	EXPECT_FALSE(out.failed()) << out.last_error();
+	EXPECT_EQ(out.starved_seconds(), 0.0);
+	const std::vector<std::string> orders = receiver.orders();
+	EXPECT_GE(std::count(orders.begin(), orders.end(), "OPTIONS"), 3);
+	EXPECT_EQ(std::count(orders.begin(), orders.end(), "SET_PARAMETER names"), 1);
+	const std::vector<std::pair<int16_t, int16_t>> got = music_of(receiver.heard());
+	ASSERT_EQ(got.size(), music.size() / 2);
+	for (size_t i = 0; i < got.size(); ++i)
+		ASSERT_TRUE(got[i].first == music[i * 2] && got[i].second == music[i * 2 + 1]) << "frame " << i;
+	hangs = true;
+	std::this_thread::sleep_for(std::chrono::milliseconds(800));                  // (an order is on its way)
+	const auto from = std::chrono::steady_clock::now();
+	out.close();
+	EXPECT_LT(std::chrono::steady_clock::now() - from, std::chrono::milliseconds(1600));
+}
+
 TEST(AirPlayOutput, PacketsLostOnTheWayAreSentAgain) {
 	fake::AirPlay receiver({.lose_every = 7});
 	AirPlayOutput out(to(receiver));
@@ -351,8 +409,10 @@ TEST(AirPlayOutput, TheVolumeIsInTheSamplesAndTheReceiversIsLeftAlone) {
 	std::string why;
 	ASSERT_TRUE(out.open(pcm16(), &why)) << why;
 	EXPECT_TRUE(out.set_gain(0.5));
-	EXPECT_EQ(out.path().text, "volume -6.0 dB by Arietta; to Test AirPlay over the network by AirPlay (Apple Lossless, 44.1 kHz, 16 bits with dither); what the receiver does with it cannot be seen from here");
+	EXPECT_EQ(out.path().text, "volume -6.0 dB by Arietta; to Test AirPlay over the network by AirPlay (Apple Lossless, 44.1 kHz, 16 bits with dither); its own program plays it from there, and may change the rate or the level, which cannot be seen from here");
 	EXPECT_FALSE(out.path().unchanged);
+	EXPECT_NEAR(out.path().own_gain, 0.5, 0.01);
+	EXPECT_EQ(out.path().changes, 1u);
 	std::vector<int16_t> loud(44100 * 2);
 	for (size_t i = 0; i < loud.size(); ++i) loud[i] = i % 2 ? -16000 : 16000;
 	ASSERT_TRUE(write_all(out, loud));
@@ -507,6 +567,74 @@ TEST(AirPlayOutput, AReceiverIsFoundByItsAddress) {
 	EXPECT_EQ(d.name, "AirPlay receiver at 127.0.0.1");
 	EXPECT_FALSE(airplay_at("127.0.0.1:9", d, &why));
 	EXPECT_FALSE(airplay_at("not an address", d, &why));
+}
+
+// What was heard belongs to its session: closed and opened again meanwhile (a track of another kind,
+// another output and back), the receiver is not shown the song before in the new one, whether it was
+// waiting to be shown or just being sent.
+TEST(AirPlayOutput, WhatWasHeardIsNotShownInTheNextSession) {
+	{
+		SCOPED_TRACE("still to be shown");
+		fake::AirPlay receiver;
+		AirPlayOutput out(to(receiver));
+		std::string why;
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		out.now_heard({"Before", "Band", "Album", 0, 10});         // (nothing plays yet: it waits)
+		out.close();
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		ASSERT_TRUE(write_all(out, counted(44100, 1)));
+		ASSERT_TRUE(wait_for([&] { return out.played_bytes() > 44100 * 4 / 4; }, 5000));
+		EXPECT_EQ(receiver.shown(), std::vector<std::string>{});
+	}
+	{
+		SCOPED_TRACE("being sent");
+		fake::AirPlay receiver;
+		std::atomic<int> at_it{0};
+		std::atomic<bool> go{false};
+		AirPlayOutput::Options options = to(receiver);
+		options.before_showing = [&] {
+			if (at_it++ == 0)
+				for (int i = 0; i < 5000 && !go; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		};
+		AirPlayOutput out(options);
+		std::string why;
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		out.now_heard({"Before", "Band", "Album", 0, 10});
+		ASSERT_TRUE(write_all(out, counted(44100, 1)));
+		ASSERT_TRUE(wait_for([&] { return at_it > 0; }, 5000));
+		out.close();
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		ASSERT_TRUE(write_all(out, counted(44100 * 2, 1)));
+		go = true;
+		ASSERT_TRUE(wait_for([&] { return out.played_bytes() > 44100 * 4 / 4; }, 5000));
+		EXPECT_EQ(receiver.shown(), std::vector<std::string>{});
+		out.now_heard({"Now", "Band", "Album", 0, 10});            // and the new one's own is
+		ASSERT_TRUE(wait_for([&] { return receiver.shown().size() >= 2; }, 5000));
+		EXPECT_EQ(receiver.shown()[0].substr(0, 14), "Now|Band|Album");
+		out.close();
+		EXPECT_TRUE(receiver.faults().empty()) << receiver.faults()[0];
+	}
+}
+
+// Sessions one after the other while the receiver is slow to answer what goes on beside the music: no
+// order meets a connection that is being replaced under it (the thread sanitizer looks at this one).
+TEST(AirPlayOutput, SessionsReplacedWhileOrdersAreOnTheirWay) {
+	fake::AirPlayWays ways;
+	ways.slow_orders_ms = 40;
+	fake::AirPlay receiver(ways);
+	AirPlayOutput::Options options = to(receiver);
+	options.keep_alive_ms = 1;
+	AirPlayOutput out(options);
+	for (int i = 0; i < 12; ++i) {
+		std::string why;
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why << " (" << i << ")";
+		out.now_heard({"Song " + std::to_string(i), "Band", "Album", 0, 10});
+		ASSERT_TRUE(write_all(out, counted(44100, 1)));
+		std::this_thread::sleep_for(std::chrono::milliseconds(20 + 37 * (i % 5)));
+		EXPECT_FALSE(out.failed()) << out.last_error();
+		out.close();
+	}
+	EXPECT_TRUE(receiver.faults().empty()) << receiver.faults()[0];
 }
 
 // Through the player: a track at another rate, resampled to what AirPlay carries, and the

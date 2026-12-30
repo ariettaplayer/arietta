@@ -40,6 +40,6 @@ Item {
     Shortcut { sequence: "Ctrl+5"; onActivated: playback.rateWhatPlays(5) }
     Shortcut { sequence: "Ctrl+Up"; onActivated: playback.stepVolume(1) }
     Shortcut { sequence: "Ctrl+Down"; onActivated: playback.stepVolume(-1) }
-    Shortcut { sequence: "Shift+Right"; enabled: playback.playing && !playback.live; onActivated: playback.seek(Math.min(playback.duration, playback.position + 10)) }
-    Shortcut { sequence: "Shift+Left"; enabled: playback.playing && !playback.live; onActivated: playback.seek(Math.max(0, playback.position - 10)) }
+    Shortcut { sequence: "Shift+Right"; enabled: playback.duration > 0 && !playback.live; onActivated: playback.seek(Math.min(playback.duration, playback.position + 10)) }
+    Shortcut { sequence: "Shift+Left"; enabled: playback.duration > 0 && !playback.live; onActivated: playback.seek(Math.max(0, playback.position - 10)) }
 }

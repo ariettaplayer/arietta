@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/alsa_output.h"
+#include "engine/stall_watch.h"
 
 #include "engine/realtime.h"
 
@@ -496,6 +497,27 @@ std::vector<MonitorPlace> monitors_of(snd_ctl_t* ctl) {
 	return out;
 }
 
+// Which device this is, for telling it from another: the card by its own name (its number goes to
+// whichever comes first), the device on it and what is connected there; no card: where it leads.
+std::string identity_of(snd_pcm_t* pcm) {
+	int card = -1;
+	unsigned device = 0;
+	if (snd_pcm_type(pcm) == SND_PCM_TYPE_HW && card_and_device(pcm, card, device)) {
+		std::string which;
+		snd_ctl_t* ctl = nullptr;
+		if (snd_ctl_open(&ctl, ("hw:" + std::to_string(card)).c_str(), SND_CTL_NONBLOCK) < 0) return {};
+		snd_ctl_card_info_t* info;
+		snd_ctl_card_info_alloca(&info);
+		if (snd_ctl_card_info(ctl, info) >= 0) which = "alsa:CARD=" + std::string(snd_ctl_card_info_get_id(info)) + ",DEV=" + std::to_string(device);
+		for (const MonitorPlace& place : monitors_of(ctl))
+			if (!which.empty() && place.device == device) which += ",NAME=" + place.monitor;
+		snd_ctl_close(ctl);
+		return which;
+	}
+	const std::string led = way_of(pcm).words();
+	return "alsa:" + (led.empty() ? name_of(pcm, "default") : led);
+}
+
 // Whether the device is an output of a graphics card (HDMI, DisplayPort) with a receiver or a
 // screen connected: such a thing must find the signal before it plays it.
 bool feeds_a_screen_or_receiver(snd_pcm_t* pcm) {
@@ -665,8 +687,8 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 	const std::string device = device_now(&absent);
 	if (device.empty()) return refuse(nullptr, absent);
 	reserve_card();
-	int err = open_pcm(&pcm, device, reservation_ != nullptr);
-	if (err == -EBUSY && !reserve_refusal_.empty()) return refuse(nullptr, "the device " + device + " is in use: " + reserve_refusal_);
+	int err = open_pcm(&pcm, device, claim_.held());
+	if (err == -EBUSY && !claim_.refusal().empty()) return refuse(nullptr, "the device " + device + " is in use: " + claim_.refusal());
 	if (err < 0) return refuse(nullptr, open_error(err, device));
 	// It stays without blocking: every write here takes "come back later" (EAGAIN) and waits with a
 	// time limit. A blocking write waits inside alsa-lib for as long as the device takes nothing,
@@ -708,6 +730,11 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 	} else if (transport == Transport::Dop) {
 		if (!hardware && !trust_plugins_)
 			return refuse(pcm, "it needs a hardware device (\"hw:...\"), which passes the samples on untouched; " + device + " is not one");
+		if (where_) {
+			// "The default" may be another device each time it is opened.
+			const DefaultDevice::Device here{identity_of(pcm), name_for_people(pcm, device)};
+			if (!where_->dop_may_go_to(here)) return refuse(pcm, "it is allowed for another output, not for \"" + here.name + "\"");
+		}
 		// (S24_LE last: cards that take 24 bits only in the low three bytes of four, as they take PCM.)
 		candidates = {SND_PCM_FORMAT_S32_LE, SND_PCM_FORMAT_S24_3LE, SND_PCM_FORMAT_S24_LE};
 		rate = fmt_.rate / 16;
@@ -784,6 +811,7 @@ bool AlsaOutput::open_device(Transport transport, std::string* error) {
 		const auto listed = std::find(caps_.rates.begin(), caps_.rates.end(), rate);
 		if (transport == Transport::Pcm && have_caps_ && listed != caps_.rates.end()) {
 			caps_.rates.erase(listed);
+			if (err == -ENXIO || err == -EBUSY) struck_.push_back({rate, now_ms()});
 			std::snprintf(text, sizeof text, "the device lists %.1f kHz and refuses it when it is set (%s)", rate / 1000.0, snd_strerror(err));
 			return refuse(pcm, text + std::string(err == -ENXIO ? ": its clock is not valid at that rate (set to an outside clock that is not there?)" : ""));
 		}
@@ -914,6 +942,8 @@ void AlsaOutput::begin_stream(snd_pcm_t* pcm, bool running) {
 		error_.clear();
 	}
 	pcm_ = pcm;
+	// Now there is a stream, in a device opened for it or in one that ran on, and only now.
+	if (where_) where_->leads_to({identity_of(pcm), device_name_}, allow_dop_ || dop_only_);
 	goes_on_ = running;
 	feeder_ = std::thread([this] { run(); });
 }
@@ -998,6 +1028,7 @@ void AlsaOutput::close() {
 		snd_pcm_close(pcm_);
 	}
 	pcm_ = nullptr;
+	if (where_) where_->left();
 	unmark(mark_);        // the output carries sound again
 	put_card_back();      // the card's own volume as it was, where Arietta lowered DSD with it
 	if (card_ctl_) snd_ctl_close(card_ctl_);
@@ -1086,8 +1117,7 @@ void AlsaOutput::convert(const uint8_t* in, size_t bytes) {
 }
 
 bool AlsaOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) {
-	int64_t last_seen = last_fed_ms_.load();
-	int stalled_rounds = 0;
+	StallWatch feeds;
 	while (bytes > 0) {
 		if (abort.load() || failed_.load()) return false;
 		const uint64_t w = wpos_.load(std::memory_order_relaxed);
@@ -1097,11 +1127,7 @@ bool AlsaOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>
 		space -= space % stride_;
 		if (space == 0) {
 			// Full, and the device has taken nothing for eight seconds while it should: it hangs.
-			const int64_t seen = last_fed_ms_.load();
-			if (paused_ || seen != last_seen) {
-				last_seen = seen;
-				stalled_rounds = 0;
-			} else if (++stalled_rounds > 1600) {
+			if (feeds.stalled(!paused_, (uint64_t)last_fed_ms_.load(), now_ms(), 8000)) {
 				fail("the device stopped taking audio (was it unplugged or switched off?)");
 				return false;
 			}
@@ -1347,8 +1373,10 @@ void AlsaOutput::run() {
 	const bool pad_end = fade_behind && snd_pcm_type(pcm_) != SND_PCM_TYPE_FILE;
 	const size_t tail_frames = (size_t)(device_rate_ * 0.06);
 	size_t end_pad = 0;        // frames of silence written behind the end of the stream (a device that is no card)
-	snd_pcm_sframes_t drain_held = -1;   // while the end plays out: what the device held when it last took some
-	int64_t drain_moved_ms = 0;          // ... and when that was
+	StallWatch takes;          // whether it goes on taking what is written, whatever it says meanwhile
+	uint64_t accepted = 0;     // ... frames, all of them
+	int refusals = 0;          // errors in a row that were got over, with nothing taken in between
+	StallWatch drains;         // whether it goes on playing the last of a stream
 	uint64_t unstarted = 0;    // audio frames handed over since the device was last made ready, before it ran
 	int failed_starts = 0;     // starts that failed since the device last ran
 	// A failed start (often USB feedback not running yet) leaves none of
@@ -1470,7 +1498,11 @@ void AlsaOutput::run() {
 		}
 		// Dry before any of the fade was in it: no soft stop. The jump then starts the device
 		// again behind the lead, so that a receiver finds the signal in silence, not in the music.
-		if (done == 0 && snd_pcm_state(pcm_) != SND_PCM_STATE_RUNNING) return false;
+		// (And the volume stage is open again: left faded out, it made silence of all that came after the pause.)
+		if (done == 0 && snd_pcm_state(pcm_) != SND_PCM_STATE_RUNNING) {
+			volume_.fade_reset();
+			return false;
+		}
 		idle_run += done;              // heard, but not audio that counts as played: it comes again
 		if (fade_behind && done == frames) {
 			// Silence behind the fade, so that the device can be stopped once it has got into
@@ -1756,11 +1788,7 @@ void AlsaOutput::run() {
 					delay_frames_.store(std::max<int64_t>(0, (int64_t)delay - (int64_t)idle_run));
 					// A device that says it runs and takes nothing for eight seconds hangs, as push()
 					// says of a full ring; at the end of a stream nothing else would notice.
-					const int64_t now = now_ms();
-					if (drain_held < 0 || delay < drain_held || paused_.load()) {
-						drain_held = delay;
-						drain_moved_ms = now;
-					} else if (now - drain_moved_ms > 8000) {
+					if (drains.stalled(!paused_.load(), (uint64_t)INT64_MAX - (uint64_t)delay, now_ms(), 8000)) {
 						fail("the device stopped taking audio (was it unplugged or switched off?)");
 						break;
 					}
@@ -1801,6 +1829,15 @@ void AlsaOutput::run() {
 		while (done < frames && !quit_.load() && !(discard_req_.load() && done % unit == 0)) {
 			const bool prepared_before = snd_pcm_state(pcm_) == SND_PCM_STATE_PREPARED;
 			snd_pcm_sframes_t n = snd_pcm_writei(pcm_, chunk.data() + done * stride_, frames - done);
+			if (n > 0) accepted += (uint64_t)n;
+			else if (n != -EAGAIN && ++refusals > 1) std::this_thread::sleep_for(std::chrono::milliseconds(5));     // (no faster than that, again and again)
+			if (n > 0) refusals = 0;
+			// As in push() (the last of a stream is written when nobody waits there any more); also over errors
+			// that are got over again and again.
+			if (takes.stalled(!paused_.load(), accepted, now_ms(), 8000)) {
+				fail("the device stopped taking audio (was it unplugged or switched off?)");
+				break;
+			}
 			if (n == -EAGAIN) {
 				snd_pcm_wait(pcm_, 20);
 				continue;
@@ -1835,6 +1872,7 @@ void AlsaOutput::run() {
 		}
 		if (failed_.load()) break;
 		if (restart) continue;
+		takes.begin_again();      // (the next is written when there is something to write)
 		if (!idle) unstarted += chunk_unstarted;
 		// What the device was given counts, also when a cut came while it was being given (a
 		// device may take a piece in parts: PulseAudio's plugin does): a soft stop fades from the
@@ -1846,7 +1884,7 @@ void AlsaOutput::run() {
 		} else if (done) {
 			idle_run = 0;
 			ended_ms = 0;
-			drain_held = -1;   // audio again: the end of a stream, when it comes, is watched afresh
+			drains.begin_again();   // audio again: the end of a stream, when it comes, is watched afresh
 			real_run = std::min<uint64_t>(real_run + done, buffer_frames_);
 			rpos_.store(r + done * stride_, std::memory_order_release);
 		}
@@ -1911,15 +1949,10 @@ std::string AlsaOutput::name_for_people(snd_pcm_t* pcm, const std::string& devic
 }
 
 void AlsaOutput::reserve_card() const {
-	if (reserve_tried_) return;
-	reserve_tried_ = true;
+	if (claim_.held()) return;
 	std::string of_monitor, monitor;
 	const int card = monitor_output(device_, of_monitor, monitor) ? snd_card_get_index(of_monitor.c_str()) : card_of(device_);
-	if (card < 0) return;
-	DeviceReservation::Result result = DeviceReservation::Result::NoBus;
-	std::string detail;
-	reservation_ = DeviceReservation::acquire(card, "Arietta", device_, &result, &detail);
-	if (result == DeviceReservation::Result::Refused) reserve_refusal_ = detail;
+	claim_.ask(card, "Arietta", device_, now_ms());
 }
 
 namespace {
@@ -2007,13 +2040,18 @@ OwnFound own_volume_of(snd_pcm_t* pcm) {
 }  // namespace
 
 DeviceCaps AlsaOutput::capabilities() const {
+	if (have_caps_ && !pcm_) {
+		for (const StruckRate& r : struck_)
+			if (now_ms() - r.when_ms >= refusal_lasts_ms_) caps_.rates.insert(std::upper_bound(caps_.rates.begin(), caps_.rates.end(), r.rate), r.rate);
+		std::erase_if(struck_, [&](const StruckRate& r) { return now_ms() - r.when_ms >= refusal_lasts_ms_; });
+	}
 	if (have_caps_ || pcm_) return caps_;
 	// Whoever asks this output what its device can do is about to play to it: the card is asked for now.
 	const std::string device = device_now(nullptr);
 	if (device.empty()) return {};      // what the output is known by is not connected: nothing known
 	reserve_card();
 	snd_pcm_t* pcm = nullptr;
-	if (open_pcm(&pcm, device, reservation_ != nullptr) < 0) return {};   // busy or gone: nothing known
+	if (open_pcm(&pcm, device, claim_.held()) < 0) return {};   // busy or gone: nothing known
 	DeviceCaps caps;
 	caps.id = device_;
 	caps.name = name_for_people(pcm, device);
@@ -2205,7 +2243,7 @@ OutputPath AlsaOutput::path() const {
 	f.unchecked = way_unchecked_;
 	f.bluetooth = way_bluetooth_;
 	read_own_volume(f);
-	return describe_path(f, is_hardware_ ? "direct and exclusive, no sound system in between" : "");
+	return describe_path(f, is_hardware_ ? fact(Phrase::Direct) : Fact());
 }
 
 int alsa_card_of(const std::string& device) { return card_of(device); }
@@ -2352,18 +2390,18 @@ AlsaWay read_alsa_way(const std::string& dump) {
 		} else if (has("direct stream mixing")) {
 			way.mixes = true;
 		} else if (has("soft volume")) {
-			way.unchecked.push_back("the volume of ALSA's softvol plugin");
+			way.unchecked.push_back(fact(Phrase::AlsaSoftVolume));
 		} else if (!(has("hardware pcm") || has("plug pcm") || has("hooks pcm") || has("null pcm") || has("file pcm") || has("copy conversion") ||
 		             has("direct stream sharing") || has("mmap emulation"))) {
 			// Anything else may change the samples (a rate, a route, an equaliser), and of a
 			// plugin nobody here knows nothing can be said.
-			way.unchecked.push_back("what ALSA's plugin \u201c" + title + "\u201d does with the samples");
+			way.unchecked.push_back(fact(Phrase::AlsaPlugin, {}, {title}));
 		}
 	}
 	if (!way.server.empty())
-		way.unchecked.insert(way.unchecked.begin(), "what " + way.server + " does with the samples (it may mix in other programs' sound and change the rate and the volume)");
+		way.unchecked.insert(way.unchecked.begin(), fact(Phrase::SoundServer, {}, {way.server}));
 	else if (way.mixes)
-		way.unchecked.insert(way.unchecked.begin(), "other programs' sound that ALSA's mixer (dmix) may add");
+		way.unchecked.insert(way.unchecked.begin(), fact(Phrase::AlsaMixer));
 	return way;
 }
 
@@ -2403,6 +2441,7 @@ DeviceCaps alsa_default_output(std::string* why) {
 	caps.hardware = snd_pcm_type(pcm) == SND_PCM_TYPE_HW || !way.server.empty() || way.mixes || way.card >= 0;
 	caps.name = way.words();
 	if (caps.name.empty()) caps.name = way.card >= 0 && !way.card_name.empty() ? way.card_name : name_of(pcm, "ALSA's default device");
+	caps.device_id = identity_of(pcm);
 	probe(pcm, caps);
 	snd_pcm_close(pcm);
 	return caps;

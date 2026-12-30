@@ -7,6 +7,7 @@
 #include "engine/float_samples.h"
 #include "engine/level.h"
 #include "engine/numbers.h"
+#include "engine/raw_ticks.h"
 
 #include <algorithm>
 #include <cmath>
@@ -221,7 +222,8 @@ std::vector<FileChapter> file_chapters(const std::string& path, double* seconds)
 
 namespace {
 
-constexpr int kLargestFlacBlock = 65535; // samples
+constexpr int64_t kHighestRate = 3072000; // of PCM: twice what the fastest converters take
+constexpr int64_t kHighestDsd = 1024 * 48000;
 constexpr int kMostLost = 10;            // seconds: so much of a damaged file is given as silence in one piece
 
 int interrupted(void* stop) { return static_cast<const std::atomic<bool>*>(stop)->load() ? 1 : 0; }
@@ -332,6 +334,17 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 		const std::string_view kind = fmt_->iformat && fmt_->iformat->name ? fmt_->iformat->name : "";
 		counted_ = !network && (kind == "flac" || kind == "wv" || kind == "tta") && st->time_base.num == 1 && st->time_base.den == st->codecpar->sample_rate;
 	}
+	if (!network && fmt_->iformat && fmt_->iformat->name && std::string_view(fmt_->iformat->name) == "ogg" && st->time_base.num == 1 && st->time_base.den == st->codecpar->sample_rate) {
+		numbered_ = st->codecpar->codec_id == AV_CODEC_ID_FLAC;
+		// Speex says in its head how many samples a frame has, and how many frames a packet.
+		const uint8_t* head = st->codecpar->extradata;
+		if (st->codecpar->codec_id == AV_CODEC_ID_SPEEX && st->codecpar->extradata_size >= 80) {
+			const auto number = [&](int at) { return (int64_t)head[at] | (int64_t)head[at + 1] << 8 | (int64_t)head[at + 2] << 16 | (int64_t)head[at + 3] << 24; };
+			const int64_t frame = number(56), many = number(64);
+			if (frame > 0 && frame <= 2048 && many > 0 && many <= 64) step_ = frame * many;
+		}
+		stepped_ = step_ > 0;
+	}
 	if ((r = avcodec_open2(dec_, codec, nullptr)) < 0) fail("cannot open decoder (" + av_err(r) + ")");
 	pkt_ = av_packet_alloc();
 	frame_ = av_frame_alloc();
@@ -370,7 +383,8 @@ FfmpegSource::FfmpegSource(const std::string& path, const NetworkOptions* networ
 	// A station goes on for as long as one listens, and what FFmpeg makes of its first bytes is
 	// no length of the music. A file on a web server says how long it is (the answer has a size).
 	if (network && !(fmt_->pb && avio_size(fmt_->pb) > 0)) duration_ = 0;
-	length_named_ = !network && duration_ > 0 && fmt_->duration_estimation_method != AVFMT_DURATION_FROM_BITRATE;
+	length_guessed_ = fmt_->duration_estimation_method == AVFMT_DURATION_FROM_BITRATE;
+	length_named_ = !network && duration_ > 0 && !length_guessed_;
 	info_.title = tag(st->metadata, fmt_->metadata, "title");
 	info_.artist = tag(st->metadata, fmt_->metadata, "artist");
 	if (info_.artist.empty()) info_.artist = tag(st->metadata, fmt_->metadata, "album_artist");
@@ -505,7 +519,9 @@ void FfmpegSource::append(const AVFrame* f) {
 	if (!primed_) {
 		// The container's header can disagree with the actual stream (common with damaged or
 		// recovered MP3s); the first decoded frame is the truth, and nothing has been output yet.
-		if (ch <= 0 || ch > 8 || rate <= 0 || rate > UINT32_MAX) throw SourceError("decoder produced no usable audio");
+		if (ch <= 0 || ch > 8 || rate <= 0) throw SourceError("decoder produced no usable audio");
+		// (Every size from here on is worked out from it, a second's audio and more at once.)
+		if (rate > (dsd ? kHighestDsd : kHighestRate)) throw SourceError("it says that it has " + std::to_string(rate) + " samples a second, which is no rate of music");
 		format_.channels = (uint32_t)ch;
 		format_.layout = layout_of(f->ch_layout);
 		format_.rate = (uint32_t)rate;
@@ -525,7 +541,7 @@ void FfmpegSource::append(const AVFrame* f) {
 	} else if (another_kind(f)) {
 		// (decode_more() keeps such a frame for go_on(); this is a station's, whose reader ends at
 		// a change of format and is connected anew.)
-		throw SourceError("stream changed format mid-track (not supported)");
+		throw AudioChanges("its audio changes its kind here (another rate or other channels), and from the network it is played up to here");
 	}
 	if (n <= 0) return;
 	if (dsd) {
@@ -594,11 +610,59 @@ void FfmpegSource::lose(int64_t frames, size_t before) {
 	pending_.insert(pending_.begin() + (ptrdiff_t)before, (size_t)frames * format_.frame_bytes(), 0);
 }
 
+double FfmpegSource::tick() const { return tick_ > 0 ? tick_ : av_q2d(fmt_->streams[stream_]->time_base); }
+
+namespace {
+// The number a FLAC frame carries in its head: of the frame, or of its first sample where the blocks are
+// of different lengths. False where these bytes are no frame.
+bool flac_frame_number(const uint8_t* data, int size, uint64_t& number, bool& of_sample) {
+	if (size < 6 || data[0] != 0xFF || (data[1] & 0xFE) != 0xF8) return false;
+	of_sample = data[1] & 1;
+	const uint8_t a = data[4];
+	const int more = a < 0x80 ? 0 : a < 0xC0 ? -1 : a < 0xE0 ? 1 : a < 0xF0 ? 2 : a < 0xF8 ? 3 : a < 0xFC ? 4 : a < 0xFE ? 5 : a == 0xFE ? 6 : -1;
+	if (more < 0 || 5 + more > size) return false;
+	number = more == 0 ? a : more == 6 ? 0 : a & (0x3F >> more);
+	for (int i = 0; i < more; ++i) {
+		if ((data[5 + i] & 0xC0) != 0x80) return false;
+		number = number << 6 | (data[5 + i] & 0x3F);
+	}
+	return true;
+}
+}  // namespace
+
+// FFmpeg's reader of Ogg counts a packet's time back from the page it ends in, which after a jump came out up to
+// half a second wrong for FLAC and nearly a second for Speex: here a frame of FLAC says itself where it belongs,
+// and packets of Speex, which are all of one length, are counted.
+void FfmpegSource::place_packet() {
+	const AVStream* st = fmt_->streams[stream_];
+	own_place_ = false;
+	// (In a FLAC file of its own FFmpeg's reader knows them, but not that of the last one.)
+	if (numbered_ || (counted_ && dec_->codec_id == AV_CODEC_ID_FLAC && pkt_->pts == AV_NOPTS_VALUE)) {
+		uint64_t number = 0;
+		bool of_sample = false;
+		const int block = st->codecpar->extradata_size >= 2 ? st->codecpar->extradata[0] << 8 | st->codecpar->extradata[1] : 0;
+		if (!flac_frame_number(pkt_->data, pkt_->size, number, of_sample) || (!of_sample && block <= 0)) return;
+		pkt_->pts = pkt_->dts = (int64_t)(of_sample ? number : number * (uint64_t)block);
+		own_place_ = true;
+	} else if (stepped_) {
+		pkt_->pts = pkt_->dts = packets_++ * step_;
+	}
+}
+
 bool FfmpegSource::read_packet() {
 	while (!packet_ready_ && !input_eof_) {
 		if (av_read_frame(fmt_, pkt_) < 0) input_eof_ = true;
 		else if (pkt_->stream_index == stream_) packet_ready_ = true;
-		else av_packet_unref(pkt_);
+		if (packet_ready_ && first_packet_ == INT64_MIN && pkt_->pts != AV_NOPTS_VALUE) first_packet_ = pkt_->pts;
+		if (packet_ready_) place_packet();
+		if (packet_ready_ && tick_ <= 0) tick_ = seconds_per_tick(fmt_, fmt_->streams[stream_], pkt_->duration);
+		// A station that sends Ogg names its next song at the beginning of a stream of its own.
+		if (AVStream* st = fmt_->streams[stream_]; network_ && !input_eof_ && (st->event_flags & AVSTREAM_EVENT_FLAG_METADATA_UPDATED)) {
+			st->event_flags &= ~AVSTREAM_EVENT_FLAG_METADATA_UPDATED;
+			info_.title = tag(st->metadata, nullptr, "title");
+			info_.artist = tag(st->metadata, nullptr, "artist");
+		}
+		if (!packet_ready_ && !input_eof_) av_packet_unref(pkt_);
 	}
 	return packet_ready_;
 }
@@ -611,7 +675,7 @@ int FfmpegSource::receive() {
 		return r;
 	}
 	const int r = avcodec_receive_frame(dec_, frame_);
-	if (r != 0 || !counted_ || dec_->codec_id != AV_CODEC_ID_FLAC || frame_->best_effort_timestamp == AV_NOPTS_VALUE) return r;
+	if (r != 0 || !counted_ || own_place_ || dec_->codec_id != AV_CODEC_ID_FLAC || frame_->best_effort_timestamp == AV_NOPTS_VALUE) return r;
 	// Beside a damaged frame FFmpeg's reader hands over several frames as one, under the time of the last: then their
 	// order places them, and the next that comes by itself says what was lost.
 	if (!next_ && !(next_ = av_frame_alloc())) return r;
@@ -665,7 +729,7 @@ bool FfmpegSource::decode_more() {
 			if (skipping_) {
 				// A frame without a time of its own (the last, shorter block of a FLAC file is one)
 				// starts where the one before it ended.
-				const double unit = av_q2d(fmt_->streams[stream_]->time_base);
+				const double unit = tick();
 				int64_t pts = frame_->best_effort_timestamp;
 				if (pts == AV_NOPTS_VALUE && next_time_ != INT64_MIN) pts = next_time_;
 				if (pts == AV_NOPTS_VALUE && unplaced_) {
@@ -687,16 +751,13 @@ bool FfmpegSource::decode_more() {
 				continue;
 			}
 			// Where it begins, from its own time or else from the end of the one before.
-			const double unit = av_q2d(fmt_->streams[stream_]->time_base);
+			const double unit = tick();
 			const int64_t pts = frame_->best_effort_timestamp;
 			double at = pts != AV_NOPTS_VALUE && unit > 0 ? (double)(pts - origin_) * unit + (double)drop / std::max(1, frame_->sample_rate) : clock_;
 			if (counted_ && pts == AV_NOPTS_VALUE && !unplaced_ && clock_ >= 0) {
-				// The last frame of a FLAC file has no time of its own, but ends where the file does. Another without one,
-				// after damage, lies nobody knows where: it is lost too, rather than played at a wrong place.
-				if (const int64_t total = fmt_->streams[stream_]->duration; !read_packet()) {
-					const double last = (double)(total - frame_->nb_samples) * unit;
-					if (total > 0 && last > clock_ && (last - clock_) * frame_->sample_rate <= kLargestFlacBlock) at = last;
-				} else if (lately_bad_ && primed_) {
+				// One without a time of its own follows the one before, unless something was lost between the two: then it lies
+				// nobody knows where, and is lost too, rather than played at a wrong place.
+				if (lately_bad_ && primed_) {
 					av_frame_unref(frame_);
 					continue;
 				}
@@ -736,8 +797,9 @@ bool FfmpegSource::decode_more() {
 			// given. (A connection that breaks is the station's source's to mend: radio.cpp.)
 			if (!network_) broken_off_ = why_not_read_on(fmt_);
 			if (!broken_off_.empty()) return false;
-			// The last frames were damaged: silence to the end the file names.
-			if (!counted_ || !lately_bad_ || !primed_ || format_.rate == 0) return false;
+			// The last frames were damaged, or are not there (a file cut off, a copy that was not finished): silence to the
+			// end the file names.
+			if (!counted_ || !primed_ || format_.rate == 0 || std::llround((duration_ - clock_) * format_.rate) <= 0) return false;
 			lately_bad_ = skipping_ = false;
 			const size_t before = pending_.size();
 			lose((int64_t)std::llround((duration_ - clock_) * format_.rate), before);
@@ -834,23 +896,48 @@ bool FfmpegSource::can_seek() const {
 	return duration_ > 0 && fmt_ && fmt_->pb && (fmt_->pb->seekable & AVIO_SEEKABLE_NORMAL);
 }
 
+// Some decoders keep something of what they decoded when they are told to forget it (Speex, G.722, AMR), and give the
+// file's beginning otherwise than a new one does; anywhere else the run-up makes good for that.
+void FfmpegSource::begin_anew() {
+	if (const AVCodecDescriptor* kind = avcodec_descriptor_get(dec_->codec_id); !kind || !(kind->props & AV_CODEC_PROP_LOSSY)) return;
+	const AVStream* st = fmt_->streams[stream_];
+	AVCodecContext* fresh = avcodec_alloc_context3(dec_->codec);
+	if (!fresh) return;
+	bool good = avcodec_parameters_to_context(fresh, st->codecpar) >= 0;
+	fresh->pkt_timebase = st->time_base;
+	fresh->request_sample_fmt = dec_->request_sample_fmt;
+	fresh->err_recognition = dec_->err_recognition;
+	good = good && avcodec_open2(fresh, dec_->codec, nullptr) >= 0;
+	if (good) std::swap(dec_, fresh);
+	avcodec_free_context(&fresh);
+}
+
 bool FfmpegSource::seek(double seconds) {
 	if (!can_seek()) return false;
 	AVStream* st = fmt_->streams[stream_];
 	if (seconds < 0) seconds = 0;
-	const double unit = av_q2d(st->time_base);
+	const double unit = tick();
 	const int64_t first = origin_ != INT64_MIN ? origin_ : st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
 	// A tenth of a second of run-up, or four of the decoder's blocks, or what the codec asks for.
 	double run_up = 0.1;
 	const int rate = st->codecpar->sample_rate;
 	if (rate > 0) run_up = std::max({run_up, (double)st->codecpar->seek_preroll / rate, 4.0 * dec_->frame_size / rate});
+	// (An MP3's frame may hold its sound in the 511 bytes before it, heads not counted: a few frames of music, and most of
+	// two seconds of talk at 8 kbit/s.)
+	if (dec_->codec_id == AV_CODEC_ID_MP3) run_up = std::max(run_up, st->codecpar->bit_rate >= 48000 ? 0.5 : 2.5);
 	const int64_t target = first + (int64_t)std::llround(seconds / unit);
 	// Not held at the file's first time: packets that only prime the decoder lie before it.
-	const int64_t from = target - (int64_t)std::llround(run_up / unit);
+	int64_t from = target - (int64_t)std::llround(run_up / unit);
+	// (Where the reader's times are wrong after a jump, a second earlier: read_packet knows the right ones.
+	// Speex, whose packets are counted, from the beginning: that is reading, not decoding.)
+	if (numbered_) from -= (int64_t)std::llround(1.0 / unit);
+	if (stepped_) from = first;
 	if (av_seek_frame(fmt_, stream_, from, AVSEEK_FLAG_BACKWARD) < 0 &&
+	    (first_packet_ == INT64_MIN || first_packet_ >= first || av_seek_frame(fmt_, stream_, first_packet_, AVSEEK_FLAG_BACKWARD) < 0) &&
 	    av_seek_frame(fmt_, stream_, std::min(first, target), AVSEEK_FLAG_BACKWARD) < 0)
 		return false;
 	avcodec_flush_buffers(dec_);
+	if (from <= first) begin_anew();
 	if (next_) av_frame_unref(next_);
 	if (packet_ready_) av_packet_unref(pkt_);
 	bad_frames_ -= behind_the_end();
@@ -865,6 +952,21 @@ bool FfmpegSource::seek(double seconds) {
 	sent_flush_ = false;
 	broken_off_.clear();
 	if (!network_) forget_read_errors(fmt_);
+	packets_ = 0;
+	if (numbered_) {
+		// Behind the place all the same (its pages are long): from the beginning.
+		if (read_packet() && pkt_->pts > target - (int64_t)std::llround(run_up / unit) && pkt_->pts > first) {
+			av_packet_unref(pkt_);
+			packet_ready_ = false;
+			if (av_seek_frame(fmt_, stream_, first, AVSEEK_FLAG_BACKWARD) < 0) return false;
+		}
+	} else if (stepped_) {
+		// (A second before the place, for a decoder that goes by what came before.)
+		while (read_packet() && pkt_->pts + step_ < target - (int64_t)std::llround(1.0 / unit)) {
+			av_packet_unref(pkt_);
+			packet_ready_ = false;
+		}
+	}
 	if (changed_) av_frame_free(&changed_);
 	clock_ = seconds;
 	// The first frame from the place on, now, so that format() says what the audio is there (the

@@ -71,7 +71,7 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: Theme.edge
         anchors.topMargin: 16
         spacing: 10
 

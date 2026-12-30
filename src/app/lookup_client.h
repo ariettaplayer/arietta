@@ -47,7 +47,8 @@ class Lookup : public QObject {
 	Q_PROPERTY(QVariantList editions READ editions NOTIFY changed)
 	// What the edition looked at says the album is: "id", "title", "artist", "year", "genre",
 	// "tracks" (one for each of the listener's: "trackId", "found", "number", "title",
-	// "artist"), and "picture": the file its front cover was fetched to, "" if it has none
+	// "artist"), and "picture": the file its front cover was fetched to, "" if it has none,
+	// and "pictureUrl", its address
 	// (`pictureComing` while it is on its way).
 	Q_PROPERTY(QVariantMap chosen READ chosen NOTIFY changed)
 	Q_PROPERTY(bool pictureComing READ pictureComing NOTIFY changed)
@@ -103,6 +104,7 @@ signals:
 	void picturesChanged();
 
 private:
+	static QString fit_words(const arietta::LookupFit& fit, bool this_disc);
 	// `needed`: without an answer the lookup has failed (false: the asker makes do without).
 	void ask(const QUrl& url, std::function<void(int status, const QByteArray& body)> answered, int tries = 0, bool needed = true);
 	void fail(const QString& what);

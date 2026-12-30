@@ -3,6 +3,7 @@
 // The ASIO® output (asio_output.h). ASIO is a registered trademark of Steinberg Media
 // Technologies GmbH.
 #include "engine/asio_output.h"
+#include "engine/stall_watch.h"
 #include "engine/float_samples.h"
 
 #include <windows.h>
@@ -263,16 +264,16 @@ DeviceCaps ask_caps(IASIO* d, const std::string& name) {
 
 // Drivers that are no driver of a device's maker but hand the sound on to something else: what
 // they do with it cannot be seen from here.
-std::string what_lies_behind(const std::string& driver) {
+Fact what_lies_behind(const std::string& driver) {
 	std::string folded = driver;
 	for (char& c : folded) c = (char)std::tolower((unsigned char)c);
 	const auto has = [&](const char* word) { return folded.find(word) != std::string::npos; };
-	if (has("flexasio")) return "what " + driver + " does with the sound (it hands it on to Windows' own sound system)";
-	if (has("asio2wasapi")) return "what " + driver + " does with the sound (it hands it on to Windows' audio engine)";
-	if (has("asio4all") || has("asio2ks")) return "what " + driver + " does with the sound (no driver of the device's maker: it reaches the device through Windows' kernel streaming)";
-	if (has("wineasio")) return "what " + driver + " does with the sound (it hands it on to JACK)";
-	if (has("voicemeeter")) return "what " + driver + " does with the sound (a mixer)";
-	if (has("realtek")) return "what " + driver + " does with the sound (it hands it on to Windows' own sound system)";
+	if (has("flexasio")) return fact(Phrase::AsioToWindows, {}, {driver});
+	if (has("asio2wasapi")) return fact(Phrase::AsioToEngine, {}, {driver});
+	if (has("asio4all") || has("asio2ks")) return fact(Phrase::AsioKernelStreaming, {}, {driver});
+	if (has("wineasio")) return fact(Phrase::AsioToJack, {}, {driver});
+	if (has("voicemeeter")) return fact(Phrase::AsioMixer, {}, {driver});
+	if (has("realtek")) return fact(Phrase::AsioToWindows, {}, {driver});
 	return {};
 }
 
@@ -396,7 +397,7 @@ std::string asio_report(const std::string& driver) {
 			}
 			out += "  Clocks: " + names + "\n";
 		}
-		if (const std::string behind = what_lies_behind(driver); !behind.empty()) out += "  Not checked: " + behind + "\n";
+		if (const Fact behind = what_lies_behind(driver); !behind.empty()) out += "  Not checked: " + behind.words + "\n";
 	});
 	return out;
 }
@@ -477,7 +478,10 @@ bool AsioOutput::open(const AudioFormat& fmt, std::string* error) {
 		}
 		return problem;
 	};
+	rate_refused_ = false;
 	std::string problem = attempt();
+	// A rate it lists and does not take: off the list of this output, so that the player plans for another.
+	if (rate_refused_) std::erase(caps_.rates, fmt.rate);
 	// Native DSD refused, and the listener says the DAC understands DSD over PCM: that, then.
 	if (!problem.empty() && transport_ == Transport::NativeDsd && allow_dop_ && fmt.rate % 16 == 0) {
 		transport_ = Transport::Dop;
@@ -537,11 +541,15 @@ void AsioOutput::run(std::shared_ptr<AsioOpenRequest> request) {
 		if (d->canSampleRate(asio_rate) != ASE_OK) {
 			if (transport_ == Transport::NativeDsd) return "the ASIO® driver takes no native DSD at " + khz(asio_rate);
 			if (transport_ == Transport::Dop) return "the ASIO® driver does not take the carrier of DSD over PCM (" + khz(asio_rate) + ")";
+			rate_refused_ = true;
 			return "the ASIO® driver does not take " + khz(asio_rate);
 		}
 		ASIOSampleRate now = 0;
 		if (d->getSampleRate(&now) != ASE_OK || now != asio_rate) {
-			if (d->setSampleRate(asio_rate) != ASE_OK) return "the ASIO® driver would not be set to " + khz(asio_rate);
+			if (d->setSampleRate(asio_rate) != ASE_OK) {
+				rate_refused_ = transport_ == Transport::Pcm;
+				return "the ASIO® driver would not be set to " + khz(asio_rate);
+			}
 		}
 		ASIOInt32 ins = 0, outs = 0;
 		if (d->getChannels(&ins, &outs) != ASE_OK || outs < (ASIOInt32)channels) return "the device has " + std::to_string(outs) + " outputs";
@@ -596,8 +604,7 @@ void AsioOutput::run(std::shared_ptr<AsioOpenRequest> request) {
 		stride_ = sample_bytes_ * channels;
 		in_group_ = transport_ == Transport::Dop ? 2 * (size_t)channels : fmt_.frame_bytes();
 		unsigned bits = 32;          // what the driver's samples carry (the fewest of its channels)
-		for (AsioSample s : types_)
-			if (!asio_sample_float(s)) bits = std::min(bits, asio_sample_bits(s));
+		for (AsioSample s : types_) bits = std::min(bits, !asio_sample_float(s) ? asio_sample_bits(s) : asio_sample_bytes(s) == 8 ? 32u : 24u);
 		if (transport_ == Transport::Dop) {
 			dop_packer_ = DopPacker(channels);
 			dop_frames_ = 0;
@@ -640,7 +647,7 @@ void AsioOutput::run(std::shared_ptr<AsioOpenRequest> request) {
 		f.graph_rate = f.stream.rate;
 		f.have_target = true;
 		f.target = driver_;
-		const std::string behind = what_lies_behind(driver_);
+		const Fact behind = what_lies_behind(driver_);
 		f.hardware = true;
 		f.no_mixer = true;
 		if (!behind.empty()) f.unchecked.push_back(behind);
@@ -651,7 +658,7 @@ void AsioOutput::run(std::shared_ptr<AsioOpenRequest> request) {
 		f.device_channels = channels;
 		f.device_layout[0] = channels == 1 ? Channel::FC : Channel::FL;
 		if (channels == 2) f.device_layout[1] = Channel::FR;
-		f.device_bits = transport_ == Transport::NativeDsd ? 1 : asio_sample_float(first) ? (asio_sample_bytes(first) == 8 ? 32u : 24u) : bits;
+		f.device_bits = transport_ == Transport::NativeDsd ? 1 : bits;
 		// Nothing of Windows' lies between: no volume in software, nothing mixed in.
 		f.have_stream_volume = true;
 		f.have_device_volume = true;
@@ -1006,8 +1013,7 @@ void AsioOutput::convert(const uint8_t* in, size_t bytes) {
 }
 
 bool AsioOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) {
-	int64_t last_seen = last_fed_ms_.load();
-	int stalled_rounds = 0;
+	StallWatch feeds;
 	while (bytes > 0) {
 		if (abort.load() || failed_.load()) return false;
 		const uint64_t w = wpos_.load(std::memory_order_relaxed);
@@ -1017,11 +1023,7 @@ bool AsioOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>
 		space -= space % stride_;
 		if (space == 0) {
 			// Full, and the driver has taken nothing for eight seconds while it should: it hangs.
-			const int64_t seen = last_fed_ms_.load();
-			if (paused_ || seen != last_seen) {
-				last_seen = seen;
-				stalled_rounds = 0;
-			} else if (++stalled_rounds > 1600) {
+			if (feeds.stalled(!paused_, (uint64_t)last_fed_ms_.load(), now_ms(), 8000)) {
 				fail("the ASIO® driver stopped taking audio (was the device unplugged or switched off?)");
 				return false;
 			}
@@ -1170,7 +1172,7 @@ OutputPath AsioOutput::path() const {
 		f.own_shaped = volume_.working_shaped();
 		f.own_reduces = volume_.reducing();
 	}
-	return describe_path(f, what_lies_behind(driver_).empty() ? "through its ASIO® driver: nothing of Windows' in between" : "through the ASIO® driver " + driver_);
+	return describe_path(f, what_lies_behind(driver_).empty() ? fact(Phrase::AsioAlone) : fact(Phrase::AsioThrough, {}, {driver_}));
 }
 
 }  // namespace arietta

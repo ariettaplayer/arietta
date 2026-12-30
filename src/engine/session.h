@@ -50,7 +50,7 @@ struct SessionState {
 	int current = -1;                  // the place in it of what is being heard; -1: nothing
 	uint64_t current_id = 0;
 	bool playing = false;              // something is heard or about to be (also while paused)
-	bool paused = false;
+	bool paused = false;               // (as it is heard, with the place in it; how loud and "stop after this track" are said as they were asked last)
 	double position = 0, duration = 0;
 	NowPlaying now;                    // codec, format and the way to the device of what is heard
 	double volume_db = 0;
@@ -76,6 +76,14 @@ struct SessionState {
 	// (see restore()), or the queue's beginning. -1: there is nothing to continue.
 	int resume = -1;
 	double resume_seconds = 0;
+	// Where playback stands once all that was asked is carried out (an output may take seconds to open
+	// or to let go of; `playing` and `current` say what is heard meanwhile): whether it goes on, and
+	// where in the queue it is or waits. What a session on another output takes over, with the volume.
+	// -1: an empty queue.
+	bool goes_on = false, place_paused = false;
+	int place = -1;
+	double place_seconds = 0;
+	bool place_is_last = false;        // that entry is to be stopped after (`stop_after` is also said of a stop that has just been made)
 };
 
 // An entry of the queue has stopped being heard: what it was and how much of it was heard,
@@ -96,6 +104,14 @@ struct Listened {
 	bool whole_numbers = true;         // its samples are whole numbers (false: decoded from a lossy kind of file, or a file of fractions)
 };
 
+// How much of an entry was heard when its session ended, for the session that goes on with it (on
+// another output): one hearing is one play at most, however many sessions it took.
+struct Hearing {
+	uint64_t entry = 0;                // its id in the session that ended; 0: nothing was being heard
+	double seconds = 0;
+	bool counted = false;              // it has been said to be a play already
+};
+
 struct SessionEvents {
 	std::function<void()> on_queue;                           // the queue changed
 	std::function<void()> on_track;                           // another entry is heard, or nothing any more
@@ -108,6 +124,9 @@ struct SessionEvents {
 	// Any entry was left after something of it was heard (see Listened).
 	std::function<void(const Listened&)> on_listened;
 };
+
+// What close() said was heard, where it is of the entry the session was to go on with; else nothing.
+Hearing hearing_of_place(const SessionState& before, const Hearing& heard);
 
 class Session {
 public:
@@ -139,17 +158,29 @@ public:
 	// The queue of an earlier session, and the place the listener was at: nothing plays (no device
 	// is opened) until resume() is called. `shuffle`: how it was being shuffled; the order stays
 	// as it is given (it is the order the listener had), and what is added later is mixed in.
-	void restore(std::vector<QueueItem> items, size_t index, double seconds, Shuffle shuffle = Shuffle::Off);
+	// `heard`: what was heard of that entry in the session before, if the entry goes on from there.
+	// `stop_after`: that entry was to be stopped after, and is once it goes on.
+	void restore(std::vector<QueueItem> items, size_t index, double seconds, Shuffle shuffle = Shuffle::Off, const Hearing& heard = {}, bool stop_after = false);
+	// Goes on for a session on another output, from what state() said of it: all of its settings that are
+	// not the output's own, the queue, and the place all that was asked of it leads to. It plays on where
+	// that one was to play on, never louder than was asked for last; paused, stopped or with `plays`
+	// false it waits there (no device is opened). `heard`: what that one's close() said.
+	void take_over(const SessionState& before, const Hearing& heard = {}, bool plays = true);
+	// Ends playback for good and lets go of the output, as the destructor does, and says what was
+	// being heard.
+	Hearing close();
 	// Plays from the place to continue at; does nothing if something plays or the queue is empty.
 	void resume();
 
-	void next() { player_.next(); }
-	void previous() { player_.previous(); }
+	// With nothing playing (after a start, after "stop") these change where "play" goes on, as in a pause, and
+	// nothing begins: the player has nothing open then and would take the end of the queue for its place.
+	void next();
+	void previous();
 	void set_paused(bool paused) { player_.set_paused(paused); }
 	void toggle_pause() { player_.toggle_pause(); }
-	void seek_to(double seconds) { player_.seek_to(seconds); }
+	void seek_to(double seconds);
 	void halt();
-	void set_volume_db(double db) { player_.set_volume_db(db); }
+	void set_volume_db(double db);
 	void set_repeat(Player::Repeat repeat);
 	void set_shuffle(bool shuffle) { set_shuffle_mode(shuffle ? Shuffle::Tracks : Shuffle::Off); }
 	void set_shuffle_mode(Shuffle mode);
@@ -204,13 +235,11 @@ private:
 	};
 	void push_queue(size_t if_gone);   // hands the queue to the player; call with the mutex held
 	size_t place_of(uint64_t id) const;
-	// The place what comes "next" is counted from: the entry being heard; the one that was asked
-	// for or that playback has gone to ("next", "previous", the end of the one before), while it
-	// is still being opened; or, while nothing plays, the one "play" goes on with. The queue's
-	// size where there is none ("play" then begins at the first).
+	std::vector<QueueEntry> for_player() const;
+	// The place what comes "next" is counted from: where playback stands once all that was asked is
+	// carried out (Player::standing, the one account of it: this session keeps none of its own). The
+	// queue's size where there is none ("play" then begins at the first).
 	size_t place_to_go_by() const;
-	void go_on_at(size_t place, double seconds);   // where "play" goes on while nothing plays; no place: at the first
-	void go_on_with_the_next(size_t place);        // that entry was taken out: with the one that stands at `place` now
 	void shuffle_behind(size_t index);
 	void queue_changed();              // another number for the queue; the mutex is held
 	uint64_t queue_version_ = 0;
@@ -221,7 +250,7 @@ private:
 	std::vector<Entry> entries_;
 	uint64_t next_id_ = 1, next_natural_ = 1;
 	uint64_t current_id_ = 0;
-	bool playing_ = false, paused_ = false, stop_after_ = false;
+	bool playing_ = false, paused_ = false;      // what is heard; what was asked is the player's to say (Player::standing)
 	Shuffle shuffle_ = Shuffle::Off;
 	LevelMode level_ = LevelMode::Off;
 	double level_target_ = -18.0;
@@ -244,15 +273,12 @@ private:
 	int64_t current_library_track_ = 0;
 	QueueItem current_item_;           // what is being heard, kept like the number above
 	double heard_ = 0;                 // how long it has been heard so far
+	Hearing before_;                   // and what of it was heard in the session before this one
+	Hearing carried_;                  // the same of an entry that has not gone on yet (restore()), `entry` its id here
+	double carried_from_ = 0;          // the place it goes on from
+	Hearing last_;                     // of what was left last
 	double heard_until_ = -1;          // the place in it at the last report; -1: none yet
-	uint64_t resume_id_ = 0;           // the entry to continue with while nothing plays; 0: the first
-	uint64_t instead_id_ = 0;          // the one that comes in the place of what was heard and has been taken out
-	double resume_seconds_ = 0;
-	bool asked_ = false;               // that entry was asked for and is not heard yet (its output may take seconds to open)
-	std::atomic<bool> leaving_for_silence_{false};   // halted, cleared or closed: what is left now is not "skipped"
 	NowPlaying now_;
-	double volume_db_ = 0;
-	Player::Repeat repeat_ = Player::Repeat::Off;
 	std::mt19937 random_{std::random_device{}()};
 	std::thread thread_;
 };

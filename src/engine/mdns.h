@@ -35,6 +35,8 @@ std::string mdns_question(const std::vector<std::string>& kinds, uint16_t id = 0
 // What is learnt from the answers, packet by packet (no network: tests and fuzzing read packets).
 class MdnsAnswers {
 public:
+	// Only what is said of these kinds of service is kept (none named: of every kind).
+	explicit MdnsAnswers(std::vector<std::string> wanted = {}) : wanted_(std::move(wanted)) {}
 	void read(std::string_view packet, const std::string& from);
 	// The services of these kinds whose port is known, in the order of their names.
 	std::vector<MdnsService> services(const std::vector<std::string>& kinds) const;
@@ -46,6 +48,7 @@ private:
 		bool has_port = false;
 		std::vector<std::string> txt;
 	};
+	std::vector<std::string> wanted_;
 	std::map<std::string, Known> known_;          // by the whole name of the instance, in small letters
 	std::map<std::string, std::string> names_;    // the same, as it was written
 };

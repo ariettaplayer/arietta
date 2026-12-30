@@ -27,7 +27,21 @@ Item {
     function hzText(hz) { return hz >= 100 || Math.round(hz * 10) % 10 === 0 ? Math.round(hz).toString() : (Math.round(hz * 10) / 10).toLocaleString(Qt.locale(), "f", 1) }
     function dbText(db) { return (db > 0 ? "+" : "") + (Math.round(db * 10) / 10).toLocaleString(Qt.locale(), "f", 1) }
     function qText(q) { return (Math.round(q * 100) / 100).toLocaleString(Qt.locale(), "f", 2) }
-    function number(text) { return Number(text.replace(",", ".").replace(/[^0-9.+\-]/g, "")) }
+    // What is typed, as a number (NaN: it is none, and the old value stays), with its unit or without.
+    function number(text) {
+        const plain = text.trim().replace("\u2212", "-").replace(/\s*(hz|db)$/i, "")
+        return /^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/.test(plain) ? Number(plain.replace(",", ".")) : NaN
+    }
+    // A frequency: "10k" and "1.5 kHz" are thousands, and so is a point or comma before three digits ("12,000").
+    function hertz(text) {
+        const plain = text.trim().replace(/\s*hz$/i, ""), thousands = plain.replace(/\s*k$/i, "")
+        if (thousands !== plain) return number(thousands) * 1000
+        if (/^\d{1,2}[.,]\d{3}$/.test(plain)) return Number(plain.replace(/[.,]/, ""))
+        return number(plain)
+    }
+    // The kinds of filter in the window's language (the words Playback has them by are its own).
+    readonly property var kindWords: ({ "bell": qsTr("bell"), "low shelf": qsTr("low shelf"), "high shelf": qsTr("high shelf"), "high-pass": qsTr("high-pass"),
+                                        "low-pass": qsTr("low-pass"), "notch": qsTr("notch"), "band-pass": qsTr("band-pass"), "all-pass": qsTr("all-pass") })
     // A frequency under the pointer, to three digits: nobody means 1037.4 Hz.
     function tidy(hz) {
         const step = Math.pow(10, Math.floor(Math.log(hz) / Math.LN10) - 2)
@@ -54,7 +68,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 24
+        anchors.margins: Theme.edge
         spacing: 12
         visible: playback.eqName.length === 0
         Label2 {
@@ -94,7 +108,7 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: Theme.edge
         spacing: 10
         visible: playback.eqName.length > 0
 
@@ -316,20 +330,23 @@ Item {
                         }
                         TextButton {
                             Layout.preferredWidth: 120
-                            text: row.kind
+                            text: page.kindWords[row.kind] ?? row.kind
+                            name: qsTr("Filter %1: %2").arg(row.index + 1).arg(text)
                             onClicked: playback.setEqBand(row.index, playback.nextEqKind(row.kind), row.hz, row.gain, row.q)
                         }
                         Field {
                             id: hzField
                             Layout.preferredWidth: 90
                             hint: "Hz"
+                            name: qsTr("Filter %1, frequency in Hz").arg(row.index + 1)
                             Component.onCompleted: text = page.hzText(row.hz)
                             // (All three: at Enter or with the keys gone elsewhere. A number left in a field
                             // without Enter stayed shown while the filter kept its old value. Nothing changed:
-                            // nothing is heard anew, Playback::hearEq.)
+                            // nothing is heard anew, Playback::hearEq. Left as it is shown, the filter keeps what it
+                            // is, which may have more digits than are shown.)
                             onEditingFinished: {
-                                const v = page.number(text)
-                                if (!isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, v, row.gain, row.q)
+                                const v = page.hertz(text)
+                                if (text !== page.hzText(row.hz) && !isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, v, row.gain, row.q)
                                 text = page.hzText(row.hz)
                             }
                         }
@@ -340,10 +357,11 @@ Item {
                             opacity: row.hasGain ? 1 : 0.3
                             enabled: row.hasGain
                             hint: "dB"
+                            name: qsTr("Filter %1, level in dB").arg(row.index + 1)
                             Component.onCompleted: text = page.dbText(row.gain)
                             onEditingFinished: {
                                 const v = page.number(text)
-                                if (!isNaN(v)) playback.setEqBand(row.index, row.kind, row.hz, v, row.q)
+                                if (text !== page.dbText(row.gain) && !isNaN(v)) playback.setEqBand(row.index, row.kind, row.hz, v, row.q)
                                 text = page.dbText(row.gain)
                             }
                         }
@@ -352,10 +370,11 @@ Item {
                             id: qField
                             Layout.preferredWidth: 80
                             hint: "Q"
+                            name: qsTr("Filter %1, Q").arg(row.index + 1)
                             Component.onCompleted: text = page.qText(row.q)
                             onEditingFinished: {
                                 const v = page.number(text)
-                                if (!isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, row.hz, row.gain, v)
+                                if (text !== page.qText(row.q) && !isNaN(v) && v > 0) playback.setEqBand(row.index, row.kind, row.hz, row.gain, v)
                                 text = page.qText(row.q)
                             }
                         }
@@ -363,6 +382,7 @@ Item {
                         Item { Layout.fillWidth: true }
                         TextButton {
                             text: qsTr("Take out")
+                            name: qsTr("Take out filter %1").arg(row.index + 1)
                             enabledNow: playback.eqBands.count > 1
                             onClicked: playback.removeEqBand(row.index)
                         }

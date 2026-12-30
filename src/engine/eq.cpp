@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 
 #include "engine/numbers.h"
@@ -30,20 +31,83 @@ std::vector<std::string> words_of(std::string_view line) {
 	std::vector<std::string> out;
 	size_t at = 0;
 	while (at < line.size()) {
-		while (at < line.size() && (line[at] == ' ' || line[at] == '\t' || line[at] == '\r')) ++at;
+		while (at < line.size() && (line[at] == ' ' || line[at] == '\t' || line[at] == '\r' || line[at] == '\n')) ++at;
 		const size_t start = at;
-		while (at < line.size() && line[at] != ' ' && line[at] != '\t' && line[at] != '\r') ++at;
+		while (at < line.size() && line[at] != ' ' && line[at] != '\t' && line[at] != '\r' && line[at] != '\n') ++at;
 		if (at > start) out.emplace_back(line.substr(start, at - start));
 	}
 	return out;
 }
 
-// A number that may be written with a comma (profiles made on computers that write numbers so).
-bool number_of(std::string text, double& value) {
-	std::replace(text.begin(), text.end(), ',', '.');
+// How this text writes its numbers: with a comma for the decimals (made on a computer that writes numbers so), or
+// with a point, a comma then standing between the thousands. Gains, widths and the preamp tell, which are never in
+// the thousands.
+enum class Comma { Decimal, Thousands, Unknown };
+
+// Without the spaces that do not break, which some write between the thousands.
+std::string closed_up(std::string text) {
+	for (const char* space : {"\xC2\xA0", "\xE2\x80\xAF", "\xE2\x80\x89"})
+		for (size_t at; (at = text.find(space)) != std::string::npos;) text.erase(at, std::strlen(space));
+	return text;
+}
+
+bool number_of(std::string text, double& value, Comma comma = Comma::Decimal) {
+	text = closed_up(std::move(text));
+	const size_t point = text.find('.'), first = text.find(','), last = text.rfind(',');
+	bool thousands = false;
+	if (first != std::string::npos) {
+		size_t digits = 0;
+		while (last + 1 + digits < text.size() && std::isdigit((unsigned char)text[last + 1 + digits])) ++digits;
+		const bool could_be = digits == 3 && (point == std::string::npos || point == last + 4);
+		thousands = could_be && (point != std::string::npos || first != last || comma == Comma::Thousands);
+		if (could_be && !thousands && comma == Comma::Unknown) {
+			// Nothing tells: as thousands, unless that is no frequency anybody hears ("63,500").
+			std::string whole = text;
+			std::erase(whole, ',');
+			thousands = parse_number(whole, 0) <= 22000;
+		}
+	}
+	if (thousands) std::erase(text, ',');
+	else std::replace(text.begin(), text.end(), ',', '.');
 	size_t used = 0;
 	value = parse_number(text, 0, &used);
-	return used > 0;
+	// ("1000Hz", "-3dB": a unit may stand right behind it. Anything else is a number read in part.)
+	return used > 0 && std::all_of(text.begin() + (ptrdiff_t)used, text.end(), [](unsigned char c) { return std::isalpha(c); });
+}
+
+// Where a filter's line says that it is on ("Filter 3: ON PK ...", the number optional): the place of that word. 0: it is
+// no filter's, or one that is switched off.
+size_t switched_on(const std::vector<std::string>& words) {
+	if (words.empty() || upper(words[0]).rfind("FILTER", 0) != 0) return 0;
+	for (size_t w = 1; w + 1 < words.size(); ++w) {
+		const std::string word = upper(words[w]);
+		if (word == "ON") return w;
+		if (word == "OFF") return 0;
+	}
+	return 0;
+}
+
+// Whether a line says something of the profile: its level or a filter that is on. A comment (what another program wrote
+// there) or a filter that is off tells nothing, not even how the others write their numbers.
+bool counts(const std::vector<std::string>& words) { return !words.empty() && (upper(words[0]) == "PREAMP:" || switched_on(words) > 0); }
+
+Comma comma_in(std::string_view text) {
+	size_t commas = 0, points = 0;
+	for (size_t at = 0; at < text.size();) {
+		const size_t end = std::min(text.find('\n', at), text.size());
+		const std::vector<std::string> words = words_of(text.substr(at, end - at));
+		at = end + 1;
+		if (!counts(words)) continue;
+		std::string before;
+		for (const std::string& word : words) {
+			if (before == "GAIN" || before == "Q" || before == "PREAMP:" || before == "OCT") {
+				commas += word.find(',') != std::string::npos;
+				points += word.find('.') != std::string::npos;
+			}
+			before = upper(word);
+		}
+	}
+	return commas > points ? Comma::Decimal : points > 0 ? Comma::Thousands : Comma::Unknown;
 }
 
 // The magnitude of one filter at a frequency, in dB.
@@ -162,10 +226,16 @@ double EqProfile::highest_db(uint32_t rate) const {
 
 double EqProfile::headroom_db(uint32_t rate) const { return std::min(preamp_db, -highest_db(rate)); }
 
+namespace {
+constexpr const char* kOneSide = "it has filters or a level for one side alone (\"Channel:\"), and a profile here is for both alike";
+}
+
 EqProfile parse_eq(std::string_view text, const std::string& name) {
 	EqProfile profile;
 	profile.name = name;
 	if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
+	const Comma comma = comma_in(text);
+	bool one_side = false;                                  // what follows is for some channels only
 	size_t at = 0;
 	while (at < text.size()) {
 		size_t end = text.find('\n', at);
@@ -176,15 +246,28 @@ EqProfile parse_eq(std::string_view text, const std::string& name) {
 		const std::string first = upper(words[0]);
 		if (first == "PREAMP:" && words.size() >= 2) {
 			double db;
-			if (number_of(words[1], db) && db >= -kMostDb) profile.preamp_db = std::min(db, 0.0);      // lower, never higher: higher is what clips
+			if (!number_of(words[1], db) || db < -kMostDb) continue;
+			if (!one_side) profile.preamp_db = std::min(db, 0.0);      // lower, never higher: higher is what clips
+			else if (db != 0) profile.refused = kOneSide;              // (a balance, which one level for both would lose)
 			continue;
 		}
-		// "Filter 3: ON PK Fc 1000 Hz Gain -2.5 dB Q 1.41", the number optional, also "Filter: ON ..."
-		if (first.rfind("FILTER", 0) != 0) continue;
-		size_t w = 1;
-		while (w < words.size() && upper(words[w]) != "ON" && upper(words[w]) != "OFF") ++w;
-		if (w + 1 >= words.size() || upper(words[w]) == "OFF") continue;
+		// "Channel: L": what follows is for that side alone, until another such line. Taken for both, each side would have
+		// the other's correction on top of its own.
+		if (first == "CHANNEL:") {
+			bool left = false, right = false;
+			for (size_t i = 1; i < words.size(); ++i) {
+				const std::string side = upper(words[i]);
+				left = left || side == "ALL" || side == "L" || side == "1";
+				right = right || side == "ALL" || side == "R" || side == "2";
+			}
+			one_side = !(left && right);
+			continue;
+		}
+		// "Filter 3: ON PK Fc 1000 Hz Gain -2.5 dB Q 1.41"
+		const size_t w = switched_on(words);
+		if (w == 0) continue;
 		const std::string kind = upper(words[w + 1]);
+		if (one_side) profile.refused = kOneSide;
 		EqBand band;
 		bool known = true, needs_gain = false;
 		if (kind == "PK" || kind == "PEQ") {
@@ -229,7 +312,7 @@ EqProfile parse_eq(std::string_view text, const std::string& name) {
 				else band.q = value > 0 && value < 64 ? std::sqrt(std::pow(2.0, value)) / (std::pow(2.0, value) - 1) : 0.0;
 				continue;
 			}
-			if (!number_of(words[i + 1], value)) {
+			if (!number_of(words[i + 1], value, key == "FC" ? comma : Comma::Decimal)) {
 				// A value that is there and cannot be read: not what stands for one that is not there.
 				if (key == "FC" || key == "GAIN" || key == "Q") unreadable = true;
 				continue;
@@ -254,6 +337,10 @@ EqProfile parse_eq(std::string_view text, const std::string& name) {
 		// there to be given a gain by whoever changes the profile.)
 		profile.bands.push_back(band);
 	}
+	if (!profile.refused.empty()) {
+		profile.bands.clear();
+		profile.preamp_db = 0;
+	}
 	return profile;
 }
 
@@ -267,8 +354,14 @@ bool read_eq(const std::string& path, EqProfile& profile, std::string* error) {
 	std::string all;
 	char buffer[16384];
 	size_t n;
-	while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0 && all.size() < (1u << 20)) all.append(buffer, n);
+	constexpr size_t kMostText = 1u << 20;
+	while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0 && all.size() <= kMostText) all.append(buffer, n);
+	const bool whole = std::ferror(f) == 0 && all.size() <= kMostText;       // (some of its filters are another profile)
 	std::fclose(f);
+	if (!whole) {
+		if (error) *error = path + (all.size() > kMostText ? " is longer than any equaliser profile" : " could not be read");
+		return false;
+	}
 	// Named after its file; the files of that one project are all called alike and lie in a
 	// folder named after the headphone.
 	std::filesystem::path file(path);
@@ -277,6 +370,10 @@ bool read_eq(const std::string& path, EqProfile& profile, std::string* error) {
 	if (name.size() > ending.size() && name.compare(name.size() - ending.size(), ending.size(), ending) == 0) name.resize(name.size() - ending.size());
 	else if (name == "ParametricEQ" && file.has_parent_path()) name = file.parent_path().filename().generic_string();
 	profile = parse_eq(all, name);
+	if (!profile.refused.empty()) {
+		if (error) *error = path + " cannot be used: " + profile.refused;
+		return false;
+	}
 	if (profile.empty()) {
 		if (error) *error = "no filters in " + path + " (the text files of Equalizer APO and AutoEq are what is read: lines like \"Filter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4\")";
 		return false;

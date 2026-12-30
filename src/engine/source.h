@@ -29,6 +29,9 @@ struct TrackRef {
 	// A part of the file only, in seconds (a track of a cue sheet; `subtrack` then counts the tracks
 	// of the file). to = 0: to the end of the file.
 	double from = 0, to = 0;
+	// The cue sheet the listener opened that names it, where one was opened: what that says of it counts before what
+	// another sheet says that lies nearer to the file (a set's sheet may lie anywhere above its music). "": looked for.
+	std::string sheet = {};
 	std::string label() const;  // "file.iso #3" or the file name
 };
 
@@ -47,6 +50,8 @@ public:
 	virtual std::string codec() const = 0;        // "FLAC", "DSF", "DSDIFF (DST)", "SACD ISO (DSD)" ...
 	virtual const TrackInfo& info() const = 0;
 	virtual double duration() const = 0;          // seconds, 0 if unknown
+	// Whether that is what the file says, to a moment, and no guess from its size and bit rate.
+	virtual bool length_known() const { return duration() > 0; }
 	// Fill up to max_bytes (rounded down to whole frames). Returns 0 at end of track. Throws on fatal errors.
 	virtual size_t read(uint8_t* dst, size_t max_bytes) = 0;
 	virtual bool seek(double seconds) = 0;

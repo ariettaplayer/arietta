@@ -11,6 +11,7 @@
 // track before it, and an album played in order is seamless: the same rule as for disc images.
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -22,12 +23,14 @@ struct CueTrack {
 	int number = 0;                    // as written in the sheet
 	std::string title, performer, isrc;
 	std::string file;                  // the audio file, as a full path
+	std::string beside;                // where the sheet names it by the whole of its place: the file of that name beside the sheet ("" none)
 	double from = 0, to = 0;           // seconds in that file; to = 0: to its end
 	bool preemphasis = false;          // "FLAGS PRE": mastered with a treble boost to be undone (deemphasis.h)
 };
 
 struct CueSheet {
 	std::string title, performer, date, genre;      // of the album
+	int disc = 0, discs = 0;                        // "REM DISCNUMBER", "REM TOTALDISCS"; 0: not said
 	std::vector<CueTrack> tracks;
 };
 
@@ -67,9 +70,19 @@ constexpr double kChaptersFrom = 600;
 bool may_hold_chapters(const std::string& audio_path);   // by the ending of its name
 bool read_chapters(const std::string& path, CueSheet& sheet);
 
+// Whether a track of a sheet is in this audio file: the very file the sheet means, never another that is only called the
+// same (a set's sheet names "CD1/album.wav", and an "album.wav" may lie beside it). Of an album copied with a sheet
+// that names the file at its first place, the copy beside the sheet is meant as well.
+bool in_file(const CueTrack& track, const std::string& audio_path);
+
 // The cue sheet that describes an audio file, if one lies beside it: "album.cue" or "album.flac.cue"
-// for "album.flac", or the only sheet in the folder that names the file. Empty if there is none.
+// for "album.flac", or the only sheet in the folder, where it has a track in that file. Empty if there is none.
 std::string cue_beside(const std::string& audio_path);
+// All the sheets that have a track in this file, one after the other until `is_it` says that it is the one: the sheet
+// called like the file, the others beside it, those in the folder above (a set's sheet lies above the folders of its
+// discs). What to ask about a file or a part that is to be played: one file may be cut up by several sheets, and what
+// another one says of the part of that number is about other music. True if `is_it` said so.
+bool any_cue_about(const std::string& audio_path, const std::function<bool(const CueSheet&)>& is_it);
 
 // What to play for a cue sheet: one entry per track, with the part of the file it is.
 std::vector<TrackRef> cue_tracks(const std::string& cue_path);

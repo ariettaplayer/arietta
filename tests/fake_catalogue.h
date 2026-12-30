@@ -34,6 +34,7 @@ public:
 		QString path, agent;
 		qint64 at = 0;
 		QByteArray method, auth, body;     // the request's method, its Authorization, what it sent
+		QByteArray language;               // its Accept-Language
 	};
 	QList<Asked> asked;
 	// What to answer to a path: the status and what is sent. Not given: 404.
@@ -41,6 +42,8 @@ public:
 	// The same, from the whole request (used where it is given).
 	std::function<std::pair<int, QByteArray>(const Asked&)> answer_asked;
 	QByteArray headers;                // more lines of head for every answer ("Name: value\r\n")
+	// How much of an answer is sent before the connection breaks off (all of it where nothing is given).
+	std::function<qsizetype(const QString& path, qsizetype whole)> only;
 	int busy_first = 0;                // so many questions are answered with "busy" before any is answered
 	int tls_hellos = 0;                // TLS handshakes begun with it while it speaks plain HTTP (answered 400, as servers do)
 	QList<qint64> sent;                // of each answer, the bytes handed on when its connection closed
@@ -80,6 +83,7 @@ public:
 					for (const QByteArray& line : lines) {
 						const QByteArray lower = line.toLower();
 						if (lower.startsWith("user-agent:")) a.agent = QString::fromLatin1(line.mid(11)).trimmed();
+						if (lower.startsWith("accept-language:")) a.language = line.mid(16).trimmed();
 						if (lower.startsWith("authorization:")) a.auth = line.mid(14).trimmed();
 						if (lower.startsWith("content-length:")) length = line.mid(15).trimmed().toLongLong();
 					}
@@ -100,7 +104,7 @@ public:
 						out = answer(a.path);
 					}
 					socket->write("HTTP/1.1 " + QByteArray::number(out.first) + " X\r\nContent-Length: " + QByteArray::number(out.second.size()) +
-					              "\r\nConnection: close\r\n" + (out.first == 503 ? "Retry-After: 0\r\n" : "") + headers + "\r\n" + out.second);
+					              "\r\nConnection: close\r\n" + (out.first == 503 ? "Retry-After: 0\r\n" : "") + headers + "\r\n" + (only ? out.second.left(only(a.path, out.second.size())) : out.second));
 					socket->disconnectFromHost();
 				});
 				connect(socket, &QTcpSocket::bytesWritten, socket, [socket](qint64 n) { socket->setProperty("sent", socket->property("sent").toLongLong() + n); });

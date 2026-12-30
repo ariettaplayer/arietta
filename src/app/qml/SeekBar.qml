@@ -12,6 +12,7 @@ Item {
     property real to: 1
     property real value: 0
     property bool live: true           // false: nothing to move (nothing plays)
+    property bool handle: false        // its handle is shown always, not only under the pointer and for the keys
     property string name
     property string valueText
     property real stepSize: (to - from) / 20
@@ -26,6 +27,10 @@ Item {
         bar.moved(Math.max(from, Math.min(to, value + steps * stepSize)))
     }
     activeFocusOnTab: live
+    // The arrows are its own while it has the keys (the pictures' page has them for the next picture).
+    Keys.onShortcutOverride: event => {
+        if (live && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down].includes(event.key)) event.accepted = true
+    }
     Keys.onLeftPressed: moveBy(-1)
     Keys.onRightPressed: moveBy(1)
     Keys.onDownPressed: moveBy(-1)
@@ -49,7 +54,7 @@ Item {
         id: track
         anchors.verticalCenter: parent.verticalCenter
         width: parent.width
-        height: 3
+        height: bar.handle ? 4 : 3
         color: Theme.line
         Rectangle {
             width: parent.width * bar.share
@@ -58,11 +63,11 @@ Item {
         }
     }
     Rectangle {
-        visible: bar.live && (area.containsMouse || area.pressed || bar.activeFocus)
-        x: track.width * bar.share - width / 2
+        visible: bar.live && (bar.handle || area.containsMouse || area.pressed || bar.activeFocus)
+        x: Math.max(0, Math.min(track.width - width, track.width * bar.share - width / 2))
         anchors.verticalCenter: parent.verticalCenter
-        width: 3
-        height: 13
+        width: bar.handle ? 4 : 3
+        height: 14
         color: Theme.signal
     }
     Ring { anchors.margins: -4; shown: bar.activeFocus }

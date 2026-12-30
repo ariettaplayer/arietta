@@ -151,6 +151,30 @@ TEST(Reservation, AHolderThatRefusesIsNamed) {
 	EXPECT_FALSE(system.lost.load());
 }
 
+// Refused once, the card is asked for again when it is next wanted, though not at once: whoever refused may be gone.
+TEST(Reservation, ACardRefusedIsAskedForAgain) {
+	auto stubborn = std::make_unique<Holder>();
+	stubborn->agrees = false;
+	if (!stubborn->start()) GTEST_SKIP() << "no session bus";
+	CardClaim claim;
+	claim.ask(-1, "Arietta test", "hw:987", 0);          // a card that is not there yet: that is no answer
+	EXPECT_FALSE(stubborn->asked.load());
+	claim.ask(kCard, "Arietta test", "hw:987", 100);
+	EXPECT_TRUE(stubborn->asked.load());
+	EXPECT_FALSE(claim.held());
+	EXPECT_NE(claim.refusal().find("Test sound system holds the device"), std::string::npos) << claim.refusal();
+	stubborn->asked = false;
+	claim.ask(kCard, "Arietta test", "hw:987", 200);     // the same opening asks once more
+	EXPECT_FALSE(stubborn->asked.load());
+	stubborn.reset();
+	Holder agrees;
+	ASSERT_TRUE(agrees.start());
+	claim.ask(kCard, "Arietta test", "hw:987", 60000);
+	EXPECT_TRUE(agrees.asked.load());
+	EXPECT_TRUE(claim.held());
+	EXPECT_EQ(claim.refusal(), "");
+}
+
 #else
 
 TEST(Reservation, NotBuiltIn) {

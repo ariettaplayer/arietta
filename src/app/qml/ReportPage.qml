@@ -99,7 +99,7 @@ Item {
     Flickable {
         id: whole
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: Theme.edge
         anchors.rightMargin: 10
         contentHeight: all.height
         clip: true

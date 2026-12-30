@@ -16,6 +16,8 @@
 // played, times the speed) and the beginning of the next track are where they should be.
 #include <string>
 
+#include "engine/phrase.h"
+
 namespace arietta {
 
 struct SpeedSetting {
@@ -27,7 +29,8 @@ struct SpeedSetting {
 	// Held within the limits; anything not a number is as recorded.
 	SpeedSetting held() const;
 	// For the path line: "played at 1.5 times its speed, the pitch kept", "2 semitones higher".
-	std::string words() const;
+	Fact said() const;
+	std::string words() const { return said().words; }
 };
 
 // Whether this build can change speed and pitch (it has Rubber Band), and its version.

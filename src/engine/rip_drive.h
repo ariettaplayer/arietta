@@ -16,6 +16,7 @@
 // engine's tests have a drive of their own with every fault a real one has
 // (tests/fake_rip_drive.h).
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -65,6 +66,10 @@ std::vector<ReadWay> read_ways();
 int answer_bytes(const ReadWay& way, bool c2, bool q);
 void take_apart(const uint8_t* answer, int count, const ReadWay& way, uint8_t* audio, uint8_t* c2, uint8_t* q);
 
+// Sectors a drive gave after seconds, and whether as more than silence: what it gives of them at once afterwards comes
+// from its memory, and is no better.
+void note_slow(std::map<int32_t, bool>& slow, int32_t lsn, int count, const uint8_t* audio);
+
 class RipDrive {
 public:
 	virtual ~RipDrive() = default;
@@ -80,6 +85,8 @@ public:
 	// How it is reached, in words for the log ("libcdio 2.4.0, its GNU/Linux driver"), and what
 	// that leaves out where the drive takes no commands; empty where there is nothing to say.
 	virtual std::string reached() const { return {}; }
+	// A file is read, and no disc: it has no memory of its own that gives what it read wrongly again.
+	virtual bool image() const { return false; }
 
 	// `count` sectors of audio from `lsn` (which may lie in the pause before track 1, below 0, or
 	// past the last track) into `audio`, count * 2352 bytes, low byte first. With `c2` (only where

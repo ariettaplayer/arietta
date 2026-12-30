@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <regex>
+#include <string>
 #include <filesystem>
 
 #ifdef __linux__
@@ -50,7 +52,8 @@ TEST(OutputReport, ItSaysWhichArietta) {
 	EXPECT_EQ(head.rfind("Arietta " + arietta_version(), 0), 0u) << head;
 	EXPECT_NE(head.find("\nSystem: "), std::string::npos) << head;
 	EXPECT_NE(head.find("\nFFmpeg "), std::string::npos) << head;
-	EXPECT_EQ(arietta_version().rfind("0.", 0), 0u);
+	const std::string version = arietta_version();
+	EXPECT_TRUE(std::regex_search(version, std::regex("^[0-9]+\\.[0-9]+\\.[0-9]+( |$)"))) << version;
 }
 
 #ifdef __linux__

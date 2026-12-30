@@ -25,6 +25,7 @@
 #include "engine/player.h"
 #include "engine/source.h"
 #include "failing_reads.h"
+#include "game_music_files.h"
 #include "fake_output.h"
 #include "library/convert.h"
 #include "library/library.h"
@@ -483,5 +484,112 @@ TEST(ReadErrors, SilenceForWhatADiskDidNotGiveIsNotKept) {
 		const ConvertResult made = convert_track(one, {});
 		EXPECT_TRUE(made.ok) << made.problem;
 		EXPECT_EQ(made.notes.size(), 1u);
+	}
+}
+
+// A folder lists a file, and the disk cannot say what it is just now: nothing is known of it, least of all that it is
+// gone. (It was marked as missing, and forgotten after a month of it with its rating.) The same goes for a sheet, by
+// which a file beside it has its tracks, and for a playlist.
+TEST(ReadErrors, AFileThatCannotBeLookedAtIsNotGone) {
+	const fs::path root = test_files::temp_dir() / "look-errors";
+	fs::remove_all(root);
+	fs::create_directories(root / "Songs");
+	fs::create_directories(root / "Whole");
+	const auto put = [&](const std::string& inside, const Bytes& data) { std::ofstream(root / inside, std::ios::binary).write((const char*)data.data(), (std::streamsize)data.size()); };
+	const auto text = [](const std::string& s) { return Bytes(s.begin(), s.end()); };
+	put("Songs/keep.wav", test_files::wav(1, 8000, 16, Bytes(16000, 1)));
+	put("Songs/drop.wav", test_files::wav(1, 8000, 16, Bytes(16002, 2)));
+	put("Whole/whole.wav", test_files::wav(2, 44100, 16, Bytes(44100 * 4 * 4, 3)));
+	put("Whole/whole.cue", text("FILE \"whole.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"First\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Second\"\n    INDEX 01 00:02:00\n"));
+	put("mine.m3u8", text("#EXTM3U\nSongs/keep.wav\n"));
+	Library library(":memory:");
+	int64_t later = 0;
+	library.set_clock([&] { return (int64_t)std::time(nullptr) + later; });
+	const int64_t id = library.add_root(root.generic_string());
+	ScanOptions options;
+	options.helper = "/nonexistent/arietta-probe";
+	const auto titles = [&] {
+		std::vector<std::string> out;
+		for (const TrackRow& t : library.tracks_under(id, "")) out.push_back((t.title.empty() ? fs::path(t.path).stem().generic_string() : t.title) + " " + std::to_string(t.rating));
+		std::sort(out.begin(), out.end());
+		return out;
+	};
+	scan(library, options);
+	for (const TrackRow& t : library.tracks_under(id, "")) library.set_rating(t.id, 9);
+	const std::vector<std::string> before = titles();
+	ASSERT_EQ(before.size(), 4u);
+	ASSERT_EQ(library.playlists().size(), 1u);
+	for (const std::string bad : {"Songs/drop.wav", "Whole/whole.cue", "Whole/whole.wav", "mine.m3u8"}) {
+		SCOPED_TRACE(bad);
+		{
+			const FailingLook fails((root / bad).generic_string());
+			for (int month = 0; month < 3; ++month) {
+				const ScanResult r = scan(library, options);
+				EXPECT_EQ(r.missing, 0u);
+				EXPECT_EQ(r.added + r.changed + r.moved, 0u);
+				if (bad != "mine.m3u8") EXPECT_EQ(r.unseen, std::vector<std::string>{(root / bad).generic_string()});
+				EXPECT_EQ(titles(), before);
+				later += 40 * 86400;
+			}
+		}
+		const ScanResult r = scan(library, options);
+		EXPECT_EQ(r.missing + r.added + r.changed + r.moved, 0u);
+		EXPECT_EQ(titles(), before);
+		EXPECT_EQ(library.playlists().size(), 1u);
+	}
+	// One that went while the folder was being listed is gone all the same.
+	const FailingLook gone((root / "Songs/drop.wav").generic_string(), ENOENT);
+	EXPECT_EQ(scan(library, options).missing, 1u);
+}
+
+// Which files of a Blu-ray are music, and which songs a game's file holds, is said by lists beside them: while one of
+// those cannot be read the files stay what they were.
+TEST(ReadErrors, AListBesideTheMusicThatCannotBeReadChangesNothing) {
+	const fs::path root = test_files::temp_dir() / "look-lists";
+	fs::remove_all(root);
+	const std::string disc = "Concert/BDMV/";
+	for (const char* folder : {"Concert/BDMV/STREAM", "Concert/BDMV/PLAYLIST", "Game", "Songs"}) fs::create_directories(root / folder);
+	const auto put = [&](const std::string& inside, const Bytes& data) { std::ofstream(root / inside, std::ios::binary).write((const char*)data.data(), (std::streamsize)data.size()); };
+	put("Songs/one.wav", test_files::wav(1, 8000, 16, Bytes(16000, 1)));
+	put(disc + "STREAM/00001.m2ts", test_files::wav(1, 8000, 16, Bytes(16000)));
+	put(disc + "STREAM/00002.m2ts", test_files::wav(1, 8000, 16, Bytes(16000)));
+	Bytes list(140);
+	const auto text = [&](size_t p, std::string_view t) { std::copy(t.begin(), t.end(), list.begin() + (ptrdiff_t)p); };
+	text(0, "MPLS0200");
+	list[11] = 40, list[15] = 100, list[47] = 2, list[51] = list[73] = 20;
+	text(52, "00002M2TS");
+	text(74, "00001M2TS");
+	list[71] = list[93] = 1, list[105] = 2, list[107] = list[121] = list[123] = 1;
+	put(disc + "PLAYLIST/00001.mpls", list);
+	put("Game/game.nsf", game_music_files::nsf({440, 660, 880}));
+	const std::string songs = "# @TITLE The Game\ngame.nsf::NSF,2,Second,0:02,,1\ngame.nsf::NSF,1,First,0:02,,1\n";
+	put("Game/game.m3u", Bytes(songs.begin(), songs.end()));
+	Library library(":memory:");
+	const int64_t id = library.add_root(root.generic_string());
+	ScanOptions options;
+	options.helper = "/nonexistent/arietta-probe";
+	scan(library, options);
+	const auto known = [&] {
+		std::string out;
+		for (const TrackRow& t : library.tracks_under(id, "")) out += std::to_string(t.id) + ":" + t.title + "/" + std::to_string(t.rating) + " ";
+		return out;
+	};
+	for (const TrackRow& t : library.tracks_under(id, "")) library.set_rating(t.id, 7);
+	const std::string before = known();
+	const auto missing = [&] { return library.gone_files().size(); };
+	for (const std::string bad : {disc + "PLAYLIST/00001.mpls", std::string("Game/game.m3u")}) {
+		SCOPED_TRACE(bad);
+		{
+			const FailingLook fails((root / bad).generic_string());
+			const ScanResult r = scan(library, options);
+			EXPECT_EQ(r.missing + r.changed + r.added + r.moved, 0u);
+			EXPECT_FALSE(r.unseen.empty());
+			EXPECT_EQ(known(), before);
+			EXPECT_EQ(missing(), 0u);
+		}
+		const ScanResult r = scan(library, options);
+		EXPECT_EQ(r.missing + r.changed + r.added + r.moved, 0u);
+		EXPECT_TRUE(r.unseen.empty());
+		EXPECT_EQ(known(), before);
 	}
 }

@@ -8,7 +8,8 @@ import QtQuick.Controls.Basic
 // the same. Several are chosen as KeyedList.qml says: to play next, or out of the queue. With the
 // pointer an entry is dragged by its grip (in place of its number under the pointer) to where it
 // is to play.
-Item {
+BrowsePage {
+    navigationViews: [list]
     readonly property string heading: qsTr("Queue")
 
     Label2 {
@@ -21,7 +22,8 @@ Item {
     Row {
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 12
+        anchors.topMargin: 12
+        anchors.rightMargin: Theme.edge
         spacing: 8
         visible: playback.queue.count > 0
         TextButton { text: qsTr("Keep as a playlist"); onClicked: ApplicationWindow.window.choosePlaylist([], 0, true) }
@@ -35,8 +37,8 @@ Item {
     KeyedList {
         id: list
         anchors.fill: parent
-        anchors.margins: 12
-        anchors.topMargin: 54
+        anchors.margins: Theme.edge - 12
+        anchors.topMargin: 58
         model: playback.queue
         name: qsTr("Queue")
         keyRole: "entryId"
@@ -85,23 +87,28 @@ Item {
             color: Theme.signal
         }
         // An entry moved by the keys stays the current one.
-        function move(index, by) {
-            if (index + by < 0 || index + by >= count) return
-            playback.moveEntry(itemAtIndex(index).entryId, index + by)
+        // (By the entry, not its place: the queue may change while a menu stands open.)
+        function move(entry, by) {
+            const index = playback.queue.values("entryId").indexOf(entry)
+            if (index < 0 || index + by < 0 || index + by >= count) return
+            playback.moveEntry(entry, index + by)
             Qt.callLater(() => list.currentIndex = index + by)
         }
-        function remove(index) {
-            playback.removeEntry(itemAtIndex(index).entryId)
+        function remove(entry) {
+            const index = playback.queue.values("entryId").indexOf(entry)
+            if (index < 0) return
+            playback.removeEntry(entry)
             Qt.callLater(() => list.currentIndex = Math.min(index, list.count - 1))
         }
         onChosen: index => playback.playEntry(currentItem.entryId)
         onMenuAsked: (index, over) => {
             const album = over.trackId ? library.albumOfTrack(over.trackId) : 0
             const person = ApplicationWindow.window.artistId(over.artist)
-            const actions = [{ text: qsTr("Play"), act: () => playback.playEntry(over.entryId) },
-                             { text: qsTr("Move up"), act: () => list.move(index, -1) },
-                             { text: qsTr("Move down"), act: () => list.move(index, 1) },
-                             { text: qsTr("Take out of the queue"), act: () => list.remove(index) }]
+            const entry = over.entryId
+            const actions = [{ text: qsTr("Play"), act: () => playback.playEntry(entry) },
+                             { text: qsTr("Move up"), act: () => list.move(entry, -1) },
+                             { text: qsTr("Move down"), act: () => list.move(entry, 1) },
+                             { text: qsTr("Take out of the queue"), act: () => list.remove(entry) }]
             if (album) actions.push({ text: qsTr("Open the album"), act: () => ApplicationWindow.window.openAlbum(album) })
             if (person) actions.push({ text: qsTr("Open the artist"), act: () => ApplicationWindow.window.openArtist(person) })
             offer(actions.concat(ApplicationWindow.window.noteDeeds(over.trackId, over.title), ApplicationWindow.window.trackLinks(over.trackId, false)), over)
@@ -110,10 +117,10 @@ Item {
             if (!currentItem) return
             if (event.key === Qt.Key_Delete && event.modifiers === Qt.NoModifier) {
                 if (many && isChosenAt(currentIndex)) list.removeChosen()
-                else list.remove(currentIndex)
+                else list.remove(currentItem.entryId)
             }
-            else if (event.key === Qt.Key_Up && event.modifiers === Qt.AltModifier) list.move(currentIndex, -1)
-            else if (event.key === Qt.Key_Down && event.modifiers === Qt.AltModifier) list.move(currentIndex, 1)
+            else if (event.key === Qt.Key_Up && event.modifiers === Qt.AltModifier) list.move(currentItem.entryId, -1)
+            else if (event.key === Qt.Key_Down && event.modifiers === Qt.AltModifier) list.move(currentItem.entryId, 1)
             else return
             event.accepted = true
         }

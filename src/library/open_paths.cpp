@@ -8,6 +8,7 @@
 #include <cmath>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "engine/cue.h"
 #include "engine/m3u.h"
@@ -42,6 +43,7 @@ struct Wanted {
 	bool station = false;
 	bool whole = true;
 	TrackRef part;
+	bool one = false;                  // the file as one track, whatever other sheets make of it
 	std::string title;                 // what a playlist or a sheet says about it
 	std::string artist, album;         // what a sheet says
 	double seconds = 0;
@@ -55,6 +57,21 @@ bool is_part(const Track& t, const TrackRef& part) {
 	if (t.subtrack != part.subtrack || (t.area == 1) != (part.area == TrackRef::Area::Multichannel)) return false;
 	const bool stretch = part.from > 0 || part.to > 0 || t.from > 0 || t.to > 0;
 	return !stretch || (std::abs(t.from - part.from) < 0.05 && std::abs(t.to - part.to) < 0.05);
+}
+
+// What of a file is wanted: of one that a sheet has as one track nothing but the file itself.
+template <typename Track>
+bool wants(const Wanted& w, const Track& t) {
+	if (w.one) return t.subtrack < 0 && t.from <= 0 && t.to <= 0;
+	return w.whole ? !t.alternate : is_part(t, w.part);
+}
+
+// The part a sheet names is as that sheet cuts it: what the library or another sheet has as this track may begin a sector or two off.
+void cut_as(QueueItem& q, const Wanted& w) {
+	q.ref.sheet = w.part.sheet;
+	if (w.whole || w.part.sheet.empty()) return;
+	q.ref.from = w.part.from;
+	q.ref.to = w.part.to;
 }
 
 std::string full_path(const std::string& path) {
@@ -114,12 +131,15 @@ struct Collector {
 	const OpenOptions& options;
 	OpenedPaths& out;
 	std::vector<Wanted> wanted;
+	std::unordered_set<std::string> left_out;          // of what is handed over: what the rest says already (all_at_once)
+	std::unordered_set<std::string> sheets_named;      // by a playlist, taken once
 
 	bool cancelled() const { return options.cancelled && options.cancelled(); }
 
-	void file(const std::string& path) {
+	void file(const std::string& path, const std::string& sheet = {}) {
 		Wanted w;
 		w.file = path;
+		w.part.sheet = sheet;
 		wanted.push_back(std::move(w));
 	}
 
@@ -159,6 +179,11 @@ struct Collector {
 				continue;
 			}
 			if (is_playlist_file(e.ref.path)) continue;       // lists of lists are not followed
+			if (is_cue_file(e.ref.path) && fs::exists(e.ref.path)) {
+				// An album kept in one file, named by its sheet: its tracks, once.
+				if (sheets_named.insert(full_path(e.ref.path)).second) sheet(full_path(e.ref.path));
+				continue;
+			}
 			std::error_code ec;
 			if (!fs::exists(e.ref.path, ec)) {
 				out.problems.emplace_back(e.ref.path, "is not there");
@@ -198,7 +223,12 @@ struct Collector {
 				continue;
 			}
 			if (tracks_in[t.file] == 1) {
-				file(full_path(t.file));
+				file(full_path(t.file), path);
+				Wanted& w = wanted.back();
+				w.one = true;
+				w.title = t.title;
+				w.artist = !t.performer.empty() ? t.performer : sheet.performer;
+				w.album = sheet.title;
 				continue;
 			}
 			Wanted w;
@@ -208,10 +238,47 @@ struct Collector {
 			w.part.subtrack = next_in[t.file]++;
 			w.part.from = t.from;
 			w.part.to = t.to;
+			w.part.sheet = path;
 			w.title = !t.title.empty() ? t.title : "Track " + std::to_string(t.number > 0 ? t.number : w.part.subtrack + 1);
 			w.artist = !t.performer.empty() ? t.performer : sheet.performer;
 			w.album = sheet.title;
 			wanted.push_back(std::move(w));
+		}
+	}
+
+	// Everything in an album's folder may be handed over at once: a sheet or a playlist that names nothing but
+	// music that comes along by itself is left out (each song was in the queue three times). Of a file that
+	// a sheet cuts into tracks the sheet is what counts, and the file is left out.
+	void all_at_once(const std::vector<std::string>& paths) {
+		std::unordered_set<std::string> music;
+		for (const std::string& given : paths)
+			if (!is_stream_url(given) && is_audio_file(given)) music.insert(full_path(given));
+		if (music.empty()) return;
+		for (const std::string& given : paths) {
+			if (is_stream_url(given)) continue;
+			const std::string path = full_path(given);
+			std::error_code ec;
+			if (is_cue_file(path) && fs::is_regular_file(path, ec)) {
+				CueSheet s;
+				if (!read_cue(path, s)) continue;
+				std::unordered_map<std::string, int> in;
+				for (const CueTrack& t : s.tracks) ++in[full_path(t.file)];
+				if (std::any_of(in.begin(), in.end(), [&](const auto& f) { return !music.count(f.first); })) continue;
+				if (std::all_of(in.begin(), in.end(), [](const auto& f) { return f.second == 1; })) left_out.insert(path);
+				else
+					for (const auto& [file, tracks] : in) left_out.insert(file);
+			}
+		}
+		for (const std::string& given : paths) {
+			if (is_stream_url(given) || !is_playlist_file(given)) continue;
+			const std::string path = full_path(given);
+			PlaylistFile list;
+			std::error_code ec;
+			if (!fs::is_regular_file(path, ec) || !read_playlist(path, list) || list.entries.empty()) continue;
+			if (std::all_of(list.entries.begin(), list.entries.end(), [&](const PlaylistFileEntry& e) {
+				    return !is_stream_url(e.ref.path) && e.ref.subtrack < 0 && e.ref.from == 0 && e.ref.to == 0 && music.count(full_path(e.ref.path));
+			    }))
+				left_out.insert(path);
 		}
 	}
 
@@ -221,6 +288,7 @@ struct Collector {
 			return;
 		}
 		const std::string path = full_path(given);
+		if (left_out.count(path)) return;
 		std::error_code ec;
 		const fs::file_status status = fs::status(path, ec);
 		if (ec || !fs::exists(status)) {
@@ -243,7 +311,8 @@ struct Collector {
 
 OpenedPaths open_paths(Library* library, const std::vector<std::string>& paths, const OpenOptions& options) {
 	OpenedPaths out;
-	Collector collect{options, out, {}};
+	Collector collect{options, out, {}, {}, {}};
+	if (paths.size() > 1) collect.all_at_once(paths);
 	for (const std::string& path : paths) {
 		if (collect.cancelled()) break;
 		collect.take(path);
@@ -296,14 +365,14 @@ OpenedPaths open_paths(Library* library, const std::vector<std::string>& paths, 
 		if (const auto rows = known.find(w.file); rows != known.end()) {
 			bool any = false;
 			for (const TrackRow& t : rows->second) {
-				const bool match = w.whole ? !t.alternate : is_part(t, w.part);
-				if (!match) continue;
+				if (!wants(w, t)) continue;
 				out.items.push_back(queue_item(t));
+				cut_as(out.items.back(), w);
 				++out.in_library;
 				any = true;
 			}
 			if (any) continue;
-			if (w.whole) {
+			if (w.whole && !w.one) {
 				// Every track of it is "the other form" of something: then that is what there is.
 				for (const TrackRow& t : rows->second) {
 					out.items.push_back(queue_item(t));
@@ -320,13 +389,19 @@ OpenedPaths open_paths(Library* library, const std::vector<std::string>& paths, 
 			}
 			bool any = false;
 			for (const TrackRecord& t : record.tracks) {
-				const bool match = w.whole ? !t.alternate : is_part(t, w.part);
-				if (!match) continue;
-				out.items.push_back(item_of(w.file, t));
+				if (!wants(w, t)) continue;
+				QueueItem q = item_of(w.file, t);
+				cut_as(q, w);
+				if (!w.whole && !w.part.sheet.empty()) {      // (cut so by another sheet as well: named as the one opened names it)
+					q.title = w.title;
+					if (!w.artist.empty()) q.artist = w.artist;
+					if (!w.album.empty()) q.album = w.album;
+				}
+				out.items.push_back(std::move(q));
 				any = true;
 			}
 			if (any) continue;
-			if (w.whole) {
+			if (w.whole && !w.one) {
 				for (const TrackRecord& t : record.tracks) out.items.push_back(item_of(w.file, t));
 				continue;
 			}
@@ -335,6 +410,7 @@ OpenedPaths open_paths(Library* library, const std::vector<std::string>& paths, 
 		// playlist that names a stretch of a file by its seconds): played as the list says.
 		QueueItem q;
 		q.ref = w.part;
+		if (w.one) q.ref.path = w.file;
 		q.title = !w.title.empty() ? w.title : stem_of_file(w.file);
 		q.artist = w.artist;
 		q.album = w.album;

@@ -7,6 +7,7 @@ import QtQuick.Controls.Basic
 Text {
     id: credit
     readonly property alias focusTarget: link
+    property alias withKeys: link.withKeys
     property bool keyed: true
     property var track: 0
     // A guest on a compilation need not have an album under their own name.

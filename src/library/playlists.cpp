@@ -25,11 +25,21 @@ std::string one_line(std::string name) {
 
 }  // namespace
 
-int64_t Library::find_playlist(const std::string& name, bool own_only) {
-	Statement s = db_.prepare(own_only ? "SELECT id FROM playlists WHERE folded = ? AND found_path IS NULL ORDER BY id LIMIT 1"
-	                                   : "SELECT id FROM playlists WHERE folded = ? ORDER BY found_path IS NOT NULL, id LIMIT 1");
-	s.bind(1, fold(one_line(name)));
-	return s.step() ? s.integer(0) : 0;
+int64_t Library::find_playlist(const std::string& name, bool own_only, int64_t* nearest) {
+	if (nearest) *nearest = 0;
+	// Names that differ in signs are two ("C" and "C#"); asked for by a name nobody has as written, it
+	// is the one that differs from it in signs alone.
+	Statement s = db_.prepare(own_only ? "SELECT id, name FROM playlists WHERE folded = ? AND found_path IS NULL ORDER BY id"
+	                                   : "SELECT id, name FROM playlists WHERE folded = ? ORDER BY found_path IS NOT NULL, id");
+	const std::string wanted = one_line(name), key = fold_keeping_signs(wanted);
+	s.bind(1, fold(wanted));
+	int64_t near = 0;
+	while (s.step()) {
+		if (fold_keeping_signs(s.text(1)) == key) return s.integer(0);
+		if (near == 0) near = s.integer(0);
+	}
+	if (nearest) *nearest = near;
+	return own_only || nearest ? 0 : near;
 }
 
 int64_t Library::add_playlist(const std::string& wanted) {
@@ -62,13 +72,14 @@ bool Library::set_playlist_rule(int64_t id, const std::string& rule, QueryError*
 	return db_.changes() > 0;
 }
 
-void Library::rename_playlist(int64_t id, const std::string& wanted) {
+bool Library::rename_playlist(int64_t id, const std::string& wanted) {
 	const std::string name = one_line(wanted);
-	if (name.empty()) return;
+	if (name.empty()) return false;
 	// Another playlist's name is not taken away from it.
 	const int64_t other = find_playlist(name, true);
-	if (other != 0 && other != id) return;
+	if (other != 0 && other != id) return false;
 	db_.prepare("UPDATE playlists SET name = ?, folded = ?, changed = ? WHERE id = ? AND found_path IS NULL").bind(1, name).bind(2, fold(name)).bind(3, now()).bind(4, id).run();
+	return db_.changes() > 0;
 }
 
 void Library::remove_playlist(int64_t id) { db_.prepare("DELETE FROM playlists WHERE id = ? AND found_path IS NULL").bind(1, id).run(); }
@@ -229,17 +240,33 @@ std::vector<PlaylistEntry> Library::playlist_entries(int64_t id) {
 	std::set<std::string> shares;
 	for (const Root& r : roots())
 		if (const std::string host = share_host(r.path); !host.empty()) shares.insert(host);
+	// Whether another song lies where an entry's was, as far as the library knows: for one whose track is gone any other that is known to
+	// be there, and for one without a track one that is called something else.
+	const auto taken = [&](const PlaylistEntry& e) {
+		TrackRow other;
+		const int64_t is = find_track(e.track.ref());
+		if (is == 0 || is == e.track.id || !track(is, other) || !other.present) return false;
+		if (e.track.id != 0) return true;
+		FileSaid was, now;
+		was.title = fold(e.track.title), was.artist = fold(e.track.artist), was.seconds = e.track.seconds;
+		now.title = fold(other.title), now.artist = fold(other.artist), now.seconds = other.seconds;
+		return was.another_song(now);
+	};
 	for (PlaylistEntry& e : out) {
 		TrackRow row;
 		if (e.track.id != 0 && track(e.track.id, row)) {
 			e.in_library = true;
 			e.there = row.present;
+			if (!row.present) e.taken = taken(e);
+			// (One that is gone while another lies at its place is kept elsewhere meanwhile: rearrange_files.)
+			if (!row.present) row.path = std::move(e.track.path);
 			e.track = std::move(row);
 		} else {
 			e.track.id = 0;
 			std::error_code ec;
 			const std::string host = share_host(e.track.path);
-			e.there = (host.empty() || shares.count(host)) && std::filesystem::exists(e.track.path, ec);
+			e.taken = taken(e);
+			e.there = !e.taken && (host.empty() || shares.count(host)) && std::filesystem::exists(e.track.path, ec);
 			// A file that was never in the library has no title but its name.
 			if (e.track.title.empty()) e.track.title = std::filesystem::path(e.track.path).stem().generic_string();
 		}
@@ -367,26 +394,34 @@ void Library::relink_playlists() {
 		std::string inside;
 		int subtrack;
 		int area;
+		FileSaid said;                 // what it was called when its track was there, or the list said
 	};
 	std::vector<Root> folders = roots();
 	std::vector<Loose> loose;
-	Statement s = db_.prepare("SELECT id, path, subtrack, area FROM playlist_items WHERE track IS NULL");
+	Statement s = db_.prepare("SELECT id, path, subtrack, area, COALESCE(title, ''), COALESCE(artist, ''), seconds FROM playlist_items WHERE track IS NULL");
 	while (s.step()) {
 		const std::string text = s.text(1);
 		const std::string_view path = text;
 		for (const Root& root : folders) {
 			const std::string_view base = root.path == "/" ? std::string_view() : std::string_view(root.path);
 			if (path.size() <= base.size() + 1 || path.compare(0, base.size(), base) != 0 || path[base.size()] != '/') continue;
-			loose.push_back({s.integer(0), root.id, std::string(path.substr(base.size() + 1)), (int)s.integer(2), s.integer(3) == 1 ? 1 : 0});
+			loose.push_back({s.integer(0), root.id, std::string(path.substr(base.size() + 1)), (int)s.integer(2), s.integer(3) == 1 ? 1 : 0, {}});
+			loose.back().said.title = fold(s.text(4));
+			loose.back().said.artist = fold(s.text(5));
+			loose.back().said.seconds = s.real(6);
 		}
 	}
-	Statement find = db_.prepare("SELECT t.id FROM files f JOIN tracks t ON t.file = f.id WHERE f.root = ?1 AND f.path = ?2 AND t.subtrack = ?3 AND t.area = ?4 LIMIT 1");
+	Statement find = db_.prepare("SELECT t.id, t.title, COALESCE(t.artist, ''), t.seconds FROM files f JOIN tracks t ON t.file = f.id WHERE f.root = ?1 AND f.path = ?2 AND t.subtrack = ?3 AND t.area = ?4 LIMIT 1");
 	Statement link = db_.prepare("UPDATE playlist_items SET track = ? WHERE id = ? AND track IS NULL");
 	Statement name = db_.prepare("UPDATE playlist_items SET path = (SELECT (CASE WHEN r.path = '/' THEN '' ELSE r.path END) || '/' || ?2 FROM roots r WHERE r.id = ?3) WHERE id = ?1");
 	for (const Loose& l : loose) {
 		const auto known = [&](const std::string& inside) {
 			find.bind(1, l.root).bind(2, inside).bind(3, (int64_t)l.subtrack).bind(4, (int64_t)l.area);
-			const int64_t track = find.step() ? find.integer(0) : 0;
+			int64_t track = find.step() ? find.integer(0) : 0;
+			// (Another song has the name since: the entry's own may come back.)
+			FileSaid is;
+			if (track != 0) is.title = fold(find.text(1)), is.artist = fold(find.text(2)), is.seconds = find.real(3);
+			if (track != 0 && l.said.another_song(is)) track = 0;
 			find.reset();
 			return track;
 		};

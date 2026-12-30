@@ -7,6 +7,7 @@ Rectangle {
     id: field
     property alias text: input.text
     property string hint
+    property string name: hint         // for a screen reader, where the hint does not say enough
     property bool secret: false        // what is typed is not shown (a password)
     property bool clearable: false     // a search or a filter: an "×" empties it, and so does Escape
     signal accepted()
@@ -29,7 +30,7 @@ Rectangle {
         id: input
         activeFocusOnTab: true
         echoMode: field.secret ? TextInput.Password : TextInput.Normal
-        Accessible.name: field.hint
+        Accessible.name: field.name
         anchors.fill: parent
         anchors.leftMargin: 12
         anchors.rightMargin: clear.visible ? clear.width + 10 : 12

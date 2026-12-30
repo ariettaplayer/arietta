@@ -20,7 +20,8 @@ class QQmlEngine;
 // languages that Arietta has, else English). A change is seen at once: the engine is asked to
 // look up every word again (QQmlEngine::retranslate).
 //
-// What the engine says (the path line, the player's notices, the reports) is not translated yet.
+// The signal path is made into the window's words from the engine's facts (path_words.h). What else the engine says
+// (the player's notices, the reports) is not translated yet.
 class Languages : public QObject {
 	Q_OBJECT
 	// [{ code, name }]: the languages Arietta has, each named in itself ("Deutsch"), English first.

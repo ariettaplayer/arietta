@@ -11,6 +11,8 @@
 // two channels are mixed to left and right, and DSD is brought down by the same road in a
 // cheap way that is good enough to look at (a filter over the bits to an eighth of the rate,
 // then the halvings). Nobody hears this copy.
+// Of a stream at 64 kHz and more, and of DSD, a second one is kept before the last halvings, which has what lies above 20 kHz
+// as well (whole to 40 kHz from 88.2 kHz up): for the pictures that show the frequencies themselves.
 // DSD is looked at 6 dB up, its reference level (half of what the bits can carry) at PCM full scale,
 // as most players and DACs make it PCM: at 0 dB its pictures and meters were 6 dB fainter than
 // the same music as PCM.
@@ -69,15 +71,21 @@ public:
 	double rate() const { return rate_; }
 	// How much later a sound is in what comes out than in what went in.
 	double delay_seconds() const { return delay_; }
-	// `bytes` of the stream (whole frames). Appends as many samples to `left` as to `right`.
-	void run(const uint8_t* data, size_t bytes, std::vector<float>& left, std::vector<float>& right);
+	// The same of the second copy, the wide one. 0: there is none, the first has all there is.
+	double wide_rate() const { return wide_rate_; }
+	double wide_delay_seconds() const { return wide_delay_; }
+	// `bytes` of the stream (whole frames). Appends as many samples to `left` as to `right`, and to the wide two.
+	void run(const uint8_t* data, size_t bytes, std::vector<float>& left, std::vector<float>& right,
+	         std::vector<float>* wide_left = nullptr, std::vector<float>* wide_right = nullptr);
 	void reset();
-	// The rate a stream of this format is looked at with.
+	// The rate a stream of this format is looked at with, and that of its wide copy (0: none).
 	static double rate_for(const AudioFormat& fmt);
+	static double wide_rate_for(const AudioFormat& fmt);
 
 private:
 	AudioFormat fmt_;
-	double rate_ = 0, delay_ = 0;
+	double rate_ = 0, delay_ = 0, wide_rate_ = 0, wide_delay_ = 0;
+	size_t wide_after_ = 0;                     // how many halvings come before the wide copy
 	std::vector<float> mix_;                    // [2 x channels]: what of each channel goes left, right
 	std::vector<std::vector<Halver>> halvers_;  // [stage][left, right]
 	std::vector<float> a_[2], b_[2];            // work
@@ -96,6 +104,8 @@ struct TapMoment {
 	double rate = 0;         // samples a second of the copy
 	double heard = 0;        // the sample of the stretch that is being heard now (it has a fraction)
 	int64_t have = 0;        // how many samples of the stretch there are: up to here one can look
+	double wide_rate = 0;    // the same of the copy that has what lies above 20 kHz too (the first one again where there is
+	double wide_heard = 0;   // no other): Tap::read_wide()
 	bool paused = false;
 	bool dsd = false;        // the stream is DSD (the copy is a picture of it all the same)
 };
@@ -121,6 +131,7 @@ public:
 	// stretch began, behind what there is, forgotten since) it is silence. False if the stretch
 	// is not the one that is kept any more.
 	bool read(uint64_t stretch, int64_t from, size_t count, float* left, float* right) const;
+	bool read_wide(uint64_t stretch, int64_t from, size_t count, float* left, float* right) const;
 
 	// The writer's side (TapOutput, in the player's thread). `who`: the writer; one tap may be
 	// handed from an output to the next, and only the one whose stream began last is listened to
@@ -147,19 +158,24 @@ private:
 	AudioFormat fmt_;
 	bool open_ = false, paused_ = false;
 	std::unique_ptr<TapFeed> feed_;
-	std::vector<float> left_, right_;           // rings
-	std::vector<float> new_left_, new_right_;
+	struct Ring {
+		std::vector<float> left, right, fresh[2];
+		size_t size = 0;
+		int64_t have = 0;                       // of the stretch
+		void begin(size_t samples);
+		void put();                             // takes in what is fresh
+		void read(bool is, int64_t from, size_t count, float* l, float* r) const;
+	};
+	Ring copy_, wide_;                          // (wide: of no size where there is no such copy)
 	std::unique_ptr<uint8_t[]> raw_;            // ring of the bytes written lately, whole frames
 	size_t raw_size_ = 0;                       // a whole number of frames
 	size_t raw_allocated_ = 0;                  // bytes behind raw_
 	uint64_t raw_have_ = 0;                     // bytes written since the stream began or was cut
 	double raw_at_ = 0;                         // second of the stream of the first of those
-	size_t size_ = 0;                           // of the rings
 	uint64_t stretch_ = 0;
 	static std::atomic<uint64_t> stretches_;
 	bool started_ = false;                      // the stretch has its beginning
 	double start_ = 0;                          // seconds of the stream at which the stretch begins
-	int64_t have_ = 0;
 	// The place between reports: the output counts in steps (a device takes audio by the
 	// buffer), so the furthest it has been ahead of the reader's clock lately is where it is.
 	struct Seen {
@@ -202,10 +218,14 @@ public:
 	std::string moved() const override { return inner_->moved(); }
 	double steady_after() const override { return inner_->steady_after(); }
 	void now_heard(const Heard& h) override { inner_->now_heard(h); }
+	Tracks tracks() const override { return inner_->tracks(); }
+	void comes_next(uint64_t at, const Coming& c) override { inner_->comes_next(at, c); }
 	DeviceCaps capabilities() const override { return inner_->capabilities(); }
 	bool failed() const override { return inner_->failed(); }
 	std::string last_error() const override { return inner_->last_error(); }
 	bool can_retry() const override { return inner_->can_retry(); }
+	bool another_form() const override { return inner_->another_form(); }
+	bool same_again() const override { return inner_->same_again(); }
 	bool set_gain(double linear) override { return inner_->set_gain(linear); }
 	void begin_softly() override { inner_->begin_softly(); }
 	OutputPath path() const override { return inner_->path(); }

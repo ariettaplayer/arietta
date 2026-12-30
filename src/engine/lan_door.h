@@ -55,10 +55,12 @@ private:
 		std::thread thread;
 		std::string from;              // the address of who came
 		std::atomic<bool> done{false};
+		std::atomic<bool> leave{false};      // what it waits for on the network is given up (net::GiveUp)
+		std::shared_ptr<Entry> entry;        // whose handler it runs
 	};
 	LanDoor() = default;
 	void serve();
-	void take(net::Stream connection);
+	void take(net::Stream connection, Call& call);
 
 	net::Listener listener_;
 	uint16_t port_ = 0;

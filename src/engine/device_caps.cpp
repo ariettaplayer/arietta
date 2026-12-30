@@ -104,6 +104,16 @@ DeviceCaps DeviceCaps::for_audio(unsigned bits, uint32_t channels_) const {
 	return left;
 }
 
+bool takes_as_it_is(const DeviceCaps& device, const AudioFormat& audio) {
+	if (audio.kind == SampleKind::Coded || (audio.kind == SampleKind::PCM && floating_pcm(audio.pcm))) return false;
+	if (fit_layout(audio, device).how == LayoutPlan::How::NoFit || (device.channels != 0 && device.layouts.empty() && audio.channels > device.channels)) return false;
+	const auto has = [&](const std::vector<uint32_t>& rates) { return std::find(rates.begin(), rates.end(), audio.rate) != rates.end(); };
+	if (audio.kind == SampleKind::DSD) return has(device.dsd_rates);
+	if (device.max_bits != 0 && audio.bits > device.max_bits) return false;
+	const DeviceCaps fits = device.for_audio(audio.bits, audio.channels);
+	return has(fits.rates) && (fits.max_bits == 0 || audio.bits <= fits.max_bits);
+}
+
 PlaybackPlan plan_playback(const AudioFormat& source, const DeviceCaps& caps) {
 	PlaybackPlan plan;
 	uint32_t pcm_rate = source.rate;
@@ -117,7 +127,8 @@ PlaybackPlan plan_playback(const AudioFormat& source, const DeviceCaps& caps) {
 		// The converter makes rates of DSD rate / 16, / 32, ...; it prefers the highest up to 192 kHz.
 		// Take the highest of those the device has. If it has none, convert as usual and resample.
 		uint32_t usual = source.rate / 16;
-		while (usual > 192000 && usual % 2 == 0) usual /= 2;
+		const uint32_t most = caps.most_from_dsd ? std::min<uint32_t>(caps.most_from_dsd, 192000) : 192000;
+		while (usual > most && usual % 2 == 0) usual /= 2;
 		for (uint32_t r = usual; r >= 32000 && plan.dsd_pcm_rate == 0; r /= 2) {
 			if (std::find(caps.rates.begin(), caps.rates.end(), r) != caps.rates.end()) plan.dsd_pcm_rate = r;
 			if (r % 2 != 0) break;
@@ -128,7 +139,10 @@ PlaybackPlan plan_playback(const AudioFormat& source, const DeviceCaps& caps) {
 		pcm_bits = significant_bits(source);
 	}
 	const uint32_t rate = best_rate(pcm_rate, caps.rates);
-	if (rate != 0 && rate != pcm_rate) plan.rate = rate;
+	if (rate != 0 && rate != pcm_rate) {
+		plan.rate = rate;
+		pcm_bits = std::max(pcm_bits, 24u);        // the resampler's output is float: known here, the output is not opened a second time for it
+	}
 	if (caps.max_bits != 0 && caps.max_bits < pcm_bits) plan.bits = caps.max_bits;
 	return plan;
 }

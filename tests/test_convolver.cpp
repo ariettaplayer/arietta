@@ -492,6 +492,22 @@ TEST(Correction, TheFiltersOwnDelayIsTakenOut) {
 	EXPECT_EQ(loudest[1], click + 3);                    // and the three samples between the channels are kept
 }
 
+// A channel with nothing in it, or with nothing but noise far below the others, has no loudest point to go by.
+TEST(Correction, ASilentChannelDoesNotSayTheDelay) {
+	std::vector<double> h(2001, 0.0), silent(2001, 0.0), hiss(2001, 0.0);
+	h[1000] = 0.8;
+	h[1003] = 0.1;
+	hiss[7] = 0.8 * 1e-4;
+	int n = 0;
+	for (const auto& other : {silent, hiss}) {
+		const auto c = std::make_shared<Correction>();
+		ASSERT_TRUE(read_correction({filter_file("Quiet-" + std::to_string(n++) + ".wav", 44100, {h, other})}, *c));
+		const auto ready = c->ready(44100);
+		ASSERT_TRUE(ready);
+		EXPECT_EQ(ready->plan->delay, 1000u);
+	}
+}
+
 TEST(Correction, TheEndWhereNothingIsLeftIsLeftOut) {
 	std::vector<double> h(50000, 0.0);
 	h[0] = 0.7;

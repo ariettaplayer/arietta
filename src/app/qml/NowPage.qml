@@ -4,14 +4,15 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-// What plays, large: the cover, the track, the way of its samples from the file to the device
-// step by step, and what comes next; or, where the song has words, its words, with the line
+// What plays, large: the cover, the track and what comes next, and beside them the way of its samples
+// from the file to the device step by step; or, where the song has words, its words, with the line
 // being sung lit where somebody wrote the times down.
 Item {
     id: page
     readonly property string heading: qsTr("Now playing")
-    signal albumOpened(var albumId)
     readonly property bool something: playback.playing || playback.waiting
+    // What is shown is from the CD in the drive, which has a page of its own.
+    readonly property bool discHere: playback.discId.length > 0 && playback.discId === discs.discId
     // The words are shown if the listener chose them and the song has some.
     property bool wordsChosen: playback.setting("lyricsShown", false) === true
     readonly property bool hasWords: playback.lyrics.length > 0
@@ -31,47 +32,54 @@ Item {
         font.weight: Font.Light
     }
 
-    // A uniform tint from the average cover colour. A slow fade bands on wide displays.
-    Image {
+    // The cover and the track on the left, what comes next under them; on the right, in a panel of its
+    // own, the way of the samples to the device or the song's words: as wide for the one as for the other, so
+    // that nothing moves when one goes from this to that.
+    readonly property real beside: Math.round(Math.max(270, Math.min(width * 0.38, 640)))
+    readonly property int edge: height < 480 ? 16 : 28
+
+    Item {
+        id: stage
         anchors.fill: parent
-        source: Theme.artTint && page.something && playback.cover.startsWith("image://cover/") ? playback.cover : ""
-        sourceSize: Qt.size(1, 1)
-        asynchronous: true
-        opacity: 0.12
-    }
-    RowLayout {
-        anchors.fill: parent
-        anchors.margins: 28
-        spacing: 32
+        anchors.margins: page.edge
+        anchors.rightMargin: page.beside + page.edge
         visible: page.something
 
-        // The cover, as large as the page allows.
+        // The cover, as large as there is room beside the track's names.
         Cover {
             id: cover
-            readonly property real side: Math.max(160, Math.min(page.height - 56, page.width * 0.47, 800))
-            Layout.preferredWidth: side
-            Layout.preferredHeight: side
-            Layout.alignment: Qt.AlignTop
+            readonly property real side: Math.floor(Math.max(120, Math.min(titles.height, stage.width * (stage.width < 480 ? 0.52 : 0.58), 960)))
+            width: side
+            height: side
+            anchors.verticalCenter: titles.verticalCenter
             source: playback.cover
             name: playback.albumTitle.length > 0 ? playback.albumTitle : playback.title
-            // (Tab goes to the album's name below, which does the same.)
+            // (Tab goes to the album's name beside it, which does the same.)
             Press {
                 keyed: false
-                enabled: playback.albumId > 0
-                name: qsTr("Open the album")
-                onActivated: page.albumOpened(playback.albumId)
+                enabled: playback.albumId > 0 || page.discHere
+                name: page.discHere ? qsTr("Open the CD") : qsTr("Open the album")
+                onActivated: ApplicationWindow.window.openPlayed()
             }
         }
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 0
-
-            // The track: it stays where it is, whatever is shown under it.
+        // The track, in the middle beside its cover. (It scrolls where a long note has no room.)
+        Flickable {
+            id: titles
+            anchors.left: cover.right
+            anchors.leftMargin: Math.max(16, Math.min(40, stage.width * 0.04))
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: next.top
+            anchors.bottomMargin: next.visible ? (page.height < 480 ? 12 : 24) : 0
+            contentHeight: Math.max(height, names.implicitHeight)
+            clip: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             ColumnLayout {
-                Layout.fillWidth: true
-                Layout.rightMargin: 12
+                id: names
+                width: titles.width - 8
+                y: Math.max(0, (titles.height - implicitHeight) / 2)
                 spacing: 6
 
                 Text {
@@ -79,19 +87,25 @@ Item {
                     Layout.fillWidth: true
                     text: playback.title
                     color: Theme.paper
-                    font.pixelSize: page.height < 500 ? Theme.large : Theme.huge
-                    font.weight: Font.Medium
+                    // As large as the page is, and smaller the more there is of it.
+                    readonly property real most: Math.max(22, Math.min(page.width * 0.034, page.height * 0.075, 68))
+                    font.pixelSize: Math.round(Math.max(20, most * (text.length > 60 ? 0.55 : text.length > 32 ? 0.68 : text.length > 16 ? 0.82 : 1)))
+                    font.weight: Font.Bold
+                    lineHeight: 1.05
                     wrapMode: Text.Wrap
-                    maximumLineCount: 3
+                    maximumLineCount: 4
                     elide: Text.ElideRight
                 }
                 ArtistLink {
                     Layout.fillWidth: true
+                    Layout.topMargin: 4
                     visible: text.length > 0
                     text: playback.artist
                     track: playback.trackId
                     ink: Theme.paper
-                    font.pixelSize: Theme.normal + 3
+                    font.pixelSize: page.height < 480 ? Theme.normal + 1 : page.width > 1500 ? Theme.normal + 8 : Theme.normal + 4
+                    wrapMode: Text.Wrap
+                    maximumLineCount: page.height < 480 ? 1 : 2
                     elide: Text.ElideRight
                 }
                 Text {
@@ -100,13 +114,15 @@ Item {
                     visible: playback.albumTitle.length > 0
                     text: playback.albumTitle
                     color: albumArea.containsMouse ? Theme.signal : Theme.dim
-                    font.pixelSize: Theme.normal + 1
+                    font.pixelSize: page.height < 480 ? Theme.normal : page.width > 1500 ? Theme.normal + 4 : Theme.normal + 1
+                    wrapMode: Text.Wrap
+                    maximumLineCount: page.height < 480 ? 1 : 2
                     elide: Text.ElideRight
                     Press {
                         id: albumArea
-                        enabled: playback.albumId > 0
-                        name: qsTr("Open the album %1").arg(playback.albumTitle)
-                        onActivated: page.albumOpened(playback.albumId)
+                        enabled: playback.albumId > 0 || page.discHere
+                        name: (page.discHere ? qsTr("Open the CD %1") : qsTr("Open the album %1")).arg(playback.albumTitle)
+                        onActivated: ApplicationWindow.window.openPlayed()
                     }
                 }
 
@@ -198,50 +214,137 @@ Item {
                         }
                     }
                 }
+            }
+        }
 
-                // What is shown below: the way to the device, or the song's words where it has some.
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 22
-                    Layout.bottomMargin: 6
-                    spacing: 22
-                    Label2 {
-                        text: qsTr("Signal path")
-                        caps: true
-                        color: !page.showWords ? Theme.signal : wayArea.containsMouse ? Theme.paper : Theme.dim
-                        Accessible.ignored: true
+        // What comes next: as many cards as fit.
+        Column {
+            id: next
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            visible: nextList.count > 0
+            height: visible ? implicitHeight : 0
+            spacing: 10
+            Label2 {
+                width: parent.width
+                text: playback.stopAfter ? qsTr("Next (after a stop: this track is the last for now)") : qsTr("Next")
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                caps: true
+                color: Theme.signal
+            }
+            Row {
+                id: cards
+                spacing: 10
+                readonly property int most: Math.max(1, Math.min(5, Math.floor((next.width + spacing) / (page.width > 1500 ? 230 : 160))))
+                readonly property real wide: Math.min(page.width > 1500 ? 380 : 260, Math.floor((next.width + spacing) / Math.min(most, Math.max(1, nextList.count)) - spacing))
+                Repeater {
+                    id: nextList
+                    model: page.coming()
+                    Rectangle {
+                        id: card
+                        required property var modelData
+                        required property int index
+                        visible: index < cards.most
+                        width: cards.wide
+                        height: 56
+                        color: nextArea.containsMouse ? Theme.raised : Theme.panel
+                        Column {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.margins: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 3
+                            Text {
+                                textFormat: Text.PlainText
+                                Accessible.ignored: true
+                                width: parent.width
+                                text: card.modelData.title
+                                color: Theme.paper
+                                font.pixelSize: Theme.normal
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                Accessible.ignored: true
+                                width: parent.width
+                                visible: text.length > 0
+                                text: card.modelData.artist
+                                color: Theme.dim
+                                font.pixelSize: Theme.small
+                                elide: Text.ElideRight
+                            }
+                        }
                         Press {
-                            id: wayArea
-                            anchors.margins: -6
-                            ring: 4
-                            role: Accessible.PageTab
-                            checkable: true
-                            checked: !page.showWords
-                            onActivated: page.chooseWords(false)
+                            id: nextArea
+                            name: qsTr("Play %1").arg(card.modelData.title + (card.modelData.artist.length > 0 ? ", " + card.modelData.artist : ""))
+                            onActivated: playback.playEntry(card.modelData.entry)
                         }
                     }
-                    Label2 {
-                        visible: page.hasWords || page.canLookUp
-                        text: qsTr("Lyrics")
-                        caps: true
-                        color: page.showWords ? Theme.signal : wordsArea.containsMouse ? Theme.paper : Theme.dim
-                        Accessible.ignored: true
-                        Press {
-                            id: wordsArea
-                            anchors.margins: -6
-                            ring: 4
-                            role: Accessible.PageTab
-                            checkable: true
-                            checked: page.showWords
-                            onActivated: page.chooseWords(true)
-                        }
-                    }
-                    Item { Layout.fillWidth: true }
                 }
             }
+        }
+    }
 
-            // The way to the device: the file, each thing Arietta does to its samples, and what
-            // becomes of them from there. With nothing in between, the two bars are lit.
+    Rectangle {
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        objectName: "besideTrack"
+        width: page.beside
+        visible: page.something
+        color: Theme.deep
+        Rectangle { width: 1; height: parent.height; color: Theme.line }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: page.edge
+            anchors.leftMargin: page.edge + 1
+            anchors.rightMargin: page.edge - 8
+            spacing: 0
+
+            // What the panel shows: the way to the device, or the song's words where it has some.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.bottomMargin: page.height < 480 ? 12 : 22
+                spacing: 22
+                Label2 {
+                    text: qsTr("Signal path")
+                    caps: true
+                    color: !page.showWords ? Theme.signal : wayArea.containsMouse ? Theme.paper : Theme.dim
+                    Accessible.ignored: true
+                    Press {
+                        id: wayArea
+                        anchors.margins: -6
+                        ring: 4
+                        role: Accessible.PageTab
+                        checkable: true
+                        checked: !page.showWords
+                        onActivated: page.chooseWords(false)
+                    }
+                }
+                Label2 {
+                    visible: page.hasWords || page.canLookUp
+                    text: qsTr("Lyrics")
+                    caps: true
+                    color: page.showWords ? Theme.signal : wordsArea.containsMouse ? Theme.paper : Theme.dim
+                    Accessible.ignored: true
+                    Press {
+                        id: wordsArea
+                        anchors.margins: -6
+                        ring: 4
+                        role: Accessible.PageTab
+                        checkable: true
+                        checked: page.showWords
+                        onActivated: page.chooseWords(true)
+                    }
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            // The way to the device: the file, each thing Arietta does to its samples, and what becomes of
+            // them from there. The line through it is lit where nothing changes them.
             Flickable {
                 id: flick
                 Layout.fillWidth: true
@@ -254,7 +357,10 @@ Item {
                 ColumnLayout {
                     id: column
                     width: flick.width - 12
-                    spacing: 6
+                    spacing: 0
+                    // How far the steps stand apart: as far as the panel has room for, a long way closer.
+                    readonly property int air: Math.round(Math.max(12, Math.min(way.count > 5 ? 18 : way.count > 3 ? 30 : 72, page.height * (way.count > 3 ? 0.045 : 0.09))))
+                    readonly property bool wide: page.width > 1500
 
                     Label2 {
                         visible: !playback.playing
@@ -263,46 +369,48 @@ Item {
                         text: qsTr("Shown while it plays: the output is only opened then.")
                     }
                     Repeater {
+                        id: way
                         model: playback.playing ? page.steps() : []
                         RowLayout {
                             id: step
                             required property var modelData
                             required property int index
                             Layout.fillWidth: true
-                            spacing: 14
-                            // The line of the chain, with a mark at each step.
+                            spacing: page.height < 480 ? 12 : 18
+                            // The line, with a mark at each step: the file's and the device's squares, a bar for what
+                            // is done between them.
                             Item {
-                                Layout.preferredWidth: 12
+                                Layout.preferredWidth: 14
                                 Layout.fillHeight: true
                                 Rectangle {
-                                    x: 5
-                                    width: 2
-                                    y: step.index === 0 ? 14 : 0
-                                    height: step.modelData.last ? 14 : parent.height - y
-                                    color: Theme.line
+                                    x: 6
+                                    width: playback.bitPerfect ? 3 : 2
+                                    y: step.index === 0 ? 8 : 0
+                                    height: step.modelData.last ? 8 : parent.height - y
+                                    color: playback.bitPerfect ? Theme.signal : Theme.faint
+                                    opacity: playback.bitPerfect ? 1 : 0.55
                                 }
                                 Rectangle {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    y: 14 - height / 2
-                                    width: step.modelData.kind === "stage" ? 8 : 12
-                                    height: width
-                                    radius: width / 2
-                                    color: step.modelData.kind === "device" ? (playback.bitPerfect ? Theme.signal : Theme.faint) : step.modelData.kind === "stage" ? Theme.dim : Theme.paper
+                                    readonly property bool stage: step.modelData.kind === "stage"
+                                    x: 0
+                                    y: 8 - height / 2
+                                    width: 14
+                                    height: stage ? 4 : 14
+                                    color: step.modelData.kind === "device" ? (playback.bitPerfect ? Theme.signal : Theme.faint) : stage ? Theme.dim : Theme.paper
                                 }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                Layout.topMargin: 5
-                                Layout.bottomMargin: 9
-                                spacing: 2
+                                Layout.bottomMargin: step.modelData.last ? 0 : column.air
+                                spacing: 5
                                 Label2 { text: step.modelData.label; caps: true; color: Theme.dim }
                                 Text {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
-                                    text: step.modelData.text
+                                    text: step.modelData.text.replace(/(\d) (MHz|kHz|Hz|dB|ch|Kan|kan|bits|Bit|bita)(?![a-z])/g, "$1\u00a0$2")      // (a number stays with its unit)
                                     color: stepArea.containsMouse ? Theme.signal : step.modelData.kind === "device" && !playback.bitPerfect ? Theme.dim : Theme.paper
                                     font.family: Theme.face
-                                    font.pixelSize: Theme.normal
+                                    font.pixelSize: column.wide ? Theme.normal + 5 : page.height < 480 ? Theme.normal : Theme.normal + 2
                                     wrapMode: Text.Wrap
                                     // A step leads to the setting behind it (the equaliser, Settings' Sound or
                                     // Output, the album of the file).
@@ -326,50 +434,37 @@ Item {
                     Text {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
-                        Layout.topMargin: 6
-                        Layout.leftMargin: 26
+                        Layout.topMargin: 20
+                        Layout.leftMargin: page.height < 480 ? 26 : 32
                         visible: playback.playing && text.length > 0
                         text: playback.exactWhy
                         color: playback.bitPerfect ? Theme.paper : Theme.dim
-                        font.pixelSize: Theme.small
+                        font.pixelSize: Theme.small + 1
+                        lineHeight: 1.25
                         wrapMode: Text.Wrap
                     }
-
-                    // What comes next.
-                    Label2 {
-                        Layout.topMargin: 22
-                        visible: nextList.count > 0
-                        text: playback.stopAfter ? qsTr("Next (after a stop: this track is the last for now)") : qsTr("Next")
-                        caps: true
-                        color: Theme.signal
-                    }
-                    Repeater {
-                        id: nextList
-                        model: page.coming()
-                        Rectangle {
-                            id: row
-                            required property var modelData
+                    // Where the way is the one reason, and the same device taken directly gets the file as it is.
+                    ColumnLayout {
+                        id: straight
+                        Layout.fillWidth: true
+                        Layout.topMargin: 10
+                        Layout.leftMargin: page.height < 480 ? 26 : 32
+                        spacing: 6
+                        visible: playback.straight.name !== undefined
+                        TextButton {
+                            objectName: "straight"
+                            Layout.maximumWidth: straight.width
+                            text: qsTr("Play straight to it")
+                            description: note.text
+                            shownWith: straight                // (that it will be louder is seen before it is pressed)
+                            onClicked: playback.goStraight()
+                        }
+                        Label2 {
+                            id: note
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            color: nextArea.containsMouse ? Theme.raised : "transparent"
-                            Text {
-                                textFormat: Text.PlainText
-                                Accessible.ignored: true
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.leftMargin: 6
-                                anchors.rightMargin: 6
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: row.modelData.title + (row.modelData.artist.length > 0 ? "   ·   " + row.modelData.artist : "")
-                                color: Theme.dim
-                                font.pixelSize: Theme.normal
-                                elide: Text.ElideRight
-                            }
-                            Press {
-                                id: nextArea
-                                name: qsTr("Play %1").arg(row.modelData.title + (row.modelData.artist.length > 0 ? ", " + row.modelData.artist : ""))
-                                onActivated: playback.playEntry(row.modelData.entry)
-                            }
+                            text: playback.straight.louder ? qsTr("%1 then gets exactly what is in the file, and other programs cannot use it meanwhile. It will be louder, since your system turns it down now: playback pauses first.").arg(playback.straight.name ?? "")
+                                                           : qsTr("%1 then gets exactly what is in the file. Other programs cannot use it meanwhile.").arg(playback.straight.name ?? "")
+                            wrapMode: Text.Wrap
                         }
                     }
                 }
@@ -410,7 +505,7 @@ Item {
                     Label2 {
                         Layout.fillWidth: true
                         text: qsTr("This asks LRCLIB, a free collection of song words on the internet, with the song's title, artist, album and length, and nothing else. What is found is kept by Arietta, not written into the files.")
-                        color: Theme.faint
+                        color: Theme.dim
                         wrapMode: Text.Wrap
                     }
                     Label2 {
@@ -436,6 +531,29 @@ Item {
                 // The second the line being sung is sung at: two lines at one time (the words and their translation) are lit together.
                 readonly property real sungAt: playback.lyricsTimed && playback.lyricLine >= 0 && playback.lyricLine < count ? playback.lyrics[playback.lyricLine].at : -1
                 property bool held: false
+                objectName: "words"
+                // With the keys on them they are moved by the arrows, a page at a time and to either end.
+                activeFocusOnTab: visible
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Lyrics")
+                Accessible.focusable: true
+                Ring { shown: words.activeFocus }
+                Keys.onPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return
+                    const least = originY, most = originY + Math.max(0, contentHeight - height)
+                    const to = { [Qt.Key_Up]: contentY - 60, [Qt.Key_Down]: contentY + 60, [Qt.Key_PageUp]: contentY - height * 0.9,
+                                 [Qt.Key_PageDown]: contentY + height * 0.9, [Qt.Key_Home]: least, [Qt.Key_End]: most }[event.key]
+                    if (to === undefined) return
+                    event.accepted = true
+                    held = true
+                    letGo.restart()
+                    contentY = Math.max(least, Math.min(most, to))
+                }
+                // The keys on one of the buttons under the last line: left where they are seen.
+                function footHasKeys() {
+                    for (let i = Window.activeFocusItem; i; i = i.parent) if (i === footerItem) return true
+                    return false
+                }
                 header: Item { width: 1; height: 4 }
                 footer: Column {
                     width: words.width - 12
@@ -495,6 +613,8 @@ Item {
                     width: words.width - 12
                     // A line with nothing to sing is a breath between two verses.
                     height: line.modelData.text.length > 0 ? lineText.implicitHeight + 10 : 14
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: line.modelData.text || qsTr("Lyrics")
                     Rectangle {
                         anchors.fill: parent
                         visible: lineArea.containsMouse && line.modelData.at >= 0
@@ -503,6 +623,7 @@ Item {
                     Text {
                         textFormat: Text.PlainText
                         id: lineText
+                        Accessible.ignored: true
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.leftMargin: 6
@@ -519,7 +640,7 @@ Item {
                         id: lineArea
                         anchors.fill: parent
                         hoverEnabled: true
-                        enabled: line.modelData.at >= 0 && playback.playing
+                        enabled: line.modelData.at >= 0 && (playback.playing || playback.waiting)
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             words.held = false
@@ -551,7 +672,7 @@ Item {
                     }
                 }
                 function follow() {
-                    if (held) return
+                    if (held || footHasKeys()) return
                     currentIndex = playback.lyricsTimed && playback.lyricLine < count ? playback.lyricLine : -1
                 }
                 onVisibleChanged: follow()
@@ -566,7 +687,7 @@ Item {
 
     // The steps of the way: the file, the stages, the device.
     function steps() {
-        const list = [{ kind: "file", stage: "file", label: qsTr("the file"), text: playback.sourceText, last: false }]
+        const list = [{ kind: "file", stage: "file", label: qsTr("the file"), text: playback.sourceWords, last: false }]
         const stages = playback.pathStages
         const kinds = playback.pathKinds
         for (let i = 0; i < stages.length; ++i) list.push({ kind: "stage", stage: kinds[i] || "", label: qsTr("Arietta"), text: stages[i], last: false })
@@ -584,7 +705,7 @@ Item {
     // Where a step of the way leads (as Roon's signal path does): to the setting behind it, by the
     // kind the engine names (Processor::kind), never by its words. "" where it leads nowhere.
     function leadOf(stage) {
-        if (stage === "file") return playback.albumId > 0 ? "album" : ""
+        if (stage === "file") return playback.albumId > 0 ? "album" : page.discHere ? "disc" : ""
         if (stage === "eq") return "eq"
         if (["level", "crossfeed", "mono", "correction", "speed", "crossfade", "deemphasis", "downmix"].indexOf(stage) >= 0) return "sound"
         if (["resample", "to-dsd", "dsd-to-pcm", "dither", "arrange", "device"].indexOf(stage) >= 0) return "output"
@@ -592,12 +713,12 @@ Item {
     }
     function follow(stage) {
         const lead = leadOf(stage)
-        if (lead === "album") ApplicationWindow.window.openAlbum(playback.albumId)
+        if (lead === "album" || lead === "disc") ApplicationWindow.window.openPlayed()
         else if (lead === "eq") ApplicationWindow.window.openEq()
         else if (lead.length > 0) ApplicationWindow.window.showSettings(lead)
     }
     function leadWords(lead) {
-        return lead === "album" ? qsTr("Opens the album") : lead === "eq" ? qsTr("Opens the equaliser")
+        return lead === "album" ? qsTr("Opens the album") : lead === "disc" ? qsTr("Opens the CD") : lead === "eq" ? qsTr("Opens the equaliser")
              : lead === "sound" ? qsTr("Opens Settings, Sound") : lead === "output" ? qsTr("Opens Settings, Output") : ""
     }
     // The five entries of the queue behind the one that plays.

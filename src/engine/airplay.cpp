@@ -12,6 +12,7 @@
 #include <random>
 
 #include "engine/mdns.h"
+#include "engine/signal_path.h"
 #include "engine/version.h"
 
 namespace arietta {
@@ -162,11 +163,9 @@ AirPlayDevice airplay_device_of(const MdnsService& s) {
 namespace {
 
 // One RTSP order on a connection, and its answer.
-RtspAnswer ask_rtsp(net::Stream& c, const std::string& request, int timeout_ms) {
+RtspAnswer read_rtsp(net::Stream& c, Clock::time_point until) {
 	RtspAnswer a;
-	if (!c.write_all(request.data(), request.size(), timeout_ms)) return a;
 	std::string head;
-	const auto until = Clock::now() + std::chrono::milliseconds(timeout_ms);
 	char ch;
 	while (head.find("\r\n\r\n") == std::string::npos) {
 		const int left = (int)std::max<long long>(0, std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count());
@@ -195,6 +194,17 @@ RtspAnswer ask_rtsp(net::Stream& c, const std::string& request, int timeout_ms) 
 		got += (size_t)r;
 	}
 	return a;
+}
+
+// The answer to the order numbered `cseq`: one that comes late to an order before it is passed over.
+RtspAnswer ask_rtsp(net::Stream& c, const std::string& request, int timeout_ms, unsigned long cseq = 0) {
+	if (!c.write_all(request.data(), request.size(), timeout_ms)) return {};
+	const auto until = Clock::now() + std::chrono::milliseconds(timeout_ms);
+	for (;;) {
+		RtspAnswer a = read_rtsp(c, until);
+		const std::string of = a.header("cseq");
+		if (a.status == 0 || of.empty() || std::strtoul(of.c_str(), nullptr, 10) >= cseq) return a;
+	}
 }
 
 std::string agent() { return std::string("Arietta/") + arietta_release(); }
@@ -332,6 +342,7 @@ AirPlayOutput::AirPlayOutput(Options options) : options_(std::move(options)) {
 	seq_ = (uint16_t)random();
 	rtp_ = (uint32_t)random();
 	sender_ = std::thread([this] { run(); });
+	asker_ = std::thread([this] { ask(); });
 }
 
 AirPlayOutput::~AirPlayOutput() {
@@ -340,6 +351,7 @@ AirPlayOutput::~AirPlayOutput() {
 	stop_ = true;
 	changed_.notify_all();
 	if (sender_.joinable()) sender_.join();
+	if (asker_.joinable()) asker_.join();
 }
 
 void AirPlayOutput::fail(const std::string& why) {
@@ -351,9 +363,11 @@ void AirPlayOutput::fail(const std::string& why) {
 }
 
 RtspAnswer AirPlayOutput::order(const std::string& method, const std::string& uri, std::vector<std::pair<std::string, std::string>> headers, const std::string& body, const std::string& type,
-                                 int wait_ms) {
+                                 int wait_ms, uint64_t connection) {
 	std::lock_guard one(rtsp_mutex_);
-	std::string request = method + " " + uri + " RTSP/1.0\r\nCSeq: " + std::to_string(++cseq_) + "\r\nUser-Agent: " + agent() + "\r\nClient-Instance: " + client_ +
+	// About a session that is over: nobody is told, least of all the one that came after it.
+	if (connection && connection != connection_) return {};
+	std::string request = method + " " + (uri.empty() ? url_ : uri) + " RTSP/1.0\r\nCSeq: " + std::to_string(++cseq_) + "\r\nUser-Agent: " + agent() + "\r\nClient-Instance: " + client_ +
 	                      "\r\nDACP-ID: " + client_ + "\r\nActive-Remote: " + std::to_string(std::strtoul(client_.substr(0, 8).c_str(), nullptr, 16)) + "\r\n";
 	if (!session_.empty()) request += "Session: " + session_ + "\r\n";
 	for (const auto& [n, v] : headers) request += n + ": " + v + "\r\n";
@@ -363,9 +377,9 @@ RtspAnswer AirPlayOutput::order(const std::string& method, const std::string& ur
 	// one that has answered is not left alone in the middle of being set up.
 	static const std::atomic<bool> never{false};
 	std::optional<net::GiveUp> seen_through;
-	if (method != "OPTIONS") seen_through.emplace(never);
+	if (method != "OPTIONS" && method != "SET_PARAMETER") seen_through.emplace(never);
 	const Clock::time_point asked = Clock::now();
-	const RtspAnswer a = ask_rtsp(rtsp_, request, wait_ms > 0 ? wait_ms : options_.timeout_ms);
+	const RtspAnswer a = ask_rtsp(rtsp_, request, wait_ms > 0 ? wait_ms : options_.timeout_ms, (unsigned long)cseq_);
 	if (debug())
 		std::fprintf(stderr, "airplay: %s %s -> %d %s (%.0f ms; the time asked %d times so far)\n", method.c_str(), uri.c_str(), a.status, a.reason.c_str(),
 		             std::chrono::duration<double, std::milli>(Clock::now() - asked).count(), clock_asked_.load());
@@ -414,6 +428,13 @@ std::string refusal(const std::string& name, const std::string& what, const Rtsp
 
 }  // namespace
 
+void AirPlayOutput::change_connection(net::Stream to) {
+	std::lock_guard one(rtsp_mutex_);
+	rtsp_ = std::move(to);
+	session_.clear();
+	++connection_;
+}
+
 bool AirPlayOutput::connect_session(std::string* error, bool introduce, bool* forbidden) {
 	if (forbidden) *forbidden = false;
 	const std::string& name = options_.device.name.empty() ? options_.device.address : options_.device.name;
@@ -425,20 +446,18 @@ bool AirPlayOutput::connect_session(std::string* error, bool introduce, bool* fo
 			control_.close();
 			timing_.close();                 // the port is let go of (a search for players may want it)
 		}
-		rtsp_.close();
-		session_.clear();
+		change_connection({});
 		return false;
 	};
 	stop_clock();
 	std::string why;
-	rtsp_ = net::connect_to(options_.device.address, options_.device.port, 3000, &why);
+	change_connection(net::connect_to(options_.device.address, options_.device.port, 3000, &why));
 	if (!rtsp_.valid()) return no(name + " cannot be reached: " + why);
 	own_address_ = rtsp_.own_address();
 	// Its address as a number: the packets go there, and only its own are taken (a name such as
 	// "living-room.local" is not what a packet comes from).
 	peer_ = rtsp_.peer_address();
 	if (peer_.empty()) peer_ = options_.device.address;
-	session_.clear();
 	RtspAnswer a = order("OPTIONS", "*", {});
 	if (a.status != 200) return no(refusal(name, "being asked what it does", a));
 	if (introduce) {
@@ -456,11 +475,23 @@ bool AirPlayOutput::connect_session(std::string* error, bool introduce, bool* fo
 	// Where the receiver's questions come to: two ports of our own, the one for the time the port
 	// a firewall here is told of (not shared: a search for players at that port meanwhile takes
 	// another), else any.
-	if (!control_.open(0) || !((options_.timing_port && timing_.open(options_.timing_port, nullptr, false, true)) || timing_.open(0)))
+	// Such a search has it for some seconds, and is on its way whenever the outputs are being listed, which is when one is chosen:
+	// it is waited for, since the questions to any other port end at a firewall.
+	bool own_port = false;
+	for (const Clock::time_point since = Clock::now(); options_.timing_port;) {
+		if ((own_port = timing_.open(options_.timing_port, nullptr, false, true))) break;
+		if (net::given_up() || Clock::now() - since > std::chrono::milliseconds(options_.port_wait_ms)) break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+	if (debug()) std::fprintf(stderr, "airplay: port %d for the time %s\n", (int)options_.timing_port, own_port ? "is ours" : "is taken: another one");
+	if (!control_.open(0) || !(own_port || timing_.open(0)))
 		return no("no port of this computer could be had for AirPlay's packets");
 	const uint16_t control_port = control_.port(), timing_port = timing_.port();
 	start_clock();
-	url_ = "rtsp://" + own_address_ + "/" + std::to_string(std::strtoul(client_.substr(8).c_str(), nullptr, 16));
+	{
+		std::lock_guard one(rtsp_mutex_);
+		url_ = "rtsp://" + own_address_ + "/" + std::to_string(std::strtoul(client_.substr(8).c_str(), nullptr, 16));
+	}
 	const std::string sdp = "v=0\r\no=iTunes " + std::to_string(std::strtoul(client_.substr(8).c_str(), nullptr, 16)) + " 0 IN IP4 " + own_address_ +
 	                        "\r\ns=iTunes\r\nc=IN IP4 " + peer_ +
 	                        "\r\nt=0 0\r\nm=audio 0 RTP/AVP 96\r\na=rtpmap:96 AppleLossless\r\na=fmtp:96 352 0 16 40 10 14 2 255 0 0 44100\r\n" +
@@ -484,7 +515,10 @@ bool AirPlayOutput::connect_session(std::string* error, bool introduce, bool* fo
 	std::string session = a.header("session");
 	session = session.substr(0, session.find(';'));
 	if (server_port_ == 0 || session.empty()) return no(name + " did not say where the stream is to go");
-	session_ = session;
+	{
+		std::lock_guard one(rtsp_mutex_);
+		session_ = session;
+	}
 	// A packet out to its timing port first: a firewall here then takes its questions for answers.
 	std::vector<uint8_t> ask(32, 0);
 	ask[0] = 0x80;
@@ -519,16 +553,16 @@ uint32_t AirPlayOutput::wanted_latency() const {
 
 void AirPlayOutput::end_session() {
 	// Not with the mutex held: the order waits for an answer.
-	if (rtsp_.valid() && !session_.empty()) order("TEARDOWN", url_, {});
+	// A receiver that answers nothing any more holds nobody up for long: the order has gone out.
+	leaving_ = true;
+	if (rtsp_.valid() && !session_.empty()) order("TEARDOWN", url_, {}, {}, {}, 1000);
 	stop_clock();
 	{
 		std::lock_guard lock(mutex_);          // the sending thread uses the packets' sockets under it
 		control_.close();
 		timing_.close();
 	}
-	std::lock_guard one(rtsp_mutex_);
-	rtsp_.close();
-	session_.clear();
+	change_connection({});
 }
 
 bool AirPlayOutput::open(const AudioFormat& fmt, std::string* error) {
@@ -568,6 +602,9 @@ bool AirPlayOutput::open(const AudioFormat& fmt, std::string* error) {
 	starved_ = 0;
 	error_.clear();
 	open_ = true;
+	sessions_ = connection_;
+	to_show_ = false;                              // (what was heard before was heard in another session)
+	leaving_ = false;
 	kept_alive_ = Clock::now();
 	changed_.notify_all();
 	return true;
@@ -805,15 +842,16 @@ bool AirPlayOutput::keep_alive(std::unique_lock<std::mutex>& lock) {
 	// network part has stopped is noticed so.
 	if (now - kept_alive_ < std::chrono::milliseconds(options_.keep_alive_ms)) return true;
 	kept_alive_ = now;
+	const uint64_t session = sessions_;
 	lock.unlock();
-	const RtspAnswer a = order("OPTIONS", "*", {});
+	const RtspAnswer a = order("OPTIONS", "*", {}, {}, {}, 0, session);
 	bool ended = false;
 	if (a.status == 0) {
 		std::lock_guard one(rtsp_mutex_);
-		ended = rtsp_.ended();
+		ended = session == connection_ && rtsp_.ended();
 	}
 	lock.lock();
-	if (a.status != 0 || !open_) return true;
+	if (a.status != 0 || !open_ || session != sessions_ || leaving_) return true;
 	if (ended) {
 		ended_there();
 		return false;
@@ -850,9 +888,12 @@ void AirPlayOutput::show(std::unique_lock<std::mutex>& lock) {
 	const int64_t into = std::llround(std::chrono::duration<double>(now - run_began_).count() * kRate) - (int64_t)latency_;
 	const uint32_t rtp = run_rtp_ + (uint32_t)std::max<int64_t>(0, into);
 	const double at = heard.at + (into > 0 ? std::min(std::chrono::duration<double>(now - shown_when_).count(), (double)into / kRate) : 0.0);
+	const uint64_t session = sessions_;
 	const std::string md = txt_value(options_.device.txt, "md");
-	const bool names = md.empty() || has_item(md, "0"), place = md.empty() || has_item(md, "2");
+	const bool names = md.empty() || has_item(md, "0");
+	bool place = md.empty() || has_item(md, "2");
 	lock.unlock();
+	if (options_.before_showing) options_.before_showing();
 	const std::vector<std::pair<std::string, std::string>> when = {{"RTP-Info", "rtptime=" + std::to_string(rtp)}};
 	if (names && !(heard.title.empty() && heard.artist.empty() && heard.album.empty())) {
 		// DMAP, as iTunes sends it: a list item with the name, the artist and the album.
@@ -862,15 +903,30 @@ void AirPlayOutput::show(std::unique_lock<std::mutex>& lock) {
 		put_dmap(item, "asal", heard.album);
 		std::string body;
 		put_dmap(body, "mlit", item);
-		order("SET_PARAMETER", url_, when, body, "application/x-dmap-tagged");
+		order("SET_PARAMETER", {}, when, body, "application/x-dmap-tagged", 0, session);
+	}
+	{
+		std::lock_guard again(mutex_);
+		place = place && open_ && session == sessions_ && !leaving_;
 	}
 	if (place && heard.length > 0) {
 		// Where the track began, where it is, where it ends, in the stream's RTP times.
 		const uint32_t start = rtp - (uint32_t)std::llround(at * kRate);
 		const uint32_t end = start + (uint32_t)std::llround(heard.length * kRate);
-		order("SET_PARAMETER", url_, when, "progress: " + std::to_string(start) + "/" + std::to_string(rtp) + "/" + std::to_string(end) + "\r\n", "text/parameters");
+		order("SET_PARAMETER", {}, when, "progress: " + std::to_string(start) + "/" + std::to_string(rtp) + "/" + std::to_string(end) + "\r\n", "text/parameters", 0, session);
 	}
 	lock.lock();
+}
+
+// The orders whose answers are waited for while the music goes on. They have a thread of their own: on
+// the one that sends the music, a receiver that took a second to answer had a gap in it.
+void AirPlayOutput::ask() {
+	const net::GiveUp until_left(leaving_);
+	std::unique_lock lock(mutex_);
+	while (!stop_) {
+		if (open_ && !failed_ && !leaving_ && keep_alive(lock) && open_ && !failed_ && !leaving_ && to_show_ && run_live_ && !paused_) show(lock);
+		if (!stop_) changed_.wait_for(lock, std::chrono::milliseconds(50));
+	}
 }
 
 void AirPlayOutput::run() {
@@ -884,12 +940,6 @@ void AirPlayOutput::run() {
 			continue;
 		}
 		answer_packets();
-		if (!keep_alive(lock)) continue;
-		if (!open_ || failed_) continue;
-		if (to_show_ && run_live_ && !paused_) {
-			show(lock);
-			if (!open_ || failed_) continue;
-		}
 		// A run begins once it has its lead to send (or the music has ended): begun on less, its first
 		// packets would be due before the music for them came.
 		if (paused_ || (!run_live_ && written_frames_ - sent_frames_ < (uint64_t)lead + kFramesPerPacket && !(finishing_ && written_frames_ > sent_frames_))) {
@@ -1019,10 +1069,14 @@ OutputPath AirPlayOutput::path() const {
 		text = words;
 	}
 	const bool dither = dither_ != nullptr;
-	text += (gain == 1.0 && !dither ? "as it is to " : "to ") + options_.device.name + " over the network by AirPlay (Apple Lossless, " + rate_words() + ", 16 bits" +
-	        (dither || gain != 1.0 ? " with dither" : "") + "); what the receiver does with it cannot be seen from here";
-	p.text = text;
-	p.unchanged = gain == 1.0 && !dither;
+	const bool as_it_is = gain == 1.0 && !dither;
+	const std::string there = options_.device.name + " over the network by AirPlay (Apple Lossless, " + rate_words() + ", 16 bits" + (as_it_is ? "" : " with dither") + ")" + kPlayedThere;
+	p.text = text + (as_it_is ? "as it is to " : "to ") + there;
+	if (as_it_is) p.text_untouched = "every sample unchanged to " + there;
+	p.sent = {SentAway::Form::AppleLossless, options_.device.name, "AirPlay", 44100, 16, as_it_is, false};
+	p.changes = (gain != 1.0 ? 1 : 0) + (dither ? 1 : 0);
+	p.unchanged = p.changes == 0;
+	p.own_gain = gain;
 	return p;
 }
 

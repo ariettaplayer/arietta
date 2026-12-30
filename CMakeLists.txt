@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Arietta contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(arietta VERSION 0.6.5 LANGUAGES C CXX)
+project(arietta VERSION 1.0.0 LANGUAGES C CXX)
 # The project's public address, once there is one (docs/releasing.md): the services Arietta asks
 # want a way to reach whoever makes a program, and it goes into what Arietta calls itself there.
 set(ARIETTA_ADDRESS "" CACHE STRING "The project's public address, told to the services Arietta asks (empty: Arietta's own)")
@@ -18,6 +18,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+# What the range of a loop is made from is gone while the loop runs, as in every compiler before GCC 15 (C++23 later let
+# it live on): code that needs the newer rule is then wrong here too, where the tests and the sanitizers see it.
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag(-fno-range-for-ext-temps ARIETTA_TAKES_NO_RANGE_FOR_EXT_TEMPS)
+if(ARIETTA_TAKES_NO_RANGE_FOR_EXT_TEMPS)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-range-for-ext-temps>)
 endif()
 
 # Hardening of the build's own, where the compiler and linker take it: packages made by makepkg,
@@ -161,6 +169,7 @@ add_library(arietta_engine STATIC
   src/engine/server_track.cpp
   src/engine/qr_code.cpp
   src/engine/session.cpp
+  src/engine/standing.cpp
   src/engine/sacd_text.cpp
   src/engine/dst_decoder.cpp
   src/engine/dsd_to_pcm.cpp
@@ -169,6 +178,7 @@ add_library(arietta_engine STATIC
   src/engine/processor.cpp
   src/engine/speed.cpp
   src/engine/resampler.cpp
+  src/engine/runs_on.cpp
   src/engine/dither.cpp
   src/engine/downmix.cpp
   src/engine/volume.cpp
@@ -176,8 +186,11 @@ add_library(arietta_engine STATIC
   src/engine/device_caps.cpp
   src/engine/channel_mask.cpp
   src/engine/exclusive_open.cpp
+  src/engine/graph_routes.cpp
   src/engine/signal_path.cpp
+  src/engine/phrase.cpp
   src/engine/encoder.cpp
+  src/engine/file_swap.cpp
   src/engine/dvd_image.cpp
   src/engine/ffmpeg_source.cpp
   src/engine/game_music.cpp
@@ -234,13 +247,13 @@ else()
   target_sources(arietta_engine PRIVATE src/engine/system_audio_none.cpp src/engine/confine_none.cpp)
 endif()
 if(WIN32)
-  target_sources(arietta_engine PRIVATE src/engine/net_windows.cpp src/engine/helper_process_windows.cpp)
+  target_sources(arietta_engine PRIVATE src/engine/net_windows.cpp src/engine/helper_process_windows.cpp src/engine/file_swap_windows.cpp)
   target_link_libraries(arietta_engine PUBLIC ws2_32 iphlpapi)
   # Unicode everywhere: file names and text in UTF-8 (the manifest of each program makes it the
   # code page of the process too: packaging/windows/arietta.manifest).
   target_compile_definitions(arietta_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 else()
-  target_sources(arietta_engine PRIVATE src/engine/net_posix.cpp src/engine/helper_process_posix.cpp)
+  target_sources(arietta_engine PRIVATE src/engine/net_posix.cpp src/engine/helper_process_posix.cpp src/engine/file_swap_posix.cpp)
 endif()
 if(Iconv_FOUND)
   target_link_libraries(arietta_engine PUBLIC Iconv::Iconv)
@@ -297,12 +310,12 @@ add_library(arietta_library STATIC
   src/library/imports.cpp
   src/library/player_import.cpp
   src/library/lookup.cpp
-  src/library/file_swap.cpp
   src/library/flac_tags.cpp
   src/library/loudness_job.cpp
   src/library/lyrics.cpp
   src/library/checked_stream.cpp
   src/library/convert.cpp
+  src/library/convert_folder.cpp
   src/library/rip_job.cpp
   src/library/rip_drives.cpp
   src/library/names_job.cpp
@@ -316,6 +329,7 @@ add_library(arietta_library STATIC
   src/library/editions.cpp
   src/library/profile_backup.cpp
   src/library/file_signature.cpp
+  src/library/whereabouts.cpp
   src/library/bluray.cpp
   src/library/probe.cpp
   src/library/query.cpp
@@ -335,12 +349,6 @@ elseif(WIN32)
   target_sources(arietta_library PRIVATE src/library/watch_windows.cpp)
 else()
   target_sources(arietta_library PRIVATE src/library/watch_none.cpp)
-endif()
-# Files put in place in one step.
-if(WIN32)
-  target_sources(arietta_library PRIVATE src/library/file_swap_windows.cpp)
-else()
-  target_sources(arietta_library PRIVATE src/library/file_swap_posix.cpp)
 endif()
 target_include_directories(arietta_library PUBLIC src)
 target_link_libraries(arietta_library PUBLIC arietta_engine PkgConfig::TAGLIB PkgConfig::SQLITE)
@@ -399,7 +407,7 @@ if(ARIETTA_APP)
     qt_policy(SET QTP0004 NEW)
     # What the window is made of, apart from the window: also what the app's tests are built on.
     qt_add_library(arietta_app STATIC
-      src/app/profiles.cpp src/app/profiles.h src/app/library_store.cpp src/app/playback.cpp src/app/playback_presets.cpp src/app/cover_provider.cpp src/app/instance.cpp src/app/lookup_client.cpp src/app/discs.cpp src/app/ripper.cpp src/app/remote.cpp src/app/listenbrainz.cpp src/app/lastfm.cpp src/app/lastfm.h src/app/station_finder.cpp src/app/lyrics_lookup.cpp src/app/headphone_lookup.cpp src/app/release_watch.cpp src/app/about.cpp src/app/about.h src/app/sound_pictures.cpp src/app/sound_pictures.h src/app/tools.cpp src/app/servers.cpp src/app/system_media.cpp src/app/system_media.h src/app/app_folders.cpp src/app/app_folders.h src/app/window_place.cpp src/app/window_place.h
+      src/app/profiles.cpp src/app/profiles.h src/app/library_store.cpp src/app/playback.cpp src/app/path_words.cpp src/app/path_words.h src/app/engine_words.cpp src/app/engine_words.h src/app/straight_way.cpp src/app/playback_presets.cpp src/app/cover_provider.cpp src/app/instance.cpp src/app/lookup_client.cpp src/app/discs.cpp src/app/ripper.cpp src/app/remote.cpp src/app/listenbrainz.cpp src/app/lastfm.cpp src/app/lastfm.h src/app/station_finder.cpp src/app/lyrics_lookup.cpp src/app/headphone_lookup.cpp src/app/release_watch.cpp src/app/about.cpp src/app/about.h src/app/sound_pictures.cpp src/app/sound_pictures.h src/app/flash_limit.h src/app/tools.cpp src/app/servers.cpp src/app/system_media.cpp src/app/system_media.h src/app/stay_awake.cpp src/app/stay_awake.h src/app/app_folders.cpp src/app/app_folders.h src/app/window_place.cpp src/app/window_place.h
       src/app/desktop.cpp src/app/desktop.h src/app/frame_colours.cpp src/app/frame_colours.h src/app/languages.cpp src/app/languages.h src/app/file_manager.cpp src/app/file_manager.h
       src/app/library_store.h src/app/playback.h src/app/cover_provider.h src/app/row_model.h src/app/instance.h src/app/lookup_client.h src/app/remote.h)
     # The page a phone's browser is given (remote.h), built in.
@@ -447,7 +455,13 @@ if(ARIETTA_APP)
     set_source_files_properties(src/app/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
     target_include_directories(arietta_ui PRIVATE src/app)
     qt_add_qml_module(arietta_ui URI Arietta VERSION 1.0
-      SOURCES src/app/spectral_history.cpp src/app/spectral_history.h src/app/vectorscope.cpp src/app/vectorscope.h src/app/stereo_art.cpp src/app/stereo_art.h src/app/sound_art.cpp src/app/sound_art.h src/app/light_art.cpp src/app/neon_harbour.cpp
+      SOURCES src/app/cover_colour.cpp src/app/cover_colour.h src/app/spectral_history.cpp src/app/spectral_history.h src/app/vectorscope.cpp src/app/vectorscope.h src/app/stereo_art.cpp src/app/stereo_art.h src/app/sound_art.cpp src/app/sound_art.h src/app/neon_harbour.cpp
+        src/app/card_item.cpp src/app/card_item.h src/app/card_made.h
+        src/app/light_scene.cpp src/app/light_scene.h src/app/light_view.cpp src/app/light_view.h src/app/spectral_ridges.h
+        src/app/landscape_light.cpp src/app/landscape_light.h
+        src/app/strings_light.cpp src/app/strings_light.h src/app/stars_light.cpp src/app/stars_light.h
+        src/app/city_view.cpp src/app/city_view.h src/app/city_scene.cpp src/app/city_scene.h src/app/city_plate.cpp src/app/city_light.cpp src/app/city_light.h
+        src/app/sound_rows.cpp src/app/sound_rows.h
       RESOURCE_PREFIX /qt/qml
       OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/qml/Arietta
       QML_FILES
@@ -455,9 +469,10 @@ if(ARIETTA_APP)
         src/app/qml/AlbumGrid.qml src/app/qml/TrackList.qml src/app/qml/SeekBar.qml src/app/qml/NowBar.qml
         src/app/qml/AlbumsPage.qml src/app/qml/AlbumPage.qml src/app/qml/ArtistLink.qml src/app/qml/ArtistsPage.qml src/app/qml/ArtistPage.qml src/app/qml/ComposerPage.qml
         src/app/qml/BrowsePage.qml src/app/qml/SearchPage.qml src/app/qml/QueuePage.qml src/app/qml/SettingsPage.qml
-        src/app/qml/EditMenu.qml src/app/qml/Field.qml src/app/qml/SettingRow.qml src/app/qml/RowWord.qml src/app/qml/NoteEditor.qml src/app/qml/PlaylistChooser.qml src/app/qml/PlaylistsPage.qml src/app/qml/PlaylistPage.qml src/app/qml/RadioPage.qml src/app/qml/ServerPage.qml
-        src/app/qml/FoldersPage.qml src/app/qml/NowPage.qml src/app/qml/Rating.qml src/app/qml/EqPage.qml src/app/qml/EqCurve.qml src/app/qml/ReportPage.qml src/app/qml/RulePage.qml src/app/qml/NamesPage.qml src/app/qml/ConvertPage.qml src/app/qml/RipPage.qml
+        src/app/qml/EditMenu.qml src/app/qml/Field.qml src/app/qml/SettingRow.qml src/app/qml/Framed.qml src/app/qml/FramedRow.qml src/app/qml/InUse.qml src/app/qml/RowWord.qml src/app/qml/NoteEditor.qml src/app/qml/PlaylistChooser.qml src/app/qml/PlaylistsPage.qml src/app/qml/PlaylistPage.qml src/app/qml/RadioPage.qml src/app/qml/ServerPage.qml
+        src/app/qml/FoldersPage.qml src/app/qml/NowPage.qml src/app/qml/Rating.qml src/app/qml/EqPage.qml src/app/qml/EqCurve.qml src/app/qml/AsioLogo.qml src/app/qml/ReportPage.qml src/app/qml/RulePage.qml src/app/qml/NamesPage.qml src/app/qml/ConvertPage.qml src/app/qml/RipPage.qml
         src/app/qml/ListeningPage.qml src/app/qml/VisualsPage.qml
+        src/app/qml/VuMeters.qml src/app/qml/VuDial.qml src/app/qml/TubeBars.qml src/app/qml/GlassTube.qml src/app/qml/GlassPane.qml src/app/qml/ScopeLines.qml src/app/qml/CoverHalo.qml src/app/qml/SpectrumContours.qml
         src/app/qml/Chevron.qml src/app/qml/Choice.qml src/app/qml/BrowseBar.qml src/app/qml/SortHeading.qml src/app/qml/AlbumList.qml src/app/qml/TracksPage.qml src/app/qml/DiscPage.qml src/app/qml/DiscNamesPage.qml
         src/app/qml/Press.qml src/app/qml/RowMenu.qml src/app/qml/Ring.qml src/app/qml/KeyedList.qml src/app/qml/ViewKeys.js
         src/app/qml/MiniPlayer.qml src/app/qml/PlayerKeys.qml src/app/qml/AboutPart.qml src/app/qml/HomePage.qml src/app/qml/Sign.qml src/app/qml/ClearMark.qml)
@@ -467,7 +482,30 @@ if(ARIETTA_APP)
             branding/logo/arietta-logotype-on-dark.svg branding/logo/arietta-mark-on-dark.svg
             branding/logo/arietta-logotype.svg branding/logo/arietta-mark.svg
             branding/icons/hicolor/scalable/apps/arietta.svg)
+    # The pictures of light (city_view.h, light_view.h) draw on the graphics card, through Qt's own layer over them, whose headers
+    # are among Qt's private ones.
+    find_package(Qt6 REQUIRED COMPONENTS ShaderTools)
+    # (Qt warns of these at every configure. Only rhi/qrhi.h is used, which Qt documents and keeps within a minor version.)
+    set(QT_NO_PRIVATE_MODULE_WARNING ON)
+    find_package(Qt6 QUIET COMPONENTS GuiPrivate)
+    target_link_libraries(arietta_ui PRIVATE Qt6::GuiPrivate)
+    qt_add_shaders(arietta_ui "picture_shaders" PREFIX "/arietta/shaders" BASE "src/app/shaders" GLSL "300es,330" HLSL 50 MSL 12
+      FILES src/app/shaders/full.vert src/app/shaders/down.frag src/app/shaders/up.frag
+            src/app/shaders/city.vert src/app/shaders/city.frag src/app/shaders/cityshow.frag
+            src/app/shaders/stage.frag src/app/shaders/stageshow.frag
+            src/app/shaders/light.vert src/app/shaders/lightshow.frag
+            src/app/shaders/land.vert src/app/shaders/land.frag src/app/shaders/landground.frag
+            src/app/shaders/string.vert src/app/shaders/string.frag src/app/shaders/stringground.frag
+            src/app/shaders/star.vert src/app/shaders/star.frag src/app/shaders/starground.frag
+            src/app/shaders/meter.frag src/app/shaders/needle.frag src/app/shaders/tubes.frag src/app/shaders/wall.frag
+            src/app/shaders/level.frag src/app/shaders/pane.frag src/app/shaders/trace.frag src/app/shaders/scopeglow.frag
+            src/app/shaders/halo.frag src/app/shaders/contours.frag)
     # The licence, shown in Settings' About part (about.h).
+    qt_add_resources(arietta_ui "scenes" PREFIX "/arietta/scenes" BASE "src/app/scenes"
+        FILES src/app/scenes/boulevard-dark.jpg src/app/scenes/boulevard-full.jpg src/app/scenes/boulevard-map.png
+              src/app/scenes/harbour-dark.jpg src/app/scenes/harbour-full.jpg src/app/scenes/harbour-map.png
+              src/app/scenes/sign-dark.jpg src/app/scenes/sign-full.jpg src/app/scenes/sign-map.png
+              src/app/scenes/record.jpg src/app/scenes/meters.jpg)
     qt_add_resources(arietta_ui "licence" PREFIX "/arietta/licence" BASE "LICENSES"
       FILES LICENSES/GPL-3.0-or-later.txt)
     # Steinberg's logo, shown beside the ASIO® drivers among the outputs, as its licence asks
@@ -510,7 +548,7 @@ if(ARIETTA_APP)
       find_package(Qt6 QUIET COMPONENTS DBus)
     endif()
     if(Qt6DBus_FOUND)
-      target_sources(arietta_app PRIVATE src/app/mpris.cpp src/app/mpris.h src/app/notes.cpp src/app/notes.h)
+      target_sources(arietta_app PRIVATE src/app/mpris.cpp src/app/mpris.h src/app/notes.cpp src/app/notes.h src/app/awake_bus.cpp src/app/awake_bus.h)
       target_link_libraries(arietta_app PUBLIC Qt6::DBus)
       target_compile_definitions(arietta_app PUBLIC ARIETTA_HAVE_QTDBUS=1)
     endif()

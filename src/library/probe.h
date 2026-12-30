@@ -27,6 +27,9 @@ bool is_video_file(std::string_view name);
 bool is_image_file(std::string_view name);
 // A cue sheet: it says which tracks an audio file beside it holds.
 bool is_cue_file(std::string_view name);
+// Whether a file of this name is one the scan looks at: music, pictures, sheets, playlists, and the
+// clips and lists of a Blu-ray disc.
+bool watched_name(std::string_view name);
 
 // Reads a file. Does not throw: what went wrong is in the record's `problem`. Size and time of
 // the file are not filled in; the scanner knows them.
@@ -48,11 +51,14 @@ std::string pack(const Lyrics& lyrics);
 bool unpack(std::string_view bytes, Lyrics& lyrics);
 // And to write names into a copy of a file and check the copy (tag_writer.h: prepare_names):
 // writing tags and decoding the whole file twice is the most a file can ask of its readers.
-std::string names_question(const std::string& path, const std::vector<NameChange>& changes);
+std::string names_question(const std::string& path, const std::vector<NameChange>& changes, const std::string& copy = {});
 std::string pack(const NamesWrite& prepared);
 bool unpack(std::string_view bytes, NamesWrite& prepared);
 // And to convert a track into a file of another kind (convert.h): decoding all of it again.
 std::string convert_question(const ConvertTrack& job, const ConvertOptions& options);
+// The same with the listener's choice of dither (set_noise_shaping), which the helper has to be told: not part of
+// the question above, whose sum the folders' records keep.
+std::string convert_question_now(const ConvertTrack& job, const ConvertOptions& options);
 std::string pack(const ConvertResult& result);
 bool unpack(std::string_view bytes, ConvertResult& result);
 // And for the picture inside an audio file (cover.h), as chosen there; no data: none.

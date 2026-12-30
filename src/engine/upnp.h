@@ -16,6 +16,7 @@
 // player can also be named by its address, and the question can be sent from a port of the
 // listener's choosing, which a firewall can be told to let answers in to.
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,9 +30,11 @@ struct UpnpPlayer {
 	std::string id;                    // its own, the same every time ("uuid:...")
 	std::string description;           // the address of the document it describes itself in
 	std::string transport, transport_kind;       // where the part that plays takes orders, and what it calls itself
+	std::string transport_orders;      // the address of the document that lists those orders
 	std::string rendering, rendering_kind;       // the volume
 	std::string connection, connection_kind;     // what it takes
 	std::vector<std::string> takes;    // the kinds of audio it says it takes ("audio/flac"), once asked
+	bool said_what_it_takes = false;   // it was asked, and answered (or has no part that could say so)
 	bool usable() const { return !transport.empty(); }
 	bool takes_kind(std::string_view kind) const;
 };
@@ -78,6 +81,10 @@ bool upnp_asked(const std::string& address, UpnpPlayer& player, int wait_ms = 12
 // added and remembered as a search's are.
 void upnp_ask_also(std::vector<UpnpPlayer>& players, const std::vector<std::string>& addresses);
 
+// The players described at these addresses, those that answer: asked all at once, no more than a few of one
+// host, and not waited for longer than `timeout_ms` for all of them together.
+std::vector<UpnpPlayer> upnp_describe_all(const std::vector<std::string>& descriptions, int timeout_ms);
+
 // A player at an address the listener names: the address of its description, or its name or
 // number on the network. For the latter it is asked directly, and then looked for at the
 // places where players of the common makes keep their descriptions.
@@ -103,12 +110,31 @@ class PlayerTalk {
 public:
 	virtual ~PlayerTalk() = default;
 	virtual UpnpAnswer tell(const std::string& action, const std::vector<std::pair<std::string, std::string>>& with, int timeout_ms) = 0;
+	// Whether it takes an order that not every player has ("SetNextAVTransportURI", "Seek").
+	virtual bool offers(const std::string& action) const { (void)action; return false; }
 };
 
 // "0:03:25" or "1:02:03.500" as seconds; -1 for what is no time ("NOT_IMPLEMENTED").
 double upnp_seconds(const std::string& text);
+// Whether the part of the player that plays offers an order ("SetNextAVTransportURI"), as the list it gives of
+// its orders has it; nothing where it gives none, or does not answer.
+std::optional<bool> upnp_offers(const UpnpPlayer& player, const std::string& action, int timeout_ms = 2500);
 // The description of one piece of audio that goes along with its address when a player is told
 // to play it ("DIDL-Lite"): what it is called and what kind of audio it is.
-std::string upnp_item(const std::string& address, const std::string& kind, const std::string& title);
+// With `audio` it says all there is to say about it, as many players that ask for it have it said.
+struct UpnpAudio {
+	uint32_t rate = 0;
+	unsigned bits = 0, channels = 0;
+	std::string dlna;                  // the fourth part of its protocolInfo ("DLNA.ORG_OP=00;..."); empty: "*"
+	uint64_t bytes = 0;                // its size, if it has one
+	std::string duration;              // ... and how long it plays then: "0:03:12.500"
+};
+// ... and the music in it, for a player that shows it.
+struct UpnpSong {
+	std::string artist, album;
+	std::string picture;               // the address of a picture (JPEG)
+	bool live = false;                 // a station
+};
+std::string upnp_item(const std::string& address, const std::string& kind, const std::string& title, const UpnpAudio* audio = nullptr, const UpnpSong* song = nullptr);
 
 }  // namespace arietta

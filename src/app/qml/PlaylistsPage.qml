@@ -30,9 +30,9 @@ Item {
 
     Flow {
         id: tools
-        x: 24
+        x: Theme.edge
         y: 16
-        width: parent.width - 48
+        width: parent.width - 2 * Theme.edge
         spacing: 8
         Field {
             id: name
@@ -57,7 +57,7 @@ Item {
     KeyedList {
         id: list
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.margins: Theme.edge - 12
         anchors.topMargin: tools.y + tools.height + 16
         model: library.playlists
         name: qsTr("Playlists")
@@ -79,7 +79,7 @@ Item {
             height: section === "true" ? 52 : 0
             Label2 {
                 visible: parent.section === "true"
-                x: 14
+                x: 12
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 8
                 text: qsTr("Found in the music folders")
@@ -110,7 +110,7 @@ Item {
             Text {
                 textFormat: Text.PlainText
                 id: title
-                x: 14
+                x: 12
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, parent.width - 500)
                 text: row.name

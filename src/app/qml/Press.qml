@@ -16,6 +16,7 @@ MouseArea {
     // What a screen reader says it is: the words it is made of, unless said otherwise.
     property string name: parent && typeof parent.text === "string" ? parent.text : ""
     property string description
+    property Item shownWith: null          // what the page shows when the keys come to it, where that is more than itself (Main.qml, showFocused)
     property int role: Accessible.Button
     property bool checkable: false         // a switch, on or off (`checked`)
     property bool checked: false
@@ -24,6 +25,8 @@ MouseArea {
     property bool offersMenu: false        // a right click, the menu key and Shift+F10 ask for `menuAsked`
     // Words shown beside it while the pointer rests on it: for a sign, which says nothing by itself.
     property string tip
+    // What a click with Ctrl or Shift does instead, given the keys held (in a row of a list: it chooses the row).
+    property var withKeys: null
     signal activated()
     signal menuAsked()
 
@@ -32,7 +35,11 @@ MouseArea {
     cursorShape: Qt.PointingHandCursor
     activeFocusOnTab: keyed && enabled && visible
     acceptedButtons: offersMenu ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
-    onClicked: mouse => mouse.button === Qt.RightButton ? press.menuAsked() : press.activated()
+    onClicked: mouse => {
+        if (mouse.button === Qt.RightButton) press.menuAsked()
+        else if (withKeys && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) withKeys(mouse.modifiers)
+        else press.activated()
+    }
 
     // Space and Enter press it, once however long they are held; with the keys on it they are its
     // own, not the shortcuts' (the space bar plays and pauses everywhere else).
@@ -68,8 +75,10 @@ MouseArea {
         visible: press.tip.length > 0 && press.containsMouse
         delay: 500
         text: press.tip
+        width: Math.min(implicitWidth, 380)
         contentItem: Text {
             textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
             text: press.tip
             color: Theme.paper
             font.family: Theme.face

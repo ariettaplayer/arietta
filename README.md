@@ -8,15 +8,23 @@
 A music player for Linux and Windows that plays your music untouched, from MP3 to hi-res and
 DSD, and shows you what happens to the sound on its way to your speakers.
 
-**Status:** 0.6.5 (December 2026): early, for those who want to try it.
+**Status:** 1.0.0 (December 2026).
 
 ![Now playing: an album of a made-up collection, bit-perfect to a USB DAC](docs/screenshots/now.png)
 
-More pictures: [the albums](docs/screenshots/albums.png), [every track as a table](docs/screenshots/tracks.png).
+| | |
+|---|---|
+| ![Neon Boulevard: a street at dusk whose windows light up with the music](docs/screenshots/boulevard.png) | ![VU meters, left and right](docs/screenshots/meters.png) |
+| ![Constellation: the notes being played, joined into their chord](docs/screenshots/constellation.png) | ![The albums, each with its format on the cover](docs/screenshots/albums.png) |
+
+More pictures: [every track as a table](docs/screenshots/tracks.png), [the light look](docs/screenshots/light.png),
+[Vinyl](docs/screenshots/vinyl.png), [Neon Harbour](docs/screenshots/harbour.png), [Spectral landscape](docs/screenshots/landscape.png).
 [Measurements](docs/measurements/README.md) of resampling, DSD conversion, dither, equalisation and peaks between samples.
 
 Arietta is free and made by one person. If it is worth something to you,
 [support it on Liberapay](https://liberapay.com/aposhtol/donate).
+
+[![Arietta on AlternativeTo](https://alternativeto.net/static/badges/badge-compact-dark.svg)](https://alternativeto.net/software/arietta/about/)
 
 ## What it does
 
@@ -117,18 +125,19 @@ older releases lack TagLib 2 or a recent enough Qt.
 # Debian 13, Ubuntu 26.04
 sudo apt install build-essential cmake ninja-build pkg-config libpipewire-0.3-dev libasound2-dev \
   libsystemd-dev libavformat-dev libavcodec-dev libavutil-dev libtag-dev libsqlite3-dev \
-  libuchardet-dev libcdio-dev libgme-dev librubberband-dev libssl-dev qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
+  libuchardet-dev libcdio-dev libgme-dev librubberband-dev libssl-dev \
+  qt6-base-dev qt6-base-private-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-shadertools-dev \
   qt6-svg-dev qt6-svg-plugins qt6-tools-dev qt6-l10n-tools qml6-module-qtquick \
   qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
   qml6-module-qtquick-dialogs qml6-module-qtquick-effects qml6-module-qtquick-shapes qml6-module-qtquick-templates qml6-module-qtqml-workerscript
 # Fedora 44 (its ffmpeg-free has no Dolby Digital Plus: RPM Fusion's FFmpeg has)
 sudo dnf install gcc-c++ cmake ninja-build pipewire-devel alsa-lib-devel systemd-devel \
   ffmpeg-free-devel taglib-devel sqlite-devel uchardet-devel libcdio-devel game-music-emu-devel rubberband-devel openssl-devel \
-  qt6-qtbase-devel \
-  qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qttools-devel qt6-linguist
+  qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel qt6-qtshadertools-devel qt6-qtsvg-devel \
+  qt6-qttools-devel qt6-linguist
 # Arch and its derivatives
 sudo pacman -S --needed base-devel cmake ninja pipewire alsa-lib ffmpeg taglib sqlite uchardet \
-  libcdio libgme rubberband openssl qt6-base qt6-declarative qt6-svg qt6-tools
+  libcdio libgme rubberband openssl qt6-base qt6-declarative qt6-shadertools qt6-svg qt6-tools
 
 git clone https://github.com/ariettaplayer/arietta && cd arietta
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
@@ -163,21 +172,28 @@ Choose **Pop out** to put the picture in a separate window and return to browsin
 You can move and resize the window or use its arrow keys to change the picture.
 Escape closes the floating window. Selecting Visuals brings the picture back into Arietta.
 
-Oscilloscope (1) shows left above right on the same scale.
-Each side of the fixed Arietta outline (6) lights up with its channel, from
-bass at the feet to treble at the top. Album (7) pairs the cover with both spectra.
-Spectrogram (8) shows the last eight seconds, with low notes at the bottom and
-the strongest sounds in the brightest colours. In Vectorscope (9), mono draws a vertical line. A wider trace shows more
+Oscilloscope (1) shows left above right on the same scale, with the last quarter of a second fading behind the lines.
+Each side of the fixed Arietta outline (8) lights up with its channel, from
+bass at the feet to treble at the top. Album (9) pairs the cover with both spectra:
+the bright lines are the sound now, the fine ones inside them the moments before.
+Spectrogram (6) shows the last eight seconds, left above right, with low notes at the bottom and
+the strongest sounds in the brightest colours. In Vectorscope (X), mono draws a vertical line. A wider trace shows more
 difference between channels. Equal signals of opposite polarity draw a horizontal line.
+
+**You are asked once whether the pictures may flash.** "Lively" follows the music without holding back; "Calm" holds the
+pictures back wherever they would flash too often. The button above the picture, or K, changes it. With some
+music lively pictures flash many times a second, which can trigger seizures in people with photosensitive epilepsy.
 
 In Spectral landscape (2 or L), the white line shows the sound now, with bass on the
 left and treble on the right. Red ridges trace the last few seconds. Press 3 for
-Spectrum bars. G shows particles flowing between two poles in Magnetic field.
-In Neon Harbour (N), the two channels light opposite banks of the waterfront.
-Bass moves the reflections and treble brings out the rain.
+Spectrum bars.
+These two, the spectrogram and Soundstage reach as high as the file does: to half its rate, 40 kHz at most. A clearer
+line marks 20 kHz, about where hearing ends.
+In Neon Boulevard (B), the windows on each side of a street follow their channel, and in the two towers behind them each note has a window of its own: a chord is a shape, and an octave higher it is the same one three floors up. It needs a graphics card. In Neon Harbour (N), the two channels light opposite banks of the waterfront.
+The bass runs along the rails as light, the signs show how loud each side is, and treble brings the rain.
 
-Soundstage (S) shows the balance of each frequency band from left to right, with
-bass at the bottom. Resonance (R) lights a string for each pair of bands.
+Soundstage (S) draws each frequency band as one line, bass at the bottom: its bright middle is where the band is heard from left to right,
+its length how wide it is in stereo. Resonance (R) lights a string for each pair of bands.
 Constellation (C) places notes on a spiral, one octave per turn, and connects
 held notes that form consonant intervals. Vinyl (V) lights the grooves on each
 side of a stationary record, with bass near the label and treble near the rim.
@@ -186,7 +202,7 @@ Keys in the window: Space plays and pauses, Ctrl+Left/Right previous and next, S
 ten seconds back and on, Ctrl+Up/Down louder and quieter, Ctrl+Shift+Down silent and back,
 [ and ] slower and faster (the pitch kept), = as recorded and back,
 Ctrl+S shuffle, Ctrl+R repeat, Ctrl+1 to Ctrl+5 rate what plays (Ctrl+0 takes the rating away),
-Ctrl+F search, Ctrl+M the mini player in place of the window and back, Escape back. In a list of
+K in Visuals calm or lively pictures, Ctrl+F search, Ctrl+M the mini player in place of the window and back, Escape back. In a list of
 tracks, Ctrl+click, Shift+click, Shift with the arrows and Ctrl+A choose several (Escape:
 none). Everything can be reached with Tab; Settings lists the keys too.
 
@@ -214,6 +230,14 @@ Good to know:
   Below it are a silent check of the device and the bit-perfect
   self-test (`arietta-play --self-test` on the command line), which is heard: turn the volume
   down first.
+
+## How Arietta is made
+
+I'm a developer. I decide what Arietta does and how, AI agents write much of the code, and I test
+it on my own gear. The backgrounds of some of the visuals were made with an image generator.
+What you hear is not a matter of trust: the [measurements](docs/measurements) are published with the
+program that makes them, and `arietta-play --self-test` checks on your own computer whether the
+samples of a test signal come back unchanged.
 
 ## License
 
@@ -279,6 +303,8 @@ Local changes in `third_party/sacd/` (each marked in the source with a comment s
   codes, a sector whose numbers neither follow nor are gone on from is passed over, and as many
   silent frames are given as numbers are missing, so what follows comes at its own time. A disc
   whose time codes say nothing is read as it comes.
+  An image cut short before its second area's table keeps its first area (upstream closed the
+  disc and said it was open).
 - `scarletbook.h`: structures holding `std::string` or pointers moved out of the packed region,
   with defaults and a name; `area_data_size` is new.
 - `sacd_dsdiff.cpp`: every member initialised; a file without usable properties before its audio
@@ -288,7 +314,9 @@ Local changes in `third_party/sacd/` (each marked in the source with a comment s
   ends the reading of chunks instead of refusing the file, tags and audio are no larger than what
   is left of the file, and the room left in the audio is worked out without overflow. The
   checksum behind a DST frame (`DSTC`) is read and handed on (`get_frame_crc`, also new in
-  `sacd_reader.h`) instead of being passed over. After what is no frame, the next frame's mark
+  `sacd_reader.h`) instead of being passed over. A seek goes to the nearest byte before
+  the step down to a frame. A file cut short plays to the cut, with the length and the places of
+  what is there. After what is no frame, the next frame's mark
   is looked for in pieces of 64 KiB (`find_frame_mark`) instead of a byte at a time with two
   system calls for each.
 

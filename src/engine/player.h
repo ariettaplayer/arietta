@@ -22,7 +22,9 @@
 #include "engine/processing.h"
 #include "engine/resampler.h"
 #include "engine/output.h"
+#include "engine/phrase.h"
 #include "engine/source.h"
+#include "engine/standing.h"
 
 namespace arietta {
 
@@ -38,16 +40,27 @@ struct NowPlaying {
 	std::vector<std::string> stages;
 	std::vector<std::string> stage_kinds;   // each stage's kind (Processor::kind: "eq", "resample", "crossfade" ...), "" for none
 	std::string device_path;
+	// The stages and the way from there as facts, for a window that says them in its own language (phrase.h).
+	std::vector<Fact> stages_said;
+	WayFacts way;
+	SentAway sent;                 // ... the way where it is a player elsewhere on the network (output.h)
+	std::string device;            // the device the stream ends up in, by its name, if known
 	uint32_t stream_rate = 0, system_rate = 0;  // format sent and clock observed (zero if unknown)
 	bool system_resampled = false;
 	// What reaches the device is what is in the file, sample for sample (bit for bit, for DSD
 	// that goes out as DSD), and that is checked: Arietta does nothing to it, and nothing does
 	// on the way from there. What a window lights its mark for.
 	bool exact = false;
+	// The same in short, for a place too small for the line (Playback::pathShort): how many things are
+	// known to change the samples on the whole way, here and behind (channels only put in their places
+	// are none), and whether everything on it that could has been looked at.
+	unsigned changes = 0;
+	bool checked = false;
 	bool shaped = false;           // a dither on the way is noise-shaped (the listener's setting at work: dither.h)
 	// Arietta's own volume as the output applies it (1: full or none; 0: silent). Named in the
 	// path's own words with the device's part; a window shows it as Arietta's step too.
 	double own_gain = 1.0;
+	double system_gain = 1.0;          // the volume the sound system applies in software (1: none; 0: muted there)
 	double duration = 0;
 	double from = 0;                   // where in it it is first heard (further in after a jump, or going on where it was left)
 	bool converted_from_dsd = false;   // the file holds DSD, but PCM made from it is what plays
@@ -56,26 +69,18 @@ struct NowPlaying {
 	// by how much, and the words for it that are also part of `output_path`.
 	double level_db = 0;
 	std::string level;
+	Fact level_said;                   // the same as facts
 	bool level_for_peaks = false;      // ... or lower only so that its peaks have room (LevelChoice::for_peaks), with nothing switched on for it
 	// Levelling is on and this track is left at its own level: why ("a disc in the drive is not
 	// measured", "DSD goes out as DSD"). Part of `output_path` as "not levelled (...)", not a
 	// stage: nothing is done to the samples, and the mark stays lit.
 	std::string not_levelled;
+	Fact not_levelled_said;
 	// Said again of the entry being heard because what it plays has other names now (a station
 	// said what song it sends): only `info` is new, and the entry goes on where it is.
 	bool retitled = false;
 	// It is talk (an audiobook, a podcast: is_talk in speed.h), which has a speed of its own.
 	bool talk = false;
-};
-
-// One place in the queue. The number tells entries apart, also two that are the same track, and
-// follows an entry when the queue is edited; the caller chooses it (never 0).
-struct QueueEntry {
-	TrackRef ref;
-	uint64_t id = 0;
-	// What is known about its loudness from elsewhere (a library's own measurement). Where this
-	// says nothing, the file's tags are asked.
-	LoudnessValues loudness = {};
 };
 
 // Something that interrupted the sound, said as it happens (PlayerEvents::on_interruption), for a
@@ -119,6 +124,9 @@ struct PlayerEvents {
 	// What interrupted the sound, as it happens (a stream's lack of audio and its device's
 	// recoveries are looked at with each report of the place, and at its end).
 	std::function<void(const Interruption&)> on_interruption;
+	// Asked, not told: what the queue's maker calls an entry (title, artist, album), where that is known better than
+	// by the file's own tags; for a player on the network, which shows it.
+	std::function<TrackInfo(uint64_t entry)> names_of;
 };
 
 class Player {
@@ -227,10 +235,12 @@ public:
 	// For a program that stays open: when the queue has played out, run() does not return but waits
 	// for what comes next (play_at, a new queue), with the output closed. Set before run().
 	void set_stay(bool stay) { stay_ = stay; }
-	// What happens at the end of a track and of the queue. One: the track is played again. All: after
-	// the last track comes the first. Both without a gap.
-	enum class Repeat { Off, All, One };
-	void set_repeat(Repeat repeat) { repeat_ = repeat; }
+	using Repeat = arietta::Repeat;
+	// It counts at once, also where the next entry is queued already or the last one decoded to its end.
+	Repeat repeat() const { return repeat_.load(); }
+	void set_repeat(Repeat repeat) {
+		if (repeat_.exchange(repeat) != repeat) post({Asked::Repeats});
+	}
 	// The end of a track laid over the beginning of the next (crossfade.h), where the next joins
 	// the same stream by itself (not after a jump), both are music of a known length that is not
 	// read from a disc in a drive, and, unless asked, they are not of one album. Taken on at the
@@ -240,70 +250,58 @@ public:
 		crossfade_within_ = setting.within_albums;
 	}
 
-	// Thread-safe controls.
-	void next() { post({Request::Next, 0}); }
+	// Thread-safe controls. While nothing plays (a player that stays), "next", "previous" and a jump
+	// move the place go_on() plays from, and nothing begins (standing.h).
+	void next() { post({Asked::Next}); }
 	// Back to the start of the track; within its first three seconds, to the track before it.
-	void previous() { post({Request::Previous, 0}); }
-	void toggle_pause() { post({Request::TogglePause, 0}); }
-	void set_paused(bool paused) { post({Request::Pause, paused ? 1.0 : 0.0}); }
-	void seek_by(double seconds) { post({Request::Seek, seconds}); }
-	void seek_to(double seconds) { post({Request::SeekTo, seconds}); }
+	void previous() { post({Asked::Previous}); }
+	void toggle_pause() { post({Asked::TogglePause}); }
+	void set_paused(bool paused) { post({.what = Asked::Pause, .on = paused}); }
+	void seek_by(double seconds) { post({Asked::SeekBy, seconds}); }
+	void seek_to(double seconds) { post({Asked::SeekTo, seconds}); }
 	// Play the entry at this place of the queue, from the given second. A place beyond the queue
 	// ends playback (halt() does that).
-	void play_at(size_t index, double seconds = 0) { post({Request::Jump, seconds, index}); }
+	void play_at(size_t index, double seconds = 0) { post({Asked::Jump, seconds, index}); }
 	void halt() { play_at(SIZE_MAX); }
-	// Whether a play_at(), play_queue() or halt() has still to be carried out: what the events say
-	// until then is of before it was asked.
-	bool jump_to_come() const { return jumps_to_come_ > 0; }
-	// Where playback has gone, and is asked to go, beyond what is heard now.
-	struct Ahead {
-		// The entry it has gone to and that is not heard yet, with nothing else heard meanwhile (its
-		// output may take seconds to open): after "next" or "previous", a jump, or the end of the one
-		// before it. 0: none.
-		uint64_t opening = 0;
-		// It comes by itself behind one that has just ended: "next" is about that one still, and
-		// leads to it.
-		bool by_itself = false;
-		// How many next() are not carried out yet: those asked for since the last play_at(),
-		// play_queue() or halt() that is not either; and of them those since the last set_queue()
-		// that said what to go on at.
-		size_t nexts = 0, nexts_since_named = 0;
-	};
-	Ahead ahead() const;
+	// Plays from where it waits; does nothing while something plays.
+	void go_on() { post({Asked::Go}); }
+	// Where playback stands once everything asked so far has been carried out (which may take as long
+	// as an output takes to open): what an edit of the queue goes by, where "play" goes on, whether it is
+	// paused and how loud (standing.h). In the queue as it was last given.
+	Standing standing() const;
+	// Nothing that was asked is still to be carried out. (For tests.)
+	bool at_rest() const;
 	// Stop when the track being heard has ended, instead of going on to the next. It holds for
 	// one stop and is off again afterwards. Whatever was already decoded of the next track is
 	// dropped, so not a sample of it is heard: if that is the case when this is asked for (in a
 	// track's last two seconds), the rest of the track is decoded anew after a short fade.
-	void set_stop_after(bool on) { post({Request::StopAfter, on ? 1.0 : 0.0}); }
+	void set_stop_after(bool on) { post({.what = Asked::StopAfter, .on = on}); }
 	// A new queue in place of the one that plays. The music goes on undisturbed if the entry being
 	// heard is still in it (found by its number) and what was already decoded behind it still
 	// follows it; if only the first holds, it goes on from where it is after a short fade. If the
 	// entry is gone, playback continues with the entry at `if_gone`, or ends if that is beyond the queue.
 	void set_queue(std::vector<QueueEntry> queue, size_t if_gone = SIZE_MAX);
+	// A new queue that waits at `index`, `seconds` in: nothing plays until go_on() or the like.
+	// `stop_after`: and it stops again when that track has ended.
+	void wait_at(std::vector<QueueEntry> queue, size_t index, double seconds = 0, bool stop_after = false);
 	// A new queue, and on with the entry at `index` of it whatever is being heard now.
 	void play_queue(std::vector<QueueEntry> queue, size_t index, double seconds = 0);
 	// The volume in dB, 0 or below. 0 is full volume: nothing touches the samples then. Below it the
 	// output applies the volume as the samples leave (see volume.h), heard at once. -100 or less is
 	// silence. DSD that goes out as DSD has no volume: it is converted to PCM while the volume is
 	// down (or, where native DSD was demanded, the volume stays at full and a notice says why).
-	void set_volume_db(double db) { post({Request::Volume, db}); }
-	void change_volume_db(double step) { post({Request::VolumeStep, step}); }
-	double volume_db() const { return volume_db_.load(); }
+	void set_volume_db(double db) { post({Asked::Volume, db}); }
+	void change_volume_db(double step) { post({Asked::VolumeStep, step}); }
+	double volume_db() const { return standing().volume_db; }
 	void stop() {
 		stop_ = true;
 		leaving_ = true;
 	}
+	bool ends() const { return stop_; }        // told to, or by itself
 
 private:
-	struct Request {
-		// Level: another way of levelling. Settings: another setting of what is done to the sound.
-		enum What { Next, Previous, TogglePause, Pause, Seek, SeekTo, Jump, Queue, Volume, VolumeStep, StopAfter, Level, Settings } what;
-		double seconds;
-		size_t index = 0;                      // of Jump; of Queue 1: it names a place to go on at, 2: and goes there
-	};
-	void post(Request r);
-	std::vector<Request> take_requests();
-	void going_to(uint64_t id, bool by_itself = false);
+	void post(Asked asked);
+	std::vector<Asked> take_requests();
 	// Something was asked that moves playback elsewhere or stops it (what an opening that takes
 	// long gives up for).
 	bool moving_asked();
@@ -317,12 +315,11 @@ private:
 	DownmixMode downmix_mode_ = DownmixMode::Auto;
 	int output_bits_ = 0;
 	std::atomic<bool> stop_{false};
-	std::atomic<int> jumps_to_come_{0};
-	// The player is to end, to stop or to go to another entry: what an output that is being opened
-	// (which may wait long for something that does not answer) is given up for. Narrower than
-	// moving_asked(): a change of the queue must not begin a slow opening anew.
+	// The player is to end, to stop or to go to another entry (leaves() in standing.h): what an output
+	// that is being opened (which may wait long for something that does not answer) is given up for.
+	// Narrower than moving_asked(): a change of the queue behind that entry must not begin a slow
+	// opening anew.
 	std::atomic<bool> leaving_{false};
-	std::atomic<double> volume_db_{0.0};
 	std::atomic<bool> stay_{false};
 	std::atomic<Repeat> repeat_{Repeat::Off};
 	std::atomic<double> crossfade_seconds_{0.0};
@@ -341,24 +338,18 @@ private:
 		return ((uint64_t)to_dsd_rate_.load() << 16) | ((uint64_t)to_dsd_order_.load() << 8) | ((uint64_t)filter_.load() << 1) | (upsampling_.load() ? 1 : 0);
 	}
 	mutable std::mutex mutex_;
-	std::vector<Request> requests_;
-	std::vector<Request> under_way_;           // those taken and not carried out yet, the first being so now
-	uint64_t opening_ = 0;                     // see Ahead
-	bool by_itself_ = false;
+	std::vector<Asked> requests_;
+	std::deque<Asked> under_way_;              // those taken and not carried out yet
+	bool carrying_out_ = false;                // the last one taken may still be at work
+	// The queue, and where playback stands in it. Written by the player's thread alone (which reads
+	// them without the lock), under mutex_ and in one step with the request that changes them.
+	std::vector<QueueEntry> queue_;
+	Standing stand_;
 	// What is switched on to change the sound; never null. Under mutex_; replaced as a whole.
 	std::shared_ptr<const Processing> processing_ = std::make_shared<Processing>();
 	template <typename Change> void change_processing(Change change);
-	// What set_queue() and play_queue() brought, one for each Queue request and in the order they
-	// came, until the loop takes them. (One shared slot, "the last change is the queue", carried a
-	// later queue out before a stop asked for between the two: "play this, stop, play that" within
-	// one look of the loop played nothing.)
-	struct QueueChange {
-		std::vector<QueueEntry> queue;
-		size_t if_gone = SIZE_MAX;
-		bool jumps = false;                    // play_queue(): go to if_gone in any case
-		double seconds = 0;
-	};
-	std::deque<QueueChange> queue_changes_;
+	// standing(), with the mutex held; and the queue as it is by then.
+	std::pair<Standing, const std::vector<QueueEntry>*> asked_so_far() const;
 };
 
 }  // namespace arietta

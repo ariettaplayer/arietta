@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <random>
 
@@ -626,6 +627,36 @@ TEST(SacdIso, ImageFileCutShort) {
 	ASSERT_TRUE(second->seek(9.0 / 75));
 	EXPECT_EQ(test_files::read_all(*second).size(), 0u);
 	(void)frame;
+}
+
+// A copy broken off behind the stereo area has no table of the second area any more: the stereo area plays.
+TEST(SacdIso, ACopyBrokenOffBeforeTheSecondAreaKeepsTheFirst) {
+	sacd_test::ImageSpec stereo, six;
+	stereo.tracks = six.tracks = kTracks;
+	six.channels = 6;
+	for (unsigned i = 0; i < kFrames; ++i) {
+		stereo.frames.push_back(frame_dsd(i, 2));
+		six.frames.push_back(frame_dsd(i, 6));
+	}
+	const sacd_test::Image img = sacd_test::write_image("broken-off.iso", stereo, &six);
+	ASSERT_EQ(SacdSource::iso_track_count(img.path, TrackRef::Area::Multichannel), 3u);
+	const Bytes whole = test_files::read_all(*open_source({img.path, 0, TrackRef::Area::Stereo}));
+	// The second area's table lies behind the end of the file.
+	{
+		std::fstream f(img.path, std::ios::in | std::ios::out | std::ios::binary);
+		Bytes toc(SACD_LSN_SIZE);
+		f.seekg(510L * SACD_LSN_SIZE);
+		f.read((char*)toc.data(), (long)toc.size());
+		const Bytes was = {0, 0, (uint8_t)(sacd_test::kSecondAreaTocSector >> 8), (uint8_t)sacd_test::kSecondAreaTocSector};
+		const auto at = std::search(toc.begin(), toc.end(), was.begin(), was.end());
+		ASSERT_NE(at, toc.end());
+		const Bytes far = {0, 0x10, 0, 0};
+		f.seekp(510L * SACD_LSN_SIZE + (at - toc.begin()));
+		f.write((const char*)far.data(), 4);
+	}
+	EXPECT_EQ(SacdSource::iso_track_count(img.path, TrackRef::Area::Stereo), 3u);
+	EXPECT_EQ(expand_path(img.path).size(), 3u);
+	EXPECT_EQ(test_files::read_all(*open_source({img.path, 0, TrackRef::Area::Stereo})), whole);
 }
 
 // An area is judged by its own table alone. In this image the first area's table has only the

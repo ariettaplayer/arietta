@@ -3,6 +3,7 @@
 #pragma once
 // The library as the window sees it: lists to show, and the scan in a thread of its own.
 #include <functional>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QThreadPool>
@@ -35,6 +36,7 @@ class LibraryStore : public QObject {
 	Q_PROPERTY(QVariantMap album READ album NOTIFY albumChanged)
 	Q_PROPERTY(RowModel* artistAlbums READ artistAlbums CONSTANT)
 	Q_PROPERTY(QString artistName READ artistName NOTIFY artistChanged)
+	Q_PROPERTY(int artistTracks READ artistTracks NOTIFY artistChanged)
 	// Classical music: the composers, and one composer's works with their recordings (a row per
 	// recording; "work" is the work's name, empty for the pieces that name none).
 	Q_PROPERTY(RowModel* composers READ composers CONSTANT)
@@ -103,6 +105,7 @@ public:
 	QVariantMap album() const { return album_; }
 	RowModel* artistAlbums() { return &artist_albums_; }
 	QString artistName() const { return artist_name_; }
+	int artistTracks() const { return artist_tracks_; }
 	RowModel* composers() { return &composers_; }
 	bool everyComposer() const { return every_composer_; }
 	void setEveryComposer(bool every);
@@ -200,11 +203,18 @@ public:
 	// The music as it lies in its folders. A place is named by a key: "" is the top (the
 	// library's folders, or what is in the only one), otherwise "<library folder>|<path inside it>".
 	Q_INVOKABLE void openFolder(const QString& key);
+	// Only what these words are found in, of the folder that is open: the names of the folders inside, and its tracks'
+	// titles, artists, albums and files. Another folder begins without.
+	Q_INVOKABLE void filterFolder(const QString& words);
+	// Where a row of the open folder's tracks stands among all of them (what playing from there goes by).
+	Q_INVOKABLE int folderPlace(int row) const { return row >= 0 && row < (int)folder_places_.size() ? folder_places_[(size_t)row] : row; }
+	// Every track in a folder and under it, for a playlist.
+	Q_INVOKABLE QVariantList folderTrackIds(const QString& key);
 
 	// Playlists. They are the library's (see library.h); files come in and go out as M3U.
 	Q_INVOKABLE void openPlaylist(qint64 id);
 	Q_INVOKABLE qint64 newPlaylist(const QString& name);
-	Q_INVOKABLE void renamePlaylist(qint64 id, const QString& name);
+	Q_INVOKABLE bool renamePlaylist(qint64 id, const QString& name);
 	Q_INVOKABLE void removePlaylist(qint64 id);
 	// `leaveOutThere`: what is in the playlist already is not put in again.
 	Q_INVOKABLE void addTracksToPlaylist(qint64 id, const QVariantList& tracks, bool leaveOutThere = false);
@@ -264,7 +274,7 @@ public:
 	// The tracks of a folder: those directly in it, or with `below` those in the folders under it too.
 	std::vector<arietta::QueueItem> folderItems(const QString& key, bool below);
 	// A playlist's entries as the player takes them: those whose files are not there are left out.
-	std::vector<arietta::QueueItem> playlistItems(qint64 playlist, int* first_row = nullptr);
+	std::vector<arietta::QueueItem> playlistItems(qint64 playlist, int* first_row = nullptr, qint64 entry = 0);
 	// What is in a queue, as entries of a playlist.
 	// Returns how many of them were in the playlist already (put in again unless `leave_out_there`).
 	int addItemsToPlaylist(qint64 playlist, const std::vector<arietta::QueueItem>& items, bool leave_out_there = false);
@@ -284,6 +294,9 @@ public:
 	// The picture of a track's album as the views ask for it ("" where there is none): for rows
 	// that know only the track (the queue's).
 	Q_INVOKABLE QString coverOfTrack(qint64 track);
+	// The picture that stands for an album artist, or for a composer: that of the first of their albums by year
+	// that has one ("" where none has). For rows, as they come into view.
+	Q_INVOKABLE QString coverOfPerson(qint64 person, bool composer = false);
 	// Corrections (Library::correct): what the listener says an album and its tracks are
 	// called, kept in the library and never written into a file. `albumNames`: what the album
 	// and its tracks are called now, for a page to change it: "album", "albumartist", "date",
@@ -304,7 +317,8 @@ public:
 	// {"file", "why"} for those that cannot be written to and keep their names in the library.
 	// `writeNames` does it in a thread of its own: `writingNames` meanwhile, then
 	// `namesWritten` with how many were written and the same kind of list, then a scan.
-	Q_INVOKABLE QVariantMap namesPlan(qint64 album);
+	Q_INVOKABLE void lookAtNames(qint64 album);
+	QVariantMap namesPlan(qint64 album);          // at once, for tests
 	Q_INVOKABLE void writeNames(qint64 album);
 	// The library's ratings written into the files, the same way: `planRatings` looks (in a
 	// thread: it reads the files), `writeRatings` does it, `ratingsWrite` says how it stands:
@@ -340,6 +354,7 @@ public:
 	bool convertPlanning() const { return convert_planning_; }
 	Q_INVOKABLE void convert(const QVariantMap& what, const QVariantMap& options);
 	Q_INVOKABLE void stopConvert();
+	Q_INVOKABLE bool convertedFor(const QVariantMap& what) const;   // whether `converting` is about this
 	// "state" ("working", "done"), "done", "total", "current", "made", "kept", "problems" and
 	// "notes" (lines), "playlist" (the M3U file), "folder" and "folderUrl", "cancelled". Empty
 	// before the first.
@@ -368,7 +383,7 @@ public:
 	Q_INVOKABLE void readRatingsInFiles();
 	QVariantMap playerImport() const { return player_import_; }
 	void waitForPlayerImport();        // for tests
-	QString coverOfAlbum(qint64 album);
+	Q_INVOKABLE QString coverOfAlbum(qint64 album);
 	QString coverFileOfAlbum(qint64 album);              // the image file itself, where the picture is one
 	void countHeard(qint64 track, bool heard);
 	// --- Looking an album up (lookup_client.h) -------------------------------------------
@@ -452,6 +467,7 @@ signals:
 	void composerChanged();
 	void foldersChanged();
 	void scanChanged();
+	void namesPlanned(qint64 album, const QVariantMap& plan);     // what lookAtNames found
 	void contentChanged();
 	void issuesChanged();
 	void relocationChanged();
@@ -536,21 +552,26 @@ private:
 	QList<QPointer<RowModel>> related_;                  // those handed out by relatedTracks() whose pages are still there
 	QList<RowModel*> trackLists();                       // every list of tracks a page may show
 	QVariantMap album_, playlist_, folder_;
-	QString open_folder_;
+	QString open_folder_, folder_words_;
+	std::vector<int> folder_places_;
 	bool folder_shown_ = false;                          // the folders page has been looked at: its lists are kept up to date
 	QString artist_name_;
+	QHash<qint64, QString> person_covers_;      // asked for already (composers: the number below zero), until the library changes
+	int artist_tracks_ = 0;
 	qint64 open_album_ = 0, shown_artist_ = 0, open_playlist_ = 0;
 	QString last_search_;
 	std::unique_ptr<arietta::Library> search_reader_;              // the search thread's alone, once made
 	QThreadPool search_pool_;
 	quint64 search_request_ = 0;
 	bool searching_ = false;
-	void showSearch(const arietta::SearchResult& found);
+	void showSearch(const arietta::SearchResult& found, const QString& words);
+	QString searched_;                  // the words the results shown were found for
 	bool scanning_ = false, empty_ = true;
 	double scan_progress_ = -1;
 	QString scan_text_, summary_, notice_;
 	arietta::LibrarySummary counts_;                                    // the last summary, for issues()
 	QVector<QPair<QString, QString>> unreachable_;               // folders the last scan could not reach or read, and why
+	QStringList unseen_;                // files the last scan could not look at
 	QVariantMap relocation_;
 	arietta::Library::Relocation preview_;
 	std::thread relocation_thread_;

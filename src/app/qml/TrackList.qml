@@ -17,7 +17,7 @@ KeyedList {
     signal played(int row)
     signal queued(var trackId, bool next)
     signal listed(var trackId)         // "into a playlist" was asked for a track
-    property Item above: null          // what Up from the first row goes to (the folders above a folder's tracks)
+    property var above: null           // what Up from the first row goes to: a function that says it (the folders above a folder's tracks)
 
     clip: true
     boundsBehavior: Flickable.StopAtBounds
@@ -31,7 +31,11 @@ KeyedList {
     onChosen: index => list.played(index)
     onMenuAsked: (index, over) => {
         const id = over.trackId
-        list.offer([{ text: qsTr("Play from here"), act: () => list.played(index) },
+        list.offer([{ text: qsTr("Play from here"), act: () => {
+                        const at = list.placeOf(id, index)
+                        if (at >= 0) list.played(at)
+                        else playback.playTracks([id], 0)          // (no longer among those shown: it alone)
+                    } },
                     { text: qsTr("Play next"), act: () => list.queued(id, true) },
                     { text: qsTr("Add to the queue"), act: () => list.queued(id, false) },
                     { text: qsTr("Add to a playlist…"), act: () => list.listed(id) },
@@ -39,8 +43,9 @@ KeyedList {
     }
     onOtherKey: event => {
         if (event.modifiers !== Qt.NoModifier || !currentItem) return
-        if (event.key === Qt.Key_Up && currentIndex === 0 && above) {
-            above.forceActiveFocus(Qt.BacktabFocusReason)
+        const over = event.key === Qt.Key_Up && currentIndex === 0 && above ? above() : null
+        if (over) {
+            over.forceActiveFocus(Qt.BacktabFocusReason)
             event.accepted = true
             return
         }

@@ -153,6 +153,9 @@ bool sacd_dsdiff_t::open(sacd_media_t* _sacd_media, open_mode_e _mode) {
 		// the same chunks were read again and again (found by the fuzzer).
 		const int64_t chunk_at = sacd_media->get_position();
 		if (!(sacd_media->read(&ck, sizeof(ck)) == sizeof(ck))) {
+			if (data_offset > 0 && !track_index.empty()) {   // Arietta: a file that ends early plays to where it ends
+				break;
+			}
 			return false;
 		}
 		if (ck.has_id("FVER") && ck.get_size() == 4) {
@@ -251,7 +254,9 @@ bool sacd_dsdiff_t::open(sacd_media_t* _sacd_media, open_mode_e _mode) {
 		}
 		else if (ck.has_id("DST ")) {
 			data_offset = sacd_media->get_position();
-			data_size = std::min<uint64_t>(ck.get_size(), left_in_file());   // Arietta: as for plain DSD
+			const uint64_t dst_size = ck.get_size();
+			data_size = std::min<uint64_t>(dst_size, left_in_file());   // Arietta: as for plain DSD
+			const double dst_there = dst_size > 0 ? (double)data_size / (double)dst_size : 1.0;
 			if (!(sacd_media->read(&ck, sizeof(ck)) == sizeof(ck) && ck.has_id("FRTE") && ck.get_size() == 6)) {
 				return false;
 			}
@@ -270,6 +275,11 @@ bool sacd_dsdiff_t::open(sacd_media_t* _sacd_media, open_mode_e _mode) {
 				return false;
 			}
 			framerate = hton16(framerate);
+			// Arietta: of a file cut short, as many frames as its audio is long (they are of about one
+			// size), or its length and every place in it would be those of the whole.
+			if (dst_there < 1.0) {
+				frame_count = std::max<uint32_t>(1, (uint32_t)(frame_count * dst_there));
+			}
 			if (framerate == 0 || frame_count == 0) {   // Arietta: avoid dividing by zero below and in select_track
 				return false;
 			}
@@ -553,10 +563,12 @@ bool sacd_dsdiff_t::seek(double seconds) {
 	if (!(duration > 0.0) || !(seconds > 0.0)) {   // Arietta: also catches NaN and an empty track
 		seconds = 0.0;
 	}
-	uint64_t offset = duration > 0.0 ? std::min((uint64_t)(get_size() * seconds / duration), get_size()) : 0;
+	// Arietta: to the nearest byte before the step down to a frame, or a time that means a frame's
+	// beginning but lies a hair before it comes out a whole frame early.
+	uint64_t offset = duration > 0.0 ? std::min((uint64_t)(get_size() * seconds / duration + 0.5), get_size()) : 0;
 	if (is_dst_encoded) {
 		if (dsti_size > 0) {
-			uint32_t frame = std::min((uint32_t)((track_index[current_track].start_time + seconds) * framerate), frame_count - 1);
+			uint32_t frame = std::min((uint32_t)((track_index[current_track].start_time + seconds) * framerate + 1e-6), frame_count - 1);
 			if (frame < (uint32_t)(dsti_size / sizeof(DSTFrameIndex) - 1)) {
 				offset = get_dsti_for_frame(frame) - current_offset;
 			}

@@ -18,6 +18,7 @@
 // "NAME=value", each with its length in front (four bytes, lowest first); kind 1 is padding,
 // room left so that tags can grow without the audio having to move.
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +36,8 @@ using FlacEdit = std::pair<std::string, std::vector<std::string>>;
 // (rights, owner) stays. False, and why, if `from` is not a FLAC file this can be done to;
 // `to` is then as it was.
 bool rewrite_flac_comments(const std::string& from, const std::string& to, const std::vector<FlacEdit>& edits, std::string* problem = nullptr);
+// The same into a file that is open: all it holds is written anew.
+bool rewrite_flac_comments(const std::string& from, std::FILE* to, const std::vector<FlacEdit>& edits, std::string* problem = nullptr);
 
 // A FLAC file's blocks as they lie in the file, for checking one file against another.
 struct FlacBlocks {

@@ -67,6 +67,23 @@ bool mount_of(const std::string& path, const std::string& mountinfo, std::string
 	return found;
 }
 
+std::string mounts_about(const std::vector<std::string>& folders, const std::string& mountinfo) {
+	std::istringstream lines(mountinfo);
+	std::string line, out;
+	while (std::getline(lines, line)) {
+		std::istringstream fields(line);
+		std::string id, parent, device, root, at;
+		if (!(fields >> id >> parent >> device >> root >> at)) continue;
+		at = unescape(at);
+		for (const std::string& folder : folders)
+			if (inside(folder, at) || inside(at, folder)) {
+				out += id + " " + device + " " + root + " " + at + "\n";
+				break;
+			}
+	}
+	return out;
+}
+
 bool network_file_system(const std::string& type) {
 	static const char* const kNetwork[] = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "ceph", "9p", "afs", "coda", "ncpfs", "glusterfs", "lustre", "davfs", "gfs2", "ocfs2",
 	                                       "fuse.sshfs", "fuse.rclone", "fuse.s3fs", "fuse.gvfsd-fuse", "fuse.glusterfs", "fuse.ceph-fuse", "fuse.davfs2", "fuse.curlftpfs", "fuse.smbnetfs",
@@ -74,6 +91,29 @@ bool network_file_system(const std::string& type) {
 	for (const char* known : kNetwork)
 		if (type == known) return true;
 	return false;
+}
+
+std::set<std::string> disks_mounted_in(const std::string& folder) {
+	std::set<std::string> out;
+	const auto take = [&](const std::string& at, const std::string& base) {
+		if (at.size() > base.size() + 1 && at.compare(0, base.size(), base) == 0 && at[base.size()] == '/') out.insert(at.substr(base.size() + 1));
+	};
+	if (const char* given = std::getenv("ARIETTA_TEST_DISKS")) {
+		std::istringstream names(given);
+		for (std::string name; std::getline(names, name, '|');) take(name, folder);
+	}
+#if defined(__linux__)
+	std::error_code error;
+	const std::filesystem::path canonical = std::filesystem::weakly_canonical(std::filesystem::path(folder), error);
+	const std::string base = error || canonical == "/" ? (folder == "/" ? "" : folder) : canonical.generic_string();
+	std::ifstream lines("/proc/self/mountinfo");
+	for (std::string line; std::getline(lines, line);) {
+		std::istringstream fields(line);
+		std::string id, parent, device, root, at;
+		if (fields >> id >> parent >> device >> root >> at) take(unescape(at), base);
+	}
+#endif
+	return out;
 }
 
 bool on_network_share(const std::string& folder) {

@@ -146,13 +146,13 @@ public:
 	// One value of one row, without telling the views that everything is new.
 	void set(int row, const QString& role, const QVariant& value) {
 		const int column = (int)roles_.indexOf(role);
-		if (row < 0 || row >= rows_.size() || column < 0 || rows_[row][column] == value) return;
+		if (row < 0 || row >= rows_.size() || column < 0 || column >= rows_[row].size() || rows_[row][column] == value) return;
 		rows_[row][column] = value;
 		emit dataChanged(index(row), index(row), {Qt::UserRole + column});
 	}
 	Q_INVOKABLE QVariant value(int row, const QString& role) const {
 		const int column = (int)roles_.indexOf(role);
-		return row >= 0 && row < rows_.size() && column >= 0 ? rows_[row][column] : QVariant();
+		return row >= 0 && row < rows_.size() && column >= 0 ? rows_[row].value(column) : QVariant();
 	}
 
 	// Every row's value of one role, in order: what a list chooses many of (all of it, a stretch)

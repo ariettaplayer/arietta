@@ -18,6 +18,7 @@ extern "C" {
 #include "engine/cd_drive.h"
 #include "engine/ffmpeg_errors.h"
 #include "engine/ffmpeg_source.h"
+#include "engine/raw_ticks.h"
 
 namespace arietta {
 
@@ -60,11 +61,23 @@ public:
 		// tracks is the one's it begins in, so the tracks one after the other are the file).
 		const AVStream* st = fmt_->streams[stream_];
 		const int64_t first = st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
+		// What a tick of its times lasts is told by the first frame's length, where the reader rounds it.
+		const bool rounds = rounds_its_ticks(fmt_);
+		while (rounds && av_read_frame(fmt_, pkt_) >= 0) {
+			const bool ours = pkt_->stream_index == stream_;
+			const int64_t ticks = pkt_->duration;
+			av_packet_unref(pkt_);
+			if (!ours) continue;
+			tick_ = seconds_per_tick(fmt_, st, ticks);
+			break;
+		}
+		if (tick_ <= 0) tick_ = av_q2d(st->time_base);
+		if (rounds && av_seek_frame(fmt_, stream_, first, AVSEEK_FLAG_BACKWARD) < 0 && av_seek_frame(fmt_, stream_, 0, AVSEEK_FLAG_BYTE) < 0) fail("the beginning cannot be reached");
 		if (from_ > 0) {
-			begins_ = first + (int64_t)std::llround(from_ / av_q2d(st->time_base));
+			begins_ = first + (int64_t)std::llround(from_ / tick_);
 			if (!seek(0)) fail("the beginning of the track cannot be reached");
 		}
-		if (to > from_) ends_ = first + (int64_t)std::llround(to / av_q2d(st->time_base));
+		if (to > from_) ends_ = first + (int64_t)std::llround(to / tick_);
 		// The first bursts are made now: a stream whose frames say another rate than the decoder
 		// did (the core of DTS of 96 kHz, which is at 48), or of which nothing can be carried, is
 		// decoded instead of going out wrong.
@@ -128,7 +141,7 @@ public:
 	bool seek(double seconds) override {
 		const AVStream* st = fmt_->streams[stream_];
 		const int64_t first = st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
-		const int64_t to = first + (int64_t)((from_ + std::max(0.0, seconds)) / av_q2d(st->time_base) + 0.5);
+		const int64_t to = first + (int64_t)((from_ + std::max(0.0, seconds)) / tick_ + 0.5);
 		if (av_seek_frame(fmt_, stream_, to, AVSEEK_FLAG_BACKWARD) < 0) return false;
 		packer_.reset();
 		pending_.clear();
@@ -183,6 +196,7 @@ private:
 	bool checked_14bit_ = false;
 	std::unique_ptr<Uncarrier> words14_;
 	double from_ = 0;
+	double tick_ = 0;              // seconds a tick of the stream's times lasts (raw_ticks.h)
 	int64_t begins_ = AV_NOPTS_VALUE, ends_ = AV_NOPTS_VALUE;   // a track of a cue sheet, in the stream's time
 };
 

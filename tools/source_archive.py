@@ -42,9 +42,17 @@ def make(here, commit, out, version=None):
         subprocess.run(['tar', '-x', '-C', tmp], input=tar, check=True)
         with open(never) as f:
             words = '\n'.join(l.rstrip('\n') for l in f if l.strip() and not l.lstrip().startswith('#'))
-        found = subprocess.run(['grep', '-r', '-I', '-l', '-i', '-E', '-f', '-', tmp], input=words, capture_output=True, text=True)
-        if found.returncode == 0:
-            sys.exit('words of never-public in the sources:\n' + found.stdout.replace(tmp + '/', ''))
+        found = subprocess.run(['grep', '-r', '-I', '-n', '-i', '-E', '-f', '-', tmp], input=words, capture_output=True, text=True)
+        # (Which file and which line, not what stands there. Lines that were decided on, "FILE:LINE" in agreed-public beside it, pass as they are.)
+        agreed = os.path.join(os.path.dirname(never), 'agreed-public')
+        passes = open(agreed).read().splitlines() if os.path.isfile(agreed) else []
+        where = [l.replace(tmp + '/' + prefix + '/', '').split(':', 2) for l in found.stdout.splitlines()]
+        where = [w for w in where if w[0] + ':' + w[-1] not in passes]
+        if where:
+            sys.exit('words of never-public in the sources:\n' + '\n'.join(':'.join(w[:2]) for w in where))
+        # 1: looked through and nothing found. A line grep cannot read finds none of the words.
+        if found.returncode > 1 or not words.strip():
+            sys.exit('%s cannot be read as patterns: without it no sources are given along\n%s' % (never, found.stderr[:300]))
     os.makedirs(out, exist_ok=True)
     path = os.path.join(out, prefix + '.tar.gz')
     # mtime 0 and no name in the gzip head: the same commit gives the same bytes.

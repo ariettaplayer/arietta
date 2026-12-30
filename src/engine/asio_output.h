@@ -169,6 +169,7 @@ private:
 	PathFacts facts_;
 	mutable DeviceCaps caps_;
 	mutable bool have_caps_ = false;
+	std::atomic<bool> rate_refused_{false};   // the last opening failed at its rate, of PCM
 	VolumeKernel volume_;
 	std::atomic<double> gain_{1.0};
 };

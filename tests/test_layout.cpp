@@ -469,7 +469,7 @@ TEST(LayoutOnThePath, OtherLoudspeakersAreAChange) {
 	f.have_stream_volume = f.have_device_volume = true;
 	PathFindings r = examine_path(f);
 	ASSERT_EQ(r.changes.size(), 1u);
-	EXPECT_NE(r.changes[0].find("the sound system mixes the channels"), std::string::npos) << r.changes[0];
+	EXPECT_NE(r.changes[0].words.find("the sound system mixes the channels"), std::string::npos) << r.changes[0].words;
 	f.device_layout = k51Alsa;                                               // the same loudspeakers in another order: routed, not mixed
 	f.stream.layout = k51Back;
 	EXPECT_TRUE(examine_path(f).changes.empty());
@@ -497,10 +497,10 @@ TEST(LayoutOnThePath, ChannelsLeftSilentAreNotCompared) {
 	f.device_layout = {C::FL, C::FR, C::FC, C::LFE};
 	f.have_stream_volume = f.have_device_volume = true;
 	PathFindings r = examine_path(f);
-	EXPECT_TRUE(r.changes.empty()) << r.changes.front();
+	EXPECT_TRUE(r.changes.empty()) << r.changes.front().words;
 	// A channel that names a loudspeaker the device has not is still a change.
 	f.stream.layout = {C::FL, C::FR, C::SL, C::Unknown};
 	r = examine_path(f);
 	ASSERT_EQ(r.changes.size(), 1u);
-	EXPECT_NE(r.changes[0].find("the sound system mixes the channels"), std::string::npos) << r.changes[0];
+	EXPECT_NE(r.changes[0].words.find("the sound system mixes the channels"), std::string::npos) << r.changes[0].words;
 }

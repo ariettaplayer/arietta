@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -14,10 +15,18 @@
 #include <random>
 #include <thread>
 
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include "engine/ctdb.h"
 #include "engine/endpoint_output.h"
 #include "engine/endpoint_server.h"
 #include "engine/player.h"
+#include "engine/session.h"
 #include "engine/sha256.h"
 #include "fake_output.h"
 #include "test_files.h"
@@ -116,7 +125,7 @@ public:
 				++came_;
 				const bool mute = unanswered_ > 0;
 				if (mute) --unanswered_;
-				passing_.emplace_back([this, mute, cuts = cuts_.load(), s = std::move(s)]() mutable { pass(s, mute, cuts); });
+				passing_.emplace_back([this, mute, cuts = cuts_.load(), which = came_.load() - 1, s = std::move(s)]() mutable { pass(s, mute, cuts, which); });
 			}
 		});
 	}
@@ -131,9 +140,15 @@ public:
 		unanswered_ = unanswered;
 		++cuts_;
 	}
+	// What Arietta sends on this connection (0: the first that came) does not get through until it is
+	// another one's turn (-1: none's). What the endpoint says does.
+	void hold(int connection) {
+		held_ = connection;
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));      // (it may just be waiting for something to pass on)
+	}
 
 private:
-	void pass(net::Stream& a, bool mute, int cuts) {
+	void pass(net::Stream& a, bool mute, int cuts, int which) {
 		std::vector<char> piece(65536);
 		if (mute) {
 			while (!stop_)
@@ -143,6 +158,10 @@ private:
 		net::Stream b = net::connect_to("127.0.0.1", to_, 2000);
 		while (!stop_ && cuts_ == cuts && b.valid()) {
 			for (const auto& [from, into] : {std::pair{&a, &b}, std::pair{&b, &a}}) {
+				if (from == &a && held_ == which) {
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+					continue;
+				}
 				if (!from->readable(1)) continue;
 				const long n = from->read(piece.data(), piece.size(), 0);
 				if (n <= 0 || !into->write_all(piece.data(), (size_t)n, 5000)) return;
@@ -153,7 +172,7 @@ private:
 	net::Listener listener_;
 	const uint16_t to_;
 	std::atomic<bool> stop_{false};
-	std::atomic<int> cuts_{0}, unanswered_{0}, came_{0};
+	std::atomic<int> cuts_{0}, unanswered_{0}, came_{0}, held_{-1};
 	std::list<std::thread> passing_;
 	std::thread accepting_;
 };
@@ -223,6 +242,13 @@ TEST(Endpoint, WhatIsSentIsReadBack) {
 	p.system_rate = 96000;
 	p.device_bits = 32;
 	p.exact = p.unchanged = p.verified = true;
+	p.own_gain = 0.5;
+	p.changes = 2;
+	p.way.head = fact(Phrase::PcmTo, {96000}, {"USB DAC"});
+	p.way.changes = {fact(Phrase::SystemResamples, {96000, 48000}), fact(Phrase::SharedWith, {}, {"One", "Two"})};
+	p.way.unknown = {fact(Phrase::DeviceFormat)};
+	p.way.how = fact(Phrase::WindowsShared);
+	p.way.then = fact(Phrase::OwnControl, {-12, -12, 0});
 	endpoint::Status s;
 	s.stream = 3;
 	s.generation = 7;
@@ -251,6 +277,8 @@ TEST(Endpoint, WhatIsSentIsReadBack) {
 	EXPECT_EQ(r.left(), 0u);
 	EXPECT_TRUE(f2.same_stream_format(f));
 	EXPECT_EQ(f2.bits, 24u);
+	EXPECT_EQ(p2.own_gain, 0.5);
+	EXPECT_EQ(p2.changes, 2u);
 	EXPECT_EQ(c2.name, c.name);
 	EXPECT_EQ(c2.rates, c.rates);
 	EXPECT_EQ(c2.formats, c.formats);
@@ -261,6 +289,7 @@ TEST(Endpoint, WhatIsSentIsReadBack) {
 	EXPECT_EQ(c2.streams[0].coding, Coding::Ac3);
 	EXPECT_EQ(c2.part, c.part);
 	EXPECT_EQ(p2.text, p.text);
+	EXPECT_EQ(p2.way, p.way);
 	EXPECT_TRUE(p2.exact && p2.unchanged && p2.verified && !p2.resampled && !p2.shaped);
 	EXPECT_EQ(s2.received, s.received);
 	EXPECT_EQ(s2.error, s.error);
@@ -284,6 +313,47 @@ TEST(Endpoint, WhatIsSentIsReadBack) {
 		wire::Reader gr(gw.data());
 		AudioFormat back;
 		EXPECT_FALSE(endpoint::take(gr, back)) << channels;
+	}
+	// An endpoint of an earlier release says its path in words only; one of a later release may say things this one has
+	// no words for, which are its own words then; and more parts than there can be are refused.
+	{
+		wire::Writer plain;
+		plain.text("bit-perfect to USB DAC");
+		plain.text("USB DAC");
+		plain.u8(0);
+		plain.u32(96000);
+		plain.u32(32);
+		plain.u8(7);
+		plain.f64(1.0);
+		plain.u32(0);
+		const size_t before = plain.data().size();
+		wire::Reader pr(plain.data());
+		OutputPath old;
+		ASSERT_TRUE(endpoint::take(pr, old));
+		EXPECT_EQ(old.text, "bit-perfect to USB DAC");
+		EXPECT_FALSE(old.way.told());
+
+		OutputPath later;
+		later.way.head = fact(Phrase::BitPerfect, {96000}, {"USB DAC"});
+		later.way.head.phrase = (Phrase)60000;
+		later.way.head.words = "something of a later release";
+		later.way.head.numbers = {1e300, std::nan("")};
+		wire::Writer lw;
+		endpoint::put(lw, later);
+		wire::Reader lr(lw.data());
+		OutputPath here;
+		ASSERT_TRUE(endpoint::take(lr, here));
+		EXPECT_EQ(here.way.head.phrase, Phrase::Words);
+		EXPECT_EQ(here.way.head.words, "something of a later release");
+		EXPECT_EQ(here.way.head.numbers, (std::vector<double>{0, 0}));
+
+		plain.u32((uint32_t)Phrase::BitPerfect);
+		plain.text("bit-perfect");
+		plain.u32(1000000000u);
+		ASSERT_GT(plain.data().size(), before);
+		wire::Reader mr(plain.data());
+		OutputPath many;
+		EXPECT_FALSE(endpoint::take(mr, many));
 	}
 	EXPECT_TRUE(endpoint::local_address("192.168.1.20"));
 	EXPECT_TRUE(endpoint::local_address("10.0.0.1"));
@@ -440,6 +510,107 @@ TEST(Endpoint, ConnectionsThatCameAndWentLeaveNothingBehind) {
 	EndpointOutput out(e.sender("came-and-went-sender"));
 	std::string why;
 	EXPECT_TRUE(out.reach(&why)) << why;
+}
+
+#ifndef _WIN32
+// One computer that holds connections open and says nothing keeps nobody else away.
+TEST(Endpoint, OneComputerCannotKeepTheOthersOut) {
+	Endpoint e("kept-out");
+	std::vector<int> silent;
+	for (int i = 0; i < 40; ++i) {
+		const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+		sockaddr_in from{}, to{};
+		from.sin_family = to.sin_family = AF_INET;
+		::inet_pton(AF_INET, "127.0.0.9", &from.sin_addr);
+		::inet_pton(AF_INET, "127.0.0.1", &to.sin_addr);
+		to.sin_port = htons(e.server->port());
+		if (::bind(fd, (const sockaddr*)&from, sizeof from) != 0) GTEST_SKIP() << "no second address of this computer here";
+		ASSERT_EQ(::connect(fd, (const sockaddr*)&to, sizeof to), 0);
+		silent.push_back(fd);
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	EndpointPlace place;
+	std::string why;
+	EXPECT_TRUE(endpoint_at("127.0.0.1:" + std::to_string(e.server->port()), (test_files::temp_dir() / "kept-out-sender").generic_string(), place, &why)) << why;
+	for (const int fd : silent) ::close(fd);
+}
+#endif
+
+// An endpoint that has lost this Arietta's key (a full disk, a system that is as it was at every start) asks
+// to be paired again, and is: by the figures typed, though this side has a key for it still.
+TEST(Endpoint, AnEndpointThatLostTheKeyIsPairedAgain) {
+	Endpoint e("lost-key");
+	const std::string keys = (test_files::temp_dir() / "lost-key-sender").generic_string();
+	std::filesystem::remove(keys);
+	std::string why;
+	{
+		EndpointOutput out(e.sender("lost-key-sender"));
+		ASSERT_TRUE(out.reach(&why)) << why;
+	}
+	const uint16_t port = e.server->port();
+	const std::string where = "127.0.0.1:" + std::to_string(port);
+	e.server.reset();
+	// Its id stays, the sender's line goes.
+	{
+		std::ifstream in(e.keys);
+		std::string line, kept;
+		while (std::getline(in, line))
+			if (line.find("Test Arietta") == std::string::npos) kept += line + "\n";
+		in.close();
+		std::ofstream(e.keys) << kept;
+	}
+	e.start("lost-key", port);
+	EndpointPlace place;
+	ASSERT_TRUE(endpoint_at(where, keys, place, &why)) << why;
+	EXPECT_TRUE(place.paired) << "nobody can know yet";
+	{
+		EndpointOutput out(e.sender("lost-key-sender", false));
+		EXPECT_FALSE(out.reach(&why));
+		EXPECT_NE(why.find("pair it with the figures"), std::string::npos) << why;
+	}
+	ASSERT_TRUE(endpoint_at(where, keys, place, &why)) << why;
+	EXPECT_FALSE(place.paired);
+	{
+		EndpointOutput out(e.sender("lost-key-sender"));
+		EXPECT_TRUE(out.reach(&why)) << why;
+	}
+	ASSERT_TRUE(endpoint_at(where, keys, place, &why)) << why;
+	EXPECT_TRUE(place.paired);
+	EndpointOutput out(e.sender("lost-key-sender", false));
+	EXPECT_TRUE(out.reach(&why)) << why;
+}
+
+// Paused at the highest rates, more is on its way than the network's own buffers take: that is no loss.
+TEST(Endpoint, ALongPauseAtAHighRateIsNoLoss) {
+	Endpoint e("long-pause");
+	std::filesystem::remove(test_files::temp_dir() / "long-pause-sender");
+	e.heard->manual = true;
+	e.heard->capacity = 1 << 20;
+	EndpointOutput::Options o = e.sender("long-pause-sender");
+	o.answer_ms = 200;
+	o.in_flight_seconds = 6;                                        // (as a slower link has it: more than the buffers hold)
+	EndpointOutput out(o);
+	AudioFormat f = pcm16();
+	f.rate = 768000;
+	f.pcm = PcmFormat::S32;
+	f.bits = 32;
+	std::string why;
+	ASSERT_TRUE(out.open(f, &why)) << why;
+	const Bytes music = noise(768000 * 8 * 3, 5);                   // three seconds: 18 MB
+	std::atomic<bool> abort{false};
+	std::thread writes([&] { out.write(music.data(), music.size(), abort); });
+	out.set_paused(true);
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	EXPECT_FALSE(out.failed()) << out.last_error();
+	out.set_paused(false);
+	const bool all = wait_for([&] {
+		e.heard->play(1 << 20);
+		return out.failed() || e.heard->snapshot()[0].heard.size() >= music.size();
+	});
+	EXPECT_TRUE(all && !out.failed()) << out.last_error();
+	abort = true;
+	writes.join();
+	EXPECT_EQ(e.heard->snapshot()[0].heard, music);
 }
 
 // Names and words from the other side are plain text: a line break in a name cannot add a line to
@@ -759,28 +930,18 @@ TEST(Endpoint, AnotherAriettaTakesItOver) {
 	ASSERT_TRUE(wait_for([&] { return second.finished(); }));
 }
 
-// Audio that arrives otherwise than it was sent is not played: each piece's check is its own.
-// (The protocol spoken by hand, with the key a pairing gave.)
-TEST(Endpoint, AudioThatArrivesDamagedIsNotPlayed) {
-	Endpoint e("damaged");
-	const auto keys_file = test_files::temp_dir() / "damaged-sender";
-	std::filesystem::remove(keys_file);
-	{
-		EndpointOutput out(e.sender("damaged-sender"));
-		std::string why;
-		ASSERT_TRUE(out.reach(&why)) << why;
-	}
-	endpoint::Id self{};
+namespace {
+
+// A session with an endpoint, the protocol spoken by hand: for what no Arietta of today sends (or one
+// of before did). With the key a pairing gave.
+struct ByHand {
+	net::Stream control, audio;
+	std::unique_ptr<endpoint::Inbox> control_in, audio_in;
+	endpoint::Id self{}, session{};
 	endpoint::Key key{};
-	{
-		std::ifstream in(keys_file);
-		std::string what, a, b;
-		in >> what >> a;
-		ASSERT_TRUE(endpoint::id_from_text(a, self));
-		in >> what >> a >> b;
-		ASSERT_TRUE(endpoint::key_from_text(b, key));
-	}
-	const auto challenge = [](endpoint::Inbox& in, endpoint::Nonce& nonce) {
+	endpoint::Message m;
+
+	static bool challenge(endpoint::Inbox& in, endpoint::Nonce& nonce) {
 		endpoint::Message m;
 		if (in.next(m, 2000) != endpoint::Inbox::Got::Message || m.kind != endpoint::Kind::Challenge) return false;
 		wire::Reader r(m.body);
@@ -790,56 +951,565 @@ TEST(Endpoint, AudioThatArrivesDamagedIsNotPlayed) {
 		r.text();
 		r.bytes(nonce.data(), nonce.size());
 		return !r.bad();
-	};
-	net::Stream control = net::connect_to("127.0.0.1", e.server->port(), 2000);
-	endpoint::Inbox control_in(control);
-	endpoint::Nonce theirs{};
-	ASSERT_TRUE(challenge(control_in, theirs));
-	const endpoint::Nonce mine = endpoint::random_nonce();
-	{
-		wire::Writer w;
-		w.u16(endpoint::kVersion);
-		w.bytes(self.data(), self.size());
-		w.bytes(mine.data(), mine.size());
-		const Digest p = endpoint::proof(key, "control", theirs);
-		w.bytes(p.data(), p.size());
-		ASSERT_TRUE(endpoint::send(control, endpoint::Kind::Control, w, 2000));
 	}
-	endpoint::Message m;
-	ASSERT_EQ(control_in.next(m, 2000), endpoint::Inbox::Got::Message);
-	ASSERT_EQ(m.kind, endpoint::Kind::Welcome);
-	endpoint::Id session{};
-	{
-		wire::Reader r(m.body);
-		Digest shown;
-		r.bytes(shown.data(), shown.size());
-		EXPECT_TRUE(same_digest(shown, endpoint::proof(key, "endpoint", mine)));
-		r.bytes(session.data(), session.size());
+	// Paired as an Arietta whose keys file has this name, and in.
+	void begin(Endpoint& e, const std::string& keys_name) {
+		const auto keys_file = test_files::temp_dir() / keys_name;
+		std::filesystem::remove(keys_file);
+		{
+			EndpointOutput out(e.sender(keys_name));
+			std::string why;
+			ASSERT_TRUE(out.reach(&why)) << why;
+		}
+		{
+			std::ifstream in(keys_file);
+			std::string what, a, b;
+			in >> what >> a;
+			ASSERT_TRUE(endpoint::id_from_text(a, self));
+			in >> what >> a >> b;
+			ASSERT_TRUE(endpoint::key_from_text(b, key));
+		}
+		control = net::connect_to("127.0.0.1", e.server->port(), 2000);
+		control_in = std::make_unique<endpoint::Inbox>(control);
+		endpoint::Nonce theirs{};
+		ASSERT_TRUE(challenge(*control_in, theirs));
+		const endpoint::Nonce mine = endpoint::random_nonce();
+		{
+			wire::Writer w;
+			w.u16(endpoint::kVersion);
+			w.bytes(self.data(), self.size());
+			w.bytes(mine.data(), mine.size());
+			const Digest p = endpoint::proof(key, "control", theirs);
+			w.bytes(p.data(), p.size());
+			ASSERT_TRUE(endpoint::send(control, endpoint::Kind::Control, w, 2000));
+		}
+		ASSERT_EQ(control_in->next(m, 2000), endpoint::Inbox::Got::Message);
+		ASSERT_EQ(m.kind, endpoint::Kind::Welcome);
+		{
+			wire::Reader r(m.body);
+			Digest shown;
+			r.bytes(shown.data(), shown.size());
+			EXPECT_TRUE(same_digest(shown, endpoint::proof(key, "endpoint", mine)));
+			r.bytes(session.data(), session.size());
+		}
+		audio = net::connect_to("127.0.0.1", e.server->port(), 2000);
+		audio_in = std::make_unique<endpoint::Inbox>(audio);
+		ASSERT_TRUE(challenge(*audio_in, theirs));
+		{
+			wire::Writer w;
+			w.u16(endpoint::kVersion);
+			w.bytes(session.data(), session.size());
+			w.bytes(mine.data(), mine.size());
+			const Digest p = endpoint::proof(key, "audio", theirs, &session);
+			w.bytes(p.data(), p.size());
+			ASSERT_TRUE(endpoint::send(audio, endpoint::Kind::Audio, w, 2000));
+		}
+		ASSERT_EQ(audio_in->next(m, 2000), endpoint::Inbox::Got::Message);
+		ASSERT_EQ(m.kind, endpoint::Kind::Welcome);
 	}
-	net::Stream audio = net::connect_to("127.0.0.1", e.server->port(), 2000);
-	endpoint::Inbox audio_in(audio);
-	ASSERT_TRUE(challenge(audio_in, theirs));
-	{
+	void asks_for(uint32_t stream, const AudioFormat& f) {
 		wire::Writer w;
-		w.u16(endpoint::kVersion);
-		w.bytes(session.data(), session.size());
-		w.bytes(mine.data(), mine.size());
-		const Digest p = endpoint::proof(key, "audio", theirs, &session);
-		w.bytes(p.data(), p.size());
-		ASSERT_TRUE(endpoint::send(audio, endpoint::Kind::Audio, w, 2000));
-	}
-	ASSERT_EQ(audio_in.next(m, 2000), endpoint::Inbox::Got::Message);
-	ASSERT_EQ(m.kind, endpoint::Kind::Welcome);
-	{
-		wire::Writer w;
+		w.u32(stream);
+		endpoint::put(w, f);
+		w.f64(1.0);
 		w.u32(1);
-		endpoint::put(w, pcm16());
 		ASSERT_TRUE(endpoint::send(audio, endpoint::Kind::Open, w, 2000));
 	}
-	bool opened = false;
-	for (int i = 0; i < 50 && !opened; ++i)
-		if (control_in.next(m, 100) == endpoint::Inbox::Got::Message && m.kind == endpoint::Kind::Opened) opened = true;
-	ASSERT_TRUE(opened);
+	bool is_opened() {
+		for (int i = 0; i < 50; ++i)
+			if (control_in->next(m, 100) == endpoint::Inbox::Got::Message && m.kind == endpoint::Kind::Opened) return true;
+		return false;
+	}
+};
+
+double opened_at(const Endpoint& e) {
+	const auto streams = e.heard->snapshot();
+	return streams.empty() ? -1 : streams.back().gain;
+}
+
+}  // namespace
+
+// The volume a stream begins at comes with it. The control connection, which carries the changes, may be
+// slower than the audio's, or the other way round: a stream begins at the volume that was set last, never at another,
+// and waits for nothing.
+TEST(Endpoint, AStreamBeginsAtTheVolumeThatIsSet) {
+	Endpoint e("volume-first");
+	std::filesystem::remove(test_files::temp_dir() / "volume-first-sender");
+	Between between(e.server->port());
+	EndpointOutput::Options o = e.sender("volume-first-sender");
+	o.port = between.port();
+	EndpointOutput out(o);
+	std::string why;
+	ASSERT_TRUE(out.reach(&why)) << why;
+	for (const double gain : {0.03, 0.0, 0.5}) {
+		SCOPED_TRACE(gain);
+		// What the control connection has to say is on its way.
+		between.hold(0);
+		EXPECT_TRUE(out.set_gain(gain));
+		const auto from = std::chrono::steady_clock::now();
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count(), 1.0) << "it was waited for";
+		EXPECT_EQ(opened_at(e), gain);
+		between.hold(-1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		EXPECT_EQ(e.heard->gain_now(), gain) << "an older one came behind it";
+		// The stream is on its way, and what is set meanwhile is there before it.
+		between.hold(1);
+		std::thread opening([&] { EXPECT_TRUE(out.open(pcm16(48000), &why)) << why; });
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		EXPECT_TRUE(out.set_gain(gain / 2));
+		EXPECT_TRUE(wait_for([&] { return e.heard->gain_now() == gain / 2; }, 1000));
+		between.hold(-1);
+		opening.join();
+		EXPECT_EQ(opened_at(e), gain / 2);
+	}
+}
+
+// A pause that comes by the control connection after the next stream has begun was not asked of that one.
+TEST(Endpoint, APauseIsForTheStreamItWasAskedOf) {
+	Endpoint e("late-pause");
+	std::filesystem::remove(test_files::temp_dir() / "late-pause-sender");
+	Between between(e.server->port());
+	EndpointOutput::Options o = e.sender("late-pause-sender");
+	o.port = between.port();
+	EndpointOutput out(o);
+	std::string why;
+	ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+	out.set_paused(true);
+	EXPECT_TRUE(wait_for([&] { return e.heard->is_paused(); }));
+	out.set_paused(false);
+	EXPECT_TRUE(wait_for([&] { return !e.heard->is_paused(); }));
+	between.hold(0);
+	out.set_paused(true);
+	out.close();
+	ASSERT_TRUE(out.open(pcm16(48000), &why)) << why;
+	between.hold(-1);
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	EXPECT_FALSE(e.heard->is_paused());
+	const Bytes audio = noise(192000, 7);
+	std::atomic<bool> abort{false};
+	ASSERT_TRUE(out.write(audio.data(), audio.size(), abort));
+	out.finish();
+	EXPECT_TRUE(wait_for([&] { return out.finished(); }, 4000));
+}
+
+// An output may count what goes to its device (DSD over PCM: four bytes for two of DSD): the place told is
+// that of what was sent.
+TEST(Endpoint, ThePlaceIsInWhatWasSentWhateverTheOutputCounts) {
+	Endpoint e("counts");
+	std::filesystem::remove(test_files::temp_dir() / "counts-sender");
+	e.heard->manual = true;
+	e.heard->counts_dsd = 2;
+	EndpointOutput out(e.sender("counts-sender"));
+	AudioFormat dsd;
+	dsd.kind = SampleKind::DSD;
+	dsd.rate = 2822400;
+	dsd.channels = 2;
+	dsd.bits = 1;
+	std::string why;
+	ASSERT_TRUE(out.open(dsd, &why)) << why;
+	const Bytes audio = noise(705600, 9);          // a second
+	std::atomic<bool> abort{false};
+	std::thread writing([&] {
+		EXPECT_TRUE(out.write(audio.data(), audio.size(), abort));
+		out.finish();
+	});
+	uint64_t played = 0;
+	for (const uint64_t to : {100000u, 352800u, 705600u}) {
+		ASSERT_TRUE(wait_for([&] { played += e.heard->play(to - played); return played == to; })) << played;
+		EXPECT_TRUE(wait_for([&] { return out.played_bytes() == to; }, 2000)) << out.played_bytes() << " of " << to;
+		std::this_thread::sleep_for(std::chrono::milliseconds(120));
+		EXPECT_EQ(out.played_bytes(), to);
+	}
+	writing.join();
+	EXPECT_TRUE(wait_for([&] { return out.finished(); }));
+	std::lock_guard lock(e.heard->mutex);
+	EXPECT_TRUE(e.heard->streams.back().heard == audio);
+}
+
+// What an output turned away it lists no more, and that is known here at once: the next form is chosen by it.
+TEST(Endpoint, WhatItsOutputTurnedAwayIsKnownAtOnce) {
+	Endpoint e("turned-away");
+	std::filesystem::remove(test_files::temp_dir() / "turned-away-sender");
+	EndpointOutput out(e.sender("turned-away-sender"));
+	EXPECT_EQ(out.capabilities().rates, (std::vector<uint32_t>{44100, 48000, 96000}));
+	{
+		std::lock_guard lock(e.heard->mutex);
+		e.heard->refuse_all = true;
+		e.heard->caps.rates = {44100, 48000};
+		e.heard->caps.refusals = {{24, 2, 48000}};
+	}
+	std::string why;
+	EXPECT_FALSE(out.open(pcm16(96000), &why));
+	const DeviceCaps now = out.capabilities();
+	EXPECT_EQ(now.rates, (std::vector<uint32_t>{44100, 48000}));
+	EXPECT_TRUE(now.refuses(24, 2, 48000));
+	EXPECT_FALSE(now.refuses(16, 2, 48000));
+}
+
+// An Arietta before 1.0.0 told the volume without a word of whether it was on its way, so that nobody could say
+// at what volume a stream would begin: the two do not play together, and each side says in words what to do.
+TEST(Endpoint, AnotherReleasesProtocolIsRefusedInWords) {
+	Endpoint e("releases");
+	{
+		net::Stream older = net::connect_to("127.0.0.1", e.server->port(), 2000);
+		endpoint::Inbox in(older);
+		endpoint::Nonce theirs{};
+		ASSERT_TRUE(ByHand::challenge(in, theirs));
+		wire::Writer w;
+		w.u16(1);
+		w.bytes(theirs.data(), theirs.size());
+		ASSERT_TRUE(endpoint::send(older, endpoint::Kind::Control, w, 2000));
+		endpoint::Message m;
+		ASSERT_EQ(in.next(m, 2000), endpoint::Inbox::Got::Message);
+		ASSERT_EQ(m.kind, endpoint::Kind::Refused);
+		wire::Reader r(m.body);
+		EXPECT_EQ(r.text(), "This endpoint is of a newer release of Arietta than the one that plays to it: put the newer one there too.");
+	}
+	for (const uint16_t version : {1, 3}) {
+		SCOPED_TRACE(version);
+		net::Listener listener;
+		std::string why;
+		ASSERT_TRUE(listener.listen(0, &why, true)) << why;
+		const auto answers = [&] {
+			net::Stream s = listener.accept(3000);
+			wire::Writer w;
+			w.u16(version);
+			if (version == 1) {
+				w.bytes(e.server->id().data(), 16);
+				w.text("Study");
+				w.bytes(endpoint::random_nonce().data(), 32);
+			}
+			endpoint::send(s, endpoint::Kind::Challenge, w, 2000);
+			s.finish(500);
+		};
+		std::thread other(answers);
+		EndpointOutput::Options o = e.sender("releases-sender");
+		o.port = listener.port();
+		EXPECT_FALSE(EndpointOutput(o).open(pcm16(), &why));
+		EXPECT_NE(why.find(version == 1 ? "of an older release than this Arietta" : "of a newer release than this Arietta"), std::string::npos) << why;
+		other.join();
+		EndpointPlace place;
+		std::thread again(answers);
+		EXPECT_FALSE(endpoint_at("127.0.0.1:" + std::to_string(listener.port()), o.keys_file, place, &why));
+		EXPECT_TRUE(place.other_release);
+		again.join();
+	}
+}
+
+// The end of the audio is something to come through as well: where it does not, the player is not kept waiting
+// at the end of the last song for ever. In a pause it waits as long as somebody likes.
+TEST(Endpoint, AnEndThatDoesNotComeThroughIsNotWaitedForForEver) {
+	Endpoint e("no-end");
+	std::filesystem::remove(test_files::temp_dir() / "no-end-sender");
+	Between between(e.server->port());
+	EndpointOutput::Options o = e.sender("no-end-sender");
+	o.port = between.port();
+	o.stalled_ms = 1000;
+	EndpointOutput out(o);
+	std::string why;
+	const Bytes b = noise(17640, 23);
+	std::atomic<bool> abort{false};
+	ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+	ASSERT_TRUE(out.write(b.data(), b.size(), abort));
+	ASSERT_TRUE(wait_for([&] { return out.played_bytes() == b.size(); }));
+	between.hold(1);
+	out.set_paused(true);
+	out.finish();
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	EXPECT_FALSE(out.failed()) << out.last_error();
+	EXPECT_FALSE(out.finished());
+	out.set_paused(false);
+	EXPECT_TRUE(wait_for([&] { return out.failed(); }, 4000)) << "it is waited for for ever";
+	EXPECT_TRUE(out.can_retry());
+	EXPECT_EQ(out.played_bytes(), b.size());
+}
+
+// A session that is given up ends on both sides: the endpoint lets go of its device, and opens nothing that was
+// asked of it before. Whatever the listener does meanwhile (a jump, another format), what did not come through stays known.
+TEST(Endpoint, ASessionThatIsGivenUpEndsOnBothSides) {
+	const auto seconds = [](const std::function<void()>& what) {
+		const auto from = std::chrono::steady_clock::now();
+		what();
+		return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+	};
+	const Bytes b = noise(44100 * 4, 24);
+	for (const bool jump : {true, false}) {
+		SCOPED_TRACE(jump ? "a jump to another format" : "closed");
+		Endpoint e("given-up");
+		std::filesystem::remove(test_files::temp_dir() / "given-up-sender");
+		Between between(e.server->port());
+		EndpointOutput::Options o = e.sender("given-up-sender");
+		o.port = between.port();
+		EndpointOutput out(o);
+		std::string why;
+		std::atomic<bool> abort{false};
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		ASSERT_TRUE(out.write(b.data(), 17640, abort));
+		ASSERT_TRUE(wait_for([&] { return out.played_bytes() == 17640; }));
+		between.hold(1);
+		ASSERT_TRUE(out.write(b.data(), b.size() / 4, abort));
+		std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+		if (jump) {
+			out.discard();
+			out.close();
+			EXPECT_LT(seconds([&] { EXPECT_TRUE(out.open(pcm16(48000), &why)) << why; }), 3.0);
+			EXPECT_EQ(e.heard->snapshot().back().format.rate, 48000u);
+			ASSERT_TRUE(out.write(b.data(), 17640, abort));
+			EXPECT_TRUE(wait_for([&] { return out.played_bytes() == 17640; }));
+		} else {
+			out.close();
+			EXPECT_TRUE(wait_for([&] { return !e.heard->snapshot_open() && !e.server->busy(); }, 3000)) << "the endpoint holds its device for nobody";
+		}
+		const size_t streams = e.heard->snapshot().size();
+		between.hold(-1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		EXPECT_EQ(e.heard->snapshot().size(), streams);
+	}
+	{
+		// Asked to open a stream, of which nothing comes through.
+		Endpoint e("unopened");
+		std::filesystem::remove(test_files::temp_dir() / "unopened-sender");
+		Between between(e.server->port());
+		EndpointOutput::Options o = e.sender("unopened-sender");
+		o.port = between.port();
+		o.stalled_ms = 1000;
+		EndpointOutput out(o);
+		std::string why;
+		ASSERT_TRUE(out.reach(&why)) << why;
+		between.hold(1);
+		EXPECT_LT(seconds([&] { EXPECT_FALSE(out.open(pcm16(), &why)); }), 4.0);
+		EXPECT_NE(why.find("does not come through"), std::string::npos) << why;
+		between.hold(-1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		EXPECT_FALSE(e.heard->snapshot_open()) << "opened there for nobody";
+		// (What was held back may arrive a moment before the end of its connection: opened and closed again then, as
+		// under Wine now and then, with nothing played.)
+		for (const auto& stream : e.heard->snapshot()) EXPECT_TRUE(stream.heard.empty());
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+	}
+}
+
+// What is asked of the endpoint and given up here (the listener asks for something else) keeps nothing waiting that
+// is asked afterwards.
+TEST(Endpoint, AQuestionThatIsGivenUpCostsTheNextNothing) {
+	Endpoint e("given-up-question");
+	std::filesystem::remove(test_files::temp_dir() / "given-up-question-sender");
+	EndpointOutput out(e.sender("given-up-question-sender"));
+	std::string why;
+	ASSERT_TRUE(out.reach(&why)) << why;
+	std::this_thread::sleep_for(std::chrono::milliseconds(2050));      // (what it said of itself is asked anew then)
+	for (int i = 0; i < 3; ++i) {
+		out.set_gain(0.5 / (i + 1));
+		{
+			const std::atomic<bool> asked{true};
+			const net::GiveUp give_up(asked);
+			EXPECT_FALSE(out.open(pcm16(), &why));
+			out.capabilities();
+		}
+		const auto from = std::chrono::steady_clock::now();
+		EXPECT_TRUE(out.open(pcm16(), &why)) << why;
+		EXPECT_EQ(opened_at(e), 0.5 / (i + 1));
+		EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count(), 1.0);
+		out.close();
+	}
+}
+
+// Endpoints paired in the same moment are all kept, whoever writes the keys first.
+TEST(Endpoint, EndpointsPairedAtOnceAreAllKept) {
+	std::vector<std::unique_ptr<Endpoint>> all;
+	for (int i = 0; i < 8; ++i) all.push_back(std::make_unique<Endpoint>("at-once-" + std::to_string(i)));
+	for (int round = 0; round < 5; ++round) {
+		std::filesystem::remove(test_files::temp_dir() / "at-once-sender");
+		std::vector<std::thread> pairing;
+		for (const auto& e : all)
+			pairing.emplace_back([&e] {
+				EndpointOutput out(e->sender("at-once-sender"));
+				std::string why;
+				EXPECT_TRUE(out.reach(&why)) << why;
+			});
+		for (std::thread& t : pairing) t.join();
+		for (const auto& e : all) {
+			EndpointPlace place;
+			std::string why;
+			ASSERT_TRUE(endpoint_at("127.0.0.1:" + std::to_string(e->server->port()), e->sender("at-once-sender").keys_file, place, &why)) << why;
+			EXPECT_TRUE(place.paired) << e->keys;
+		}
+	}
+}
+
+// Several Ariettas that come in the same moment take the endpoint one after the other: each is let in, or hears in
+// words who plays to it now, and the last of them plays.
+TEST(Endpoint, AriettasThatComeAtOnceTakeItOneAfterTheOther) {
+	Endpoint e("crowd", 0, {}, 20);
+	std::vector<std::unique_ptr<EndpointOutput>> all;
+	for (int i = 0; i < 4; ++i) {
+		std::filesystem::remove(test_files::temp_dir() / ("crowd-" + std::to_string(i)));
+		EndpointOutput::Options o = e.sender("crowd-" + std::to_string(i));
+		o.name = "Arietta " + std::to_string(i);
+		all.push_back(std::make_unique<EndpointOutput>(o));
+		std::string why;
+		ASSERT_TRUE(all.back()->reach(&why)) << why;
+	}
+	for (int round = 0; round < 10; ++round) {
+		std::vector<std::string> said(all.size());
+		std::vector<std::thread> coming;
+		for (size_t i = 0; i < all.size(); ++i) coming.emplace_back([&, i] { all[i]->open(pcm16(), &said[i]); });
+		for (std::thread& t : coming) t.join();
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		int in = 0;
+		for (size_t i = 0; i < all.size(); ++i) {
+			const bool plays = all[i]->is_open() && !all[i]->failed();
+			in += plays;
+			const std::string words = said[i].empty() ? all[i]->last_error() : said[i];
+			if (!plays) EXPECT_TRUE(words.find("plays to this endpoint now") != std::string::npos || words.find("no such session") != std::string::npos) << words;
+		}
+		EXPECT_EQ(in, 1) << round;
+		for (const auto& out : all) out->close();
+	}
+}
+
+// The endpoint is there and answers, and the audio does not come through to it: said after a while
+// (never while it is paused), and what the listener asks meanwhile is carried out at once.
+TEST(Endpoint, AudioThatDoesNotComeThroughIsNotWaitedForForEver) {
+	const Bytes music = noise(44100 * 4 * 4, 21);
+	{
+		Endpoint e("stalled");
+		std::filesystem::remove(test_files::temp_dir() / "stalled-sender");
+		Between between(e.server->port());
+		EndpointOutput::Options o = e.sender("stalled-sender");
+		o.port = between.port();
+		o.stalled_ms = 1500;
+		EndpointOutput out(o);
+		std::string why;
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		std::atomic<bool> abort{false};
+		ASSERT_TRUE(out.write(music.data(), 40000, abort));
+		ASSERT_TRUE(wait_for([&] { return out.played_bytes() == 40000; }));
+		// Nothing waits: no loss, however long. Nor in a pause.
+		between.hold(1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+		EXPECT_FALSE(out.failed()) << out.last_error();
+		out.set_paused(true);
+		ASSERT_TRUE(out.write(music.data(), 40000, abort));
+		std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+		EXPECT_FALSE(out.failed()) << out.last_error();
+		out.set_paused(false);
+		std::thread writing([&] { EXPECT_FALSE(out.write(music.data(), music.size(), abort)); });
+		const bool lost = wait_for([&] { return out.failed(); }, 5000);
+		EXPECT_TRUE(lost) << "it is waited for for ever";
+		if (!lost) abort = true;
+		writing.join();
+		if (lost) {
+			EXPECT_TRUE(out.can_retry());
+			EXPECT_NE(out.last_error().find("does not come through"), std::string::npos) << out.last_error();
+		}
+		// And it is opened again, by connections of its own.
+		out.close();
+		between.hold(-1);
+		ASSERT_TRUE(out.open(pcm16(), &why)) << why;
+		ASSERT_TRUE(out.write(music.data(), 40000, abort));
+		out.finish();
+		EXPECT_TRUE(wait_for([&] { return out.finished(); }));
+	}
+	{
+		// "Stop" and another track, asked while the player hands audio over to nobody.
+		Endpoint e("stopped");
+		std::filesystem::remove(test_files::temp_dir() / "stopped-sender");
+		Between between(e.server->port());
+		EndpointOutput::Options o = e.sender("stopped-sender");
+		o.port = between.port();
+		Session session(std::make_unique<EndpointOutput>(o), {});
+		std::vector<QueueItem> queue(2);
+		for (int i = 0; i < 2; ++i) {
+			queue[(size_t)i].ref = {test_files::write_file("stalled-" + std::to_string(i) + ".wav", test_files::wav(2, 44100, 16, noise(44100 * 4 * 20, 30 + (unsigned)i)))};
+			queue[(size_t)i].title = i == 0 ? "first" : "second";
+		}
+		{
+			std::lock_guard lock(e.heard->mutex);
+			e.heard->manual = true;
+			e.heard->capacity = 200000;
+		}
+		session.play(queue);
+		ASSERT_TRUE(wait_for([&] {
+			e.heard->play(4000);
+			return session.state().playing && session.state().position > 0.1;
+		}));
+		between.hold(1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));      // (all that fits has been handed over)
+		const auto took = [&](const std::function<void()>& what, const std::function<bool()>& done) {
+			const auto from = std::chrono::steady_clock::now();
+			what();
+			EXPECT_TRUE(wait_for(done, 6000));
+			return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+		};
+		EXPECT_LT(took([&] { session.halt(); }, [&] { return !session.state().playing; }), 1.0) << "\"stop\" was kept waiting";
+		between.hold(-1);
+		{
+			std::lock_guard lock(e.heard->mutex);
+			e.heard->manual = false;
+		}
+		EXPECT_LT(took([&] { session.play_entry(session.state().queue[1].id); }, [&] { return session.state().playing && session.state().current == 1; }), 3.0);
+	}
+}
+
+// The keys of both sides are written for their owner alone, through no link that lies there, and a
+// file that cannot be read is not written over as if there were none.
+TEST(Endpoint, TheKeysAreWrittenForTheirOwnerAlone) {
+	const auto dir = test_files::temp_dir() / "keys-files";
+	std::filesystem::remove_all(dir);
+	std::filesystem::create_directories(dir);
+	const auto other = dir / "somebody-elses", file = dir / "keys";
+	{
+		std::ofstream(other) << "theirs";
+	}
+	std::error_code ec;
+	std::filesystem::create_symlink(other, dir / "keys.writing", ec);
+	std::string text;
+	EXPECT_TRUE(endpoint::read_keys_file(file.generic_string(), text));
+	EXPECT_EQ(text, "");
+	ASSERT_TRUE(endpoint::write_keys_file(file.generic_string(), "endpoint one\n"));
+	ASSERT_TRUE(endpoint::write_keys_file(file.generic_string(), "endpoint two\n"));
+	ASSERT_TRUE(endpoint::read_keys_file(file.generic_string(), text));
+	EXPECT_EQ(text, "endpoint two\n");
+	std::ifstream in(other);
+	std::string left;
+	in >> left;
+	EXPECT_EQ(left, "theirs");
+	size_t there = 0;
+	for (const auto& entry : std::filesystem::directory_iterator(dir)) there += entry.path().filename() != "keys.writing";
+	EXPECT_EQ(there, 2u) << "something was left behind";
+#ifndef _WIN32
+	EXPECT_EQ((int)(std::filesystem::status(file).permissions() & std::filesystem::perms::mask), 0600);
+	// What cannot be read (here a folder) stays as it is, and says so.
+	std::filesystem::create_directories(dir / "no-file");
+	EXPECT_FALSE(endpoint::read_keys_file((dir / "no-file").generic_string(), text));
+	endpoint::Server::Options o;
+	o.only_here = true;
+	o.keys_file = (dir / "no-file").generic_string();
+	endpoint::Server server(o);
+	std::string why;
+	EXPECT_FALSE(server.start(&why));
+	EXPECT_NE(why.find("cannot be read"), std::string::npos) << why;
+	EndpointOutput::Options to;
+	to.host = "127.0.0.1";
+	to.keys_file = o.keys_file;
+	EXPECT_FALSE(EndpointOutput(to).reach(&why));
+	EXPECT_NE(why.find("cannot be read"), std::string::npos) << why;
+#endif
+}
+
+// Audio that arrives otherwise than it was sent is not played: each piece's check is its own.
+// (The protocol spoken by hand, with the key a pairing gave.)
+TEST(Endpoint, AudioThatArrivesDamagedIsNotPlayed) {
+	Endpoint e("damaged");
+	ByHand arietta;
+	ASSERT_NO_FATAL_FAILURE(arietta.begin(e, "damaged-sender"));
+	arietta.asks_for(1, pcm16());
+	ASSERT_TRUE(arietta.is_opened());
+	net::Stream& audio = arietta.audio;
+	endpoint::Inbox& control_in = *arietta.control_in;
+	endpoint::Message m;
 	// A piece whose check is not its own, then one whose check is.
 	const Bytes piece = noise(4096, 6);
 	for (const bool spoilt : {true, false}) {

@@ -42,7 +42,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \\
     qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \\
     qml6-module-qtquick-dialogs qml6-module-qtquick-effects qml6-module-qtquick-shapes qml6-module-qtquick-templates qml6-module-qtqml-workerscript \\
     pipewire pipewire-bin pipewire-alsa pipewire-pulse libasound2-plugins wireplumber \\
- && rm -rf /var/lib/apt/lists/*
+    ffmpeg locales \\
+ && localedef -i de_DE -f UTF-8 de_DE.UTF-8 && rm -rf /var/lib/apt/lists/*
 EOF
 }
 
@@ -59,6 +60,7 @@ RUN dnf install -y --setopt=install_weak_deps=False \
     qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qtshadertools-devel \
     qt6-qttools-devel qt6-linguist \
     pipewire pipewire-utils pipewire-alsa pipewire-pulseaudio alsa-plugins-pulseaudio wireplumber \
+    ffmpeg-free glibc-langpack-de \
  && dnf clean all
 EOF
 )
@@ -155,6 +157,11 @@ said_by_failures() {
 	     /^\[       OK \]|^\[  SKIPPED \]/ { keep = 0 }
 	     /^\[  FAILED  \] [A-Za-z].*\(/ { if (keep) { print "--- what it said:"; for (i = 0; i < n; ++i) print block[i] } keep = 0 }' "$1"
 }
+if [ "$DISTRO" != debian-13-arm64 ]; then
+	step "tests/profile_backup.py"
+	python3 -I /src/tests/profile_backup.py ./arietta-library > backup.log 2>&1 || { status=1; tail -40 backup.log; }
+	tail -1 backup.log
+fi
 step "arietta-tests"
 dbus-run-session -- "${run[@]}" ./arietta-tests > tests.log 2>&1 || status=1
 grep -aE "^\[  (PASSED|FAILED|SKIPPED) |^\[  FAILED  \] [A-Za-z]|tests ran" tests.log

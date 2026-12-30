@@ -28,8 +28,15 @@ Rectangle {
         id: picture
         anchors.fill: parent
         source: cover.source
-        sourceSize.width: Math.max(64, Math.round(cover.width * 2))
-        sourceSize.height: Math.max(64, Math.round(cover.height * 2))
+        // One of the sizes that are kept (CoverProvider::kept_side), or the picture as it is: asked for by the width
+        // itself, every cover in view was read again, and gone meanwhile, while the window's edge was dragged.
+        readonly property int side: {
+            const pixels = Math.max(cover.width, cover.height) * Screen.devicePixelRatio
+            for (const kept of [160, 320, 640, 1280])
+                if (pixels <= kept) return kept
+            return 2560
+        }
+        sourceSize: Qt.size(side, side)
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         cache: true

@@ -2,10 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/endpoint_protocol.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include <chrono>
+#include <cstdio>
+#include <filesystem>
 #include <random>
+
+#include "engine/file_swap.h"
 
 namespace arietta::endpoint {
 
@@ -126,6 +131,13 @@ void put(wire::Writer& w, const DeviceCaps& c) {
 		for (const uint32_t rate : s.rates) w.u32(rate);
 	}
 	w.text(c.part);
+	w.u8(c.refused_all ? 1 : 0);
+	w.u32((uint32_t)c.refusals.size());
+	for (const DeviceCaps::Refusal& no : c.refusals) {
+		w.u32(no.bits);
+		w.u32(no.channels);
+		w.u32(no.rate);
+	}
 }
 
 bool take(wire::Reader& r, DeviceCaps& c) {
@@ -165,10 +177,19 @@ bool take(wire::Reader& r, DeviceCaps& c) {
 		d.streams.push_back(std::move(s));
 	}
 	d.part = r.text(4096);
+	d.refused_all = r.u8() != 0;
+	for (uint32_t i = 0, n = count(); i < n; ++i) {
+		const unsigned bits = r.u32();
+		const uint32_t channels = r.u32(), rate = r.u32();
+		d.refusals.push_back({bits, channels, rate});
+	}
 	if (r.bad()) return false;
 	c = std::move(d);
 	return true;
 }
+
+// Of the parts of a way, and of the numbers and names in one of them: far more than there are.
+static constexpr size_t kMostSaid = 64;
 
 void put(wire::Writer& w, const OutputPath& p) {
 	w.text(p.text);
@@ -177,7 +198,57 @@ void put(wire::Writer& w, const OutputPath& p) {
 	w.u32(p.system_rate);
 	w.u32(p.device_bits);
 	w.u8((uint8_t)((p.unchanged ? 1 : 0) | (p.verified ? 2 : 0) | (p.exact ? 4 : 0) | (p.shaped ? 8 : 0)));
+	w.f64(p.own_gain);
+	w.u32(p.changes);
+	const auto said = [&w](const Fact& s) {
+		w.u32((uint32_t)s.phrase);
+		w.text(s.words);
+		const size_t numbers = std::min(s.numbers.size(), kMostSaid), names = std::min(s.names.size(), kMostSaid);
+		w.u32((uint32_t)numbers);
+		for (size_t i = 0; i < numbers; ++i) w.f64(s.numbers[i]);
+		w.u32((uint32_t)names);
+		for (size_t i = 0; i < names; ++i) w.text(s.names[i]);
+	};
+	const auto list = [&](const std::vector<Fact>& all) {
+		const size_t count = std::min(all.size(), kMostSaid);
+		w.u32((uint32_t)count);
+		for (size_t i = 0; i < count; ++i) said(all[i]);
+	};
+	said(p.way.head);
+	list(p.way.changes);
+	list(p.way.unknown);
+	said(p.way.how);
+	said(p.way.then);
 }
+
+namespace {
+
+// What is said there, in its parts. One this Arietta does not know (an endpoint of a later release) is its words alone.
+Fact take_said(wire::Reader& r) {
+	Fact s;
+	const uint32_t phrase = r.u32();
+	s.words = r.text(8192);
+	const uint32_t numbers = r.u32();
+	for (uint32_t i = 0; i < numbers && i < kMostSaid && !r.bad(); ++i) {
+		const double n = r.f64();
+		s.numbers.push_back(n > -1e12 && n < 1e12 ? n : 0.0);
+	}
+	const uint32_t names = numbers > kMostSaid ? 0 : r.u32();
+	for (uint32_t i = 0; i < names && i < kMostSaid && !r.bad(); ++i) s.names.push_back(r.text(4096));
+	if (numbers > kMostSaid || names > kMostSaid) r.spoil();
+	s.phrase = phrase < (uint32_t)Phrase::Count ? (Phrase)phrase : Phrase::Words;
+	return s;
+}
+
+std::vector<Fact> take_list(wire::Reader& r) {
+	std::vector<Fact> all;
+	const uint32_t count = r.u32();
+	if (count > kMostSaid) r.spoil();
+	for (uint32_t i = 0; i < count && !r.bad(); ++i) all.push_back(take_said(r));
+	return all;
+}
+
+}  // namespace
 
 bool take(wire::Reader& r, OutputPath& p) {
 	OutputPath q;
@@ -191,6 +262,18 @@ bool take(wire::Reader& r, OutputPath& p) {
 	q.verified = flags & 2;
 	q.exact = flags & 4;
 	q.shaped = flags & 8;
+	// (Not said by an endpoint before 0.6.6.)
+	if (r.left() >= 8) q.own_gain = r.f64();
+	if (!(q.own_gain >= 0 && q.own_gain <= 1000)) q.own_gain = 1.0;
+	if (r.left() >= 4) q.changes = std::min(r.u32(), 1000u);
+	// (Nor its parts before 1.0.0.)
+	if (r.left() > 0) {
+		q.way.head = take_said(r);
+		q.way.changes = take_list(r);
+		q.way.unknown = take_list(r);
+		q.way.how = take_said(r);
+		q.way.then = take_said(r);
+	}
 	if (r.bad()) return false;
 	p = std::move(q);
 	return true;
@@ -204,6 +287,7 @@ void put(wire::Writer& w, const Status& s) {
 	w.u32(s.finish);
 	w.u8(s.finished ? 1 : 0);
 	w.f64(s.starved);
+	w.u32(s.taken);
 	w.u8((uint8_t)((s.failed ? 1 : 0) | (s.can_retry ? 2 : 0)));
 	w.text(s.error);
 	w.text(s.moved);
@@ -218,6 +302,7 @@ bool take(wire::Reader& r, Status& s) {
 	t.finish = r.u32();
 	t.finished = r.u8() != 0;
 	t.starved = r.f64();
+	t.taken = r.u32();
 	const uint8_t flags = r.u8();
 	t.failed = flags & 1;
 	t.can_retry = flags & 2;
@@ -228,16 +313,21 @@ bool take(wire::Reader& r, Status& s) {
 	return true;
 }
 
-bool send(net::Stream& s, Kind kind, const std::vector<uint8_t>& body, int timeout_ms) {
+std::vector<uint8_t> message_of(Kind kind, const std::vector<uint8_t>& body) {
 	const size_t length = body.size() + 1;
-	if (length > kLargest) return false;
+	if (length > kLargest) return {};
 	// Made at its size and filled (GCC 14 warned of an overflow, falsely, in an insert after the
 	// head was pushed).
 	std::vector<uint8_t> frame(length + 4);
 	for (int i = 0; i < 4; ++i) frame[(size_t)i] = (uint8_t)(length >> (8 * i));
 	frame[4] = (uint8_t)kind;
 	if (!body.empty()) std::memcpy(frame.data() + 5, body.data(), body.size());
-	return s.write_all(frame.data(), frame.size(), timeout_ms);
+	return frame;
+}
+
+bool send(net::Stream& s, Kind kind, const std::vector<uint8_t>& body, int timeout_ms) {
+	const std::vector<uint8_t> frame = message_of(kind, body);
+	return !frame.empty() && s.write_all(frame.data(), frame.size(), timeout_ms);
 }
 
 Inbox::Got Inbox::next(Message& m, int timeout_ms) {
@@ -266,6 +356,31 @@ Inbox::Got Inbox::next(Message& m, int timeout_ms) {
 		if (n <= 0) return Got::Gone;
 		have_.insert(have_.end(), buffer, buffer + n);
 	}
+}
+
+bool read_keys_file(const std::string& file, std::string& text) {
+	text.clear();
+	std::error_code ec;
+	if (std::filesystem::symlink_status(file, ec).type() == std::filesystem::file_type::not_found) return true;
+	std::FILE* f = std::fopen(file.c_str(), "rb");
+	if (!f) return false;
+	char piece[4096];
+	for (size_t n; (n = std::fread(piece, 1, sizeof piece, f)) > 0;) text.append(piece, n);
+	const bool whole = std::ferror(f) == 0;
+	std::fclose(f);
+	return whole;
+}
+
+bool write_keys_file(const std::string& file, const std::string& text) {
+	const std::filesystem::path path(file);
+	std::error_code ec;
+	if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+	const std::unique_ptr<WorkingFile> work = WorkingFile::make(working_copy_name(path.generic_string()), nullptr, true);
+	if (!work || std::fwrite(text.data(), 1, text.size(), work->file()) != text.size() || !work->flush()) return false;
+	const bool closed = work->leave();
+	if (closed && take_place(work->name(), path.generic_string(), nullptr)) return true;
+	std::filesystem::remove(work->name(), ec);
+	return false;
 }
 
 void read_any(Kind kind, const uint8_t* data, size_t size) {
@@ -309,6 +424,7 @@ void read_any(Kind kind, const uint8_t* data, size_t size) {
 		break;
 	}
 	case Kind::Caps: {
+		r.u32();
 		DeviceCaps c;
 		take(r, c);
 		break;
@@ -317,6 +433,8 @@ void read_any(Kind kind, const uint8_t* data, size_t size) {
 		r.u32();
 		AudioFormat f;
 		take(r, f);
+		r.f64();
+		r.u32();
 		break;
 	}
 	case Kind::Samples: {

@@ -4,6 +4,9 @@
 // What the signal path line may claim, for the situations a listener can be in.
 #include <gtest/gtest.h>
 
+#include <cmath>
+
+#include "engine/graph_routes.h"
 #include "engine/signal_path.h"
 
 using namespace arietta;
@@ -44,6 +47,25 @@ TEST(SignalPath, BitPerfectNeedsEveryCheckToPass) {
 	EXPECT_EQ(p.device, "Test DAC");
 	EXPECT_EQ(p.text, "bit-perfect to Test DAC (96.0 kHz, S32LE)");
 	EXPECT_TRUE(p.exact);
+	EXPECT_EQ(p.changes, 0u);
+}
+
+// How many things change the samples, for a place too small for the line that names them.
+TEST(SignalPath, WhatChangesTheSamplesIsCounted) {
+	PathFacts f = clean();
+	f.own_gain = 0.5;
+	f.own_bits = 24;
+	EXPECT_EQ(describe_path(f).changes, 1u);                     // Arietta's own volume, with its dither
+	f.stream_volume_min = f.stream_volume_max = 0.25;
+	f.others = {"One", "Another"};
+	const OutputPath p = describe_path(f);
+	EXPECT_EQ(p.changes, 3u) << p.text;
+	EXPECT_FALSE(p.unchanged);
+	// What is only not known is no change.
+	PathFacts g = clean();
+	g.have_stream_volume = false;
+	EXPECT_EQ(describe_path(g).changes, 0u);
+	EXPECT_FALSE(describe_path(g).verified);
 }
 
 // A device that takes float (PipeWire's virtual sinks and filters, a WASAPI engine of float) names
@@ -51,6 +73,21 @@ TEST(SignalPath, BitPerfectNeedsEveryCheckToPass) {
 // and a reduction to 24 bits with dither in front of it would only put noise where float keeps
 // the quiet detail (the owner's rule of 2026-12-11: nothing done to the samples that the device
 // carries). The words still say what the sound system keeps.
+TEST(SignalPath, WhatTheSystemTakesFromTheLevelIsSaid) {
+	PathFacts f = clean();
+	EXPECT_EQ(describe_path(f).system_gain, 1.0);
+	f.device_volume_min = f.device_volume_max = 0.5;
+	f.stream_volume_min = f.stream_volume_max = 0.5;
+	EXPECT_DOUBLE_EQ(describe_path(f).system_gain, 0.25);
+	{
+		PathFacts one_side = f;                      // one loudspeaker turned down, the other not
+		one_side.stream_volume_min = 0.01, one_side.stream_volume_max = 1.0, one_side.device_volume_min = one_side.device_volume_max = 1.0;
+		EXPECT_LT(describe_path(one_side).system_gain, 0.02);
+	}
+	f.device_muted = true;
+	EXPECT_EQ(describe_path(f).system_gain, 0.0);
+}
+
 TEST(SignalPath, AFloatDeviceNamesNoBitsToReduceTo) {
 	PathFacts f = clean();
 	f.stream.bits = 32;
@@ -135,6 +172,8 @@ TEST(SignalPath, EachThingThatChangesTheSamplesIsNamed) {
 		{"the device format S16LE carries 16 of the 24 bits", [](PathFacts& f) { f.device_format = "S16LE"; f.device_bits = 16; }},
 		{"2 channels sent to a 6-channel output", [](PathFacts& f) { f.device_channels = 6; }},
 		{"the sound system keeps 24 of the 32 bits", [](PathFacts& f) { f.stream.bits = 32; }},
+		{"encoded to Dolby Digital by ALSA", [](PathFacts& f) { f.encoded_to = "Dolby Digital"; }},
+		{"adds noise", [](PathFacts& f) { f.converter = {"the sound system adds noise"}; }},
 		{"the device is open for DSD", [](PathFacts& f) { f.device_is_dsd = true; }},
 	};
 	for (const Case& c : cases) {
@@ -146,6 +185,19 @@ TEST(SignalPath, EachThingThatChangesTheSamplesIsNamed) {
 		EXPECT_TRUE(contains(p.text, "not bit-perfect")) << p.text;
 		EXPECT_TRUE(contains(p.text, c.expect)) << "wanted: " << c.expect << "\n   got: " << p.text;
 	}
+}
+
+// A balance to one side: one channel lower, whatever the level of the whole says.
+TEST(SignalPath, OneChannelLowerIsNamed) {
+	PathFacts f = clean();
+	volume_of_channels({0.0, 0.0}, f);
+	EXPECT_TRUE(describe_path(f).unchanged);
+	volume_of_channels({0.0, -6.0}, f);
+	EXPECT_FALSE(describe_path(f).unchanged);
+	EXPECT_TRUE(contains(describe_path(f).text, "applied in software")) << describe_path(f).text;
+	PathFacts none = clean();
+	volume_of_channels({}, none);                  // nothing known: as it was
+	EXPECT_TRUE(describe_path(none).unchanged);
 }
 
 // A direct or exclusive output has no mixer: 32-bit samples reach the driver whole. And a device
@@ -177,6 +229,8 @@ TEST(SignalPath, SeveralProblemsAreAllListed) {
 	EXPECT_TRUE(p.resampled);
 	EXPECT_TRUE(contains(p.text, "resampled"));
 	EXPECT_TRUE(contains(p.text, "stream volume -12.0 dB to -6.0 dB")) << p.text;
+	EXPECT_EQ(in_english(fact(Phrase::StreamVolume, {0, 1})), "stream volume silent to at full");
+	EXPECT_EQ(in_english(fact(Phrase::StreamVolume, {0, 0})), "stream volume silent");
 	EXPECT_TRUE(contains(p.text, "shared with Browser"));
 }
 
@@ -215,6 +269,10 @@ TEST(SignalPath, NativeDsd) {
 	f.have_device_format = true;
 	f.device_is_dsd = false;
 	EXPECT_FALSE(describe_path(f).unchanged);
+	// A plugin on the way that takes DSD, of which nobody knows what it does with it.
+	PathFacts through = f;
+	through.unchecked.push_back(windows_engine_unchecked(true, "x").front());
+	EXPECT_FALSE(describe_path(through).exact);
 }
 
 // A filter or virtual output is never bit-perfect, but its software volume is still worth telling.
@@ -332,7 +390,7 @@ TEST(SignalPath, DopStaysWithTheOutputItWasAllowedFor) {
 	f.stream.rate = f.graph_rate = f.device_rate = 176400;
 	f.transport = PathFacts::Transport::Dop;
 	f.target_id = "dac";
-	EXPECT_FALSE(dop_for_another(f));   // an output chosen by its name: none other can come in its place
+	EXPECT_FALSE(dop_for_another(f));   // (an output that is a device's own way: none other can come in its place)
 	f.dop_for = "dac";
 	EXPECT_FALSE(dop_for_another(f));
 	EXPECT_EQ(dop_blocker(f), "");
@@ -345,6 +403,143 @@ TEST(SignalPath, DopStaysWithTheOutputItWasAllowedFor) {
 	f.have_target = false;              // between two outputs: not known yet, and nothing goes out
 	EXPECT_FALSE(dop_for_another(f));
 	EXPECT_FALSE(dop_blocker(f).empty());
+}
+
+// A stream can be linked to more than one output (by hand, in a patch bay), and what an output is
+// given can be led on to another: DSD over PCM is noise there.
+TEST(SignalPath, DopGoesToOneOutputAlone) {
+	PathFacts f = clean();
+	f.stream.rate = f.graph_rate = f.device_rate = 176400;
+	f.transport = PathFacts::Transport::Dop;
+	f.target_id = f.dop_for = "dac";
+	f.dop_tied = true;
+	bool final_answer = false;
+	EXPECT_EQ(dop_blocker(f), "");
+	PathFacts g = f;
+	g.also_to = {"Another device"};
+	EXPECT_EQ(dop_blocker(g, false, &final_answer), "it goes to \"Another device\" as well");
+	EXPECT_TRUE(final_answer);
+	EXPECT_NE(dop_blocker(g, true), "");
+	EXPECT_FALSE(describe_path(g).exact);
+	g = f;
+	g.passed_on_to = {"Another device"};
+	EXPECT_EQ(dop_blocker(g, false, &final_answer), "\"Another device\" is given what \"Test DAC\" is given");
+	EXPECT_TRUE(final_answer);
+	EXPECT_FALSE(describe_path(g).exact);        // (and the path says so too, not only the switch behind it)
+	EXPECT_NE(describe_path(g).text.find("is given what"), std::string::npos);
+	// Tied to one output, and none has been named yet: it waits.
+	g = f;
+	g.dop_for.clear();
+	EXPECT_NE(dop_blocker(g, false, &final_answer), "");
+	EXPECT_FALSE(final_answer);
+	// PCM may go to several, but it is no longer known what becomes of all of it.
+	g = clean();
+	EXPECT_TRUE(describe_path(g).exact);
+	g.passed_on_to = {"Another device"};         // what the device is given is as it was
+	EXPECT_TRUE(describe_path(g).exact);
+	g.also_to = {"Another device"};
+	EXPECT_FALSE(describe_path(g).exact);
+}
+
+// Every channel has a link of its own to its own place: else some are missing, added up or exchanged, whatever
+// the two ends say of themselves.
+TEST(SignalPath, EveryChannelHasALinkOfItsOwn) {
+	PathFacts f = clean();
+	f.linked_channels = 2;
+	EXPECT_TRUE(describe_path(f).exact);
+	f.linked_channels = 1;
+	EXPECT_FALSE(describe_path(f).exact);
+	EXPECT_NE(describe_path(f).text.find("the links of all 2 channels (there is one)"), std::string::npos) << describe_path(f).text;
+	bool final_answer = true;
+	EXPECT_NE(dop_blocker(f, false, &final_answer), "");
+	EXPECT_FALSE(final_answer);                  // (they come one after the other)
+	f.linked_channels = 2;
+	f.crossed_channels = true;
+	EXPECT_NE(describe_path(f).text.find("not linked one to one"), std::string::npos) << describe_path(f).text;
+	EXPECT_NE(dop_blocker(f, false, &final_answer), "");
+	EXPECT_TRUE(final_answer);
+	// More of ours than the device has are mixed, which is said; the links are all there are to it.
+	f = clean();
+	f.stream.channels = 6;
+	f.linked_channels = 2;
+	EXPECT_EQ(describe_path(f).text.find("the links of all"), std::string::npos);
+}
+
+TEST(GraphRoutes, HowTwoNodesAreJoined) {
+	const std::map<uint32_t, GraphPort> ports = {{100, {1, "FL"}}, {101, {1, "FR"}}, {200, {2, "FL"}}, {201, {2, "FR"}}, {300, {3, "AUX0"}}, {301, {3, "AUX1"}}};
+	const auto joined = [&](std::vector<GraphLink> links, uint32_t to = 2) {
+		std::map<uint32_t, GraphLink> all;
+		for (const GraphLink& l : links) all[(uint32_t)all.size() + 10] = l;
+		const Wiring w = wiring(all, ports, 1, to);
+		return std::to_string(w.channels) + (w.crossed ? " crossed" : "");
+	};
+	EXPECT_EQ(joined({}), "0");
+	EXPECT_EQ(joined({{1, 100, 2, 200}}), "1");
+	EXPECT_EQ(joined({{1, 100, 2, 200}, {1, 101, 2, 201}}), "2");
+	EXPECT_EQ(joined({{1, 100, 2, 200}, {1, 101, 2, 200}}), "1 crossed");                    // added up
+	EXPECT_EQ(joined({{1, 100, 2, 200}, {1, 100, 2, 201}}), "1 crossed");                    // one on both sides
+	EXPECT_EQ(joined({{1, 100, 2, 201}, {1, 101, 2, 200}}), "2 crossed");                    // left for right
+	EXPECT_EQ(joined({{1, 100, 2, 200}, {1, 101, 2, 201}, {1, 101, 2, 200}}), "2 crossed");
+	EXPECT_EQ(joined({{1, 100, 3, 300}, {1, 101, 3, 301}}, 3), "2");                          // a card that names no loudspeakers
+	EXPECT_EQ(joined({{1, 100, 2, 200}, {1, 101, 2, 201}, {1, 100, 3, 300}}), "2");           // (what goes elsewhere is another matter)
+	// A card offered in parts, and the part led to the other part's outputs.
+	const std::map<uint32_t, GraphLink> elsewhere = {{10, {1, 100, 3, 300}}, {11, {1, 101, 3, 301}}};
+	EXPECT_FALSE(wiring(elsewhere, ports, 1, 3, {"AUX0", "AUX1"}).crossed);
+	EXPECT_TRUE(wiring(elsewhere, ports, 1, 3, {"AUX2", "AUX3"}).crossed);
+	EXPECT_EQ(joined({{1, 7, 2, 8}, {1, 9, 2, 10}}), "2");                                    // ports nobody told of
+}
+
+// Whatever lies between, an output that is given what another is given is found, and none that is not.
+TEST(GraphRoutes, OutputsBehindAnother) {
+	// 1 ours, 2 the DAC, 3 and 4 other sinks, 5 a filter in one node, 6 and 7 the two streams of a loopback, 8 a recorder, 9 a microphone
+	const std::map<uint32_t, GraphNode> nodes = {{1, {false, 50}}, {2, {true, 40}}, {3, {true, 40}}, {4, {true, 40}}, {5, {false, 51}}, {6, {false, 52}}, {7, {false, 52}}, {8, {false, 53}}, {9, {false, 40}}};
+	const auto behind = [&](std::vector<std::pair<uint32_t, uint32_t>> links) {
+		std::map<uint32_t, GraphLink> all;
+		for (const auto& [from, to] : links) all[(uint32_t)all.size() + 10] = {from, from * 100, to, to * 100};
+		std::string found;
+		for (const uint32_t id : outputs_behind(all, nodes, {2}, 1)) found += (found.empty() ? "" : " ") + std::to_string(id);
+		return found;
+	};
+	EXPECT_EQ(behind({{1, 2}}), "");
+	EXPECT_EQ(behind({{1, 2}, {2, 3}}), "3");
+	EXPECT_EQ(behind({{1, 2}, {2, 5}, {5, 3}}), "3");
+	EXPECT_EQ(behind({{1, 2}, {2, 6}, {7, 3}}), "3");
+	EXPECT_EQ(behind({{1, 2}, {2, 5}, {5, 6}, {7, 3}, {3, 4}}), "3 4");
+	EXPECT_EQ(behind({{1, 2}, {2, 8}}), "");                                  // a recorder
+	EXPECT_EQ(behind({{1, 2}, {2, 5}, {5, 2}}), "");                          // a ring: what comes back is mixed in, which is said elsewhere
+	EXPECT_EQ(behind({{1, 2}, {2, 5}, {5, 5}, {5, 6}, {7, 5}}), "");
+	EXPECT_EQ(behind({{1, 2}, {9, 8}, {9, 3}}), "");                          // the session manager's nodes are not one program's
+	EXPECT_EQ(behind({{1, 2}, {1, 3}, {3, 4}}), "");                          // (linked to our stream itself: told as that)
+	EXPECT_EQ(behind({{7, 3}, {6, 4}, {1, 2}}), "");
+}
+
+// A factor that is nearly one changes the samples: it takes the marker off a word of DSD over PCM,
+// and nothing it touched is bit-perfect.
+TEST(SignalPath, AGainIsFullOnlyAtExactlyOne) {
+	for (const double gain : {0.99995, 0.9999999, 1.0000001, 1.00005}) {
+		SCOPED_TRACE(gain);
+		const char* const words = gain < 1 ? "just below full" : "just above full";
+		for (int which = 0; which < 5; ++which) {
+			SCOPED_TRACE(which);
+			PathFacts f = clean();
+			if (which == 0) f.stream_volume_min = f.stream_volume_max = gain;
+			if (which == 1) (gain < 1 ? f.stream_volume_min : f.stream_volume_max) = gain;     // of one channel
+			if (which == 2) f.device_volume_min = f.device_volume_max = gain;
+			if (which == 3) (gain < 1 ? f.device_volume_min : f.device_volume_max) = gain;
+			if (which == 4) f.own_gain = gain;
+			const OutputPath p = describe_path(f);
+			EXPECT_FALSE(p.exact) << p.text;
+			EXPECT_FALSE(p.verified);
+			EXPECT_TRUE(contains(p.text, words)) << p.text;
+			EXPECT_FALSE(contains(p.text, "0.0 dB")) << p.text;
+			f.stream.rate = f.graph_rate = f.device_rate = 176400;
+			f.transport = PathFacts::Transport::Dop;
+			EXPECT_TRUE(contains(dop_blocker(f), words)) << dop_blocker(f);
+			EXPECT_TRUE(contains(dop_blocker(f, true), words));
+		}
+	}
+	// (What the first of them makes of a word with the marker 0x05 and no bit behind it.)
+	EXPECT_NE((int64_t)std::llround(0x05000000 * 0.99995) >> 24, 0x05);
 }
 
 // Arietta's own volume is wanted by the listener, but it changes the samples, and the line says so.

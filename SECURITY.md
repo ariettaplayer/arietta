@@ -43,8 +43,14 @@ Only the newest release, and the main branch, get fixes.
   database, by its table of contents); a station of internet radio while it plays; a search of
   the station directory (radio-browser.info); the words of a song when you look them up
   (LRCLIB); a server of your own once you add it (Subsonic or Jellyfin: a token goes with each
-  request, not your password, except to a server that takes no tokens, which Settings says); and
-  your ListenBrainz account if you connect it. Tokens are kept in a file only you can read.
+  request, not your password, except to a server that takes no tokens, which Settings says);
+  your ListenBrainz account and your Last.fm account if you connect them; the AutoEq project's
+  list of headphones when you look for yours (GitHub); and whether a newer Arietta is out, once a
+  day if you switch that on or when you press "Look now" (GitHub). Tokens are kept in a file only
+  you can read.
+- **An endpoint.** `arietta-endpoint`, a program of its own for a computer beside a DAC, waits at
+  TCP port 19871 for Ariettas on the local network, as long as you let it run. It plays for those
+  that were paired with it by the six figures it shows; its audio is not encrypted.
 
 What anybody on the network or a file can send is fuzzed (`tools/fuzz.sh`, see
 `fuzz/README.md`), and every fault found becomes a test.

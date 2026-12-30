@@ -35,6 +35,11 @@ struct WalkedFolder {
 void walk_folders(const std::filesystem::path& root, const std::set<std::string>& other_roots, const std::function<bool(const WalkedFolder&)>& visit,
                   std::vector<std::string>* unlisted = nullptr);
 
+// Whether a file or folder is a link (on Windows a symbolic link or a junction).
+bool is_a_link(const std::filesystem::path& path);
+// Where a file or folder really is, links followed, as text; false where that leads nowhere.
+bool real_place(const std::filesystem::path& path, std::string& real);
+
 // Whether a path inside a root lies in a folder inside it ("" is the root itself).
 inline bool lies_within(const std::string& inside, const std::string& folder) {
 	return folder.empty() || inside == folder || (inside.size() > folder.size() && inside.compare(0, folder.size(), folder) == 0 && inside[folder.size()] == '/');

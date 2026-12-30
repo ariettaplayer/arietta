@@ -14,7 +14,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 	QueryError error;
 	parse_query(text, 1765000000, query, &error);
 	RuleContext context;
-	context.playlist = [&](const std::string& name, std::string& rule) -> int {
+	context.playlist = [&](const std::string& name, int64_t& id, std::string& rule) -> int {
+		id = name.empty() ? 0 : name[0];
 		if (name == "a") return 1;
 		if (name == "b") rule = "rated order by random limit 2 hours";
 		else if (name == "c") rule = "in b or in c";
@@ -24,7 +25,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 		return 2;
 	};
 	parse_query(text, 1765000000, query, &error, &context);
-	context.self = "x";
+	context.self = 'x';
 	parse_query(text, 1765000000, query, &error, &context);
 	rule_text(text);
 	return 0;

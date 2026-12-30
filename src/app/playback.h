@@ -34,6 +34,10 @@
 #include "library/lyrics.h"
 #include "library/open_paths.h"
 
+namespace arietta {
+class PlayerMemory;
+}
+
 // Where the sound goes: the sound system's default output, one of its outputs by name, a device
 // directly and exclusively, or nowhere.
 struct OutputChoice {
@@ -44,6 +48,9 @@ struct OutputChoice {
 	QString dop_for, dop_name;                     // said of the default output: the one device meant (its id, and its name for words); empty: the first the music goes to
 	bool card_volume = false;                      // the volume of DSD by the DAC's own control (direct outputs)
 	double delay = 0.5;                            // an AirPlay receiver: seconds between sending and hearing
+	std::shared_ptr<arietta::PlayerMemory> memory;          // a network player or Cast device: what it has shown of itself (upnp_output.h), kept with the output
+	QString tracks = QStringLiteral("each");       // a network player or Cast device is given each track by itself ("each"), those that run on into each other as one ("joined"), or all in one stream ("one")
+	int at_most = 0;                               // a network player or Cast device is sent nothing above 96 (kHz, with 24 bits) or 48 (with 16); 0: as the music has it
 	bool given = false;                            // said on the command line: not to be replaced by what was kept
 };
 
@@ -59,6 +66,11 @@ class Playback : public QObject {
 	Q_PROPERTY(QString dopFor READ dopFor NOTIFY outputChanged)
 	Q_PROPERTY(bool cardVolume READ cardVolume NOTIFY outputChanged)
 	Q_PROPERTY(double airplayDelay READ airplayDelay NOTIFY outputChanged)
+	Q_PROPERTY(int sentAtMost READ sentAtMost NOTIFY outputChanged)
+	// "auto", "each" or "one": how a player on the network is given the tracks.
+	Q_PROPERTY(QString tracksSent READ tracksSent NOTIFY outputChanged)
+	// In a sentence: what it is sent less because it did not play more at an earlier try; "" where it is not.
+	Q_PROPERTY(QString sentLess READ sentLess NOTIFY sentLessChanged)
 	Q_PROPERTY(bool pairing READ pairing NOTIFY pairingChanged)
 	// An endpoint of Arietta's own that is not paired with this Arietta yet ("id", "name"): the one
 	// just added by its address, or chosen; empty where none is waiting for its figures.
@@ -85,16 +97,32 @@ class Playback : public QObject {
 	Q_PROPERTY(QString albumTitle READ albumTitle NOTIFY trackChanged)
 	Q_PROPERTY(qint64 albumId READ albumId NOTIFY trackChanged)
 	Q_PROPERTY(qint64 trackId READ trackId NOTIFY trackChanged)
+	// A track of an audio CD: which disc (its own id, as Discs::discId; "": what is shown is of none), and
+	// which of its tracks, counted from 0 (-1: none). The disc need not be in a drive any more.
+	Q_PROPERTY(QString discId READ discId NOTIFY trackChanged)
+	Q_PROPERTY(int discTrack READ discTrack NOTIFY trackChanged)
 	Q_PROPERTY(QString cover READ cover NOTIFY trackChanged)
+	Q_PROPERTY(QString coverFile READ coverFile NOTIFY coverFileChanged)
 	// While nothing plays: what "play" goes on with and where (the song Arietta was left on),
 	// for Home's "Go on": title, artist, album, cover, trackId, place, seconds, placeText. Empty
 	// while something plays or the queue is empty.
 	Q_PROPERTY(QVariantMap waitingSong READ waitingSong NOTIFY progressChanged)
+	// What the file holds, in the engine's words (the phone's page, the command line), and in the window's language.
 	Q_PROPERTY(QString sourceText READ sourceText NOTIFY trackChanged)
+	Q_PROPERTY(QString sourceWords READ sourceWords NOTIFY progressChanged)
 	Q_PROPERTY(QString pathText READ pathText NOTIFY progressChanged)
+	// The same for the window, in its language (path_words.h).
+	Q_PROPERTY(QString pathWords READ pathWords NOTIFY progressChanged)
 	Q_PROPERTY(bool bitPerfect READ bitPerfect NOTIFY progressChanged)
+	// The same in short, for the bar, which has no room for the line: what becomes of the samples in a
+	// word or two ("bit-perfect", "2 changes"), and the device's name, which is as long as it likes.
+	Q_PROPERTY(QString pathShort READ pathShort NOTIFY progressChanged)
+	Q_PROPERTY(QString pathDevice READ pathDevice NOTIFY progressChanged)
 	// Why the mark's bars are lit, or why not, in a sentence or two for whoever points at them.
 	Q_PROPERTY(QString exactWhy READ exactWhy NOTIFY progressChanged)
+	// The device in use, where taking it directly would give it what is in the file ("name"; "louder": the system had
+	// turned it down, which it does not on that way); empty where there is no such way (straight_way.cpp).
+	Q_PROPERTY(QVariantMap straight READ straight NOTIFY straightChanged)
 	// "Everything equally loud" is on and leaves this track at its own level: why (or empty).
 	Q_PROPERTY(QString notLevelled READ notLevelled NOTIFY progressChanged)
 	// The way to the device in its parts: what Arietta does to the samples, one entry per stage
@@ -229,25 +257,45 @@ public:
 	// album has, and comes a moment after the track (`coverFileChanged`); without one, the
 	// image file beside the music, if that is where the picture is.
 	QString coverFile() const { return cover_file_; }
-	void setCoverCopies(const QString& folder) { cover_copies_ = folder; }
+	void setCoverCopies(const QString& folder) {
+		cover_copies_ = folder;
+		std::lock_guard lock(pictures_from_->mutex);
+		pictures_from_->copies = folder;
+	}
+	// Where the albums' pictures come from, for an output that shows them on a player (asked on its threads).
+	struct PicturesFrom {
+		std::string library;
+		std::mutex mutex;
+		QString copies;                        // the folder of the small copies
+	};
 	QString title() const { return title_; }
 	QString artist() const { return artist_; }
 	QString albumTitle() const { return album_title_; }
 	qint64 albumId() const { return album_id_; }
 	qint64 trackId() const { return track_id_; }
+	QString discId() const { return disc_id_; }
+	int discTrack() const { return disc_track_; }
 	QString cover() const { return cover_; }
 	QVariantMap waitingSong() const;
 	QString sourceText() const { return source_text_; }
+	QString sourceWords() const;
 	QString pathText() const { return QString::fromStdString(state_.now.output_path); }
-	QString notLevelled() const { return state_.playing ? QString::fromStdString(state_.now.not_levelled) : QString(); }
+	QString notLevelled() const;
 	QStringList pathStages() const;
 	QString ownVolume() const;
 	QStringList pathKinds() const;
-	QString devicePath() const { return QString::fromStdString(state_.now.device_path); }
+	QString devicePath() const;
+	QString pathWords() const;
 	// What reaches the device is what is in the file (the engine says so, see NowPlaying::exact):
 	// bit-perfect PCM, and DSD that goes out as DSD. The mark's two bars are lit for it.
 	bool bitPerfect() const { return state_.playing && state_.now.exact; }
+	QString pathShort() const;
+	QString pathDevice() const { return state_.playing ? QString::fromStdString(state_.now.device) : QString(); }
 	QString exactWhy() const;
+	QVariantMap straight() const { return straight_; }
+	Q_INVOKABLE void goStraight();
+	// For tests: instead of asking the system; and as if the sound system applied this volume (below 0: what it does apply).
+	void setDirectWay(std::function<arietta::DeviceCaps(const std::string&)> way, double system_gain = -1);
 	QString exactReason() const;     // exactWhy() without what is said of levelling
 	double volumeDb() const { return state_.volume_db; }
 	int repeat() const { return (int)state_.repeat; }
@@ -387,11 +435,15 @@ public:
 	RowModel* queue() { return &queue_; }
 	RowModel* outputs() { return &outputs_; }
 	QString outputKind() const { return output_.kind; }
+	QString outputName() const { return output_.name; }        // where it was kept with one
 	QString outputId() const { return output_.id; }
 	bool dop() const { return output_.dop; }
 	QString dopFor() const { return !output_.dop ? QString() : output_.dop_name.isEmpty() ? output_.dop_for : output_.dop_name; }
 	bool cardVolume() const { return output_.card_volume; }
 	double airplayDelay() const { return output_.delay; }
+	int sentAtMost() const { return output_.at_most; }
+	QString tracksSent() const { return output_.tracks; }
+	QString sentLess() const;
 	bool listingOutputs() const { return listing_; }
 	// Finds out which outputs there are (in a thread of its own; `outputs` is filled when it is done).
 	Q_INVOKABLE void listOutputs();
@@ -445,11 +497,18 @@ public:
 	// Whether listing the outputs asks the network who is there. Off unless the app switches it
 	// on: a test or a picture of the app sends nothing out.
 	void setLookForPlayers(bool on) { look_for_players_ = on; }
+	// The outputs found, `done` once the players on the network have answered too; `all_asked`: they were asked at all (listOutputs; tests).
+	void showOutputs(const QVector<QVariantList>& rows, bool done, bool all_asked = true);
 	// Said of the default output, it holds for the device the music goes to now (the system's
 	// default, where nothing plays), and for another when it is said again.
 	Q_INVOKABLE void setDop(bool dop);
 	Q_INVOKABLE void setCardVolume(bool on);
 	Q_INVOKABLE void setAirplayDelay(double seconds);
+	// What the player on the network or Cast device in use is sent at the most: 96 (kHz, 24 bits), 48 (16 bits), or
+	// 0, as the music has it. Kept with the output; what plays goes on from its place. Chosen again, it is as if
+	// nothing had been sent to that player before: what it did not play is tried anew.
+	Q_INVOKABLE void setSentAtMost(int khz);
+	Q_INVOKABLE void setTracksSent(const QString& how);
 	int currentIndex() const { return state_.playing ? state_.current : state_.resume; }
 	// What "play" begins with while nothing plays (the place kept in the queue), or nothing.
 	const arietta::QueueItem* waitingEntry() const {
@@ -498,7 +557,8 @@ public:
 	// A station of internet radio (radio.h), by its address and the name it is known by.
 	Q_INVOKABLE void playStation(const QString& url, const QString& name);
 	Q_INVOKABLE void queueStation(const QString& url, const QString& name, bool next = false);
-	Q_INVOKABLE void playPlaylist(qint64 playlist, int row = 0);
+	// From the entry `entry` of the playlist (its row where that is not known, or gone).
+	Q_INVOKABLE void playPlaylist(qint64 playlist, int row = 0, qint64 entry = 0);
 	Q_INVOKABLE void queuePlaylist(qint64 playlist, bool next = false);
 	// The queue as it stands, as a new playlist; returns it (0 if the queue is empty).
 	Q_INVOKABLE qint64 saveQueueAsPlaylist(const QString& name);
@@ -590,11 +650,16 @@ public:
 	void toQueue(std::vector<arietta::QueueItem> items, bool next);
 	// A new queue made elsewhere (a disc's tracks), playing from `first`.
 	void playItems(std::vector<arietta::QueueItem> items, size_t first);
+	// Another number after each time the listener chose what plays, or silence: an order that takes a while is given up then.
+	quint64 choices() const { return choices_; }
 	// New names for entries in the queue (a disc's, looked up after it was queued); see Session::rename.
 	void renameEntries(const std::function<bool(arietta::QueueItem&)>& change);
 	// The picture of the tracks whose path is `path` (a disc's: they are of no album of the
 	// library): a file, shown and given to the desktop while one of them plays. "": none.
 	void setPictureOf(const QString& path, const QString& file);
+	// The picture kept for a disc, by the disc's id: asked for a track of a CD nothing was said of (after a
+	// start its queue is there before the drive was looked at, or the disc is in no drive).
+	void setDiscPictures(std::function<QString(const QString& disc)> kept);
 	Q_INVOKABLE void toggleShuffle();
 	// 0 off, 1 single tracks, 2 whole albums.
 	Q_INVOKABLE void setShuffleMode(int mode);
@@ -613,8 +678,10 @@ signals:
 	void progressChanged();
 	void queueChanged();
 	void messageChanged();
+	void straightChanged();
 	void statusChanged();              // playing or paused, repeat, volume: what the desktop is told about
 	void outputChanged();
+	void sentLessChanged();
 	void outputsListed();
 	void reportChanged();
 	void eventsChanged();
@@ -654,6 +721,8 @@ private:
 	// set now, as it is written down; and the same taken up again (nothing named: all off).
 	QJsonObject settingsOfOutput() const;
 	void takeSettingsOfOutput(const QJsonObject& settings);
+	void lookForStraightWay();
+	void offerStraightWay(const QVariantMap& offer);
 	static QString outputKey(const OutputChoice& output) { return output.kind + QLatin1Char(':') + output.id; }
 	QJsonObject per_output_;           // what each output was last set to, by outputKey()
 	QString queueFile() const;         // where the queue is kept: a file of its own beside the state file
@@ -663,6 +732,7 @@ private:
 	std::mutex queue_file_m_;
 	std::optional<std::vector<arietta::QueueItem>> queue_to_write_;   // handed over, not taken yet
 	std::atomic<bool> queue_unwritten_{false};   // a write failed: hand the queue over again
+	QString sent_less_;                // `sentLess`, as it was last said
 	QJsonArray players_;               // network players the listener added by address: "name", "description"
 	// Looks at an address on the network (addPlayer, lookAtEndpoint): a device that does not answer
 	// takes seconds, an address nobody has some twenty. Each has a thread of its own, so another is
@@ -726,6 +796,7 @@ private:
 	int note_time_ = 0;
 
 	LibraryStore* library_;
+	std::shared_ptr<PicturesFrom> pictures_from_ = std::make_shared<PicturesFrom>();
 	// The copy of what is heard (engine/tap.h): every session's output hands it on, from one to the next.
 	std::shared_ptr<arietta::Tap> tap_ = std::make_shared<arietta::Tap>();
 	SoundPictures* sound_ = nullptr;
@@ -766,7 +837,6 @@ private:
 	// The session made anew on the same output (`silent`: on none), with what plays, the queue
 	// and the settings carried over; what was playing goes on unless it is silent.
 	void remakeSession(bool silent);
-	void carryOver(const arietta::SessionState& before);
 
 	QString title_, artist_, album_title_, cover_, cover_file_, source_text_, message_, state_file_;
 	bool live_ = false;
@@ -810,6 +880,7 @@ private:
 	std::deque<OpenRequest> open_waiting_;
 	bool open_busy_ = false;           // under the mutex: the thread is at work or about to be
 	std::atomic<unsigned> open_generation_{0};
+	quint64 choices_ = 0;
 	std::atomic<bool> open_stop_{false};
 	std::thread opener_;
 	bool opening_ = false;
@@ -839,8 +910,24 @@ private:
 	qint64 seek_entry_ = 0;              // ... in this entry of the queue
 	QElapsedTimer seek_clock_;           // ... since then
 	QHash<QString, QString> pictures_of_;   // setPictureOf
-	QString cover_copies_, copy_file_;
-	qint64 copy_album_ = 0;            // the album `copy_file_` is the picture of
+	std::function<QString(const QString&)> disc_picture_;     // setDiscPictures
+	QString pictureOf(const arietta::QueueItem& q) const;
+	const arietta::QueueItem* shownEntry() const;             // what the bar shows: heard, or waiting to go on
+	void lookAtPictureShown();
+	QString disc_id_;
+	int disc_track_ = -1;
+	QString cover_copies_, copy_file_, copy_of_;     // `copy_file_` is a copy of the picture at the address `copy_of_`
+	void showCoverOfAlbum(const QString& address);
+	QString sourceOfNow() const;
+	QJsonObject kept_output_;          // the output chosen in the app, while another was named for this run alone
+	arietta::Hearing heard_at_end_;             // what was heard of the entry the next start goes on with
 	QThreadPool cover_pool_;           // makes the small copy of a picture, away from the window's thread
+	QVariantMap straight_;
+	QString straight_key_;             // the output and device it was asked for last
+	arietta::DeviceCaps straight_device_;
+	QElapsedTimer straight_since_;     // since when what plays would gain by it
+	std::function<arietta::DeviceCaps(const std::string&)> direct_way_;
+	double straight_gain_ = -1;
+	QThreadPool straight_pool_;
 	QThreadPool queue_pool_;           // writes the queue's file (one thread)
 };

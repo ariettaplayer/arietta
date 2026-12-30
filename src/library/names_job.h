@@ -55,7 +55,7 @@ struct NamesResult {
 
 // What would be done, without doing any of it: the same lists, from reading the files' tags.
 // `written` then counts the files that would be written.
-NamesResult names_plan(Library& library, int64_t album = 0, int64_t track = 0, Written what = Written::Names);
+NamesResult names_plan(Library& library, int64_t album = 0, int64_t track = 0, Written what = Written::Names, const std::function<bool()>& cancelled = {});
 
 NamesResult write_library_names(Library& library, int64_t album = 0, int64_t track = 0, const NamesOptions& options = {});
 

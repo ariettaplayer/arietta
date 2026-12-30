@@ -128,7 +128,7 @@ public:
 private:
 	// `content_hz`: the input has nothing above this (an earlier step took it out), so the filter
 	// may reach to its first copy; such a step, and the first of two, is never made in two itself.
-	Resampler(unsigned channels, uint32_t in_rate, uint32_t out_rate, const Options& options, double content_hz, bool alone);
+	Resampler(unsigned channels, uint32_t in_rate, uint32_t out_rate, const Options& options, double content_hz, bool alone, double removed_hz = 0.0);
 	void in_two_steps(const Options& options);
 	template <typename Sample> void produce(std::vector<Sample>& out, uint64_t until_output);
 	template <typename Sample> void take(const double* in, size_t frames, std::vector<Sample>& out);

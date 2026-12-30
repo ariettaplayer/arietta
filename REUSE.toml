@@ -56,6 +56,13 @@ path = ["website/card.jpg", "website/card.png", "website/film.mp4", "website/fil
 SPDX-FileCopyrightText = "2026 Arietta contributors"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
+# The pictures of Neon Boulevard, generated for it, and the map tools/scene_map.py
+# makes of them; those of the VU meters and the record, generated too and cut by tools/scene_parts.py.
+[[annotations]]
+path = ["src/app/scenes/**"]
+SPDX-FileCopyrightText = "2026 Arietta contributors"
+SPDX-License-Identifier = "CC-BY-SA-4.0"
+
 # Graphs drawn by tools/measure.py.
 [[annotations]]
 path = ["docs/measurements/*.png"]

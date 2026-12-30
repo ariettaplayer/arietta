@@ -17,6 +17,7 @@
 // gaps.
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -58,6 +59,9 @@ public:
 	// Opens `path` for writing (a file that is there is replaced). `in`: PCM at a rate and with
 	// channels the kind takes. Throws std::runtime_error with the reason, in words.
 	Encoder(const std::string& path, const AudioFormat& in, const EncodeOptions& options);
+	// The same into an empty file somebody else has opened for writing (WorkingFile in file_swap.h): it stays open,
+	// and what becomes of it without finish() is theirs to say.
+	Encoder(std::FILE* into, const AudioFormat& in, const EncodeOptions& options);
 	// Without finish(), what was written is no whole file: it is removed.
 	~Encoder();
 	Encoder(const Encoder&) = delete;
@@ -68,6 +72,7 @@ public:
 	void finish();
 
 private:
+	void begin(const std::string& path, std::FILE* into, const AudioFormat& in, const EncodeOptions& options);
 	struct Impl;
 	std::unique_ptr<Impl> impl_;
 };

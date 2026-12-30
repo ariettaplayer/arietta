@@ -439,6 +439,21 @@ TEST(PlayerImport, TheSameFolderAndNameIsNotTheSameSongByAnotherTitle) {
 	EXPECT_EQ(done.entries_left_out, 1);
 }
 
+// A record that says only where its files lie (MPD's stickers) goes by the whole path.
+TEST(PlayerImport, ARecordWithoutNamesGoesByTheWholePath) {
+	Shelf shelf;
+	PlayerRecord r;
+	r.kind = "test";
+	r.name = "Test Player";
+	r.tracks = {imported("Eve/First/02 Two.flac", 8, 5, 0, ""), imported("Ann/First/01 One.flac", 6, 2, 0, "")};
+	const ImportReport done = shelf.lib.import_player(r, true);
+	EXPECT_EQ(done.matched, 1);
+	EXPECT_EQ(done.unclear, 1);
+	EXPECT_EQ(shelf.row("Two").play_count, 0);
+	EXPECT_EQ(shelf.row("One").play_count, 2);
+	EXPECT_EQ(shelf.row("One").rating, 6);
+}
+
 TEST(PlayerImport, TakenIntoTheLibrary) {
 	Shelf shelf;
 	shelf.lib.set_rating(shelf.track("Two"), 4);
@@ -473,7 +488,7 @@ TEST(PlayerImport, TakenIntoTheLibrary) {
 	ASSERT_EQ(plan.playlists.size(), 1u);
 	EXPECT_EQ(plan.playlists[0], (std::pair<std::string, int>{"Drive", 2}));
 	EXPECT_EQ(plan.entries_left_out, 1);
-	EXPECT_EQ(plan.unmatched_examples, (Names{"E:/Best/01 Intro.flac", "/elsewhere/Song.flac"}));
+	EXPECT_EQ(plan.unmatched_examples, (Names{"E:/Best/01 Intro.flac", "Dee/Disc.iso", "/elsewhere/Song.flac"}));      // (of the disc, "Side C")
 	EXPECT_EQ(shelf.row("One").play_count, 0);
 	EXPECT_EQ(shelf.lib.find_playlist("Drive"), 0);
 

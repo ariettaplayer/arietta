@@ -41,6 +41,8 @@ std::string trimmed(std::string_view s) {
 	return std::string(s.substr(a, b - a));
 }
 
+constexpr uint64_t kMostAhead = 128 << 20;       // bytes: 30 s of CD audio are 5 MiB, of 192 kHz in eight channels 176
+
 clock::duration seconds(double s) { return std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(s)); }
 
 std::mutex times_mutex;
@@ -55,7 +57,7 @@ void note(const char* what, const std::string& detail = {}) {
 // A station as a source: see radio.h for what it does and why.
 class StationSource final : public Source {
 public:
-	explicit StationSource(const std::string& url) : url_(url), times_(station_times()) {
+	StationSource(const std::string& url, bool song) : url_(url), song_(song), times_(station_times()) {
 		network_.stop = &stop_;
 		network_.user_agent = "Arietta/" + arietta_release();
 		network_.timeout_ms = (int)std::lround(std::clamp(times_.answer, 1.0, 15.0) * 1000);
@@ -92,7 +94,7 @@ public:
 		if (!seekable_) return false;
 		{
 			std::lock_guard lock(mutex_);
-			if (ended_ && !error_.empty()) return false;
+			if (over_) return false;
 			ring_.clear();
 			head_ = 0;
 			produced_ = handed_ = 0;
@@ -101,9 +103,10 @@ public:
 			at_ = seek_to_;
 			++generation_;
 			ended_ = false;
+			error_.clear();
 		}
 		retitle_.reset();
-		cushioned_ = false;
+		cushioned_ = told_ = false;
 		dry_since_ = {};
 		changed_.notify_all();
 		return true;
@@ -186,7 +189,7 @@ private:
 	void finish(const std::string& why) {
 		{
 			std::lock_guard lock(mutex_);
-			ended_ = true;
+			ended_ = over_ = true;
 			error_ = why;
 		}
 		changed_.notify_all();
@@ -208,13 +211,50 @@ private:
 		return true;
 	}
 
+	// How a stream begins: so many bytes of one value (silence), and the first two seconds of what comes behind them. Two
+	// that begin alike are the same file; silence alone tells nothing but by its length.
+	struct Beginning {
+		uint64_t quiet = 0;
+		uint8_t still = 0;
+		std::vector<uint8_t> sound;
+
+		bool empty() const { return quiet == 0; }              // (its first byte is one of them always)
+		// How many of these bytes go on with the silence.
+		size_t still_quiet(const uint8_t* bytes, size_t n) const {
+			return sound.empty() ? (size_t)(std::find_if(bytes, bytes + n, [&](uint8_t b) { return b != still; }) - bytes) : 0;
+		}
+		// (How many of them are silence still.)
+		size_t add(const uint8_t* bytes, size_t n, size_t enough) {
+			if (n > 0 && empty()) still = bytes[0];
+			const size_t more = still_quiet(bytes, n);
+			quiet += more;
+			if (sound.size() < enough) sound.insert(sound.end(), bytes + more, bytes + more + std::min(n - more, enough - sound.size()));
+			return more;
+		}
+	};
+
+	// (What a thread throws and nobody catches ends the program: out of memory over a strange answer.)
 	void run() {
+		try {
+			read_on();
+		} catch (const std::exception& e) {
+			finish(std::string("it can no longer be read (") + e.what() + ")");
+		}
+	}
+
+	void read_on() {
 		clock::time_point give_up = clock::now() + seconds(times_.answer);
 		std::string why;
 		bool ever = false;
 		int tries = 0;
 		double rest = 0.25;
 		uint64_t damaged_before = 0;
+		// A file sent without a word of its length ends as a station's stream does. What tells them apart: reached
+		// again, it begins with the same sound (and says nothing a station says of itself).
+		bool says_icy = false, ended_once = false;
+		std::string ended_why;             // its audio changed its kind there: a file is played as far as that
+		uint64_t broke_at = 0;             // frames the connection before gave before it broke off
+		Beginning begins;
 		uint64_t skip = 0;                 // frames to read and drop (a file that broke off, its server takes no ranges)
 		std::vector<uint8_t> piece;
 		while (!stop_) {
@@ -242,6 +282,7 @@ private:
 					duration_ = src->duration();
 					seekable_ = src->can_seek();
 					const std::string headers = src->icy_headers();
+					says_icy = !headers.empty();
 					base_.album = trimmed(text_to_utf8(icy_value(headers, "icy-name")));
 					base_.genre = trimmed(text_to_utf8(icy_value(headers, "icy-genre")));
 					names_now(*src, info_);
@@ -265,15 +306,33 @@ private:
 					note("on from", std::to_string(from) + " s" + (skip ? " (read up to there)" : ""));
 				}
 				changed_.notify_all();
+				const bool first_reached = !ever;
 				ever = true;
-				tries = 0;
-				rest = 0.25;
 				why.clear();
 				const size_t fb = f.frame_bytes();
 				piece.resize(std::max<size_t>(1, (size_t)(f.frame_rate() / 20)) * fb);
-				const uint64_t ahead = (uint64_t)(times_.ahead * f.frame_rate());
+				// So many seconds, and so many bytes at most (but always more than is waited for before anything is heard).
+				const uint64_t ahead = std::max((uint64_t)(2 * times_.cushion * f.frame_rate()) + 1, std::min((uint64_t)(times_.ahead * f.frame_rate()), kMostAhead / fb));
 				bool clean_end = false;
 				uint64_t got = 0;            // frames this connection gave
+				const bool first_time = begins.empty();
+				const size_t enough = (size_t)(2 * f.frame_rate()) * fb;
+				bool comparing = ended_once && !says_icy && !begins.empty();
+				Beginning again;             // of this one, while it is compared with the first
+				std::vector<uint8_t> held;   // and what came meanwhile, behind its silence
+				// (The silence is only counted, however long. Where it was no repeat, a minute of it at most is handed on,
+				// and no more than there is room for: it was silent here meanwhile, waiting.) Under the lock.
+				const auto all_held = [&] {
+					const uint64_t most = std::min<uint64_t>(30 * enough, kMostAhead), taken = std::min<uint64_t>(most, ring_.size() - head_ + held.size());
+					std::vector<uint8_t> all((size_t)(std::min(again.quiet, most - taken) / fb * fb + again.quiet % fb), again.still);
+					all.insert(all.end(), held.begin(), held.end());
+					return all;
+				};
+				const auto hand_on = [&](const uint8_t* bytes, size_t n) {
+					ring_.insert(ring_.end(), bytes, bytes + n);
+					produced_ += n / fb;
+					got += n / fb;
+				};
 				bool at_end = false;         // a file that can be jumped in, read to its end: waits for a jump
 				uint64_t generation;
 				{
@@ -303,16 +362,39 @@ private:
 						continue;
 					}
 					size_t n = 0;
+					bool changes = false;
 					try {
 						n = src->read_some(piece.data(), piece.size());
 						if (n == 0) clean_end = true;
+					} catch (const AudioChanges& e) {
+						why = e.what();
+						changes = true;
 					} catch (const std::exception& e) {
 						why = e.what();
 					}
+					// A station is reached again and then is what it is now. A file is what it is: it ends there, and what
+					// lies before can be jumped to, as from its end.
+					if (changes && (duration_ > 0 || song_)) {
+						if (!seekable_) {
+							finish(why);
+							return;
+						}
+						{
+							std::lock_guard lock(mutex_);
+							if (generation == generation_) {
+								ended_ = at_end = true;
+								error_ = why;
+							}
+						}
+						why.clear();
+						changed_.notify_all();
+						continue;
+					}
 					// A file that ends more than a second short of the length it said broke off
 					// (FFmpeg takes a connection that ends early for the end of the file), unless
-					// nothing came at all since it was reached again (then the length was wrong).
-					if (n == 0 && clean_end && duration_ > 0 && got > 0) {
+					// nothing came at all since it was reached again (then the length was wrong). One that broke
+					// off again before the place it had got to said nothing of that.
+					if (n == 0 && clean_end && duration_ > 0 && (got > 0 || skip > 0)) {
 						double reached;
 						{
 							std::lock_guard lock(mutex_);
@@ -336,7 +418,20 @@ private:
 						changed_.notify_all();
 						continue;
 					}
-					if (n == 0) break;
+					if (n == 0) {
+						// (To where its audio changes its kind, reached again: the same as an end.)
+						if (changes) ended_once = true, ended_why = why;
+						if (!comparing) break;
+						// All that came was the beginning: of a silent file all there is.
+						if ((clean_end || changes) && again.quiet == begins.quiet && again.sound == begins.sound) {
+							note("silent for as long: a file, and over");
+							finish(ended_why);
+							return;
+						}
+						std::lock_guard lock(mutex_);
+						if (generation == generation_) held = all_held(), hand_on(held.data(), held.size());
+						break;
+					}
 					// Read up to the place a connection that broke off had got to.
 					size_t first = 0;
 					if (skip > 0) {
@@ -345,15 +440,38 @@ private:
 						first = (size_t)drop * fb;
 						if (first == n) continue;
 					}
+					if (first_time && duration_ <= 0 && !says_icy) begins.add(piece.data(), n, enough);
+					const uint8_t* give = piece.data() + first;
+					size_t give_bytes = n - first;
+					bool let_go = false;
+					if (!comparing && !first_time && duration_ <= 0 && !says_icy) again.add(piece.data(), n, enough);
+					if (comparing) {
+						const size_t quiet = again.add(piece.data(), n, enough);
+						held.insert(held.end(), piece.data() + quiet, piece.data() + n);
+						const size_t same = std::min(again.sound.size(), begins.sound.size());
+						const bool alike = again.still == begins.still && (again.sound.empty() ? again.quiet <= begins.quiet : again.quiet == begins.quiet && same > 0) &&
+						                   std::equal(again.sound.begin(), again.sound.begin() + (ptrdiff_t)same, begins.sound.begin());
+						if (alike && same > 0 && same == begins.sound.size()) {
+							note("the same from its beginning: a file, and over");
+							finish(ended_why);
+							return;
+						}
+						if (alike) continue;
+						comparing = false;
+						let_go = true;
+					}
 					TrackInfo names;
 					const bool renamed = names_now(*src, names);
 					{
 						std::lock_guard lock(mutex_);
 						if (generation != generation_) continue;   // read before a jump: not heard
+						if (let_go) {
+							held = all_held();
+							give = held.data();
+							give_bytes = held.size();
+						}
 						if (renamed) titles_.push_back({produced_, std::move(names)});
-						ring_.insert(ring_.end(), piece.data() + first, piece.data() + n);
-						produced_ += (n - first) / fb;
-						got += (n - first) / fb;
+						hand_on(give, give_bytes);
 						damaged_ = damaged_before + src->damaged_frames();
 					}
 					changed_.notify_all();
@@ -362,12 +480,27 @@ private:
 				note(clean_end ? "the stream ended" : "the stream broke", why);
 				if (stop_) return;
 				// A file on a web server has an end; a station that ends its stream is reached again.
-				if (clean_end && duration_ > 0) {
+				if (clean_end && (duration_ > 0 || song_)) {
 					finish({});
 					return;
 				}
+				if (clean_end) ended_once = true, ended_why.clear();
+				// A file that cannot be read beyond a place breaks off there each time, behind the same beginning.
+				if (!clean_end && !first_time && !again.empty() && again.quiet == begins.quiet && again.sound == begins.sound &&
+				    (got > broke_at ? got - broke_at : broke_at - got) < f.frame_rate()) {
+					note("the same again to the same place: a file, and no more of it");
+					finish(why);
+					return;
+				}
+				broke_at = got;
 				if (why.empty()) why = "it ended its stream";
-				give_up = clock::now() + seconds(times_.back);
+				// It had come back where it gave a second of audio. One that takes the connection and breaks off at
+				// once is as lost as before: the time it has goes on, and it is asked less and less often.
+				if (first_reached || got >= f.frame_rate()) {
+					give_up = clock::now() + seconds(times_.back);
+					tries = 0;
+					rest = 0.25;
+				}
 			}
 			if (stop_) return;
 			// At the start, three tries are enough to say that it cannot be reached.
@@ -383,6 +516,7 @@ private:
 	}
 
 	const std::string url_;
+	const bool song_;
 	const StationTimes times_;
 	NetworkOptions network_;
 	std::atomic<bool> stop_{false};
@@ -402,6 +536,7 @@ private:
 	std::string said_;
 	// Under the lock.
 	bool started_ = false, ended_ = false;
+	bool over_ = false;              // the thread has ended with it: nothing more is read, wherever one jumps
 	std::string error_;              // why it ended; empty: a file that has played to its end
 	std::vector<uint8_t> ring_;      // decoded audio not yet handed out, from head_ on
 	size_t head_ = 0;
@@ -490,9 +625,9 @@ StationTimes station_times() {
 	return times_now;
 }
 
-std::unique_ptr<Source> open_station(const std::string& url) {
+std::unique_ptr<Source> open_station(const std::string& url, bool song) {
 	if (!is_stream_url(url)) throw SourceError("not an address of a station: " + url);
-	return std::make_unique<StationSource>(url);
+	return std::make_unique<StationSource>(url, song);
 }
 
 std::string station_name_of(std::string_view url) {

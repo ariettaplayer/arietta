@@ -22,18 +22,18 @@ Window {
     title: playback.playing ? playback.title + qsTr(" · Arietta") : "Arietta"
     color: Theme.night
 
-    // The full window, on a page of it ("now", "album" with `albumId`) or as it was left ("").
-    signal fullAsked(string page, var albumId)
+    // The full window, on a page of it ("now", or "played": where what plays is from) or as it was left ("").
+    signal fullAsked(string page)
     signal quitAsked()
     onClosing: close => {
         close.accepted = false
-        mini.fullAsked("", 0)
+        mini.fullAsked("")
     }
 
     // The player's keys, as in the full window; Ctrl+M goes back to it. Escape takes the keys off
     // what they are on, so that the space bar plays and pauses again.
     PlayerKeys {
-        onMiniAsked: mini.fullAsked("", 0)
+        onMiniAsked: mini.fullAsked("")
         onQuitAsked: mini.quitAsked()
     }
     Item { id: keysAway; objectName: "keysAway" }
@@ -59,10 +59,10 @@ Window {
             name: playback.albumTitle.length > 0 ? playback.albumTitle : playback.title
             opacity: playback.playing ? 1 : playback.waiting ? 0.6 : 0.35
             Press {
-                enabled: playback.albumId > 0
-                name: qsTr("Open the album")
+                enabled: playback.playing || playback.waiting
+                name: playback.albumId > 0 ? qsTr("Open the album") : playback.discId.length > 0 && playback.discId === discs.discId ? qsTr("Open the CD") : qsTr("Now playing")
                 description: playback.albumTitle
-                onActivated: mini.fullAsked("album", playback.albumId)
+                onActivated: mini.fullAsked("played")
             }
         }
 
@@ -85,7 +85,7 @@ Window {
                         enabled: playback.playing || playback.waiting
                         name: qsTr("Now playing: %1").arg(parent.text)
                         description: playback.artist
-                        onActivated: mini.fullAsked("now", 0)
+                        onActivated: mini.fullAsked("now")
                     }
                 }
                 // Back to the full window as it was left (also Ctrl+M, or closing this one).
@@ -101,7 +101,7 @@ Window {
                         ring: 3
                         name: qsTr("The full window")
                         description: qsTr("Arietta's full window in place of this one (Ctrl+M)")
-                        onActivated: mini.fullAsked("", 0)
+                        onActivated: mini.fullAsked("")
                     }
                 }
             }
@@ -131,7 +131,7 @@ Window {
                     Layout.fillWidth: true
                     to: Math.max(playback.duration, 0.001)
                     value: playback.position
-                    live: playback.playing && playback.duration > 0
+                    live: !playback.live && playback.duration > 0
                     name: qsTr("Place in the track")
                     valueText: qsTr("%1 of %2").arg(library.timeText(seek.shown)).arg(library.timeText(playback.duration))
                     stepSize: 5
@@ -191,8 +191,8 @@ Window {
                         anchors.margins: -10
                         ring: 6
                         name: playback.bitPerfect ? qsTr("Signal path, bit-perfect") : qsTr("Signal path")
-                        description: playback.pathText + (playback.exactWhy.length > 0 ? ". " + playback.exactWhy : "")
-                        onActivated: mini.fullAsked("now", 0)
+                        description: playback.pathWords + (playback.exactWhy.length > 0 ? ". " + playback.exactWhy : "")
+                        onActivated: mini.fullAsked("now")
                     }
                 }
             }

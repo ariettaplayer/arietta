@@ -7,8 +7,8 @@ find_package(GTest REQUIRED)
 enable_testing()
 add_executable(arietta-tests ${ARIETTA_PROGRAM_EXTRAS}
   tests/test_bitstream.cpp tests/test_carried.cpp tests/test_cd.cpp tests/test_rip.cpp tests/test_convolver.cpp tests/test_crossfade.cpp tests/test_crossfeed.cpp tests/test_cue.cpp tests/test_device_caps.cpp tests/test_dither.cpp tests/test_dsd_pack.cpp tests/test_dsd_to_pcm.cpp tests/test_dsf.cpp tests/test_dsdiff.cpp tests/test_dst.cpp tests/test_encoder.cpp tests/test_eq.cpp tests/test_deemphasis.cpp tests/test_speed.cpp
-  tests/test_ffmpeg.cpp tests/test_game_music.cpp tests/test_guess.cpp tests/test_large_library.cpp tests/test_layout.cpp tests/test_channel_mask.cpp tests/test_level.cpp tests/test_kept.cpp tests/test_library.cpp tests/test_listening.cpp tests/test_imports.cpp tests/test_lookup.cpp tests/test_loudness.cpp tests/test_lyrics.cpp tests/test_m3u.cpp tests/test_open_paths.cpp tests/test_pcm_to_dsd.cpp tests/test_player.cpp tests/test_player_place.cpp tests/test_playlists.cpp tests/test_query.cpp tests/test_radio.cpp tests/test_qr_code.cpp tests/test_resampler.cpp
-  tests/test_sacd_iso.cpp tests/test_sacd_text.cpp tests/test_scanner.cpp tests/test_self_test.cpp tests/test_session.cpp tests/test_signal_path.cpp tests/test_output_report.cpp tests/test_exclusive_open.cpp tests/test_sources.cpp tests/test_tag_writer.cpp tests/test_tags.cpp tests/test_text_in.cpp tests/test_upnp.cpp tests/test_endpoint.cpp tests/test_cast.cpp tests/test_airplay.cpp tests/test_volume.cpp tests/test_tap.cpp
+  tests/test_ffmpeg.cpp tests/test_game_music.cpp tests/test_guess.cpp tests/test_large_library.cpp tests/test_layout.cpp tests/test_channel_mask.cpp tests/test_level.cpp tests/test_kept.cpp tests/test_known_again.cpp tests/test_library.cpp tests/test_listening.cpp tests/test_imports.cpp tests/test_lookup.cpp tests/test_loudness.cpp tests/test_lyrics.cpp tests/test_m3u.cpp tests/test_open_paths.cpp tests/test_pcm_to_dsd.cpp tests/test_player.cpp tests/test_player_place.cpp tests/test_playlists.cpp tests/test_query.cpp tests/test_radio.cpp tests/test_qr_code.cpp tests/test_resampler.cpp tests/test_runs_on.cpp
+  tests/test_sacd_iso.cpp tests/test_sacd_text.cpp tests/test_scanner.cpp tests/test_convert_folder.cpp tests/test_self_test.cpp tests/test_session.cpp tests/test_signal_path.cpp tests/test_output_report.cpp tests/test_exclusive_open.cpp tests/test_sources.cpp tests/test_tag_writer.cpp tests/test_tags.cpp tests/test_text_in.cpp tests/test_upnp.cpp tests/test_endpoint.cpp tests/test_cast.cpp tests/test_airplay.cpp tests/test_volume.cpp tests/test_whereabouts.cpp tests/test_tap.cpp
   tests/test_watch.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(arietta-tests PRIVATE tests/test_alsa_output.cpp tests/test_reserve.cpp tests/test_fake_device.cpp tests/test_pw_props.cpp tests/test_hardening.cpp tests/test_confine.cpp tests/test_read_errors.cpp)
@@ -64,9 +64,9 @@ if(NOT CMAKE_CROSSCOMPILING)
 endif()
 # The app without its window: what plays as the window would see it, on the output that plays into nothing.
 if(TARGET arietta_app)
-  add_executable(arietta-app-tests tests/test_app.cpp tests/test_window.cpp tests/test_remote_page.cpp ${ARIETTA_PROGRAM_EXTRAS})
+  add_executable(arietta-app-tests tests/test_app.cpp tests/test_window.cpp tests/test_pictures.cpp tests/test_light.cpp tests/test_path_words.cpp tests/test_engine_words.cpp tests/test_remote_page.cpp ${ARIETTA_PROGRAM_EXTRAS})
   find_package(Qt6 QUIET COMPONENTS Test)
-  target_link_libraries(arietta-app-tests PRIVATE arietta_app arietta_uiplugin Qt6::Test GTest::gtest)
+  target_link_libraries(arietta-app-tests PRIVATE arietta_app arietta_uiplugin Qt6::Test Qt6::GuiPrivate GTest::gtest)
   add_dependencies(arietta-app-tests arietta-probe arietta-test-probe)
   target_compile_definitions(arietta-app-tests PRIVATE ARIETTA_PROBE_PATH="${ARIETTA_HELPER_PATH}" ARIETTA_FAKE_PROBE_PATH="${ARIETTA_FAKE_HELPER_PATH}"
                              ARIETTA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -78,5 +78,11 @@ if(TARGET arietta_app)
   endif()
   if(NOT CMAKE_CROSSCOMPILING)
     gtest_discover_tests(arietta-app-tests)
+  endif()
+  # Films the visuals frame by frame and measures how much they flash (tools/flash_films.py builds and runs it).
+  if(NOT WIN32)
+    add_executable(arietta-picture-film EXCLUDE_FROM_ALL tests/picture_film.cpp)
+    set_target_properties(arietta-picture-film PROPERTIES AUTOMOC ON)
+    target_link_libraries(arietta-picture-film PRIVATE arietta_app arietta_uiplugin Qt6::Quick Qt6::GuiPrivate)
   endif()
 endif()

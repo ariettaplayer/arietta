@@ -197,7 +197,11 @@ std::shared_ptr<const Correction::Ready> Correction::ready(uint32_t rate) const 
 	// channel, the earliest of them, so that what the filters do to the timing between the
 	// channels stays as it was made.
 	size_t delay = SIZE_MAX;
-	for (const auto& r : responses) delay = std::min(delay, loudest_point(r));
+	// (Not of a channel that has nothing, or nothing but the noise of what it was measured with: that is at its loudest anywhere.)
+	double most = 0;
+	for (const auto& r : responses) most = std::max(most, std::fabs(r[loudest_point(r)]));
+	for (const auto& r : responses)
+		if (const size_t at = loudest_point(r); std::fabs(r[at]) > most * 1e-3) delay = std::min(delay, at);
 	made->points = points;
 	made->plan = ConvolverPlan::make(responses, delay);
 	played_[rate] = std::move(responses);

@@ -136,7 +136,7 @@ ColumnLayout {
         text: qsTr("Licence")
         caps: true
         font.pixelSize: Theme.normal
-        color: Theme.signal
+        color: Theme.paper
     }
     Label2 {
         Layout.fillWidth: true
@@ -175,16 +175,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.maximumWidth: 860
         spacing: 16
-        Image {
-            source: "qrc:/arietta/asio/asio-compatible-logo-white.svg"
-            Layout.preferredWidth: 72
-            Layout.preferredHeight: 46
-            sourceSize.width: 144
-            sourceSize.height: 92
-            fillMode: Image.PreserveAspectFit
-            Accessible.role: Accessible.Graphic
-            Accessible.name: qsTr("ASIO compatible")
-        }
+        AsioLogo {}
         Label2 {
             Layout.fillWidth: true
             font.pixelSize: Theme.normal
@@ -200,7 +191,7 @@ ColumnLayout {
         text: qsTr("Made with")
         caps: true
         font.pixelSize: Theme.normal
-        color: Theme.signal
+        color: Theme.paper
     }
     Repeater {
         model: about.parts
@@ -252,7 +243,7 @@ ColumnLayout {
         Layout.maximumWidth: 860
         wrapMode: Text.Wrap
         font.pixelSize: Theme.normal
-        text: qsTr("Names of albums and discs come from MusicBrainz (its names CC0, its genres CC BY-NC-SA 3.0), rips are checked against AccurateRip and the CUETools database, stations come from radio-browser.info and the words of songs from LRCLIB: each only when you ask for it. SACD, DSD, Dolby, DTS, Google Cast, AirPlay and other names of formats and products are trademarks of their owners; Arietta is not affiliated with any of them.")
+        text: qsTr("Names of albums and discs come from MusicBrainz (its names CC0, its genres CC BY-NC-SA 3.0), rips are checked against AccurateRip and the CUETools database, stations come from radio-browser.info and the words of songs from LRCLIB: each only when you ask for it, but for the names of a CD, which are looked up when it is put in. SACD, DSD, Dolby, DTS, Google Cast, AirPlay and other names of formats and products are trademarks of their owners; Arietta is not affiliated with any of them.")
     }
 
     // This computer, and where Arietta keeps things.
@@ -261,7 +252,7 @@ ColumnLayout {
         text: qsTr("On this computer")
         caps: true
         font.pixelSize: Theme.normal
-        color: Theme.signal
+        color: Theme.paper
     }
     RowLayout {
         visible: about.system.length > 0

@@ -29,6 +29,7 @@
 #include "engine/dither.h"
 #include "engine/dsd_util.h"
 #include "engine/alsa_reserve.h"
+#include "engine/default_device.h"
 #include "engine/output.h"
 #include "engine/output_ring.h"
 
@@ -61,6 +62,10 @@ public:
 	void set_card_volume_for_dsd(bool on) { card_volume_dsd_ = on; }
 	// Do not try native DSD at all.
 	void set_dop_only(bool only) { dop_only_ = only; }
+	// Opened as "the system's default output" (where there is no PipeWire): DSD over PCM is allowed
+	// for one device alone, the one named there, or else the first this leads to (default_device.h).
+	// One that was named by another sound system is never taken for this one.
+	void set_default_device(std::shared_ptr<DefaultDevice> device) { where_ = std::move(device); }
 	// For tests against ALSA's file plugin: treat a device that is not hardware as if it were.
 	void set_trust_plugins(bool trust) { trust_plugins_ = trust; }
 	// Silence before the first audio, whenever the device starts (a stream, a jump, the end of a
@@ -72,6 +77,8 @@ public:
 	// For tests through a sound server's ALSA device (PipeWire's), which runs on a clock as a
 	// sound card does: treated as hardware in everything to do with time (soft cuts, rewinding,
 	// a receiver's signal kept), though not for what may be sent through it.
+	// How long a rate refused in passing stays off the list (tests).
+	void set_refusal_lasts(int ms) { refusal_lasts_ms_ = ms; }
 	void set_trust_clock(bool trust) { trust_clock_ = trust; }
 	static constexpr double kLeadInHdmi = 1.0;
 	double lead_in_seconds() const { return device_rate_ ? (double)lead_frames_ / device_rate_ : 0.0; }
@@ -123,6 +130,7 @@ private:
 	void to_device_order(uint8_t* data, size_t frames) const;   // a big-endian device: each sample's bytes turned round
 	void fail(const std::string& text);
 
+	std::shared_ptr<DefaultDevice> where_;   // the default output only
 	std::string device_;               // as it was named: a device, or an output by what is connected to it
 	// The device to open now: the one named, or the one that carries what the output is known by.
 	// Empty with the reason if that is not connected.
@@ -160,7 +168,7 @@ private:
 	bool is_hardware_ = false, can_pause_ = false;
 	// A device that is no card (ALSA's default on a system without PipeWire): what on its way may
 	// change the samples unseen (alsa_way), and whether it ends in Bluetooth.
-	std::vector<std::string> way_unchecked_;
+	std::vector<Fact> way_unchecked_;
 	bool way_bluetooth_ = false, way_to_device_ = false;   // it ends in a sound server or a card
 	uint32_t device_rate_ = 0;           // frames per second at the device
 	// The card's own volume control, where it is certain which one it is (own_volume_control),
@@ -203,6 +211,14 @@ private:
 	mutable std::mutex text_mutex_;
 	std::string error_;
 	mutable DeviceCaps caps_;                        // remembered once probed
+	// The rates taken off its list because the device refused them when they were set. Where that was for want of a
+	// clock, or because the device was in use at another, it may be over by the next stream: they are listed again.
+	struct StruckRate {
+		uint32_t rate;
+		int64_t when_ms;
+	};
+	mutable std::vector<StruckRate> struck_;
+	int refusal_lasts_ms_ = 10000;
 	ChannelLayout device_layout_{};                  // the device's channel map as far as it tells
 	// A coded stream for a receiver: while it goes out, the output says of itself that it carries
 	// data and not sound (alsa_output.cpp: DataMark), and says "sound" again when the stream ends.
@@ -210,9 +226,7 @@ private:
 	// The card is asked for before the device is opened, and kept until this output goes (between
 	// two tracks of different formats the device is closed for a moment: nobody must step in then).
 	void reserve_card() const;
-	mutable std::unique_ptr<DeviceReservation> reservation_;
-	mutable bool reserve_tried_ = false;
-	mutable std::string reserve_refusal_;            // who would not let go, in words
+	mutable CardClaim claim_;
 	VolumeKernel volume_;                            // the listener's volume, applied by the feeder thread
 	std::atomic<double> gain_{1.0};                  // what it is set to; kept for the streams that follow
 	mutable bool have_caps_ = false;
@@ -273,7 +287,7 @@ struct AlsaWay {
 	int card = -1;                       // the card at the end of the way, where there is one
 	unsigned device = 0;
 	std::string card_name;               // as the card calls itself
-	std::vector<std::string> unchecked;  // what may change the samples and cannot be seen from here, in words
+	std::vector<Fact> unchecked;         // what may change the samples and cannot be seen from here
 	// For people, where the way leads: "PulseAudio", "HDA Intel PCH through ALSA's mixer (dmix)";
 	// empty where it says nothing more than the device's own name would.
 	std::string words() const;

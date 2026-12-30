@@ -45,9 +45,9 @@ BrowsePage {
     // What can be done with it; in a narrow window the row goes on in a second one.
     Flow {
         id: tools
-        x: 24
+        x: Theme.edge
         y: 16
-        width: page.width - 48 - counter.width - 28
+        width: page.width - 2 * Theme.edge - counter.width - 28
         spacing: 8
         TextButton { text: qsTr("Play"); strong: true; enabledNow: (page.list.entries ?? 0) > 0; onClicked: playback.playPlaylist(page.list.playlistId, 0) }
         TextButton { text: qsTr("Next"); enabledNow: (page.list.entries ?? 0) > 0; onClicked: { playback.queuePlaylist(page.list.playlistId, true); said(qsTr("is next")) } }
@@ -69,9 +69,19 @@ BrowsePage {
             least: 220
             hint: qsTr("Another name")
             onAccepted: {
-                if (text.trim().length > 0) library.renamePlaylist(page.list.playlistId, text)
-                text = ""
+                taken = text.trim().length > 0 && !library.renamePlaylist(page.list.playlistId, text)
+                if (!taken) text = ""
             }
+            onTextChanged: taken = false
+            property bool taken: false
+        }
+        Label2 {
+            objectName: "nameTaken"
+            visible: name.taken
+            height: name.height
+            verticalAlignment: Text.AlignVCenter
+            text: qsTr("Another playlist has that name")
+            color: Theme.signal
         }
         TextButton { text: qsTr("Write as a file"); enabledNow: (page.list.entries ?? 0) > 0; onClicked: exporter.open() }
         TextButton { text: qsTr("Write as other files"); enabledNow: (page.list.entries ?? 0) > 0; onClicked: ApplicationWindow.window.openConvert({ playlistId: page.list.playlistId }) }
@@ -96,7 +106,7 @@ BrowsePage {
     Row {
         id: ruleLine
         visible: page.smart
-        x: 24
+        x: Theme.edge
         y: tools.y + tools.height + 12
         spacing: 12
         Label2 { anchors.verticalCenter: parent.verticalCenter; text: qsTr("Keeps itself by") }
@@ -115,9 +125,9 @@ BrowsePage {
     Label2 {
         id: foundLine
         visible: page.found
-        x: 24
+        x: Theme.edge
         y: tools.y + tools.height + 12
-        width: page.width - 48
+        width: page.width - 2 * Theme.edge
         wrapMode: Text.Wrap
         text: qsTr("A playlist file in a music folder: %1. It holds what the file says, and changes when the file does; to change it here, make a copy of your own.").arg(page.list.file ?? "")
     }
@@ -145,7 +155,7 @@ BrowsePage {
     KeyedList {
         id: entries
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.margins: Theme.edge - 12
         anchors.topMargin: page.smart ? ruleLine.y + ruleLine.height + 12 : page.found ? foundLine.y + foundLine.height + 12 : tools.y + tools.height + 16
         model: library.playlistEntries
         name: page.list.name ?? ""
@@ -169,12 +179,14 @@ BrowsePage {
             library.removeFromPlaylist(page.list.playlistId, index)
             Qt.callLater(() => entries.currentIndex = Math.min(index, entries.count - 1))
         }
-        onChosen: index => { if (!currentItem.missing) playback.playPlaylist(page.list.playlistId, index) }
+        onChosen: index => { if (!currentItem.missing) playback.playPlaylist(page.list.playlistId, index, currentItem.entryId) }
         onMenuAsked: (index, over) => {
-            const play = over.missing ? [] : [{ text: qsTr("Play from here"), act: () => playback.playPlaylist(page.list.playlistId, index) }]
-            const actions = !page.byHand ? play : play.concat([{ text: qsTr("Move up"), act: () => entries.move(index, -1) },
-                                                   { text: qsTr("Move down"), act: () => entries.move(index, 1) },
-                                                   { text: qsTr("Take out of the playlist"), act: () => entries.remove(index) }])
+            // (By the entry, not its place: the playlist may change while the menu stands open.)
+            const entry = over.entryId, now = act => { const at = library.playlistEntries.values("entryId").indexOf(entry); if (at >= 0) act(at) }
+            const play = over.missing ? [] : [{ text: qsTr("Play from here"), act: () => playback.playPlaylist(page.list.playlistId, index, entry) }]
+            const actions = !page.byHand ? play : play.concat([{ text: qsTr("Move up"), act: () => now(at => entries.move(at, -1)) },
+                                                   { text: qsTr("Move down"), act: () => now(at => entries.move(at, 1)) },
+                                                   { text: qsTr("Take out of the playlist"), act: () => now(at => entries.remove(at)) }])
             offer(actions.concat(over.missing ? [] : ApplicationWindow.window.noteDeeds(over.trackId, over.title), over.missing ? [] : ApplicationWindow.window.trackLinks(over.trackId, true)), over)
         }
         onOtherKey: event => {
@@ -213,7 +225,7 @@ BrowsePage {
             Accessible.focusable: true
             Accessible.selectable: true
             Accessible.selected: row.picked
-            Accessible.onPressAction: if (!row.missing) playback.playPlaylist(page.list.playlistId, row.index)
+            Accessible.onPressAction: if (!row.missing) playback.playPlaylist(page.list.playlistId, row.index, row.entryId)
             Ring { shown: row.ListView.isCurrentItem && entries.keysHere }
             Rectangle { visible: row.heard; width: 3; height: parent.height; color: Theme.signal }
             Label2 {
@@ -281,7 +293,7 @@ BrowsePage {
             }
             // To play from here; it ends where the words on the right begin, so that they can be clicked.
             // keys: Enter, the list's; Shift and Ctrl with the arrows and Space choose
-            MouseArea { anchors.left: parent.left; anchors.right: tail.left; height: parent.height; onClicked: mouse => entries.clickedAt(row.index, mouse.modifiers); onDoubleClicked: if (!row.missing) playback.playPlaylist(page.list.playlistId, row.index) }
+            MouseArea { anchors.left: parent.left; anchors.right: tail.left; height: parent.height; onClicked: mouse => entries.clickedAt(row.index, mouse.modifiers); onDoubleClicked: if (!row.missing) playback.playPlaylist(page.list.playlistId, row.index, row.entryId) }
             HoverHandler { id: over }
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: entries.rightClickedAt(row.index, row) }
         }

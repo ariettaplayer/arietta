@@ -158,4 +158,34 @@ std::string sort_key(std::string_view text) {
 	return out;
 }
 
+std::string fold_keeping_signs(std::string_view text) {
+	std::string out, piece;
+	const auto close = [&] {
+		const std::string folded = fold(piece);
+		out += folded.empty() && piece.find_first_not_of(' ') != std::string::npos ? piece : folded;      // (signs beyond ASCII stay as they are)
+		piece.clear();
+	};
+	bool space = false;
+	for (const char c : text) {
+		const unsigned char u = (unsigned char)c;
+		if (u >= 0x80 || (u >= '0' && u <= '9') || (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z')) {
+			if (space && !(out.empty() && piece.empty())) {
+				close();
+				out += ' ';
+			}
+			space = false;
+			piece += c;
+		} else if (u <= 0x20 || u == 0x7F) {
+			space = true;
+		} else {
+			close();
+			if (space && !out.empty()) out += ' ';
+			space = false;
+			out += c;
+		}
+	}
+	close();
+	return out;
+}
+
 }  // namespace arietta

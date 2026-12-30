@@ -11,6 +11,7 @@
 // reach into what they cover.
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "engine/cd_toc.h"
@@ -56,6 +57,8 @@ public:
 	uint32_t disc() const { return disc_; }
 	uint32_t track(size_t i) const { return i < tracks_.size() ? tracks_[i] : 0; }
 	size_t count() const { return tracks_.size(); }
+	// The frames (from LSN 0) that a track's CRC covers.
+	std::pair<int64_t, int64_t> covers(size_t i) const { return i < starts_.size() ? std::pair{starts_[i], ends_[i]} : std::pair<int64_t, int64_t>{0, 0}; }
 
 private:
 	CtdbSpan span_;
@@ -74,5 +77,12 @@ struct CtdbResult {
 };
 // Whether a track's CRC is in an entry, and with how many rips behind it.
 int ctdb_track_confidence(const std::vector<CtdbEntry>& entries, size_t track, uint32_t crc);
+
+// Whether these frames of 16-bit stereo would be told from the same music some samples on (1 to 5880: other pressings of a
+// disc lie so far from it at the most), for each of those distances. Silence would not, nor a level that stands, nor a
+// tone that repeats itself: a sum of such a stretch is the same at another place, and shows nothing of where a rip lies.
+// `changed`: frames that do not count (in order), what an answer has put there. Then every distance must be told by
+// `witnesses` frames that do.
+bool ctdb_tells_place(const uint8_t* samples, size_t frames, const std::vector<int64_t>& changed = {}, int witnesses = 1);
 
 }  // namespace arietta

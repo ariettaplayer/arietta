@@ -38,24 +38,28 @@ Item {
         id: row
         property string title
         property var albums: []
-        readonly property int tile: 150
-        // As many as fit the page (the layout gives this row its width only after its first look).
-        readonly property int fit: Math.max(1, Math.floor((page.width - 60 + 20) / (tile + 20)))
+        property bool first: false           // (nothing stands above it)
+        // As large, and as many to a row, as on the page of albums (AlbumGrid.qml), so that nothing moves between the two.
+        readonly property int gutter: 14
+        readonly property real across: page.width - 2 * Theme.edge + gutter
+        readonly property int fit: Math.max(2, Math.floor(across / Math.min(260, 172 + Math.max(0, across - 1050) * 0.045)))
+        readonly property int tile: Math.floor(across / fit) - gutter
         visible: albums.length > 0
         spacing: 12
         Label2 {
-            Layout.topMargin: 18
+            Layout.topMargin: row.first ? 0 : 22
             text: row.title
             caps: true
-            color: Theme.signal
+            color: Theme.paper
             font.pixelSize: Theme.normal
         }
         Row {
-            spacing: 20
+            spacing: row.gutter
             Repeater {
                 model: row.albums.slice(0, row.fit)
                 Item {
                     id: tileItem
+                    objectName: "homeAlbum"
                     required property var modelData
                     width: row.tile
                     height: tileColumn.implicitHeight
@@ -77,6 +81,8 @@ Item {
                             text: tileItem.modelData.title
                             color: tileArea.containsMouse ? Theme.signal : Theme.paper
                             font.pixelSize: Theme.normal
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
                             elide: Text.ElideRight
                         }
                         Text {
@@ -84,7 +90,9 @@ Item {
                             width: row.tile
                             text: tileItem.modelData.artist
                             color: Theme.dim
-                            font.pixelSize: Theme.small
+                            font.pixelSize: Theme.small + 1
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
                             elide: Text.ElideRight
                         }
                     }
@@ -107,7 +115,7 @@ Item {
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: Theme.edge
         contentHeight: column.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
@@ -115,75 +123,108 @@ Item {
         ColumnLayout {
             id: column
             width: flick.width - 12
-            spacing: 8
+            spacing: 12
 
             // The song Arietta was left on, then long tracks left in the middle: each goes on where it was left.
             Label2 {
                 visible: page.goOn.length > 0
                 text: qsTr("Go on")
                 caps: true
-                color: Theme.signal
+                color: Theme.paper
                 font.pixelSize: Theme.normal
             }
-            Repeater {
-                model: page.goOn
-                Item {
-                    id: going
-                    required property var modelData
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 900
-                    implicitHeight: goingRow.implicitHeight
-                    RowLayout {
-                        id: goingRow
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        spacing: 14
-                        Cover {
-                            Layout.preferredWidth: 48
-                            Layout.preferredHeight: 48
-                            source: going.modelData.cover
-                            name: going.modelData.album || going.modelData.title
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Text {
-                                textFormat: Text.PlainText
+            // One under another, or two beside each other where there are several and the window has room.
+            GridLayout {
+                id: goingOn
+                objectName: "goingOn"
+                Layout.fillWidth: true
+                Layout.maximumWidth: columns > 1 ? 1500 : 900
+                visible: page.goOn.length > 0
+                columns: page.goOn.length > 1 && page.width >= 680 ? 2 : 1
+                columnSpacing: page.width >= 1000 ? 48 : 24
+                rowSpacing: 12
+                Repeater {
+                    model: page.goOn
+                    Item {
+                        id: going
+                        required property var modelData
+                        // The place under the names where there is no room beside them.
+                        readonly property bool narrow: width < 600
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        implicitHeight: goingRow.implicitHeight
+                        RowLayout {
+                            id: goingRow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            spacing: 16
+                            Cover {
+                                Layout.preferredWidth: 76
+                                Layout.preferredHeight: 76
+                                source: going.modelData.cover
+                                name: going.modelData.album || going.modelData.title
+                            }
+                            GridLayout {
                                 Layout.fillWidth: true
-                                text: going.modelData.title
-                                color: goArea.containsMouse ? Theme.signal : Theme.paper
-                                font.pixelSize: Theme.normal
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                Layout.fillWidth: true
-                                text: [going.modelData.artist, going.modelData.album].filter(w => w.length > 0).join("  ·  ")
-                                color: Theme.dim
-                                font.pixelSize: Theme.small
-                                elide: Text.ElideRight
+                                columns: going.narrow ? 1 : 2
+                                columnSpacing: 24
+                                rowSpacing: 5
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 3
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: going.modelData.title
+                                        color: goArea.containsMouse ? Theme.signal : Theme.paper
+                                        font.pixelSize: Theme.normal + 2
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: [going.modelData.artist, going.modelData.album].filter(w => w.length > 0).join("  ·  ")
+                                        color: Theme.dim
+                                        font.pixelSize: Theme.normal
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: going.narrow
+                                    spacing: 14
+                                    Label2 {
+                                        text: going.modelData.placeText
+                                        font.pixelSize: Theme.normal
+                                    }
+                                    // How far it was heard, as the bar under the keys shows it.
+                                    Rectangle {
+                                        id: heard
+                                        readonly property real share: Math.min(1, going.modelData.place / Math.max(1, going.modelData.seconds))
+                                        Layout.fillWidth: going.narrow
+                                        Layout.preferredWidth: goingOn.columns > 1 ? 110 : 160
+                                        Layout.preferredHeight: 3
+                                        color: Theme.line
+                                        Rectangle {
+                                            width: parent.width * heard.share
+                                            height: parent.height
+                                            color: Theme.paper
+                                        }
+                                        Rectangle {
+                                            x: Math.min(parent.width - width, parent.width * heard.share)
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 3
+                                            height: 11
+                                            color: Theme.paper
+                                        }
+                                    }
+                                }
                             }
                         }
-                        Label2 {
-                            text: going.modelData.placeText
-                            font.pixelSize: Theme.normal
+                        Press {
+                            id: goArea
+                            name: qsTr("Go on with %1 at %2").arg(going.modelData.title).arg(going.modelData.placeText)
+                            onActivated: going.modelData.waiting ? playback.togglePause() : playback.playTracks([going.modelData.trackId], 0)
                         }
-                        // How far it was heard.
-                        Rectangle {
-                            Layout.preferredWidth: 120
-                            Layout.preferredHeight: 3
-                            color: Theme.line
-                            Rectangle {
-                                width: parent.width * Math.min(1, going.modelData.place / Math.max(1, going.modelData.seconds))
-                                height: parent.height
-                                color: Theme.signal
-                            }
-                        }
-                    }
-                    Press {
-                        id: goArea
-                        name: qsTr("Go on with %1 at %2").arg(going.modelData.title).arg(going.modelData.placeText)
-                        onActivated: going.modelData.waiting ? playback.togglePause() : playback.playTracks([going.modelData.trackId], 0)
                     }
                 }
             }
@@ -192,11 +233,13 @@ Item {
                 Layout.fillWidth: true
                 title: qsTr("Played lately")
                 albums: page.home.played || []
+                first: page.goOn.length === 0
             }
             AlbumRow {
                 Layout.fillWidth: true
                 title: qsTr("Added lately")
                 albums: page.home.added || []
+                first: page.goOn.length === 0 && (page.home.played || []).length === 0
             }
 
             Label2 {

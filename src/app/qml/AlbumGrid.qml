@@ -42,18 +42,54 @@ GridView {
     // (0), with their tracks at random (1), or the albums at random, each whole (2).
     property bool actions: false
     signal allPlayed(int how)
-    header: Row {
-        visible: grid.actions && grid.count > 1
-        height: visible ? 50 : 0
-        leftPadding: 8
-        topPadding: 6
-        spacing: 8
-        TextButton { text: qsTr("Play all"); onClicked: grid.allPlayed(0) }
-        TextButton { text: qsTr("Albums at random"); onClicked: grid.allPlayed(2) }
-        TextButton { text: qsTr("Tracks at random"); onClicked: grid.allPlayed(1) }
+    // Whose albums they are, where the page is one person's: large above them, and what there is.
+    property string title: ""
+    property string about: ""
+    header: Column {
+        visible: grid.actions && (grid.title.length > 0 || grid.count > 1)
+        width: grid.width
+        height: visible ? implicitHeight : 0
+        leftPadding: grid.gutter / 2
+        rightPadding: grid.gutter / 2
+        topPadding: grid.title.length > 0 ? 8 : 6
+        bottomPadding: 12
+        spacing: 6
+        // (It is as high as it is only once its words are there: a page at its top stays there, or the name lies above it.)
+        property real was: 0
+        onHeightChanged: {
+            if (grid.contentY <= 1 - was) Qt.callLater(grid.positionViewAtBeginning)
+            was = height
+        }
+        Text {
+            textFormat: Text.PlainText
+            visible: text.length > 0
+            width: parent.width - grid.gutter
+            text: grid.title
+            color: Theme.paper
+            font.pixelSize: grid.height < 480 || text.length > 40 ? Theme.large + 2 : Theme.huge
+            font.weight: Font.Bold
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+        }
+        Label2 {
+            visible: text.length > 0
+            text: grid.about
+            font.pixelSize: Theme.normal
+        }
+        Flow {
+            width: parent.width - grid.gutter
+            topPadding: grid.title.length > 0 ? 8 : 0
+            spacing: 8
+            TextButton { text: qsTr("Play all"); strong: grid.title.length > 0; onClicked: grid.allPlayed(0) }
+            TextButton { visible: grid.count > 1; text: qsTr("Albums at random"); onClicked: grid.allPlayed(2) }
+            TextButton { text: qsTr("Tracks at random"); onClicked: grid.allPlayed(1) }
+        }
     }
 
-    readonly property int columns: Math.max(2, Math.floor(width / 196))
+    property int gutter: 16               // between two covers
+    // (Six in a window of 1280, and larger ones in a large window.)
+    readonly property int columns: Math.max(2, Math.floor(width / Math.min(260, 172 + Math.max(0, width - 1050) * 0.045)))
     cellWidth: Math.floor(width / columns)
     cellHeight: cellWidth + 62
     clip: true
@@ -81,7 +117,7 @@ GridView {
         Column {
             z: 1
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.margins: grid.gutter / 2
             spacing: 6
             Cover {
                 id: picture
@@ -131,6 +167,7 @@ GridView {
             Row {
                 width: parent.width
                 ArtistLink {
+                    id: artistName
                     text: tile.artist
                     enabled: !grid.actions
                     keyed: false
@@ -139,6 +176,7 @@ GridView {
                 }
                 Label2 {
                     id: yearLabel
+                    anchors.baseline: artistName.baseline
                     text: tile.year > 0 ? "  ·  " + tile.year : ""
                     font.underline: yearLink.containsMouse
                     color: yearLink.containsMouse ? Theme.signal : Theme.dim

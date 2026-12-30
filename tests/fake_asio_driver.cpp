@@ -15,6 +15,7 @@
 //                        Int32MSB, Float32MSB, Int32MSB24 (Int32LSB)
 //   dsd T                its DSD mode and the type there: DSDMSB1, DSDLSB1 (none)
 //   rates R,R,...        the PCM rates it takes (44100 to 192000)
+//   refuse_set R,...     rates it says it takes and will not be set to
 //   dsd_rates R,...      the DSD rates (2822400,5644800)
 //   buffer N             frames a half (512); in DSD mode N bytes, 8 N of ASIO's samples
 //   latency N            the output latency it says, in its samples (two halves)
@@ -35,6 +36,7 @@
 #include "asio.h"
 #include "iasiodrv.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -84,6 +86,7 @@ struct Config {
 	ASIOSampleType dsd = -1;
 	std::vector<double> rates{44100, 48000, 88200, 96000, 176400, 192000};
 	std::vector<double> dsd_rates{2822400, 5644800};
+	std::vector<double> refuse_set;
 	long buffer = 512;
 	long latency = -1;
 	double pace = 1;
@@ -120,6 +123,7 @@ Config read_config() {
 				if (value == k.name) (key == "type" ? c.type : c.dsd) = k.type;
 		} else if (key == "rates") c.rates = numbers(value);
 		else if (key == "dsd_rates") c.dsd_rates = numbers(value);
+		else if (key == "refuse_set") c.refuse_set = numbers(value);
 		else if (key == "buffer") c.buffer = std::atol(value.c_str());
 		else if (key == "latency") c.latency = std::atol(value.c_str());
 		else if (key == "pace") c.pace = std::strtod(value.c_str(), nullptr);
@@ -238,6 +242,7 @@ public:
 	ASIOError setSampleRate(ASIOSampleRate rate) override {
 		same_thread("setSampleRate");
 		if (canSampleRate(rate) != ASE_OK) return ASE_NoClock;
+		if (std::find(config_.refuse_set.begin(), config_.refuse_set.end(), rate) != config_.refuse_set.end()) return ASE_NoClock;
 		rate_ = rate;
 		note("rate " + std::to_string((long long)rate));
 		return ASE_OK;

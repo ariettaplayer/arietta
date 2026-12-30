@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/m3u.h"
 
+#include "engine/file_swap.h"
 #include "engine/game_music.h"
 #include "engine/path_text.h"
 #include "engine/radio.h"
@@ -15,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <set>
 
 #include "engine/numbers.h"
@@ -222,7 +224,9 @@ std::string uri_encoded(std::string_view name, bool colon) {
 // The file or station an XSPF location names: an address, or a name relative to the playlist
 // (percent-encoded); empty for any other kind of address.
 std::string location_of(std::string_view written, const std::string& folder, int& tries) {
-	const std::string location = trimmed(written);
+	// (Some programs write it on a line of its own between its tags.)
+	const size_t first = written.find_first_not_of(" \t\r\n");
+	const std::string location = first == std::string_view::npos ? std::string() : trimmed(written.substr(first, written.find_last_not_of(" \t\r\n") - first + 1));
 	if (location.empty()) return {};
 	if (is_stream_url(location)) return location;
 	// A scheme is two letters or more before a colon ("C:/Music" is a drive of Windows written as
@@ -236,20 +240,28 @@ std::string location_of(std::string_view written, const std::string& folder, int
 	return place_of_bytes(name, folder, tries, [&](const std::string& n) { return file_named(n, folder); });
 }
 
-bool write_text(const std::string& path, const std::string& text, std::string* error) {
-	const fs::path target = fs::absolute(fs::path(path));
-	const std::string beside = target.generic_string() + ".part";
-	std::FILE* f = std::fopen(beside.c_str(), "wb");
-	const bool written = f && std::fwrite(text.data(), 1, text.size(), f) == text.size();
-	const bool closed = f && std::fclose(f) == 0;
-	std::error_code ec;
-	if (written && closed) fs::rename(beside, target, ec);
-	if (!written || !closed || ec) {
-		fs::remove(beside, ec);
-		if (error) *error = "cannot write " + path;
-		return false;
+// `free`: where nothing has the name; what has come there by then stays.
+bool write_text(const std::string& path, const std::string& text, std::string* error, bool free) {
+	const std::string target = fs::absolute(fs::path(path)).generic_string();
+	const std::unique_ptr<WorkingFile> work = WorkingFile::make(working_copy_name(target), nullptr);
+	if (work && std::fwrite(text.data(), 1, text.size(), work->file()) == text.size() && work->leave()) {
+		std::error_code ec;
+		if (free) {
+			const Placed placed = take_free_place(work->name(), target, nullptr);
+			if (placed == Placed::Yes) return true;
+			fs::remove(work->name(), ec);
+			if (placed == Placed::Taken) {
+				if (error) *error = "another file of that name has come there meanwhile, and it is left as it is: " + path;
+				return false;
+			}
+		} else {
+			fs::rename(work->name(), target, ec);
+			if (!ec) return true;
+			fs::remove(work->name(), ec);
+		}
 	}
-	return true;
+	if (error) *error = "cannot write " + path;
+	return false;
 }
 
 }  // namespace
@@ -263,6 +275,7 @@ bool is_playlist_file(std::string_view name) {
 
 namespace {
 
+constexpr size_t kMostEntries = 200000;   // no list of music is longer; one made of short lines took 128 MB for each megabyte
 constexpr int kNamesRead = 32;         // so many folders deep a file may lie below its list
 constexpr size_t kLongestPath = 32768;
 
@@ -322,21 +335,36 @@ PlaylistFile parse_xspf(std::string_view text, const std::string& folder) { retu
 
 namespace {
 
+// The comma before the title of an "#EXTINF" line: the first outside the quotes of what stands before it
+// (group-title="Pop, Rock"), or the first at all where they do not close.
+size_t title_comma(std::string_view line) {
+	bool quoted = false;
+	for (size_t i = 0; i < line.size(); ++i) {
+		if (line[i] == '"' && (quoted || (i > 0 && line[i - 1] == '='))) quoted = !quoted;
+		else if (line[i] == ',' && !quoted) return i;
+	}
+	return line.find(',');
+}
+
 PlaylistFile parse_utf8(std::string_view text, const std::string& folder, int& tries) {
 	PlaylistFile list;
 	PlaylistFileEntry next;            // what the lines before a file's line said about it
 	std::set<std::string> games;       // the files of games named so far
 	size_t at = 0;
 	while (at < text.size()) {
-		size_t end = text.find('\n', at);
+		size_t end = text.find_first_of("\r\n", at);
 		if (end == std::string_view::npos) end = text.size();
 		std::string line = trimmed(text.substr(at, end - at));
 		at = end + 1;
 		if (line.empty()) continue;
+		if (line[0] != '#' && list.entries.size() >= kMostEntries) {
+			list.too_long = true;
+			break;
+		}
 		if (line[0] == '#') {
 			if (starts_with_word(line, "#EXTINF:")) {
 				// "#EXTINF:215,Title" and "#EXTINF:215 key=value,Title"; -1 for a length nobody knows.
-				const size_t comma = line.find(',');
+				const size_t comma = title_comma(line);
 				next.seconds = length_said(parse_number(std::string_view(line).substr(8)));
 				next.title = comma == std::string::npos ? std::string() : trimmed(std::string_view(line).substr(comma + 1));
 			} else if (starts_with_word(line, "#PLAYLIST:")) {
@@ -371,7 +399,7 @@ PlaylistFile parse_pls_utf8(std::string_view text, const std::string& folder, in
 	std::map<long, std::string> files;
 	size_t at = 0;
 	while (at < text.size()) {
-		size_t end = text.find('\n', at);
+		size_t end = text.find_first_of("\r\n", at);
 		if (end == std::string_view::npos) end = text.size();
 		const std::string line = trimmed(text.substr(at, end - at));
 		at = end + 1;
@@ -389,6 +417,10 @@ PlaylistFile parse_pls_utf8(std::string_view text, const std::string& folder, in
 		else if (const long t = numbered("title"); t >= 0) said[t].title = value;
 		else if (const long l = numbered("length"); l >= 0) said[l].seconds = length_said(parse_number(value));
 		else if (const long a = numbered("arietta"); a >= 0) read_own_line(value, said[a].ref);
+		if (files.size() > kMostEntries || said.size() > kMostEntries) {
+			list.too_long = true;
+			break;
+		}
 	}
 	for (auto& [n, file] : files) {
 		PlaylistFileEntry e = std::move(said[n]);
@@ -408,6 +440,10 @@ PlaylistFile parse_xspf_utf8(std::string_view text, const std::string& folder, i
 	const std::vector<std::string> lists = xml_elements(text, "trackList");
 	if (lists.empty()) return list;
 	for (const std::string& track : xml_elements(lists.front(), "track")) {
+		if (list.entries.size() >= kMostEntries) {
+			list.too_long = true;
+			break;
+		}
 		PlaylistFileEntry e;
 		// Of several locations, the first that names a file there, else the first that names anything.
 		const std::vector<std::string> locations = xml_elements(track, "location");
@@ -448,21 +484,28 @@ bool read_playlist(const std::string& path, PlaylistFile& out, std::string* erro
 	std::string all;
 	char buffer[65536];
 	size_t n;
-	while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0 && all.size() < (64u << 20)) all.append(buffer, n);
+	constexpr size_t kMostText = 64u << 20;
+	while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0 && all.size() <= kMostText) all.append(buffer, n);
 	// (What came before a fault is a part of the list, or nothing of it.)
 	const bool whole = std::ferror(f) == 0;
 	std::fclose(f);
+	const auto too_long = [&] {
+		out.too_long = true;
+		if (error) *error = path + " is longer than any list of music, and was not read to its end";
+		return false;
+	};
 	if (!whole) {
 		if (error) *error = "cannot read " + path;
 		return false;
 	}
+	if (all.size() > kMostText) return too_long();
 	const std::string folder = fs::absolute(fs::path(path)).parent_path().generic_string();
 	switch (playlist_kind(path)) {
 	case PlaylistKind::Pls: out = parse_pls(all, folder); break;
 	case PlaylistKind::Xspf: out = parse_xspf(all, folder); break;
 	case PlaylistKind::M3u: out = parse_m3u(all, folder); break;
 	}
-	return true;
+	return !out.too_long || too_long();
 }
 
 std::string format_m3u(const PlaylistFile& list, const std::string& folder) {
@@ -525,17 +568,17 @@ std::string format_xspf(const PlaylistFile& list, const std::string& folder) {
 }
 
 bool write_m3u(const std::string& path, const PlaylistFile& list, std::string* error) {
-	return write_text(path, format_m3u(list, fs::absolute(fs::path(path)).parent_path().generic_string()), error);
+	return write_text(path, format_m3u(list, fs::absolute(fs::path(path)).parent_path().generic_string()), error, false);
 }
 
-bool write_playlist(const std::string& path, const PlaylistFile& list, std::string* error) {
+bool write_playlist(const std::string& path, const PlaylistFile& list, std::string* error, bool free) {
 	const std::string folder = fs::absolute(fs::path(path)).parent_path().generic_string();
 	switch (playlist_kind(path)) {
-	case PlaylistKind::Pls: return write_text(path, format_pls(list, folder), error);
-	case PlaylistKind::Xspf: return write_text(path, format_xspf(list, folder), error);
+	case PlaylistKind::Pls: return write_text(path, format_pls(list, folder), error, free);
+	case PlaylistKind::Xspf: return write_text(path, format_xspf(list, folder), error, free);
 	case PlaylistKind::M3u: break;
 	}
-	return write_text(path, format_m3u(list, folder), error);
+	return write_text(path, format_m3u(list, folder), error, free);
 }
 
 }  // namespace arietta

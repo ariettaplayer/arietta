@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -23,6 +24,7 @@
 #include "engine/default_device.h"
 #include "engine/dsd_util.h"
 #include "engine/output.h"
+#include "engine/stall_watch.h"
 #include "engine/volume.h"
 #include "engine/signal_path.h"
 
@@ -39,6 +41,21 @@ class PwGraphWatch;
 
 // Time to the device through the last audio frame of the buffer being filled.
 int64_t pw_playback_delay_us(const pw_time& time, uint32_t stream_rate, bool native_dsd, uint32_t frames);
+
+// Native DSD to "the default output" that leads nowhere: the default has become a device without DSD, and the
+// sound system links such a stream to nothing else. Whether it has been so for long enough to give it up: half a second
+// of playing, counted anew with every link (a move to another DAC takes a moment) and after a pause.
+class LostLink {
+public:
+	bool given_up(bool linked, bool playing, int64_t now_ms) {
+		if (linked || !playing) since_ = 0;
+		else if (since_ == 0) since_ = now_ms;
+		return since_ != 0 && now_ms - since_ >= 500;
+	}
+	void clear() { since_ = 0; }
+private:
+	int64_t since_ = 0;                 // 0: linked, or paused
+};
 
 class PwOutput final : public Output {
 public:
@@ -57,6 +74,8 @@ public:
 	void set_dop_only(bool only) { dop_only_ = only; }
 	// For tests against a silent virtual sink: accept a target that is not a sound device for DoP.
 	void set_dop_trust_virtual(bool trust) { dop_trust_virtual_ = trust; }
+	// For tests: called where the path has been found clean and DoP has not begun.
+	void set_before_dop(std::function<void()> what) { before_dop_ = std::move(what); }
 	PwOutput(const PwOutput&) = delete;
 	PwOutput& operator=(const PwOutput&) = delete;
 
@@ -104,6 +123,7 @@ private:
 	void said_props_are_as_they_were();              // loop thread: see pw_output.cpp
 	void graph_changed();                            // loop thread: the facts around our stream changed
 	void pause_timer_fired();                        // loop thread
+	void check_link();                               // the same
 	void check_dop();                                // loop thread, or with the loop locked
 	bool push(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort);
 	bool push_now(const uint8_t* data, size_t bytes);
@@ -113,6 +133,7 @@ private:
 	uint32_t carrier_rate_for_delay() const;
 	void set_error(const std::string& text);
 
+	std::function<void()> before_dop_;
 	std::string target_;
 	mutable DeviceCaps last_caps_;      // what capabilities() last found: the output a stream goes to, and what it takes
 	mutable std::chrono::steady_clock::time_point caps_asked_{};   // ... and when it asked
@@ -174,8 +195,7 @@ private:
 	std::atomic<bool> started_{false}, draining_{false};
 	// finished(): when the buffer was first seen empty after finish()
 	mutable bool empty_seen_ = false;
-	mutable uint64_t out_seen_r_ = 0;   // finished(), with audio left: where the read position was last seen to move
-	mutable int64_t out_seen_ms_ = 0;   // ... and when
+	mutable StallWatch plays_out_;      // finished(), with audio left: whether the read position moves on
 	mutable std::chrono::steady_clock::time_point empty_since_{};
 	// DoP: words are only sent while dop_ok_; before the path is verified, while it is in doubt and
 	// after it is lost the stream carries plain PCM silence and the queue is left alone.
@@ -189,11 +209,12 @@ private:
 	int32_t layout_interleave_ = 0;
 	bool layout_lsb_ = false;
 	std::atomic<bool> relayout_{false};
+	bool dsd_linked_ = false;           // it was opened and led somewhere
+	LostLink lost_link_;                // guarded by the loop lock
 	int64_t dop_blocked_since_ms_ = 0;  // guarded by the loop lock; 0 = nothing in the way
 	spa_source* dop_timer_ = nullptr;
 	uint64_t dop_frames_ = 0;           // real-time thread: frames sent, for the alternating marker
 	std::atomic<uint32_t> dop_lead_in_{0};   // frames of DSD silence still to send before the audio
-	std::atomic<int64_t> last_process_ms_{0};   // when the real-time thread last ran
 	std::atomic<bool> closing_{false};
 	std::shared_ptr<DefaultDevice> where_ = std::make_shared<DefaultDevice>();   // never null
 	mutable std::mutex text_mutex_;     // guards error_, device_layout_ and what follows them here

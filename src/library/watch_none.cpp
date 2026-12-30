@@ -13,6 +13,7 @@ FolderWatch::~FolderWatch() = default;
 bool FolderWatch::available() { return false; }
 void FolderWatch::set_roots(std::vector<std::string>) {}
 void FolderWatch::wait_until_watching() {}
+void FolderWatch::stop() {}
 FolderWatch::State FolderWatch::state() const { return {}; }
 
 }  // namespace arietta

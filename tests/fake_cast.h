@@ -63,6 +63,11 @@ public:
 		return d;
 	}
 	Renderer& player() { return player_; }
+	// What it was told to show with each thing it loaded.
+	std::vector<arietta::Json> shown() const {
+		std::lock_guard lock(mutex_);
+		return shown_;
+	}
 	std::vector<std::string> orders() const {
 		std::lock_guard lock(mutex_);
 		return orders_;
@@ -221,6 +226,10 @@ private:
 			}
 			content_ = said["media"]["contentId"].str();
 			const std::string title = said["media"]["metadata"]["title"].str();
+			{
+				std::lock_guard lock(mutex_);
+				shown_.push_back(said["media"]["metadata"]);
+			}
 			arietta::UpnpAnswer a = arietta::upnp_tell(transport_, kind_, "SetAVTransportURI", {{"InstanceID", "0"}, {"CurrentURI", content_}, {"CurrentURIMetaData", arietta::upnp_item(content_, kind, title)}}, 3000);
 			if (a.ok && said["autoplay"].boolean) a = arietta::upnp_tell(transport_, kind_, "Play", {{"InstanceID", "0"}, {"Speed", "1"}}, 3000);
 			if (!a.ok) {
@@ -302,6 +311,7 @@ private:
 	std::atomic<bool> stop_{false}, drop_{false}, taken_{false};
 	mutable std::mutex mutex_;
 	std::vector<std::string> orders_, faults_;
+	std::vector<arietta::Json> shown_;
 	int pongs_ = 0, connections_ = 0, questions_ = 0;
 	bool pinged_ = false;
 	// Only the server's thread:

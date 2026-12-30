@@ -110,6 +110,7 @@
 #include "app/release_watch.h"
 #include "app/servers.h"
 #include "app/station_finder.h"
+#include "app/stay_awake.h"
 #include "app/system_media.h"
 #include "app/lyrics_lookup.h"
 #include "app/headphone_lookup.h"
@@ -504,6 +505,7 @@ static int run(int argc, char** argv, QStringList& again) {
 	const QString cache = cache_folder();
 	const QString copies = shot ? QString() : cache + QStringLiteral("/covers");
 	playback.setCoverCopies(copies);
+	if (shot) playback.sound()->setProperty("pace", "calm");      // (nobody is there to say whether the pictures may flash)
 	playback.setLookForPlayers(!shot);             // players on the network are looked for when the outputs are listed
 	Desktop desktop(&playback, !shot);
 
@@ -660,6 +662,9 @@ static int run(int argc, char** argv, QStringList& again) {
 		auto* media = new SystemMedia(&playback, &app);
 		media->setPanel(system_media_panel((quintptr)window->winId(), media));
 	}
+	// The computer stays awake while music plays (stay_awake.h); the same exceptions.
+	std::unique_ptr<StayAwake> awake;
+	if (!args.isSet("no-mpris") && !shot) awake = std::make_unique<StayAwake>(&playback, system_awake_hold());
 	// From here on, later starts find this one.
 	if (instance) {
 		const RemoteDoors doors{[&desktop](const QString& token) { desktop.showWindow(token); }, [] { QCoreApplication::quit(); }, started_as};

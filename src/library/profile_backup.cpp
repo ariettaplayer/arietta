@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "library/profile_backup.h"
 
+#include "library/paths.h"
+
 #include "engine/json_lite.h"
 #include "engine/sha256.h"
 #include "library/db.h"
@@ -30,8 +32,8 @@ const std::string kManifest = "backup.json";
 const char* const kSessionKeys[] = {"version", "index", "position", "volumeDb", "repeat", "shuffle", "loudness",
                                     "loudnessTarget", "deemphasis", "crossfade", "speed", "presets"};
 const char* const kSettings[] = {"language", "theme", "contrast", "textSize", "compactRows", "artTint",
-                                 "artistsShown", "composersShown", "albumsView", "tracksView", "settingsTab", "visual", "settingsExplanations",
-                                 "goOn", "history", "listeningPeriod", "lyricsShown", "lyricsShifts", "noiseShaping",
+                                 "artistsShown", "artistsAs", "composersShown", "albumsView", "tracksView", "settingsTab", "visual", "settingsExplanations",
+                                 "goOn", "stayAwake", "history", "listeningPeriod", "lyricsShown", "lyricsShifts", "noiseShaping",
                                  "notes", "tray", "keepRunning", "miniAbove", "releases"};
 // Where the windows stood on this computer's screens; places and programs of this computer (what
 // the converter and the ripper write where, programs in the menus); the door for phones and the
@@ -39,7 +41,7 @@ const char* const kSettings[] = {"language", "theme", "contrast", "textSize", "c
 const char* const kLeftBehind[] = {"window", "miniWindow", "mini", "convert", "rip", "tools", "remote",
                                    "remotePhones", "servers", "listenbrainzToken", "listenbrainzUser", "lastfmSession", "lastfmUser",
                                    "listenbrainzForgetUntil", "lastfmForgetUntil",
-                                   "releasesLooked", "releasesNewest", "releasesSaid", "releasesAsked"};
+                                   "flicker", "releasesLooked", "releasesNewest", "releasesSaid", "releasesAsked"};
 // A queue may be a whole library (23 MiB for a hundred thousand tracks).
 constexpr size_t kLongestText = 256u << 20;
 
@@ -120,6 +122,14 @@ bool inside(const fs::path& inner, const fs::path& outer) {
 }
 
 fs::path real(const fs::path& p) { return fs::weakly_canonical(fs::absolute(p)); }
+
+// Where a name leads on the disk, every link on the way to it followed ("empty/hop/../library" is not beside "empty"
+// where hop is a link). What it names may be a link itself, or not there yet.
+fs::path named(const fs::path& p) {
+	fs::path place = fs::absolute(p);
+	if (!place.has_filename()) place = place.parent_path();
+	return place.filename() == "." || place.filename() == ".." || !place.has_parent_path() ? real(place) : real(place.parent_path()) / place.filename();
+}
 
 // The files of the kept folders, by their names from `base`, with "/" between their parts.
 std::vector<std::string> assets(const fs::path& base) {
@@ -211,7 +221,7 @@ BackupSummary describe(const fs::path& folder) {
 		summary.tracks = count("tracks");
 		summary.playlists = count("playlists");
 		summary.listens = count("listens");
-		summary.track_edits = count("track_edits");
+		summary.track_edits = count("track_edits WHERE substr(field, 1, 1) <> '?'");      // (those with it only mark another: Library::typed_for_another)
 	}
 	const Json queue = read_json(folder / kQueue);
 	check_queue(queue);
@@ -226,8 +236,7 @@ BackupSummary describe(const fs::path& folder) {
 // Makes a profile in a hidden folder beside `destination` and renames it there when whole; on
 // any failure, nothing is left.
 BackupSummary staged(const fs::path& destination, const std::function<BackupSummary(const fs::path&)>& work) {
-	fs::path place = fs::absolute(destination).lexically_normal();
-	if (!place.has_filename()) place = place.parent_path();
+	const fs::path place = named(destination);
 	if (!place.has_filename() || place == place.root_path()) refuse("Choose a new folder");
 	const auto there = [&] {
 		const fs::file_status s = fs::symlink_status(place);
@@ -291,7 +300,17 @@ Manifest verify(const fs::path& folder) {
 		if (files.values[i].kind != Json::Kind::String || !manifest.files.emplace(files.names[i], files.values[i].string).second)
 			refuse("Backup contents differ from the manifest");
 	}
-	if (inventory(folder) != manifest.files) refuse("Backup contents differ from the manifest");
+	// What else lies in its folders (a file manager's Thumbs.db) is no part of it, and is not taken along.
+	std::vector<std::string> there = profile_files(folder);
+	std::sort(there.begin(), there.end());
+	for (const auto& [name, hash] : manifest.files) {
+		if (!std::binary_search(there.begin(), there.end(), name)) refuse("Missing from the backup: " + name);
+		const fs::file_status status_of = fs::symlink_status(folder / fs::path(name));
+		if (fs::is_symlink(status_of) || !fs::is_regular_file(status_of)) refuse("Missing or linked file: " + name);
+		if (file_hash(folder / fs::path(name)) != hash) refuse("Damaged in the backup: " + name);
+	}
+	for (const std::string& name : {std::string(kDatabase), std::string(kState), std::string(kQueue)})
+		if (!manifest.files.contains(name)) refuse("Backup contents differ from the manifest");
 	return manifest;
 }
 
@@ -318,8 +337,10 @@ std::string BackupSummary::json() const {
 
 BackupSummary back_up_profile(const fs::path& library, const fs::path& state, const fs::path& destination, const std::atomic<bool>* stop) {
 	return guarded([&] {
-		const fs::path db_file = fs::absolute(library);
+		const fs::path db_file = named(library);        // the one library, and what lies beside it
 		const fs::path base = db_file.parent_path();
+		// (The library has its pictures by the name it goes by, which need not be the real one.)
+		const fs::path known_as = fs::absolute(library).lexically_normal().parent_path();
 		if (!fs::is_regular_file(db_file)) refuse("Library not found: " + shown(db_file));
 		for (const char* name : kAssets)
 			if (inside(real(destination), real(base / name))) refuse("Choose a destination outside the profile assets");
@@ -351,7 +372,7 @@ BackupSummary back_up_profile(const fs::path& library, const fs::path& state, co
 			for (const auto& [name, hash] : inventory(folder)) files.set(name, Json::text(hash));
 			Json manifest = Json::object();
 			manifest.set("format", Json::of(1));
-			manifest.set("pictures", Json::text((base / "pictures").generic_string()));
+			manifest.set("pictures", Json::text(((real(known_as) == base ? known_as : base) / "pictures").generic_string()));
 			manifest.set("files", files);
 			write_file(folder / kManifest, manifest.dump() + "\n");
 			return summary;
@@ -361,8 +382,10 @@ BackupSummary back_up_profile(const fs::path& library, const fs::path& state, co
 
 BackupSummary inspect_backup(const fs::path& folder) {
 	return guarded([&] {
-		verify(folder);
-		return describe(folder);
+		const Manifest manifest = verify(folder);
+		BackupSummary summary = describe(folder);
+		summary.assets = (int64_t)manifest.files.size() - 3;
+		return summary;
 	});
 }
 
@@ -371,7 +394,9 @@ BackupSummary restore_backup(const fs::path& backup, const fs::path& destination
 		if (inside(real(destination), real(backup))) refuse("Choose a destination outside the backup");
 		const Manifest manifest = verify(backup);
 		return staged(destination, [&](const fs::path& folder) {
-			copy_files(backup, folder, profile_files(backup), stop);
+			std::vector<std::string> names;
+			for (const auto& [name, hash] : manifest.files) names.push_back(name);
+			copy_files(backup, folder, names, stop);
 			if (inventory(folder) != manifest.files) refuse("Backup changed during restore");
 			BackupSummary summary = describe(folder);
 			// Pictures looked up are kept by their whole names, in the corrections and in the
@@ -416,6 +441,8 @@ std::pair<fs::path, fs::path> selected_profile(const fs::path& library, const fs
 	if (!fs::is_regular_file(folder / kDatabase) || !fs::is_regular_file(folder / kState)) refuse("Selected profile is unavailable");
 	return {folder / kDatabase, folder / kState};
 }
+
+std::string library_in_use(bool make_folder) { return selected_profile(default_library_path(make_folder), default_state_path()).first.generic_string(); }
 
 fs::path default_state_path() {
 	const char* xdg = std::getenv("XDG_STATE_HOME");

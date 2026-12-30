@@ -392,9 +392,10 @@ bool app_in(const Json& receiver_status, const std::string& app, std::string& tr
 
 std::string clock_text(double seconds) {
 	if (seconds < 0 || !std::isfinite(seconds)) return "NOT_IMPLEMENTED";
-	const long whole = (long)seconds;
+	const long long all = std::llround(seconds * 1000);
+	const long whole = (long)(all / 1000);
 	char text[48];
-	std::snprintf(text, sizeof text, "%ld:%02ld:%02ld.%03d", whole / 3600, whole / 60 % 60, whole % 60, (int)std::lround((seconds - (double)whole) * 1000) % 1000);
+	std::snprintf(text, sizeof text, "%ld:%02ld:%02ld.%03d", whole / 3600, whole / 60 % 60, whole % 60, (int)(all % 1000));
 	return text;
 }
 
@@ -438,7 +439,7 @@ struct CastTalk::Status {
 	std::string state = "NO_MEDIA_PRESENT";
 	double time = -1;
 	Clock::time_point when{};
-	std::string pending, pending_kind, pending_title;
+	std::string pending, pending_kind, pending_title, pending_artist, pending_album, pending_picture;
 };
 
 CastTalk::CastTalk(Options options) : options_(std::move(options)), status_(std::make_unique<Status>()) {}
@@ -578,14 +579,19 @@ UpnpAnswer CastTalk::tell(const std::string& action, const std::vector<std::pair
 			if (came > s.when && Clock::now() - came < std::chrono::milliseconds(400)) take(by_itself);
 			else if (!media_status(left_of(until), &why)) return no(why, 0);
 		}
+		// (Its media player is not ours any more, though music from here was in it: known, where a player otherwise only stands still.)
 		if (action == "GetTransportInfo")
-			return answered("<CurrentTransportState>" + s.state + "</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus>");
+			return answered("<CurrentTransportState>" + s.state + "</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus>" +
+			                (s.transport.empty() && !s.content.empty() ? "<TakenOver>1</TakenOver>" : ""));
 		return answered("<RelTime>" + clock_text(s.state == "STOPPED" || s.state == "NO_MEDIA_PRESENT" ? 0.0 : s.time) + "</RelTime><TrackURI>" + xml_escape(s.content) + "</TrackURI>");
 	}
 	if (action == "SetAVTransportURI") {
 		s.pending = value("CurrentURI");
 		const std::string described = value("CurrentURIMetaData");
 		s.pending_title = xml_value(described, "title");
+		s.pending_artist = xml_value(described, "artist");
+		s.pending_album = xml_value(described, "album");
+		s.pending_picture = xml_value(described, "albumArtURI");
 		s.pending_kind.clear();
 		const size_t at = described.find("http-get:*:");
 		if (at != std::string::npos) {
@@ -599,7 +605,13 @@ UpnpAnswer CastTalk::tell(const std::string& action, const std::vector<std::pair
 		Json media = Json::object();
 		media.set("contentId", Json::text(s.pending)).set("contentUrl", Json::text(s.pending)).set("streamType", Json::text("BUFFERED"));
 		media.set("contentType", Json::text(s.pending_kind.empty() ? std::string("audio/wav") : s.pending_kind));
-		media.set("metadata", Json::object().set("metadataType", Json::of(3)).set("title", Json::text(s.pending_title.empty() ? std::string("Arietta") : s.pending_title)));
+		// (3: a track of music. Its names and its picture, for the television.)
+		Json about = Json::object();
+		about.set("metadataType", Json::of(3)).set("title", Json::text(s.pending_title.empty() ? std::string("Arietta") : s.pending_title));
+		if (!s.pending_artist.empty()) about.set("artist", Json::text(s.pending_artist));
+		if (!s.pending_album.empty()) about.set("albumName", Json::text(s.pending_album));
+		if (!s.pending_picture.empty()) about.set("images", Json::array().push(Json::object().set("url", Json::text(s.pending_picture))));
+		media.set("metadata", about);
 		Json order = Json::object();
 		order.set("type", Json::text("LOAD")).set("sessionId", Json::text(s.session)).set("media", media).set("autoplay", Json::yes_no(true)).set("currentTime", Json::of(0));
 		s.content = s.pending;

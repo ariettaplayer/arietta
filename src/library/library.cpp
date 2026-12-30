@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -1040,11 +1041,16 @@ bool Library::relocate_root(const Relocation& preview) {
 	db_.prepare("UPDATE roots SET path = ? WHERE id = ?").bind(1, to).bind(2, root).run();
 	// A replacement can have the same size and timestamp. Force the next scan to read it
 	// even then, without touching the old library if the listener cancels the preview.
-	Statement again = db_.prepare("UPDATE files SET mtime = -1 WHERE root = ? AND id = ?");
+	Statement again = db_.prepare("UPDATE files SET again = 1 WHERE root = ? AND id = ?");
 	for (int64_t id : preview.reread) again.bind(1, root).bind(2, id).run();
 	// Full paths kept beside the rows: where a playlist's entry was, the album's picture.
 	db_.prepare("UPDATE playlist_items SET path = ?2 || substr(path, length(?1) + 1) WHERE track IN (SELECT t.id FROM tracks t JOIN files f ON f.id = t.file WHERE f.root = ?3)"
 	            " AND substr(path, 1, length(?1) + 1) = ?1 || '/'")
+		.bind(1, old_base).bind(2, new_base).bind(3, root).run();
+	// Those of files the library has forgotten since, which are looked for by their place (relink_playlists); not what lies in a library
+	// folder inside this one.
+	db_.prepare("UPDATE playlist_items SET path = ?2 || substr(path, length(?1) + 1) WHERE track IS NULL AND substr(path, 1, length(?1) + 1) = ?1 || '/'"
+	            " AND NOT EXISTS (SELECT 1 FROM roots r WHERE r.id <> ?3 AND length(r.path) > length(?1) AND substr(playlist_items.path, 1, length(r.path) + 1) = r.path || '/')")
 		.bind(1, old_base).bind(2, new_base).bind(3, root).run();
 	db_.prepare("UPDATE albums SET cover = ?2 || substr(cover, length(?1) + 1) WHERE substr(cover, 1, length(?1) + 1) = ?1 || '/'"
 	            " AND id IN (SELECT t.album FROM tracks t JOIN files f ON f.id = t.file WHERE f.root = ?3)")
@@ -1076,6 +1082,7 @@ void Library::remove_root(int64_t id) {
 	albums.bind(1, id);
 	while (albums.step()) touched_albums_.insert(albums.integer(0));
 	db_.prepare("DELETE FROM roots WHERE id = ?").bind(1, id).run();
+	db_.prepare("DELETE FROM numbers WHERE kind = 'looked ' || ?1 OR kind GLOB 'disk ' || ?1 || ' *'").bind(1, id).run();
 	finish_changes(-1);                                   // (what else has been away for long is for a scan to forget)
 	change.done();
 }
@@ -1090,6 +1097,65 @@ void Library::begin_scan() {
 	Statement s = db_.prepare("SELECT given + 1 FROM numbers WHERE kind = 'scan'");
 	s.step();
 	scan_ = s.integer(0);
+	s.reset();
+	count_days();
+}
+
+// How long a file has been away is counted from scan to scan. Two weeks between one and the next count as what they are; more
+// than that as one day, since nobody can tell a long holiday from a computer whose clock is wrong for a day (1970 behind an empty
+// battery, or a year ahead), which would have the library forget what went the week before. Kept among the numbers: "days <the clock>" = the count at that moment, a row for each day
+// with a scan, and "counted" = the clock at the last of them.
+namespace {
+constexpr int64_t kDay = 86400;
+int64_t counted(int64_t between) { return between <= 0 ? 0 : between <= 14 * kDay ? between : kDay; }
+}
+
+void Library::count_days() {
+	Together change(*this);
+	const int64_t at = now();
+	Statement find = db_.prepare("SELECT n.given, d.given FROM numbers n JOIN numbers d ON d.kind = 'days ' || n.given WHERE n.kind = 'counted'");
+	int64_t last = 0, count = 0;
+	const bool begun = find.step();
+	if (begun) {
+		last = find.integer(0);
+		count = find.integer(1);
+	} else {
+		Statement scanned = db_.prepare("SELECT MAX(last_scan) FROM roots");
+		last = count = scanned.step() && scanned.integer(0) > 0 ? scanned.integer(0) : at;
+	}
+	find.reset();
+	const auto note = [&](int64_t clock, int64_t counted) {
+		db_.prepare("INSERT INTO numbers (kind, given) VALUES ('days ' || ?1, ?2) ON CONFLICT (kind) DO UPDATE SET given = excluded.given").bind(1, clock).bind(2, counted).run();
+		db_.prepare("INSERT INTO numbers (kind, given) VALUES ('counted', ?1) ON CONFLICT (kind) DO UPDATE SET given = excluded.given").bind(1, clock).run();
+	};
+	if (!begun) note(last, count);
+	if (at - last >= kDay || last - at >= kDay) {
+		count += arietta::counted(at - last);
+		note(at, count);
+		db_.prepare("DELETE FROM numbers WHERE kind GLOB 'days *' AND given < ? AND kind <> 'days ' || ?").bind(1, count - 100 * kDay).bind(2, at).run();
+	}
+	change.done();
+}
+
+// For how many seconds, so counted, a file has been away that has been gone since `since`.
+std::function<int64_t(int64_t since)> Library::days_away() {
+	std::map<int64_t, int64_t> days;       // the count, by the clock
+	int64_t last = 0, first = 0;
+	Statement all = db_.prepare("SELECT CAST(substr(kind, 6) AS INTEGER), given FROM numbers WHERE kind GLOB 'days *'");
+	while (all.step()) days.emplace(all.integer(0), all.integer(1));
+	Statement counted = db_.prepare("SELECT given FROM numbers WHERE kind = 'counted'");
+	if (counted.step()) last = counted.integer(0);
+	const int64_t at = now();
+	if (!days.count(last)) return [at](int64_t since) { return at - since; };
+	const int64_t is = days.at(last) + arietta::counted(at - last);
+	first = std::min_element(days.begin(), days.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
+	return [days = std::move(days), is, first](int64_t since) {
+		const auto next = days.upper_bound(since);
+		// (Gone before there was a count, or before what is kept of it: as long before as the clock said.)
+		if (next == days.begin()) return is - days.at(first) + std::max<int64_t>(0, first - since);
+		const auto& [clock, count] = *std::prev(next);
+		return is - count - std::min(since - clock, kDay);
+	};
 }
 
 void Library::end_scan() { db_.prepare("UPDATE numbers SET given = MAX(given, ?) WHERE kind = 'scan'").bind(1, scan_).run(); }
@@ -1106,16 +1172,92 @@ void Library::scanned(int64_t root) { db_.prepare("UPDATE roots SET last_scan = 
 
 // --- For the scanner -----------------------------------------------------------------------------
 
+int64_t Library::looked_at(int64_t root) {
+	Statement s = db_.prepare("SELECT given FROM numbers WHERE kind = 'looked ' || ?");
+	s.bind(1, root);
+	return s.step() ? s.integer(0) : 0;
+}
+
+void Library::set_looked_at(int64_t root, int64_t when, bool whole) {
+	if (whole) {
+		db_.prepare("INSERT INTO numbers (kind, given) VALUES ('looked ' || ?1, ?2) ON CONFLICT (kind) DO UPDATE SET given = excluded.given").bind(1, root).bind(2, when).run();
+		db_.prepare("DELETE FROM numbers WHERE kind = 'partly ' || ?").bind(1, root).run();
+	} else {
+		db_.prepare("INSERT OR REPLACE INTO numbers (kind, given) VALUES ('partly ' || ?1, ?2)").bind(1, root).bind(2, when).run();
+	}
+}
+
+bool Library::partly_looked_at(int64_t root) {
+	Statement s = db_.prepare("SELECT 1 FROM numbers WHERE kind = 'partly ' || ?");
+	s.bind(1, root);
+	return s.step();
+}
+
+std::set<std::string> Library::disks_in(int64_t root) {
+	std::set<std::string> out;
+	const std::string of = "disk " + std::to_string(root) + " ";
+	Statement s = db_.prepare("SELECT substr(kind, length(?1) + 1) FROM numbers WHERE substr(kind, 1, length(?1)) = ?1");
+	s.bind(1, of);
+	while (s.step()) out.insert(s.text(0));
+	return out;
+}
+
+void Library::set_disks_in(int64_t root, const std::set<std::string>& mounted) {
+	std::set<std::string> folders;
+	Statement any = db_.prepare("SELECT 1 FROM files WHERE root = ?1 AND path > ?2 || '/' AND path < ?2 || '0' LIMIT 1");
+	for (const std::string& folder : mounted) {
+		any.bind(1, root).bind(2, folder);
+		if (any.step()) folders.insert(folder);
+		any.reset();
+	}
+	if (disks_in(root) == folders) return;
+	Together change(*this);
+	const std::string of = "disk " + std::to_string(root) + " ";
+	db_.prepare("DELETE FROM numbers WHERE substr(kind, 1, length(?1)) = ?1").bind(1, of).run();
+	for (const std::string& folder : folders) db_.prepare("INSERT INTO numbers (kind, given) VALUES (?, 1)").bind(1, of + folder).run();
+	change.done();
+}
+
+std::set<std::pair<int64_t, int64_t>> Library::sizes_and_times_of_several() {
+	// (In memory: put in order by the database it takes three times as long.)
+	std::unordered_map<uint64_t, std::pair<uint64_t, bool>> seen;      // of a size and a time: the bytes met first, and whether there were others
+	Statement all = db_.prepare("SELECT size, mtime, signature FROM files WHERE signature IS NOT NULL");
+	std::set<std::pair<int64_t, int64_t>> out;
+	while (all.step()) {
+		const int64_t size = all.integer(0), time = all.integer(1);
+		const uint64_t bytes = std::hash<std::string>()(all.text(2));
+		const auto [at, first] = seen.emplace((uint64_t)size * 0x9e3779b97f4a7c15u ^ (uint64_t)time, std::pair(bytes, false));
+		if (!first && at->second.first != bytes) out.emplace(size, time);
+	}
+	return out;
+}
+
+void Library::sign_anew(int64_t file, const std::string& signature) { db_.prepare("UPDATE files SET signature = ? WHERE id = ?").bind(1, signature).bind(2, file).run(); }
+
+void Library::read_file_again(int64_t file) { db_.prepare("UPDATE files SET again = 1 WHERE id = ?").bind(1, file).run(); }
+
+bool Library::has_older_signatures() {
+	Statement s = db_.prepare("SELECT 1 FROM files WHERE signature < 's5:' AND signature > 's' LIMIT 1");
+	return s.step();
+}
+
+std::unordered_map<int64_t, double> Library::lengths_of_files() {
+	std::unordered_map<int64_t, double> out;
+	Statement all = db_.prepare("SELECT file, TOTAL(seconds) FROM tracks WHERE aside = 0 GROUP BY file");
+	while (all.step()) out.emplace(all.integer(0), all.real(1));
+	return out;
+}
+
 void Library::came_now(int64_t file) { db_.prepare("UPDATE files SET came = ? WHERE id = ?").bind(1, scan_).bind(2, file).run(); }
 
 std::unordered_map<std::string, Library::KnownFile> Library::known_files(int64_t root) {
 	std::unordered_map<std::string, KnownFile> out;
 	// Retry images rejected by the old SACD-only reader once, even if the image has not changed.
 	Statement all = db_.prepare("SELECT path, id, size, CASE WHEN problem = 'not an SACD image' THEN -1 ELSE mtime END, missing_since IS NOT NULL, COALESCE(fingerprint, ''), COALESCE(signature, ''), came, added, again,"
-	                            " CASE WHEN problem IS NULL THEN 0 ELSE EXISTS (SELECT 1 FROM tracks t WHERE t.file = files.id AND t.aside = 0) END FROM files WHERE root = ?");
+	                            " CASE WHEN problem IS NULL THEN 0 WHEN EXISTS (SELECT 1 FROM tracks t WHERE t.file = files.id AND t.aside = 0) THEN 1 ELSE 2 END FROM files WHERE root = ?");
 	all.bind(1, root);
 	while (all.step())
-		out.emplace(all.text(0), KnownFile{all.integer(1), all.integer(2), all.integer(3), all.integer(4) != 0, all.text(5), all.text(6), all.integer(7), all.integer(8), all.integer(9) != 0, all.integer(10) != 0});
+		out.emplace(all.text(0), KnownFile{all.integer(1), all.integer(2), all.integer(3), all.integer(4) != 0, all.text(5), all.text(6), all.integer(7), all.integer(8), all.integer(9) != 0, all.integer(10) == 1, all.integer(10) == 2});
 	return out;
 }
 
@@ -1135,8 +1277,136 @@ std::string Library::fingerprint(const FileRecord& record) {
 	return "d:" + fold(first.album) + "|" + fold(first.album_artist_text()) + "|" + std::to_string(record.tracks.size()) + "|" + std::to_string((long long)std::llround(seconds));
 }
 
+Library::FileSaid Library::what_it_says(const FileRecord& record) {
+	FileSaid out;
+	for (const TrackRecord& t : record.tracks) {
+		out.seconds += t.audio.seconds;
+		out.rate = std::max(out.rate, t.audio.rate);
+		out.channels = std::max(out.channels, t.audio.channels);
+	}
+	if (record.tracks.size() == 1) {
+		const Tags& t = record.tracks[0].tags;
+		out.title = fold(t.title);
+		out.artist = fold(t.artist_text());
+		out.album = fold(t.album);
+	}
+	return out;
+}
+
+Library::FileSaid Library::what_it_said(int64_t file) {
+	FileSaid out;
+	int64_t tracks = 0;
+	{
+		// (All of them are aside where the file could not be read since.)
+		Statement s = db_.prepare("SELECT COUNT(*), TOTAL(seconds), MAX(rate), MAX(channels) FROM tracks t WHERE file = ?1 AND (aside = 0 OR NOT EXISTS (SELECT 1 FROM tracks x WHERE x.file = ?1 AND x.aside = 0))");
+		s.bind(1, file);
+		if (s.step()) {
+			tracks = s.integer(0);
+			out.seconds = s.real(1);
+			out.rate = (int)s.integer(2);
+			out.channels = (int)s.integer(3);
+		}
+	}
+	if (tracks != 1) return out;
+	Statement s = db_.prepare("SELECT COALESCE(f.fingerprint, ''), t.title, COALESCE(t.artist, ''), COALESCE(t.album_title, ''), t.guessed, f.name, t.id FROM tracks t JOIN files f ON f.id = t.file WHERE f.id = ?");
+	s.bind(1, file);
+	if (!s.step()) return out;
+	const std::string print = s.text(0);
+	if (print.starts_with("t:")) {
+		// As the tags had it, whatever was put right since (fingerprint()).
+		const size_t first = print.find('|'), second = print.find('|', first + 1), third = print.find('|', second + 1);
+		if (third == std::string::npos) return out;
+		out.title = print.substr(2, first - 2);
+		out.artist = print.substr(first + 1, second - first - 1);
+		out.album = print.substr(second + 1, third - second - 1);
+	} else {
+		// (There is none of a file that does not say how long it is, either.)
+		std::set<std::string> put_right;
+		for (const auto& [field, value] : corrections(s.integer(6))) put_right.insert(field);
+		const int64_t guessed = s.integer(4);
+		if (!put_right.count("title") && !(guessed & GuessedTitle) && s.text(1) != stem_of(s.text(5))) out.title = fold(s.text(1));
+		if (!put_right.count("artist") && !(guessed & GuessedArtist)) out.artist = fold(s.text(2));
+		if (!put_right.count("album") && !(guessed & GuessedAlbum)) out.album = fold(s.text(3));
+	}
+	return out;
+}
+
+bool Library::FileSaid::as_long(const FileSaid& other) const {
+	return seconds > 0 && std::fabs(seconds - other.seconds) <= 0.02 && rate == other.rate && channels == other.channels;
+}
+
+namespace {
+
+// Two folded names that may be one, spelt in two ways: one is some of the other's words ("song", "song remastered"), or few
+// letters are others; not where the figures are ("part 1", "part 2", "part 10"), but for a year more ("song 2011 remaster").
+bool may_be_one_name(const std::string& a, const std::string& b) {
+	const auto figures = [](const std::string& name) {
+		std::multiset<std::string> out;
+		for (size_t at = 0; (at = name.find_first_of("0123456789", at)) != std::string::npos;) {
+			const size_t to = std::min(name.size(), name.find_first_not_of("0123456789", at));
+			out.insert(name.substr(at, to - at));
+			at = to;
+		}
+		return out;
+	};
+	const std::multiset<std::string> of_a = figures(a), of_b = figures(b);
+	std::vector<std::string> more;
+	std::set_symmetric_difference(of_a.begin(), of_a.end(), of_b.begin(), of_b.end(), std::back_inserter(more));
+	if (std::any_of(more.begin(), more.end(), [](const std::string& f) { return f.size() != 4 || (f[0] != '1' && f[0] != '2'); })) return false;
+	if ((" " + a + " ").find(" " + b + " ") != std::string::npos || (" " + b + " ").find(" " + a + " ") != std::string::npos) return true;
+	if (!more.empty()) return false;
+	const size_t most = std::min<size_t>(200, std::max<size_t>(1, std::min(a.size(), b.size()) / 4));
+	if (std::max(a.size(), b.size()) - std::min(a.size(), b.size()) > most) return false;
+	std::vector<size_t> row(b.size() + 1);
+	for (size_t j = 0; j <= b.size(); ++j) row[j] = j;
+	for (size_t i = 1; i <= a.size(); ++i) {
+		size_t before = row[0]++;
+		for (size_t j = 1; j <= b.size(); ++j) {
+			const size_t here = std::min({row[j] + 1, row[j - 1] + 1, before + (a[i - 1] != b[j - 1])});
+			before = row[j];
+			row[j] = here;
+		}
+	}
+	return row.back() <= most;
+}
+
+}  // namespace
+
+bool Library::FileSaid::called_otherwise(const FileSaid& other) const {
+	return (!title.empty() && !other.title.empty() && !may_be_one_name(title, other.title)) || (!artist.empty() && !other.artist.empty() && !may_be_one_name(artist, other.artist));
+}
+
+bool Library::FileSaid::another_song(const FileSaid& other) const {
+	if (title.empty() || artist.empty() || other.title.empty() || other.artist.empty() || seconds <= 0 || other.seconds <= 0) return false;
+	if (std::fabs(seconds - other.seconds) <= 8 + 0.03 * std::max(seconds, other.seconds)) return false;
+	return called_otherwise(other);
+}
+
+namespace {
+
+// What a person is known by (person_key): the folded name; of signs alone ("!!!", "+/-"), of which folding leaves
+// nothing, the name as it is.
+std::string trim_spaces(const std::string& text) {
+	const size_t first = text.find_first_not_of(" \t\r\n");
+	return first == std::string::npos ? std::string() : text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+}
+
+std::string person_key(const std::string& name) {
+	const std::string folded = fold(name);
+	return folded.empty() ? trim_spaces(name) : folded;
+}
+
+}  // namespace
+
+void Library::reread_without_artist() {
+	db_.prepare("UPDATE files SET again = 1 WHERE again = 0 AND id IN (SELECT t.file FROM tracks t WHERE t.present = 1 AND TRIM(COALESCE(t.artist, '')) != ''"
+	            " AND NOT EXISTS (SELECT 1 FROM credits c WHERE c.track = t.id AND c.role = ?))")
+	    .bind(1, (int)Role::Artist)
+	    .run();
+}
+
 int64_t Library::person_id(const std::string& name, const std::string& sort_name, int64_t track, bool corrected) {
-	const std::string key = fold(name);
+	const std::string key = person_key(name);
 	if (key.empty()) return 0;
 	// The one entry for albums of many artists has one name, however a file writes it.
 	const std::string& shown = key == kManyArtists ? "Various Artists" : name;
@@ -1395,9 +1665,13 @@ void Library::store(int64_t root, const std::string& path_in_root, const FileRec
 		add.bind_or_null(8, record.problem).bind(9, record.has_picture ? 1 : 0).bind_or_null(10, print).bind_or_null(11, record.signature).bind(12, scan_).run();
 		file = db_.last_id();
 	} else {
-		Statement update = db_.prepare("UPDATE files SET size = ?, mtime = ?, problem = ?, has_picture = ?, fingerprint = ?, signature = ?, missing_since = NULL, again = 0 WHERE id = ?");
+		// (Of one that cannot be read now, and could before, the tracks are kept, see below: and with them what their recording is known
+		// again by, wherever it turns up. The size that belongs to a signature of the fourth kind goes behind it.)
+		static const char* const kKeeps = "CASE WHEN ?8 AND EXISTS (SELECT 1 FROM tracks WHERE file = files.id) THEN ";
+		Statement update = db_.prepare(std::string("UPDATE files SET size = ?1, mtime = ?2, problem = ?3, has_picture = ?4, fingerprint = ") + kKeeps + "fingerprint ELSE ?5 END, signature = " + kKeeps +
+		                               "CASE WHEN signature LIKE 's4:%' AND signature NOT LIKE '%@%' THEN signature || '@' || size ELSE signature END ELSE ?6 END, missing_since = NULL, again = 0 WHERE id = ?7");
 		update.bind(1, record.size).bind(2, record.mtime).bind_or_null(3, record.problem).bind(4, record.has_picture ? 1 : 0).bind_or_null(5, print);
-		update.bind_or_null(6, record.signature).bind(7, file).run();
+		update.bind_or_null(6, record.signature).bind(7, file).bind(8, !record.problem.empty() && record.tracks.empty() ? 1 : 0).run();
 	}
 	// The tracks the file had so far: those that are still there keep their identity.
 	std::map<std::pair<int, int>, int64_t> had;
@@ -1906,6 +2180,32 @@ void Library::move_file(int64_t file, int64_t root, const std::string& path_in_r
 	change.done();
 }
 
+namespace {
+constexpr std::string_view kDisplaced = ".gone-";
+}
+
+std::string Library::place_before(const std::string& path) {
+	if (!path.starts_with(kDisplaced)) return path;
+	const size_t end = path.find_first_not_of("0123456789", kDisplaced.size());
+	return end == std::string::npos || end == kDisplaced.size() || path[end] != '/' ? path : path.substr(end + 1);
+}
+
+void Library::rearrange_files(const std::vector<Place>& places, const std::vector<int64_t>& displaced) {
+	Together change(*this);
+	for (const int64_t file : displaced) {
+		// (Its folder stays: by that one is asked whether it may only be away with its disk. And so does the path in a
+		// playlist, which is shown and written as it was.)
+		db_.prepare("UPDATE files SET path = ?2 || id || '/' || path WHERE id = ?1").bind(1, file).bind(2, std::string(kDisplaced)).run();
+		mark_missing(file);
+	}
+	for (const Place& p : places) db_.prepare("UPDATE files SET path = char(1) || id, again = 1 WHERE id = ?").bind(1, p.file).run();
+	for (const Place& p : places) {
+		move_file(p.file, p.root, p.path);
+		db_.prepare("UPDATE files SET again = 1 WHERE id = ?").bind(1, p.file).run();
+	}
+	change.done();
+}
+
 // A track is found by its file's name too: the words write_track keeps with that one.
 void Library::find_by_name(const std::vector<int64_t>& tracks, const std::string& file_name) {
 	Statement row = db_.prepare("SELECT COALESCE(work, ''), COALESCE(movement, ''), COALESCE(label, '') FROM tracks WHERE id = ?");
@@ -1919,7 +2219,9 @@ void Library::find_by_name(const std::vector<int64_t>& tracks, const std::string
 }
 
 void Library::mark_shut(int64_t root, const std::string& path_in_root, const std::string& problem) {
-	db_.prepare("UPDATE files SET problem = ? WHERE root = ? AND path = ?").bind(1, problem).bind(2, root).bind(3, path_in_root).run();
+	// (One that was gone: something lies there again, and nobody can say whether it is that one. It is kept as if it had gone just now.)
+	db_.prepare("UPDATE files SET problem = ?1, missing_since = CASE WHEN missing_since IS NULL THEN NULL ELSE ?4 END WHERE root = ?2 AND path = ?3")
+		.bind(1, problem).bind(2, root).bind(3, path_in_root).bind(4, now()).run();
 }
 
 // (A file that was opened and could not be read has no track that is not aside.)
@@ -1949,15 +2251,15 @@ void Library::mark_present(int64_t file) {
 	change.done();
 }
 
-std::vector<Library::FileThere> Library::files_like(const std::unordered_set<int64_t>& sizes, const std::unordered_set<std::string>& fingerprints) {
+std::vector<Library::FileThere> Library::files_like(const std::unordered_set<int64_t>& sizes, const std::unordered_set<std::string>& fingerprints, const std::unordered_set<std::string>& signatures) {
 	std::vector<FileThere> out;
-	const bool every = sizes.empty() && fingerprints.empty();
+	const bool every = sizes.empty() && fingerprints.empty() && signatures.empty();
 	Statement all = db_.prepare("SELECT size, COALESCE(fingerprint, ''), id, mtime, root, path, name, COALESCE(signature, ''), came, added, problem IS NOT NULL FROM files WHERE missing_since IS NULL");
 	while (all.step()) {
 		const bool sized = every || sizes.count(all.integer(0)) != 0;
-		if (!sized && fingerprints.empty()) continue;
+		if (!sized && fingerprints.empty() && signatures.empty()) continue;
 		std::string print = all.text(1);
-		if (!sized && !fingerprints.count(print)) continue;
+		if (!sized && !fingerprints.count(print) && (signatures.empty() || !signatures.count(all.text(7)))) continue;
 		out.push_back({all.integer(2), all.integer(0), all.integer(3), all.integer(4), all.text(5), all.text(6), std::move(print), all.text(7), all.integer(8), all.integer(9), all.integer(10) != 0});
 	}
 	return out;
@@ -1967,9 +2269,12 @@ namespace {
 
 // The tracks of a gone file (?1) and those of the file that is there (?2) by the same part of it, and whether
 // the listener said different things of the two. What they said of a rating is what differs from what
-// the file says of it.
+// the file says of it; and one that was written into the gone file after the copy was made is theirs as well: the
+// copy's file has none, or is the older of the two.
 const char* const kBothFiles =
-	"SELECT o.id, COALESCE(n.id, 0), COALESCE(o.rating, 0) <> COALESCE(o.file_rating, 0),"
+	"SELECT o.id, COALESCE(n.id, 0), COALESCE(o.rating, 0) <> COALESCE(o.file_rating, 0)"
+	" OR (COALESCE(o.rating, 0) <> 0 AND COALESCE(n.rating, 0) <> COALESCE(o.rating, 0) AND COALESCE(n.rating, 0) = COALESCE(n.file_rating, 0)"
+	"  AND (COALESCE(n.rating, 0) = 0 OR (SELECT mtime FROM files WHERE id = ?1) > (SELECT mtime FROM files WHERE id = ?2))),"
 	" (COALESCE(o.rating, 0) <> COALESCE(o.file_rating, 0) AND COALESCE(n.rating, 0) <> COALESCE(n.file_rating, 0) AND COALESCE(o.rating, 0) <> COALESCE(n.rating, 0))"
 	" OR EXISTS (SELECT 1 FROM notes a JOIN notes b ON b.about = a.about AND b.text <> a.text WHERE a.track = o.id AND b.track = n.id)"
 	" OR EXISTS (SELECT 1 FROM track_edits a JOIN track_edits b ON b.field = a.field AND b.value <> a.value WHERE a.track = o.id AND b.track = n.id)"
@@ -1985,7 +2290,17 @@ bool Library::said_otherwise(int64_t gone, int64_t there) {
 	return false;
 }
 
-int64_t Library::take_over(int64_t gone, int64_t there, bool& read_again) {
+namespace {
+constexpr const char* kOfItsAlbum = "('album', 'albumartist', 'track', 'disc', 'date', 'picture')";
+}
+
+void Library::typed_for_another(int64_t file, bool of_its_album) {
+	db_.prepare("INSERT OR IGNORE INTO track_edits (track, field, value) SELECT track, '?' || field, '' FROM track_edits WHERE track IN (SELECT id FROM tracks WHERE file = ?)"
+	            " AND substr(field, 1, 1) <> '?' AND field <> 'picture'" + std::string(of_its_album ? std::string(" AND field IN ") + kOfItsAlbum : ""))
+		.bind(1, file).run();
+}
+
+int64_t Library::take_over(int64_t gone, int64_t there, bool& read_again, bool on_another_album) {
 	read_again = false;
 	struct Pair {
 		int64_t old, now;
@@ -2054,6 +2369,8 @@ int64_t Library::take_over(int64_t gone, int64_t there, bool& read_again) {
 		            " WHERE track = ?1").bind(1, p.old).bind(2, p.now).bind(3, there).run();
 		db_.prepare("UPDATE OR IGNORE notes SET track = ?2 WHERE track = ?1").bind(1, p.old).bind(2, p.now).run();
 		db_.prepare("UPDATE OR IGNORE editions SET track = ?2 WHERE track = ?1").bind(1, p.old).bind(2, p.now).run();
+		if (on_another_album) db_.prepare("DELETE FROM track_edits WHERE track = ? AND LTRIM(field, '?') IN " + std::string(kOfItsAlbum)).bind(1, p.old).run();
+		db_.prepare("DELETE FROM track_edits WHERE track = ?1 AND substr(field, 1, 1) = '?' AND EXISTS (SELECT 1 FROM track_edits b WHERE b.track = ?2 AND b.field = substr(track_edits.field, 2))").bind(1, p.old).bind(2, p.now).run();
 		db_.prepare("UPDATE OR IGNORE track_edits SET track = ?2 WHERE track = ?1").bind(1, p.old).bind(2, p.now).run();
 		read_again = read_again || db_.changes() > 0;
 		// An album that was moved has not just arrived.
@@ -2241,23 +2558,26 @@ std::vector<Library::MissingFile> Library::missing_files() {
 	return out;
 }
 
-std::vector<int64_t> Library::finish_changes(int64_t forget_missing_after, const std::function<bool(const std::string&, const std::string&)>& away) {
+void Library::forget_file(int64_t file) {
+	Together change(*this);
+	Statement albums = db_.prepare("SELECT DISTINCT album FROM tracks WHERE file = ? AND album IS NOT NULL");
+	albums.bind(1, file);
+	while (albums.step()) touched_albums_.insert(albums.integer(0));
+	albums.reset();
+	db_.prepare("DELETE FROM files WHERE id = ?").bind(1, file).run();
+	change.done();
+}
+
+std::vector<int64_t> Library::finish_changes(int64_t forget_missing_after, const std::function<bool(const std::string&, const std::string&)>& away, const std::unordered_set<int64_t>& keep) {
 	Together change(*this);
 	if (forget_missing_after >= 0) {
 		std::vector<int64_t> files;
-		Statement gone = db_.prepare("SELECT f.id, r.path, f.folder FROM files f JOIN roots r ON r.id = f.root WHERE f.missing_since IS NOT NULL AND f.missing_since <= ?");
-		gone.bind(1, now() - forget_missing_after);
+		Statement gone = db_.prepare("SELECT f.id, r.path, f.folder, f.missing_since FROM files f JOIN roots r ON r.id = f.root WHERE f.missing_since IS NOT NULL");
+		const auto away_for = days_away();
 		while (gone.step())
-			if (!away || !away(gone.text(1), gone.text(2))) files.push_back(gone.integer(0));
+			if (away_for(gone.integer(3)) >= forget_missing_after && !keep.count(gone.integer(0)) && (!away || !away(gone.text(1), gone.text(2)))) files.push_back(gone.integer(0));
 		gone.reset();
-		Statement albums = db_.prepare("SELECT DISTINCT album FROM tracks WHERE file = ? AND album IS NOT NULL");
-		Statement forget = db_.prepare("DELETE FROM files WHERE id = ?");
-		for (const int64_t file : files) {
-			albums.bind(1, file);
-			while (albums.step()) touched_albums_.insert(albums.integer(0));
-			albums.reset();
-			forget.bind(1, file).run();
-		}
+		for (const int64_t file : files) forget_file(file);
 	}
 	// Also those a change of before touched, whose round was never finished (keep_touched).
 	{
@@ -2429,6 +2749,7 @@ std::vector<AlbumRow> Library::albums(const AlbumQuery& q) {
 		sql += " AND a.id IN (SELECT t.album FROM track_genres g JOIN tracks t ON t.id = g.track WHERE g.genre = ? AND t.present = 1)";
 		values.emplace_back(q.genre);
 	}
+	if (q.pictured) sql += " AND a.cover <> ''";      // (none: NULL, which is not <> anything)
 	if (q.year_from) {
 		sql += " AND a.year >= ?";
 		values.emplace_back((int64_t)q.year_from);
@@ -2675,19 +2996,16 @@ std::vector<TrackRow> Library::tracks_where(const TrackQuery& query) {
 
 bool Library::parse_rule(std::string_view rule, TrackQuery& out, QueryError* error, int64_t playlist) {
 	RuleContext context;
-	context.playlist = [this](const std::string& folded, std::string& found) {
-		Statement s = db_.prepare("SELECT rule FROM playlists WHERE folded = ? ORDER BY found_path IS NOT NULL, id LIMIT 1");
-		s.bind(1, folded);
-		if (!s.step()) return 0;
+	context.playlist = [this](const std::string& name, int64_t& id, std::string& found) {
+		id = find_playlist(name);
+		Statement s = db_.prepare("SELECT rule FROM playlists WHERE id = ?");
+		s.bind(1, id);
+		if (id == 0 || !s.step()) return 0;
 		if (s.is_null(0)) return 1;
 		found = s.text(0);
 		return 2;
 	};
-	if (playlist) {
-		Statement s = db_.prepare("SELECT folded FROM playlists WHERE id = ?");
-		s.bind(1, playlist);
-		if (s.step()) context.self = s.text(0);
-	}
+	context.self = playlist;
 	return parse_query(rule, now(), out, error, &context);
 }
 
@@ -2944,8 +3262,26 @@ std::vector<WorkRow> Library::works_of(int64_t composer) {
 SearchResult Library::search(const std::string& text, int limit) {
 	SearchResult out;
 	const std::vector<std::string> words = fold_words(text);
-	if (words.empty()) return out;
 	if (limit <= 0) limit = 50;
+	if (words.empty()) {
+		// Signs only ("!!!"): looked for as they are written, in the names themselves.
+		const std::string signs = trim_spaces(text);
+		if (signs.empty()) return out;
+		const std::string like = "%" + like_literal(signs) + "%";
+		const auto found = [&](const std::string& sql) {
+			Statement s = db_.prepare(sql.c_str());
+			s.bind(1, like).bind(2, limit);
+			return s;
+		};
+		Statement tracks = found(std::string(kTrackSelect) + "WHERE t.present = 1 AND t.alternate = 0 AND (t.title LIKE ?1 ESCAPE '\\' OR t.artist LIKE ?1 ESCAPE '\\') ORDER BY t.sort, t.id LIMIT ?2");
+		out.tracks = track_rows(tracks);
+		Statement albums = found(std::string(kAlbumSelect) + "WHERE a.tracks > 0 AND (a.title LIKE ?1 ESCAPE '\\' OR a.artist LIKE ?1 ESCAPE '\\') ORDER BY a.artist_sort, a.year, a.sort LIMIT ?2");
+		while (albums.step()) out.albums.push_back(album_row(albums));
+		Statement people = found("SELECT p.id, p.name, COUNT(DISTINCT t.album), COUNT(DISTINCT t.id) FROM people p JOIN credits c ON c.person = p.id JOIN tracks t ON t.id = c.track"
+		                         " WHERE t.present = 1 AND t.alternate = 0 AND p.name LIKE ?1 ESCAPE '\\' GROUP BY p.id ORDER BY COUNT(DISTINCT t.id) DESC, p.sort LIMIT ?2");
+		while (people.step()) out.people.push_back({people.integer(0), people.text(1), (int)people.integer(2), (int)people.integer(3)});
+		return out;
+	}
 
 	// Tracks: every word must begin a word of the track's texts; titles weigh most. Letters of a
 	// script written without spaces are words of their own in the index (search_words): those of
@@ -3059,6 +3395,35 @@ Library::LoudnessCount Library::loudness_count() {
 	return count;
 }
 
+namespace {
+// The order one sees when walking through the folders: a folder's own files first, then the folders inside it,
+// each by name with its numbers as numbers ("2 - ..." before "10 - ..."). Of one file, its tracks as they come.
+void in_folder_order(std::vector<TrackRow>& rows) {
+	struct Key {
+		std::vector<std::string> folders;
+		std::string file;
+		size_t at;
+		bool operator<(const Key& o) const { return folders != o.folders ? folders < o.folders : file < o.file; }
+	};
+	std::vector<Key> keyed;
+	keyed.reserve(rows.size());
+	for (size_t i = 0; i < rows.size(); ++i) {
+		Key key;
+		key.at = i;
+		const std::string& path = rows[i].path;
+		size_t at = 0;
+		for (size_t slash; (slash = path.find('/', at)) != std::string::npos; at = slash + 1) key.folders.push_back(sort_key(path.substr(at, slash - at)));
+		key.file = sort_key(path.substr(at));
+		keyed.push_back(std::move(key));
+	}
+	std::stable_sort(keyed.begin(), keyed.end());
+	std::vector<TrackRow> out;
+	out.reserve(rows.size());
+	for (const Key& key : keyed) out.push_back(std::move(rows[key.at]));
+	rows = std::move(out);
+}
+}  // namespace
+
 std::vector<TrackRow> Library::tracks_under(int64_t root, const std::string& folder_in_root) {
 	const std::string order = " AND t.present = 1 AND t.alternate = 0 ORDER BY f.folder, f.name, t.subtrack";
 	std::vector<TrackRow> rows;
@@ -3071,22 +3436,8 @@ std::vector<TrackRow> Library::tracks_under(int64_t root, const std::string& fol
 		s.bind(1, root).bind(2, folder_in_root).bind(3, like_literal(folder_in_root) + "/%");
 		rows = track_rows(s);
 	}
-	// The order one sees when walking through the folders (folder() sorts their names the same
-	// way): a folder's own files first, then the folders inside it by name.
-	std::vector<std::pair<std::vector<std::string>, size_t>> keyed;
-	keyed.reserve(rows.size());
-	for (size_t i = 0; i < rows.size(); ++i) {
-		std::vector<std::string> key;
-		const std::string& path = rows[i].path;
-		size_t at = 0;
-		for (size_t slash; (slash = path.find('/', at)) != std::string::npos; at = slash + 1) key.push_back(sort_key(path.substr(at, slash - at)));
-		keyed.emplace_back(std::move(key), i);
-	}
-	std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-	std::vector<TrackRow> out;
-	out.reserve(rows.size());
-	for (const auto& entry : keyed) out.push_back(std::move(rows[entry.second]));
-	return out;
+	in_folder_order(rows);
+	return rows;
 }
 
 FolderListing Library::folder(int64_t root, const std::string& folder_in_root) {
@@ -3109,6 +3460,7 @@ FolderListing Library::folder(int64_t root, const std::string& folder_in_root) {
 	Statement s = db_.prepare(sql.c_str());
 	s.bind(1, root).bind(2, folder_in_root);
 	out.tracks = track_rows(s);
+	in_folder_order(out.tracks);
 	return out;
 }
 
@@ -3170,7 +3522,7 @@ std::vector<Library::GoneFile> Library::gone_files(size_t most) {
 	Statement s = db_.prepare("SELECT r.path, f.path, f.missing_since, (SELECT COUNT(*) FROM tracks t WHERE t.file = f.id AND t.aside = 0) FROM files f JOIN roots r ON r.id = f.root"
 	                          " WHERE f.missing_since IS NOT NULL ORDER BY f.missing_since, r.path, f.path LIMIT ?");
 	s.bind(1, (int64_t)most);
-	while (s.step()) out.push_back({(s.text(0) == "/" ? std::string() : s.text(0)) + "/" + s.text(1), s.integer(2), s.integer(3)});
+	while (s.step()) out.push_back({(s.text(0) == "/" ? std::string() : s.text(0)) + "/" + place_before(s.text(1)), s.integer(2), s.integer(3)});
 	return out;
 }
 
@@ -3213,7 +3565,7 @@ bool Library::can_correct(std::string_view field) {
 
 std::set<std::string> Library::apply_corrections(int64_t track, Tags& t, int& guessed) {
 	std::set<std::string> fields;
-	Statement said = db_.prepare("SELECT field, value FROM track_edits WHERE track = ?");
+	Statement said = db_.prepare("SELECT field, value FROM track_edits WHERE track = ? AND substr(field, 1, 1) <> '?'");
 	said.bind(1, track);
 	while (said.step()) {
 		const std::string field = said.text(0), value = said.text(1);
@@ -3252,10 +3604,10 @@ std::set<std::string> Library::apply_corrections(int64_t track, Tags& t, int& gu
 	return fields;
 }
 
-// The track's file is taken for changed by the next scan, which reads it again (and so brings
-// the corrections to bear): no file has this time.
+// The track's file is read again by the next scan (which so brings the corrections to bear). Its time stays what
+// it was, since by that it is known again under another name.
 int Library::read_ratings_again() {
-	db_.prepare("UPDATE files SET mtime = -1 WHERE id IN (SELECT file FROM tracks WHERE file_rating IS NULL AND aside = 0)").run();
+	db_.prepare("UPDATE files SET again = 1 WHERE id IN (SELECT file FROM tracks WHERE file_rating IS NULL AND aside = 0)").run();
 	return (int)db_.changes();
 }
 
@@ -3264,7 +3616,7 @@ int Library::ratings_unread() {
 	return s.step() ? (int)s.integer(0) : 0;
 }
 
-void Library::read_again(int64_t track) { db_.prepare("UPDATE files SET mtime = -1 WHERE id = (SELECT file FROM tracks WHERE id = ?)").bind(1, track).run(); }
+void Library::read_again(int64_t track) { db_.prepare("UPDATE files SET again = 1 WHERE id = (SELECT file FROM tracks WHERE id = ?)").bind(1, track).run(); }
 
 bool Library::correct(int64_t track, const std::string& field, const std::string& value_in) {
 	if (!can_correct(field)) return false;
@@ -3284,6 +3636,7 @@ bool Library::correct(int64_t track, const std::string& field, const std::string
 	if (was.step() && was.text(0) != value) take_back(track, field, was.text(0), false);
 	was.reset();
 	db_.prepare("INSERT INTO track_edits (track, field, value) VALUES (?1, ?2, ?3) ON CONFLICT (track, field) DO UPDATE SET value = ?3").bind(1, track).bind(2, field).bind(3, value).run();
+	db_.prepare("DELETE FROM track_edits WHERE track = ? AND field = '?' || ?").bind(1, track).bind(2, field).run();      // said of what lies there now (typed_for_another)
 	read_again(track);
 	change.done();
 	return true;
@@ -3294,14 +3647,25 @@ void Library::uncorrect(int64_t track, const std::string& field, bool written) {
 	for (const auto& [corrected, value] : corrections(track))
 		if (field.empty() || corrected == field) take_back(track, corrected, value, written);
 	if (field.empty()) db_.prepare("DELETE FROM track_edits WHERE track = ?").bind(1, track).run();
-	else db_.prepare("DELETE FROM track_edits WHERE track = ? AND field = ?").bind(1, track).bind(2, field).run();
+	else db_.prepare("DELETE FROM track_edits WHERE track = ?1 AND field IN (?2, '?' || ?2)").bind(1, track).bind(2, field).run();
 	read_again(track);
+	change.done();
+}
+
+void Library::file_says_name(int64_t track, const std::string& field, const std::string& value) {
+	Together change(*this);
+	Statement now = db_.prepare("SELECT value FROM track_edits WHERE track = ? AND field = ?");
+	now.bind(1, track).bind(2, field);
+	const bool as_written = now.step() && now.text(0) == value;
+	now.reset();
+	if (as_written) uncorrect(track, field, true);
+	else read_again(track);
 	change.done();
 }
 
 std::vector<std::pair<std::string, std::string>> Library::corrections(int64_t track) {
 	std::vector<std::pair<std::string, std::string>> out;
-	Statement said = db_.prepare("SELECT field, value FROM track_edits WHERE track = ? ORDER BY field");
+	Statement said = db_.prepare("SELECT field, value FROM track_edits WHERE track = ? AND substr(field, 1, 1) <> '?' ORDER BY field");
 	said.bind(1, track);
 	while (said.step()) out.emplace_back(said.text(0), said.text(1));
 	return out;
@@ -3356,8 +3720,17 @@ std::string why_file_not(const std::string& path, bool part, bool there) {
 
 std::vector<Library::NamesWork> Library::names_work(int64_t album, int64_t track) {
 	return files_work("t.id IN (SELECT track FROM track_edits)", album, track, [&](int64_t id, NamesWork& work) {
-		for (auto& [field, value] : corrections(id))
-			if (can_correct(field)) work.names.emplace_back(std::move(field), std::move(value));      // names; not, say, a picture that was chosen
+		std::set<std::string> of_another;
+		Statement before = db_.prepare("SELECT substr(field, 2) FROM track_edits WHERE track = ? AND substr(field, 1, 1) = '?'");
+		before.bind(1, id);
+		while (before.step()) of_another.insert(before.text(0));
+		std::string left;
+		for (auto& [field, value] : corrections(id)) {
+			if (!can_correct(field)) continue;                 // (not a name: a picture that was chosen)
+			if (of_another.count(field)) left += (left.empty() ? "" : ", ") + field;
+			else work.names.emplace_back(std::move(field), std::move(value));
+		}
+		if (!left.empty()) work.left = "what was put right here (" + left + ") was said of another recording, which lay under this name before: it is not written into this one unless it is put right once more";
 	});
 }
 
@@ -3370,6 +3743,10 @@ std::vector<Library::NamesWork> Library::ratings_work(int64_t album, int64_t tra
 		r.bind(1, id);
 		if (r.step()) work.names.emplace_back("rating", std::to_string(r.integer(0)));
 	});
+}
+
+void Library::file_written(int64_t file, int64_t size, int64_t mtime, const std::string& signature) {
+	db_.prepare("UPDATE files SET size = ?, signature = ?, mtime = ?, again = 1 WHERE id = ?").bind(1, size).bind_or_null(2, signature).bind(3, mtime).bind(4, file).run();
 }
 
 void Library::file_says_rating(int64_t track, int rating) {
@@ -3385,26 +3762,45 @@ double peak_for_file(double peak) { return std::round(peak * 1e6) / 1e6; }
 
 }  // namespace
 
+std::pair<std::string, std::string> Library::composers_and_genres(int64_t track) {
+	const auto all = [&](const char* sql) {
+		std::string out;
+		Statement rows = db_.prepare(sql);
+		rows.bind(1, track);
+		while (rows.step()) out += (out.empty() ? "" : "; ") + rows.text(0);
+		return out;
+	};
+	return {all("SELECT p.name FROM credits c JOIN people p ON p.id = c.person WHERE c.track = ? AND c.role = 3 ORDER BY c.position"),
+	        all("SELECT g.name FROM track_genres t JOIN genres g ON g.id = t.genre WHERE t.track = ? ORDER BY t.position")};
+}
+
 std::vector<Library::NamesWork> Library::loudness_tags_work(int64_t album, int64_t track) {
 	// Measured, and the measurement still fits: the track is as long as it was, and its album
 	// was measured with the tracks it has now (Library::loudness_work's own rule).
 	const std::string ref = plain_number(kReferenceLufs);
+	const auto believed = [&](const std::string& lufs) {
+		return "ROUND(" + ref + " - " + lufs + ", 2) BETWEEN " + plain_number(kLeastGain) + " AND " + plain_number(kMostGain);
+	};
 	const std::string which =
 	    "t.bits <> 1 AND t.measured_lufs > -100 AND ABS(COALESCE(t.measured_seconds, -1) - t.seconds) < 0.01 AND t.measured_by >= " + std::to_string(kLoudnessMeter) +
 	    " AND (COALESCE(t.album, 0) = 0 OR (t.measured_album_lufs > -100 AND t.measured_album_tracks ="
 	    " (SELECT count(*) FROM tracks x WHERE x.album = t.album AND x.alternate = t.alternate AND x.present = 1)))"
 	    // ... and the file does not say it (an Opus file keeps no peaks, and its gains in 1/256 dB).
-	    " AND (t.track_gain IS NULL OR ABS(t.track_gain - ROUND(" + ref + " - t.measured_lufs, 2)) > 0.004"
-	    " OR (t.format <> 'Opus' AND (t.track_peak IS NULL OR ABS(t.track_peak - ROUND(t.measured_peak, 6)) > 0.0000006))"
-	    " OR (COALESCE(t.album, 0) <> 0 AND (t.album_gain IS NULL OR ABS(t.album_gain - ROUND(" + ref + " - t.measured_album_lufs, 2)) > 0.004"
+	    // A gain no reader believes (level.h: a track of near silence) is not written: then the album's
+	    // alone are, and that is not looked for again.
+	    " AND ((" + believed("t.measured_lufs") + " AND (t.track_gain IS NULL OR ABS(t.track_gain - ROUND(" + ref + " - t.measured_lufs, 2)) > 0.004"
+	    " OR (t.format <> 'Opus' AND (t.track_peak IS NULL OR ABS(t.track_peak - ROUND(t.measured_peak, 6)) > 0.0000006))))"
+	    " OR (COALESCE(t.album, 0) <> 0 AND " + believed("t.measured_album_lufs") + " AND (t.album_gain IS NULL OR ABS(t.album_gain - ROUND(" + ref + " - t.measured_album_lufs, 2)) > 0.004"
 	    " OR (t.format <> 'Opus' AND (t.album_peak IS NULL OR ABS(t.album_peak - ROUND(t.measured_album_peak, 6)) > 0.0000006)))))";
 	return files_work(which.c_str(), album, track, [&](int64_t id, NamesWork& work) {
 		Statement r = db_.prepare("SELECT measured_lufs, measured_peak, COALESCE(album, 0), measured_album_lufs, measured_album_peak FROM tracks WHERE id = ?");
 		r.bind(1, id);
 		if (!r.step()) return;
-		work.names.emplace_back("track_gain", plain_number(gain_for_file(r.real(0)), 2));
-		work.names.emplace_back("track_peak", plain_number(peak_for_file(r.real(1)), 6));
-		if (r.integer(2) != 0) {
+		if (believable_gain(gain_for_file(r.real(0)))) {
+			work.names.emplace_back("track_gain", plain_number(gain_for_file(r.real(0)), 2));
+			work.names.emplace_back("track_peak", plain_number(peak_for_file(r.real(1)), 6));
+		}
+		if (r.integer(2) != 0 && believable_gain(gain_for_file(r.real(3)))) {
 			work.names.emplace_back("album_gain", plain_number(gain_for_file(r.real(3)), 2));
 			work.names.emplace_back("album_peak", plain_number(peak_for_file(r.real(4)), 6));
 		}
@@ -3419,25 +3815,28 @@ void Library::file_says_loudness(int64_t track, const std::string& field, double
 
 std::vector<Library::NamesWork> Library::files_work(const char* which, int64_t album, int64_t track, const std::function<void(int64_t, NamesWork&)>& add) {
 	struct Found {
-		int64_t track = 0, file = 0;
-		std::string path;
+		int64_t track = 0, file = 0, size = 0, mtime = 0;
+		std::string path, signature;
 		bool part = false, there = true;
 	};
 	std::vector<Found> found;
 	{
 		Statement rows = db_.prepare(
-			"SELECT t.id, f.id, (CASE WHEN r.path = '/' THEN '' ELSE r.path END) || '/' || f.path, t.subtrack, t.part_from, t.part_to, t.present,"
-			" f.missing_since IS NULL, (SELECT count(*) FROM tracks x WHERE x.file = f.id AND x.aside = 0)"
+			"SELECT t.id, f.id, (CASE WHEN r.path = '/' THEN '' ELSE r.path END) || '/', t.subtrack, t.part_from, t.part_to, t.present,"
+			" f.missing_since IS NULL, (SELECT count(*) FROM tracks x WHERE x.file = f.id AND x.aside = 0), f.size, f.mtime, COALESCE(f.signature, ''), f.path"
 			" FROM tracks t JOIN files f ON f.id = t.file JOIN roots r ON r.id = f.root"
-			" WHERE " + std::string(which) + " AND (t.aside = 0 OR (f.problem IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tracks x WHERE x.file = f.id AND x.aside = 0))) AND (?1 = 0 OR t.album = ?1) AND (?2 = 0 OR t.id = ?2) ORDER BY 3, f.id, t.id");
+			" WHERE " + std::string(which) + " AND (t.aside = 0 OR (f.problem IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tracks x WHERE x.file = f.id AND x.aside = 0))) AND (?1 = 0 OR t.album = ?1) AND (?2 = 0 OR t.id = ?2) ORDER BY 3, f.path, f.id, t.id");
 		rows.bind(1, album).bind(2, track);
 		while (rows.step()) {
 			Found f;
 			f.track = rows.integer(0);
 			f.file = rows.integer(1);
-			f.path = rows.text(2);
+			f.path = rows.text(2) + place_before(rows.text(12));
 			f.part = rows.integer(3) >= 0 || rows.real(4) > 0 || rows.real(5) > 0 || rows.integer(8) > 1;
 			f.there = rows.integer(6) != 0 && rows.integer(7) != 0;
+			f.size = rows.integer(9);
+			f.mtime = rows.integer(10);
+			f.signature = rows.text(11);
 			found.push_back(std::move(f));
 		}
 	}
@@ -3447,7 +3846,10 @@ std::vector<Library::NamesWork> Library::files_work(const char* which, int64_t a
 		if (out.empty() || f.file != last) {
 			out.emplace_back();
 			out.back().path = f.path;
-			last = f.file;
+			out.back().file = last = f.file;
+			out.back().size = f.size;
+			out.back().mtime = f.mtime;
+			out.back().signature = f.signature;
 		}
 		NamesWork& work = out.back();
 		work.tracks.push_back(f.track);
@@ -3479,6 +3881,19 @@ std::string Library::album_picture(int64_t album) {
 	Statement chosen = db_.prepare("SELECT e.value FROM track_edits e JOIN tracks t ON t.id = e.track WHERE t.album = ? AND e.field = 'picture' AND e.value <> '' ORDER BY t.disc, t.track LIMIT 1");
 	chosen.bind(1, album);
 	return chosen.step() ? chosen.text(0) : std::string();
+}
+
+int64_t Library::size_of(const std::string& path) {
+	Statement s = db_.prepare("SELECT size FROM files WHERE root = ? AND path = ?");
+	for (const Root& root : roots()) {
+		const std::string base = root.path == "/" ? std::string() : root.path;
+		if (path.size() <= base.size() + 1 || !path.starts_with(base) || path[base.size()] != '/') continue;
+		s.bind(1, root.id).bind(2, std::string_view(path).substr(base.size() + 1));
+		const int64_t size = s.step() ? s.integer(0) : 0;
+		s.reset();
+		if (size > 0) return size;
+	}
+	return 0;
 }
 
 std::string Library::signature_of(int64_t track) {

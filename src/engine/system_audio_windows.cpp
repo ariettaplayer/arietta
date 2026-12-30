@@ -42,6 +42,13 @@ std::vector<DeviceCaps> list_outputs(Route route, std::string* why) {
 	return list_wasapi_outputs(route == Route::Direct, why);
 }
 
+DeviceCaps direct_way(const std::string& shared_id) {
+	const bool the_default = shared_id.empty() || shared_id == "default";
+	for (DeviceCaps& o : list_wasapi_outputs(true, nullptr))
+		if ((the_default ? o.is_default : o.id == shared_id) && o.hardware && !o.refused_all && !o.rates.empty()) return std::move(o);
+	return {};
+}
+
 std::string output_id_now(Route, const std::string& id, const std::string&) { return id; }
 
 std::unique_ptr<Output> open_output(Route route, const std::string& id, const OutputOptions& options, std::string* why) {

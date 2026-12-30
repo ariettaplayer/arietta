@@ -43,6 +43,10 @@ LanDoor::~LanDoor() {
 	// under it, the two would use one number at once).
 	if (server_.joinable()) server_.join();
 	listener_.close();
+	{
+		std::lock_guard lock(mutex_);
+		for (Call& call : calls_) call.leave = true;
+	}
 	for (Call& call : calls_)
 		if (call.thread.joinable()) call.thread.join();
 }
@@ -60,7 +64,13 @@ std::shared_ptr<void> LanDoor::answer(std::string prefix, Handler handler) {
 		std::unique_lock lock(mutex_);
 		entry->gone = true;
 		entries_.remove(entry);
-		idle_.wait(lock, [&] { return entry->running == 0; });
+		// Whoever is being answered gets a moment to take it; one that takes nothing (a phone gone out of
+		// range, or somebody who means it) is not waited for: the window would stand still meanwhile.
+		const auto idle = [&] { return entry->running == 0; };
+		if (idle_.wait_for(lock, std::chrono::milliseconds(300), idle)) return;
+		for (Call& call : calls_)
+			if (call.entry == entry) call.leave = true;
+		idle_.wait(lock, idle);
 	});
 }
 
@@ -93,13 +103,14 @@ void LanDoor::serve() {
 		Call& call = calls_.back();
 		call.from = from;
 		call.thread = std::thread([this, &call, c = std::make_shared<net::Stream>(std::move(connection))]() mutable {
-			take(std::move(*c));
+			const net::GiveUp give_up(call.leave);
+			take(std::move(*c), call);
 			call.done = true;
 		});
 	}
 }
 
-void LanDoor::take(net::Stream connection) {
+void LanDoor::take(net::Stream connection, Call& call) {
 	HttpRequest request;
 	if (!read_request(connection, request, 5000, kLargestBody)) return;
 	std::shared_ptr<Entry> entry;
@@ -108,6 +119,7 @@ void LanDoor::take(net::Stream connection) {
 		for (const std::shared_ptr<Entry>& e : entries_)
 			if (!e->gone && request.target.compare(0, e->prefix.size(), e->prefix) == 0 && (!entry || e->prefix.size() > entry->prefix.size())) entry = e;
 		if (entry) ++entry->running;
+		call.entry = entry;
 	}
 	if (!entry) {
 		const std::string head = http_head(404, {{"Content-Length", "0"}, {"Connection", "close"}});
@@ -125,6 +137,7 @@ void LanDoor::take(net::Stream connection) {
 	{
 		std::lock_guard lock(mutex_);
 		--entry->running;
+		call.entry.reset();
 	}
 	idle_.notify_all();
 }

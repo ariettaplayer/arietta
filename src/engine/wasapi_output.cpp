@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arietta contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine/wasapi_output.h"
+#include "engine/stall_watch.h"
 #include "engine/exclusive_open.h"
 #include "engine/float_samples.h"
 
@@ -583,6 +584,7 @@ std::string WasapiOutput::moved() const {
 
 bool WasapiOutput::open(const AudioFormat& fmt, std::string* error) {
 	close();
+	form_refused_ = false;
 	fmt_ = fmt;
 	const auto refuse = [&](const std::string& why) {
 		if (error) *error = why;
@@ -617,6 +619,8 @@ bool WasapiOutput::open(const AudioFormat& fmt, std::string* error) {
 	std::future<std::string> answer = request->result.get_future();
 	thread_ = std::thread([this, request] { run(request); });
 	const std::string problem = answer.get();
+	// What it lists and does not take after all is planned for otherwise the next time.
+	if (!problem.empty() && form_refused_ && have_caps_) caps_.refusals.push_back({least_bits(fmt_, allow_float_to_16()), fmt_.channels, fmt_.rate});
 	if (!problem.empty()) {
 		thread_.join();
 		CloseHandle((HANDLE)wake_);
@@ -728,7 +732,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		else if (fmt_.pcm == PcmFormat::S32 && fmt_.bits > 24) candidates = {S::S32};
 		else candidates = {S::S32, S::S32_24, S::S24_3};
 		const uint32_t mask = mask_for(fmt_);
-		DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST;
+		DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;      // (Windows keeps the level set for Arietta in its mixer)
 		REFERENCE_TIME minimum = 0;
 		client->GetDevicePeriod(&usual_period, &minimum);
 		if (exclusive_) {
@@ -780,6 +784,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 			if (opening.answer == OpenAnswer::Busy) return hr_words(AUDCLNT_E_DEVICE_IN_USE);
 			if (opening.answer == OpenAnswer::Other) return not_about_the_format(hr) ? hr_words(hr) : "the device would not open (" + hr_words(hr) + ")";
 			if (opening.answer == OpenAnswer::Format) {
+				form_refused_ = transport_ == Transport::Pcm;
 				if (refused != S_OK) return "the device would not open (" + hr_words(refused) + ")";
 				if (transport_ == Transport::Dop) return "the device does not take the carrier of DSD over PCM (" + khz(rate) + ", 24 bits)";
 				return "the device does not take " + khz(rate) + " with " + std::to_string(channels) + " channels and " +
@@ -918,6 +923,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				float level = 1.0f;
 				BOOL muted = FALSE;
 				if (SUCCEEDED(session_volume->GetMasterVolume(&level))) f.stream_volume_min = f.stream_volume_max = level;
+				// (Its channels apart are another thing, which a program may set for the session.)
 				if (SUCCEEDED(session_volume->GetMute(&muted))) f.stream_muted = muted;
 			} else {
 				f.have_stream_volume = false;
@@ -926,8 +932,16 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				// Done by the device's own hardware, it leaves the samples alone; otherwise the engine does it.
 				float db = 0.0f;
 				BOOL muted = FALSE;
-				if (!(hardware_volume & ENDPOINT_HARDWARE_SUPPORT_VOLUME) && SUCCEEDED(endpoint_volume->GetMasterVolumeLevel(&db)))
-					f.device_volume_min = f.device_volume_max = std::pow(10.0, db / 20.0);
+				if (!(hardware_volume & ENDPOINT_HARDWARE_SUPPORT_VOLUME)) {
+					// Of each channel: a balance to one side leaves the level of the whole as it is.
+					std::vector<double> levels;
+					UINT count = 0;
+					if (SUCCEEDED(endpoint_volume->GetChannelCount(&count)))
+						for (UINT c = 0; c < count && c < 64 && SUCCEEDED(endpoint_volume->GetChannelVolumeLevel(c, &db)); ++c) levels.push_back(db);
+					if (levels.size() != count) levels.clear();
+					if (levels.empty() && SUCCEEDED(endpoint_volume->GetMasterVolumeLevel(&db))) levels.push_back(db);
+					volume_of_channels(levels, f);
+				}
 				if (!(hardware_volume & ENDPOINT_HARDWARE_SUPPORT_MUTE) && SUCCEEDED(endpoint_volume->GetMute(&muted))) f.device_muted = muted;
 			} else {
 				f.have_device_volume = false;
@@ -1146,8 +1160,8 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 		if (debug) std::fprintf(stderr, "[wasapi] the device never asked for a buffer: opened again by the clock, buffer of %u frames\n", buffer_frames);
 		return true;
 	};
-	int64_t room_at = now_ms();    // by the clock: when the device last had room
-	int64_t taken_at = now_ms();   // when the device last took a buffer
+	StallWatch takes;              // whether it goes on taking buffers; that it calls says nothing of that
+	uint64_t buffers = 0;          // ... which it has taken
 	while (!quit_.load()) {
 		const DWORD woke = WaitForMultipleObjects(2, waits, FALSE, stopped ? 50 : timed ? tick_ms : exclusive_ && !woken ? 1000 : 2000);
 		if (woke == WAIT_OBJECT_0) woken = true;
@@ -1194,7 +1208,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				break;
 			}
 			stopped = false;
-			room_at = taken_at = now_ms();
+			takes.begin_again();
 			lead_left = lead_frames_;
 			if (debug) std::fprintf(stderr, "[wasapi] the device starts again after a long pause\n");
 			continue;
@@ -1205,7 +1219,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				fail("the device stopped taking audio (was it unplugged or switched off?)");
 				break;
 			}
-			room_at = taken_at = now_ms();
+			takes.begin_again();
 			continue;
 		}
 		if (woke == WAIT_TIMEOUT && !timed) {
@@ -1226,26 +1240,17 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				break;
 			}
 			n = buffer_frames - std::min(padding, buffer_frames);
-			if (timed) {
-				if (n > 0) room_at = now_ms();
-				else if (now_ms() - room_at > 2000) {
-					fail("the device stopped taking audio (was it unplugged or switched off?)");
-					break;
-				}
-			}
+		}
+		if (takes.stalled(true, buffers, now_ms(), 2000)) {
+			fail("the device stopped taking audio (was it unplugged or switched off?)");
+			break;
 		}
 		if (n > 0) {
 			BYTE* data = nullptr;
 			const HRESULT hr = render->GetBuffer(n, &data);
 			// Not all of it free yet, or (exclusive, by events) a buffer the device cannot hand out
-			// this time, as Microsoft's documentation allows: the next time, but not for ever.
-			if (hr == AUDCLNT_E_BUFFER_TOO_LARGE || (exclusive_ && hr == AUDCLNT_E_BUFFER_ERROR)) {
-				if (now_ms() - taken_at > 2000) {
-					fail("the device stopped taking audio (was it unplugged or switched off?)");
-					break;
-				}
-				continue;
-			}
+			// this time, as Microsoft's documentation allows: the next time, but not for ever (`takes`).
+			if (hr == AUDCLNT_E_BUFFER_TOO_LARGE || (exclusive_ && hr == AUDCLNT_E_BUFFER_ERROR)) continue;
 			if (FAILED(hr)) {
 				// Gone, or (shared) its format was changed in Windows' settings: reopening may help there.
 				fail(hr_words(hr), worth_reopening(hr));
@@ -1262,7 +1267,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 				fail(hr_words(released), worth_reopening(released));
 				break;
 			}
-			taken_at = now_ms();
+			++buffers;
 			if (instead) {
 				// It plays this way: from now on it is opened so at once.
 				instead = false;
@@ -1271,7 +1276,7 @@ void WasapiOutput::run(std::shared_ptr<OpenRequest> request) {
 			}
 		}
 		const int64_t delay = measure();
-		last_fed_ms_.store(now_ms());
+		if (n > 0) last_fed_ms_.store(now_ms());
 		// The facts for the path line, with the device's buffer just filled (asking Windows about
 		// other programs can take a few milliseconds).
 		if (now_ms() - facts_at >= 500) {
@@ -1397,8 +1402,7 @@ void WasapiOutput::convert(const uint8_t* in, size_t bytes) {
 }
 
 bool WasapiOutput::push(const uint8_t* data, size_t bytes, const std::atomic<bool>& abort) {
-	int64_t last_seen = last_fed_ms_.load();
-	int stalled_rounds = 0;
+	StallWatch feeds;
 	while (bytes > 0) {
 		if (abort.load() || failed_.load()) return false;
 		const uint64_t w = wpos_.load(std::memory_order_relaxed);
@@ -1408,12 +1412,7 @@ bool WasapiOutput::push(const uint8_t* data, size_t bytes, const std::atomic<boo
 		space -= space % stride_;
 		if (space == 0) {
 			// Full, and the device has taken nothing for eight seconds while it should: it hangs.
-			// (Rounds are counted, not time, so that a stopped and continued program is not taken for that.)
-			const int64_t seen = last_fed_ms_.load();
-			if (paused_ || seen != last_seen) {
-				last_seen = seen;
-				stalled_rounds = 0;
-			} else if (++stalled_rounds > 1600) {
+			if (feeds.stalled(!paused_, (uint64_t)last_fed_ms_.load(), now_ms(), 8000)) {
 				fail("the output stopped taking audio (was the device unplugged or switched off?)");
 				return false;
 			}
@@ -1537,7 +1536,7 @@ OutputPath WasapiOutput::path() const {
 		f.own_shaped = volume_.working_shaped();
 		f.own_reduces = volume_.reducing();
 	}
-	return describe_path(f, exclusive_ ? (f.hardware ? "exclusive: nothing of Windows' in between" : "") : "through Windows' audio engine, shared");
+	return describe_path(f, !exclusive_ ? fact(Phrase::WindowsShared) : f.hardware ? fact(Phrase::WindowsExclusive) : Fact());
 }
 
 std::vector<DeviceCaps> list_wasapi_outputs(bool exclusive, std::string* why) {

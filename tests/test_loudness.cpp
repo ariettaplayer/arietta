@@ -151,6 +151,20 @@ TEST(Loudness, ChannelsSilenceAndShortPieces) {
 	Signal with_lfe(48000, {Channel::FL, Channel::FR, Channel::LFE});
 	with_lfe.sine(5, {-23, -23, 0});
 	EXPECT_NEAR(with_lfe.meter.integrated(), -23.0, 0.1);
+	// Of 7.1 the loudspeakers beside the listener count more, those behind like the front; in 5.1 the only pair does.
+	const auto one_of = [](std::vector<Channel> speakers, Channel which) {
+		std::vector<double> levels;
+		for (const Channel c : speakers) levels.push_back(c == which ? -20 : -300);
+		Signal s(48000, speakers);
+		s.sine(5, levels);
+		return s.meter.integrated();
+	};
+	const std::vector<Channel> seven = {Channel::FL, Channel::FR, Channel::FC, Channel::LFE, Channel::BL, Channel::BR, Channel::SL, Channel::SR};
+	const std::vector<Channel> five = {Channel::FL, Channel::FR, Channel::FC, Channel::LFE, Channel::BL, Channel::BR};
+	const double front = one_of(seven, Channel::FL);
+	EXPECT_NEAR(one_of(seven, Channel::SL) - front, 1.5, 0.02);
+	EXPECT_NEAR(one_of(seven, Channel::BL) - front, 0.0, 0.02);
+	EXPECT_NEAR(one_of(five, Channel::BL) - front, 1.5, 0.02);
 	// Channels the file does not name count like front channels.
 	Signal unnamed(48000, {Channel::Unknown, Channel::Unknown});
 	unnamed.sine(5, {-23, -23});

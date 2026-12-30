@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 
 #include "engine/sacd_text.h"
 
@@ -28,9 +29,11 @@ bool read_whole(const std::string& path, std::string& out) {
 	if (!f) return false;
 	char buffer[65536];
 	size_t n;
-	while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0 && out.size() < (4u << 20)) out.append(buffer, n);
+	// (Of a sheet that is cut off, by a fault or for its length, the last track of each file would run to its end.)
+	while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0 && out.size() <= (4u << 20)) out.append(buffer, n);
+	const bool whole = std::ferror(f) == 0 && out.size() <= (4u << 20);
 	std::fclose(f);
-	return true;
+	return whole;
 }
 
 std::string upper(std::string s) {
@@ -298,43 +301,69 @@ std::string as_written(const std::string& file) {
 #endif
 }
 
-std::string there_or_alike(const std::string& file) {
+// What lies in the folders a sheet's files are looked for in, each folder gone through once: a sheet
+// is read under every code page there is where its files are not found, and one left over in a
+// folder of thousands of files had the folder gone through hundreds of times for each of them.
+class Folders {
+public:
+	struct File {
+		std::string path, name, stem, ending;      // the last three in small letters
+	};
+	const std::vector<File>& in(const fs::path& folder) {
+		const auto [at, fresh] = folders_.try_emplace(folder.generic_string());
+		if (fresh) {
+			std::error_code ec;
+			for (fs::directory_iterator it(folder, ec), none; !ec && it != none; it.increment(ec)) {
+				std::string text;
+				if (!listed_name(it->path(), text)) continue;
+				const fs::path there = it->path();
+				at->second.push_back({there.generic_string(), low(there.filename().generic_string()), low(there.stem().generic_string()), low(there.extension().generic_string())});
+			}
+		}
+		return at->second;
+	}
+	static std::string low(std::string text) {
+		for (char& c : text) c = (char)std::tolower((unsigned char)c);
+		return text;
+	}
+
+private:
+	std::map<std::string, std::vector<File>> folders_;
+};
+
+std::string there_or_alike(const std::string& file, Folders& folders) {
 	static const char* const kEndings[] = {".flac", ".wv", ".ape", ".m4a", ".tta", ".tak", ".wav", ".aiff", ".aif", ".dsf", ".dff", ".ogg", ".opus", ".mp3"};
 	std::error_code ec;
 	if (fs::exists(file, ec)) return as_written(file);
 	const fs::path wanted(file);
+	const std::vector<Folders::File>& there = folders.in(wanted.parent_path());
 	for (const char* ending : kEndings) {
 		fs::path other = wanted;
 		other.replace_extension(ending);
-		if (fs::exists(other, ec)) return as_written(other.generic_string());
+		const std::string path = other.generic_string();
+		if (std::any_of(there.begin(), there.end(), [&](const Folders::File& f) { return f.path == path; })) return path;
 	}
-	const auto low = [](std::string text) {
-		for (char& c : text) c = (char)std::tolower((unsigned char)c);
-		return text;
-	};
-	const std::string name = low(wanted.filename().generic_string()), stem = low(wanted.stem().generic_string());
-	std::vector<std::string> by_name, by_stem;
-	for (fs::directory_iterator it(wanted.parent_path(), ec), none; !ec && it != none; it.increment(ec)) {
-		std::string text;
-		if (!listed_name(it->path(), text)) continue;
-		const fs::path there = it->path();
-		if (low(there.filename().generic_string()) == name) {
-			by_name.push_back(there.generic_string());
-		} else if (low(there.stem().generic_string()) == stem) {
-			const std::string ending = low(there.extension().generic_string());
-			for (const char* known : kEndings)
-				if (ending == known) by_stem.push_back(there.generic_string());
+	const std::string name = Folders::low(wanted.filename().generic_string()), stem = Folders::low(wanted.stem().generic_string());
+	const Folders::File *by_name = nullptr, *by_stem = nullptr;
+	int names = 0, stems = 0;
+	for (const Folders::File& f : there) {
+		if (f.name == name) {
+			by_name = &f;
+			++names;
+		} else if (f.stem == stem && std::any_of(std::begin(kEndings), std::end(kEndings), [&](const char* known) { return f.ending == known; })) {
+			by_stem = &f;
+			++stems;
 		}
 	}
-	if (by_name.size() == 1) return by_name[0];
-	if (by_name.empty() && by_stem.size() == 1) return by_stem[0];
+	if (names == 1) return by_name->path;
+	if (names == 0 && stems == 1) return by_stem->path;
 	return file;
 }
 
 }  // namespace
 
 namespace {
-bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet& sheet, const std::string& only_file);
+bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet& sheet, const std::string& only_file, Folders& folders);
 }
 
 bool parse_cue(std::string all, const std::string& folder_name, CueSheet& sheet, const std::string& only_file) {
@@ -343,25 +372,27 @@ bool parse_cue(std::string all, const std::string& folder_name, CueSheet& sheet,
 	// its files included, which is how the files are named on a disk of today. Where it is
 	// in doubt what a sheet is written in, the reading under which its files are there is
 	// the right one.
+	Folders folders;
 	const std::string text = text_to_utf8(all, [&](const std::string& reading) {
 		std::vector<std::string> files;
 		CueSheet read;
-		if (only_file.empty() && parse_utf8(reading, folder_name, read, only_file))
+		if (only_file.empty() && parse_utf8(reading, folder_name, read, only_file, folders))
 			for (const CueTrack& track : read.tracks)
 				if (files.empty() || files.back() != track.file) files.push_back(track.file);
 		return files;
 	});
-	return parse_utf8(text, folder_name, sheet, only_file);
+	return parse_utf8(text, folder_name, sheet, only_file, folders);
 }
 
 namespace {
 
-bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet& sheet, const std::string& only_file) {
+bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet& sheet, const std::string& only_file, Folders& folders) {
 	sheet = CueSheet{};
 	const fs::path folder(folder_name);
-	std::string file;
+	std::string file, beside;
 	std::vector<std::string> named;                // the files the sheet names, as it writes them
 	CueTrack* track = nullptr;
+	bool in_tracks = false;                        // a track has been named: what follows is a track's, also a data track's
 	size_t pos = 0;
 	while (pos <= all.size()) {
 		size_t end = all.find_first_of("\r\n", pos);
@@ -375,6 +406,7 @@ bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet
 			const std::string what = upper(word(line, at));
 			if (what == "DATE") sheet.date = clean_disc_text(rest(line, at));
 			else if (what == "GENRE") sheet.genre = clean_disc_text(rest(line, at));
+			else if (what == "DISCNUMBER" || what == "TOTALDISCS") (what == "DISCNUMBER" ? sheet.disc : sheet.discs) = std::clamp(std::atoi(word(line, at).c_str()), 0, 999);
 		} else if (command == "FILE") {
 			// The name runs to the last word of the line, which says what kind of file it is.
 			std::string name = rest(line, at);
@@ -391,13 +423,24 @@ bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet
 			// Beside the sheet, wherever the sheet says it was made; a path from the top of this
 			// disk where it leads to a file (on Windows "C:/Music/..." is that, though it may
 			// have been written on another computer: then the file beside the sheet).
-			const std::string beside = there_or_alike((folder / as_named.filename()).generic_string());
-			std::string named_place = beside;
+			std::string named_place;
+			// (A set's sheet lies above the folders of its discs: FILE "CD1\01 One.flac". Below the sheet's
+			// folder only.)
+			if (const fs::path below = as_named.lexically_normal(); as_named.is_relative() && below.has_parent_path() && !below.has_root_path() && *below.begin() != "..") {
+				std::error_code ec;
+				const std::string there = there_or_alike((folder / below).generic_string(), folders);
+				if (fs::exists(there, ec)) named_place = there;
+			}
+			if (named_place.empty()) named_place = there_or_alike((folder / as_named.filename()).generic_string(), folders);
 			// (Never a name of another computer than the sheet's: on Windows looking it up signs in there.)
+			beside.clear();
 			if (as_named.is_absolute() && !names_another_computer(name, folder_name)) {
 				std::error_code ec;
-				const std::string there = there_or_alike(as_named.generic_string());
-				if (fs::exists(there, ec)) named_place = there;
+				const std::string there = there_or_alike(as_named.generic_string(), folders);
+				if (fs::exists(there, ec)) {
+					if (there != named_place && fs::exists(named_place, ec)) beside = named_place;
+					named_place = there;
+				}
 			}
 			file = !only_file.empty() ? only_file : named_place;
 			// A track that has been named and has not begun yet begins in this file. That is the
@@ -412,16 +455,18 @@ bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet
 			const std::string number = word(line, at);
 			const std::string kind = upper(word(line, at));
 			track = nullptr;
+			in_tracks = true;
 			if (kind != "AUDIO" || file.empty()) continue;
 			sheet.tracks.emplace_back();
 			track = &sheet.tracks.back();
 			track->number = std::atoi(number.c_str());
 			track->file = file;
+			track->beside = beside;
 			track->from = -1;
 		} else if (command == "TITLE") {
-			(track ? track->title : sheet.title) = clean_disc_text(rest(line, at));
+			if (track || !in_tracks) (track ? track->title : sheet.title) = clean_disc_text(rest(line, at));
 		} else if (command == "PERFORMER") {
-			(track ? track->performer : sheet.performer) = clean_disc_text(rest(line, at));
+			if (track || !in_tracks) (track ? track->performer : sheet.performer) = clean_disc_text(rest(line, at));
 		} else if (command == "FLAGS" && track) {
 			for (std::string flag = upper(word(line, at)); !flag.empty(); flag = upper(word(line, at)))
 				if (flag == "PRE") track->preemphasis = true;
@@ -433,6 +478,7 @@ bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet
 			if (index == 1 && time >= 0 && track->from < 0) {
 				track->from = time;
 				track->file = file;                        // where it begins is the file it is in
+				track->beside = beside;
 			}
 		}
 	}
@@ -445,41 +491,92 @@ bool parse_utf8(const std::string& all, const std::string& folder_name, CueSheet
 	// A file that holds one track is that track, all of it: where the sheet says the track
 	// begins a little into its file, that is the pause before it, which a ripper may put
 	// there, and which is part of the disc as it plays.
-	for (size_t i = 0; i < sheet.tracks.size(); ++i) {
-		const bool alone = (i == 0 || sheet.tracks[i - 1].file != sheet.tracks[i].file) && (i + 1 == sheet.tracks.size() || sheet.tracks[i + 1].file != sheet.tracks[i].file);
-		if (alone) sheet.tracks[i].from = 0;
+	std::map<std::string, std::vector<double>> starts;      // in each file (a sheet may come back to one it has left)
+	for (const CueTrack& t : sheet.tracks) starts[t.file].push_back(t.from);
+	for (auto& [name, all_starts] : starts) std::sort(all_starts.begin(), all_starts.end());
+	for (CueTrack& t : sheet.tracks) {
+		const std::vector<double>& all_starts = starts[t.file];
+		if (all_starts.size() == 1) t.from = 0;
+		else if (const auto next = std::upper_bound(all_starts.begin(), all_starts.end(), t.from); next != all_starts.end()) t.to = *next;
 	}
-	for (size_t i = 0; i + 1 < sheet.tracks.size(); ++i)
-		if (sheet.tracks[i + 1].file == sheet.tracks[i].file && sheet.tracks[i + 1].from > sheet.tracks[i].from) sheet.tracks[i].to = sheet.tracks[i + 1].from;
 	return !sheet.tracks.empty();
 }
 
 }  // namespace
 
-std::string cue_beside(const std::string& audio_path) {
-	const fs::path audio(audio_path);
+bool in_file(const CueTrack& track, const std::string& audio_path) {
+	const auto same = [&](const std::string& named) {
+		if (named.empty()) return false;
+		if (named == audio_path) return true;
+		const fs::path a(named), b(audio_path);
+		if (a.lexically_normal() == b.lexically_normal()) return true;
+		// (Spelt otherwise, or come to by a link: asked only where the names are alike.)
+		if (Folders::low(a.filename().generic_string()) != Folders::low(b.filename().generic_string())) return false;
+		std::error_code ec;
+		return fs::equivalent(a, b, ec) && !ec;
+	};
+	return same(track.file) || same(track.beside);
+}
+
+namespace {
+
+using SheetAsked = std::function<bool(const std::string& cue_path, const CueSheet& sheet)>;
+
+bool ask_sheet(const fs::path& cue, const std::string& audio_path, const SheetAsked& is_it) {
+	CueSheet sheet;
+	const std::string path = cue.generic_string();
+	return read_cue(path, sheet) && std::any_of(sheet.tracks.begin(), sheet.tracks.end(), [&](const CueTrack& t) { return in_file(t, audio_path); }) && is_it(path, sheet);
+}
+
+// The sheet called like the file.
+bool own_sheet(const std::string& audio_path, const SheetAsked& is_it) {
 	std::error_code ec;
-	for (const fs::path& candidate : {fs::path(audio).replace_extension(".cue"), fs::path(audio_path + ".cue")})
-		if (fs::is_regular_file(candidate, ec)) return candidate.generic_string();
-	// A sheet under another name that names this file, if it is the only such one.
-	std::string found;
-	int sheets = 0;
-	for (fs::directory_iterator it(audio.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+	for (const fs::path& candidate : {fs::path(audio_path).replace_extension(".cue"), fs::path(audio_path + ".cue")})
+		if (fs::is_regular_file(candidate, ec) && ask_sheet(candidate, audio_path, is_it)) return true;
+	return false;
+}
+
+// The sheets in a folder that have a track in this file, by their names. `most`: names of the folder looked at (0: all).
+bool sheets_in(const fs::path& folder, const std::string& audio_path, size_t most, const SheetAsked& is_it) {
+	constexpr size_t kMostSheets = 16;     // of a folder are read
+	std::vector<fs::path> sheets;
+	size_t names = 0;
+	std::error_code ec;
+	for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+		if (most > 0 && ++names > most) return false;
 		std::string text;
 		if (!listed_name(it->path(), text)) continue;
 		std::string ending = it->path().extension().generic_string();
 		for (char& c : ending) c = (char)std::tolower((unsigned char)c);
-		if (ending != ".cue" || ++sheets > 16) continue;
-		CueSheet sheet;
-		if (!read_cue(it->path().generic_string(), sheet)) continue;
-		for (const CueTrack& t : sheet.tracks)
-			if (fs::path(t.file).filename() == audio.filename()) {
-				if (!found.empty() && found != it->path().generic_string()) return {};
-				found = it->path().generic_string();
-				break;
-			}
+		if (ending == ".cue") sheets.push_back(it->path());
 	}
+	std::sort(sheets.begin(), sheets.end());
+	if (sheets.size() > kMostSheets) sheets.resize(kMostSheets);
+	return std::any_of(sheets.begin(), sheets.end(), [&](const fs::path& cue) { return ask_sheet(cue, audio_path, is_it); });
+}
+
+}  // namespace
+
+std::string cue_beside(const std::string& audio_path) {
+	std::string found;
+	const auto take = [&](const std::string& cue, const CueSheet&) {
+		const bool another = !found.empty();
+		found = another ? std::string() : cue;
+		return another;
+	};
+	if (own_sheet(audio_path, [&](const std::string& cue, const CueSheet&) { found = cue; return true; })) return found;
+	// A sheet under another name that names this file, if it is the only such one.
+	sheets_in(fs::path(audio_path).parent_path(), audio_path, 0, take);
 	return found;
+}
+
+bool any_cue_about(const std::string& audio_path, const std::function<bool(const CueSheet&)>& is_it) {
+	const SheetAsked ask = [&](const std::string&, const CueSheet& sheet) { return is_it(sheet); };
+	const fs::path folder = fs::path(audio_path).parent_path();
+	if (own_sheet(audio_path, ask) || sheets_in(folder, audio_path, 0, ask)) return true;
+	// (A folder of thousands is a whole collection's, not a set's: it is not gone through for each song played.)
+	constexpr size_t kMostNames = 1000;
+	return folder.has_parent_path() && folder.has_filename() && sheets_in(folder.parent_path(), audio_path, kMostNames, ask);
 }
 
 std::vector<TrackRef> cue_tracks(const std::string& cue_path) {
@@ -487,18 +584,14 @@ std::vector<TrackRef> cue_tracks(const std::string& cue_path) {
 	CueSheet sheet;
 	if (!read_cue(cue_path, sheet)) return out;
 	// Counted per file, as the library counts the tracks of a file.
-	std::string file;
-	int in_file = 0;
+	std::map<std::string, int> counted;
 	for (const CueTrack& t : sheet.tracks) {
-		if (t.file != file) {
-			file = t.file;
-			in_file = 0;
-		}
 		TrackRef ref;
 		ref.path = t.file;
-		ref.subtrack = in_file++;
+		ref.subtrack = counted[t.file]++;
 		ref.from = t.from;
 		ref.to = t.to;
+		ref.sheet = cue_path;
 		out.push_back(std::move(ref));
 	}
 	return out;

@@ -7,9 +7,14 @@
 
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <random>
+#include <regex>
+#include <string>
 #include <thread>
 
 #include "engine/pcm_to_dsd.h"
@@ -72,6 +77,30 @@ std::vector<uint8_t> bytes_of(const std::vector<float>& v) {
 
 }  // namespace
 
+// Every output of the app plays inside this one, so whatever an output can be asked or told has to be handed on: what is
+// not answers for an output that has nothing to say. (Found 2026-12-28: `another_form` was not, and in the app alone a player on
+// the network was given up after three of the forms there are for it. The tests played to it without the tap.)
+TEST(TapOutput, HandsOnEverythingAnOutputHas) {
+	const std::filesystem::path engine = std::filesystem::path(__FILE__).parent_path().parent_path() / "src" / "engine";
+	const auto text_of = [&](const char* name) {
+		std::ifstream file(engine / name);
+		return std::string(std::istreambuf_iterator<char>(file), {});
+	};
+	const std::string output = text_of("output.h"), tap = text_of("tap.h");
+	if (output.empty() || tap.empty()) GTEST_SKIP() << "the sources are not here";
+	const std::regex call("\n\tvirtual [^\n(]*?(\\w+)\\(");
+	int calls = 0;
+	const size_t from = output.find("class Output {");
+	ASSERT_NE(from, std::string::npos);
+	for (std::sregex_iterator one(output.begin() + (long)from, output.end(), call), end; one != end; ++one) {
+		const std::string name = (*one)[1];
+		if (name == "Output") continue;                          // (its destructor)
+		++calls;
+		EXPECT_TRUE(std::regex_search(tap, std::regex("\\b" + name + "\\([^)]*\\)[^;{]*override"))) << name << " is not handed on";
+	}
+	EXPECT_GT(calls, 30);
+}
+
 TEST(Halver, KeepsWhatIsBelowAndLetsNothingFoldDown) {
 	const double rate = 88200, keep = 20000;
 	const size_t n = 88200;
@@ -128,6 +157,73 @@ TEST(TapFeed, TheRateItLooksWith) {
 	EXPECT_EQ(TapFeed::rate_for(dsd(3072000, 2)), 48000);
 	EXPECT_EQ(TapFeed::rate_for(pcm(0, 2, PcmFormat::S16)), 0);
 	EXPECT_EQ(TapFeed::rate_for(pcm(44100, 0, PcmFormat::S16)), 0);
+}
+
+// The copy with what lies above 20 kHz: from 64 kHz up, and of DSD.
+TEST(TapFeed, TheWideCopyHasWhatLiesAboveTwentyKilohertz) {
+	for (uint32_t rate : {22050u, 32000u, 44100u, 48000u, 50000u}) EXPECT_EQ(TapFeed::wide_rate_for(pcm(rate, 2, PcmFormat::S32)), 0) << rate;
+	EXPECT_EQ(TapFeed::wide_rate_for(pcm(64000, 2, PcmFormat::S32)), 64000);
+	for (uint32_t rate : {88200u, 176400u, 352800u, 705600u}) EXPECT_EQ(TapFeed::wide_rate_for(pcm(rate, 2, PcmFormat::S32)), 88200) << rate;
+	for (uint32_t rate : {96000u, 192000u, 384000u, 768000u}) EXPECT_EQ(TapFeed::wide_rate_for(pcm(rate, 2, PcmFormat::S32)), 96000) << rate;
+	for (uint32_t rate : {2822400u, 5644800u, 22579200u}) EXPECT_EQ(TapFeed::wide_rate_for(dsd(rate, 2)), 88200) << rate;
+	EXPECT_EQ(TapFeed::wide_rate_for(dsd(3072000, 2)), 96000);
+	EXPECT_EQ(TapFeed::wide_rate_for(pcm(0, 2, PcmFormat::S32)), 0);
+
+	// 39 kHz on the left, 1 kHz on the right, whole in the wide copy and at their time; in the first one only the second.
+	for (uint32_t rate : {88200u, 96000u, 192000u, 352800u}) {
+		SCOPED_TRACE(rate);
+		TapFeed feed(pcm(rate, 2, PcmFormat::F32));
+		const size_t n = rate / 2;
+		std::vector<float> in(2 * n);
+		for (size_t i = 0; i < n; ++i) {
+			in[2 * i] = (float)(0.5 * std::sin(2 * kPi * 39000 * (double)i / rate));
+			in[2 * i + 1] = (float)(0.5 * std::sin(2 * kPi * 1000 * (double)i / rate));
+		}
+		const std::vector<uint8_t> bytes = bytes_of(in);
+		std::vector<float> l, r, wl, wr;
+		ragged(n, 11, [&](size_t at, size_t count) { feed.run(bytes.data() + at * 8, count * 8, l, r, &wl, &wr); });
+		ASSERT_EQ(wl.size(), (size_t)((double)n * feed.wide_rate() / rate));
+		ASSERT_EQ(wl.size(), wr.size());
+		ASSERT_NEAR((double)l.size(), (double)n * feed.rate() / rate, 1);
+		double worst = 0, low = 0;
+		for (size_t m = 2000; m < wl.size(); ++m) {
+			const double t = (double)m / feed.wide_rate() - feed.wide_delay_seconds();
+			worst = std::max({worst, std::abs(wl[m] - 0.5 * std::sin(2 * kPi * 39000 * t)), std::abs(wr[m] - 0.5 * std::sin(2 * kPi * 1000 * t))});
+		}
+		for (size_t m = 2000; m < l.size(); ++m) {
+			const double t = (double)m / feed.rate() - feed.delay_seconds();
+			low = std::max({low, (double)std::abs(l[m]), std::abs(r[m] - 0.5 * std::sin(2 * kPi * 1000 * t))});
+		}
+		EXPECT_LT(worst, 1e-3);
+		EXPECT_LT(low, 1e-3);
+	}
+}
+
+// Both copies are read at the moment that is heard; where there is no wide one, it is the first again.
+TEST(Tap, BothCopiesAreAtTheSameMoment) {
+	for (const AudioFormat& fmt : {pcm(48000, 2, PcmFormat::F32), pcm(192000, 2, PcmFormat::F32)}) {
+		SCOPED_TRACE(fmt.rate);
+		Tap tap;
+		tap.want(true);
+		double played = 0.5;
+		tap.begin(&tap, fmt, [&] { return played; });
+		std::vector<float> in(2 * fmt.rate);
+		for (size_t i = 0; i < fmt.rate; ++i) in[2 * i] = (float)(0.5 * std::sin(2 * kPi * 440 * (double)i / fmt.rate));
+		tap.put(&tap, bytes_of(in).data(), in.size() * 4, 0);
+		const TapMoment m = tap.moment(1);
+		EXPECT_EQ(m.rate, 48000);
+		EXPECT_EQ(m.wide_rate, fmt.rate == 48000 ? 48000 : 96000);
+		const auto at = [&](bool wide) {
+			const double rate = wide ? m.wide_rate : m.rate, place = wide ? m.wide_heard : m.heard;
+			const auto k = (int64_t)std::floor(place);
+			float l[2], r[2];
+			EXPECT_TRUE(wide ? tap.read_wide(m.stretch, k, 2, l, r) : tap.read(m.stretch, k, 2, l, r)) << rate;
+			return l[0] + (l[1] - l[0]) * (place - (double)k);
+		};
+		EXPECT_NEAR(at(false), 0.5 * std::sin(2 * kPi * 440 * played), 1e-3);
+		EXPECT_NEAR(at(true), 0.5 * std::sin(2 * kPi * 440 * played), 1e-3);
+		tap.end(&tap);
+	}
 }
 
 TEST(TapFeed, PcmAsItIsWhereItNeedsNoBringingDown) {

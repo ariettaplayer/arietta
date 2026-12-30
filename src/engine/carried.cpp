@@ -236,6 +236,11 @@ public:
 
 	size_t read(uint8_t* dst, size_t max_bytes) override {
 		max_bytes -= max_bytes % format_.frame_bytes();
+		// What was given is let go of: an album in one file, all of it kept, came to a gigabyte.
+		if (at_ > 0) {
+			pending_.erase(pending_.begin(), pending_.begin() + (ptrdiff_t)at_);
+			at_ = 0;
+		}
 		while (pending_.size() - at_ < max_bytes && !ended_) more();
 		const size_t n = std::min(max_bytes, pending_.size() - at_);
 		std::memcpy(dst, pending_.data() + at_, n);

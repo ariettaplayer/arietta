@@ -9,6 +9,7 @@
 #include <chrono>
 #include <fstream>
 #include <mutex>
+#include <random>
 #include <thread>
 
 #include "engine/player.h"
@@ -16,6 +17,8 @@
 #include "engine/server_track.h"
 #include "fake_output.h"
 #include "fake_station.h"
+#include "mp2_tone.h"
+#include "ogg_flac.h"
 #include "test_files.h"
 
 extern "C" {
@@ -298,6 +301,107 @@ TEST(Radio, AStationThatDropsTheConnectionIsReachedAgain) {
 	EXPECT_EQ(rig.out->streams.size(), 1u);   // one stream: the output was not opened again
 }
 
+// A station that sends Ogg names each song at the beginning of a stream of its own; and what is sent without
+// a word of its length, and begins again as it began when it is asked for again, is a file and has an end.
+TEST(Radio, SongsNamedInOggAndAFileWithoutALength) {
+	QuickStations quick;
+	const auto song = [](unsigned seed, const char* title) {
+		std::mt19937 noise(seed);
+		std::vector<int16_t> pcm(44100 * 3 * 2);
+		for (int16_t& s : pcm) s = (int16_t)(noise() % 3000);
+		return test_files::ogg_flac(pcm, 44100, title, "Somebody");
+	};
+	fake::StationOptions o;
+	o.file = song(1, "First");
+	if (o.file.empty()) GTEST_SKIP() << "this FFmpeg writes no FLAC in Ogg";
+	const test_files::Bytes second = song(2, "Second");
+	o.file.insert(o.file.end(), second.begin(), second.end());
+	o.file_type = "audio/ogg";
+	o.no_length = true;
+	fake::Station station(o);
+	const std::unique_ptr<Source> src = open_source({station.url()});
+	EXPECT_EQ(src->info().title, "First");
+	std::vector<uint8_t> piece(44100);
+	uint64_t frames = 0;
+	std::vector<std::pair<uint64_t, std::string>> names;
+	const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (std::chrono::steady_clock::now() < until) {
+		const size_t n = src->read(piece.data(), piece.size());
+		if (n == 0 && !src->waiting()) break;
+		frames += n / src->format().frame_bytes();
+		if (TrackInfo to; src->retitled(to)) names.emplace_back(frames, to.artist + " - " + to.title);
+	}
+	EXPECT_EQ(frames, 44100u * 6);                             // once, and no more
+	EXPECT_EQ(station.connections(), 2);
+	// (FFmpeg 7 and 8.0 do not hand on what a later stream of FLAC in Ogg says of itself.)
+	if (names.empty() && avformat_version() < AV_VERSION_INT(63, 0, 0)) {
+		std::printf("FFmpeg %s names no later song in Ogg\n", av_version_info());
+	} else {
+		ASSERT_GE(names.size(), 1u);
+		EXPECT_EQ(names.back().second, "Somebody - Second");
+		EXPECT_NEAR((double)names.back().first, 44100 * 3, 44100 * 0.4);
+	}
+	// A song of the listener's own server: its end is its end, without asking again.
+	fake::Station server(o);
+	const std::unique_ptr<Source> its = open_station(server.url(), true);
+	frames = 0;
+	for (;;) {
+		const size_t n = its->read(piece.data(), piece.size());
+		if (n == 0 && !its->waiting()) break;
+		frames += n / its->format().frame_bytes();
+	}
+	EXPECT_EQ(frames, 44100u * 6);
+	EXPECT_EQ(server.connections(), 1);
+}
+
+// What is sent without a length and begins with silence is known again by the sound behind it, and by how long the silence
+// was; until 2026-12-26 two seconds of it were enough for the file to begin again for ever.
+TEST(Radio, AFileWithoutALengthThatBeginsWithSilenceHasAnEnd) {
+	QuickStations quick;
+	const uint32_t rate = 8000;
+	const auto made = [&](double silence, double sound, unsigned seed) {
+		std::mt19937 noise(seed);
+		test_files::Bytes pcm((size_t)(silence * rate) * 4, 0);
+		for (size_t i = 0; i < (size_t)(sound * rate) * 4; ++i) pcm.push_back((uint8_t)(noise() % 200 + 1));
+		return pcm;
+	};
+	const auto heard = [&](const test_files::Bytes& first, const test_files::Bytes& then, int& connections, size_t most) {
+		fake::StationOptions o;
+		o.file = test_files::wav(2, rate, 16, first);
+		if (!then.empty()) o.file_on_return = test_files::wav(2, rate, 16, then);
+		o.file_type = "audio/wav";
+		o.no_length = true;
+		fake::Station station(o);
+		const std::unique_ptr<Source> src = open_source({station.url()});
+		test_files::Bytes all, piece(16000);
+		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+		while (std::chrono::steady_clock::now() < until && all.size() < most) {
+			const size_t n = src->read(piece.data(), piece.size());
+			if (n == 0 && !src->waiting()) break;
+			all.insert(all.end(), piece.begin(), piece.begin() + (ptrdiff_t)n);
+		}
+		connections = station.connections();
+		return all;
+	};
+	for (const auto& [silence, sound] : {std::pair{0.0, 3.0}, {2.5, 3.0}, {6.0, 3.0}, {2.5, 0.5}, {0.4, 0.3}, {5.0, 0.0}, {65.0, 3.0}}) {
+		SCOPED_TRACE(std::to_string(silence) + " s of silence, " + std::to_string(sound) + " s of sound");
+		const test_files::Bytes file = made(silence, sound, 5);
+		int connections = 0;
+		EXPECT_TRUE(heard(file, {}, connections, 3 * file.size()) == file);
+		EXPECT_EQ(connections, 2);
+	}
+	// A station that comes back with as much silence and another sound, or with another length of silence, goes on.
+	const test_files::Bytes first = made(2.5, 3, 5);
+	for (const test_files::Bytes& then : {made(2.5, 3, 6), made(2.0, 3, 5), made(3.5, 3, 5), made(4, 0, 5)}) {
+		SCOPED_TRACE(then.size());
+		test_files::Bytes both = first;
+		both.insert(both.end(), then.begin(), then.end());
+		int connections = 0;
+		const test_files::Bytes all = heard(first, then, connections, both.size());
+		EXPECT_TRUE(all.size() >= both.size() && std::equal(both.begin(), both.end(), all.begin())) << all.size() << " for " << both.size();
+	}
+}
+
 // A station that comes back at another rate (some change it between programmes): the entry is
 // opened again as the station is now, in a stream of the new rate, and the queue does not move
 // on. Until 2026-12-06 the station ended there with "play it again to hear it".
@@ -525,6 +629,26 @@ TEST(Radio, AFileOnAWebServerThatBreaksOffGoesOnWhereItWas) {
 	}
 }
 
+// And where it breaks off again before it has come to the place it had got to: not the file's end either.
+TEST(Radio, AFileOnAWebServerThatBreaksOffTwiceGoesOnWhereItWas) {
+	QuickStations quick;
+	fake::StationOptions o;
+	o.length = 96000;
+	o.ranges = false;
+	o.drop_after = 40000;
+	o.drop_after_return = 20000;
+	o.drops = 2;
+	fake::Station station(o);
+	Rig rig;
+	rig.run({station.url()});
+	ASSERT_TRUE(rig.until([&] { return rig.done.load(); }));
+	const std::vector<int32_t> heard = rig.heard();
+	EXPECT_EQ(heard.size(), 96000u);
+	EXPECT_TRUE(jumps_in(heard).empty());
+	EXPECT_GE(station.connections(), 3);
+	EXPECT_TRUE(rig.errors_now().empty());
+}
+
 // A DSF file on a web server (a server of one's own hands its files out as they are): it plays as
 // DSD, every byte, and can be jumped in, where FFmpeg gives DSD as DSD; an older FFmpeg makes PCM
 // of it, which plays as long. Until 2026-12-09 anything but PCM from the network was refused.
@@ -629,6 +753,7 @@ TEST(Radio, AServersAddressIsNeverInWhatIsSaid) {
 	QuickStations quick;
 	fake::StationOptions o;
 	o.drop_after = 24000;
+	o.length = 96000;
 	o.empty_on_return = true;
 	fake::Station station(o);
 	set_server_addresses([&](const std::string&, const std::string&) -> std::string {
@@ -657,4 +782,149 @@ TEST(Radio, OnlyTheWebIsFollowed) {
 	EXPECT_EQ(rig.heard_frames(), 0u);
 	ASSERT_EQ(rig.errors_now().size(), 1u);
 	EXPECT_NE(rig.errors_now()[0].find("could not be reached"), std::string::npos) << rig.errors_now()[0];
+}
+
+// A second and a half of one kind of MPEG audio (58 frames of 1152 samples at 44.1 kHz, one channel), then of another.
+static test_files::Bytes changes_its_kind() {
+	test_files::Bytes a = test_files::mp2_tone(44100, 1, 1.5, 440);
+	const test_files::Bytes b = test_files::mp2_tone(48000, 2, 1.5, 1000);
+	a.insert(a.end(), b.begin(), b.end());
+	return a;
+}
+
+// A song on a server that changes its kind of audio part way (a recording of a broadcast): it is played up to there,
+// and why it ends is said. It was fetched again from there four times a second for ever, in silence: each time it was
+// reached, as if that were a station that had come back.
+TEST(Radio, ASongThatChangesItsKindOfAudioPartWayEndsThereAndSaysWhy) {
+	const test_files::Bytes both = changes_its_kind();
+	if (both.empty()) GTEST_SKIP() << "this FFmpeg has no MPEG audio Layer II encoder";
+	for (const bool ranges : {true, false}) {
+		SCOPED_TRACE(ranges ? "the server takes ranges" : "the server takes no ranges");
+		QuickStations quick;
+		fake::StationOptions o;
+		o.file = both;
+		o.file_type = "audio/mpeg";
+		o.ranges = ranges;
+		fake::Station station(o);
+		Rig rig;
+		rig.run({station.url()});
+		EXPECT_TRUE(rig.until([&] { return rig.done.load(); }, 8)) << station.connections() << " connections so far";
+		EXPECT_LE(station.connections(), 4);
+		{
+			std::lock_guard lock(rig.out->mutex);
+			ASSERT_EQ(rig.out->streams.size(), 1u);
+			EXPECT_EQ(rig.out->streams[0].heard.size() / rig.out->streams[0].format.frame_bytes(), 58u * 1152u);
+		}
+		ASSERT_EQ(rig.errors_now().size(), 1u);
+		EXPECT_NE(rig.errors_now()[0].find("audio changes its kind"), std::string::npos) << rig.errors_now()[0];
+	}
+}
+
+// The same without a word of its length: reached again it is what it was before, and is no station that came back.
+TEST(Radio, AFileWithoutALengthThatChangesItsKindOfAudioEndsThereOnce) {
+	const test_files::Bytes both = changes_its_kind();
+	if (both.empty()) GTEST_SKIP() << "this FFmpeg has no MPEG audio Layer II encoder";
+	QuickStations quick;
+	fake::StationOptions o;
+	o.file = both;
+	o.file_type = "audio/mpeg";
+	o.no_length = true;
+	fake::Station station(o);
+	Rig rig;
+	rig.run({station.url()});
+	EXPECT_TRUE(rig.until([&] { return rig.done.load(); }, 8)) << station.connections() << " connections so far";
+	EXPECT_LE(station.connections(), 3);
+	{
+		std::lock_guard lock(rig.out->mutex);
+		ASSERT_EQ(rig.out->streams.size(), 1u);
+		EXPECT_EQ(rig.out->streams[0].heard.size() / rig.out->streams[0].format.frame_bytes(), 58u * 1152u);
+	}
+	ASSERT_EQ(rig.errors_now().size(), 1u);
+	EXPECT_NE(rig.errors_now()[0].find("audio changes its kind"), std::string::npos) << rig.errors_now()[0];
+}
+
+// The end of what can be played is met long before it is heard: a jump back from there goes on being possible.
+TEST(Radio, ASongThatChangesItsKindOfAudioCanBeJumpedInUpToThere) {
+	const test_files::Bytes both = changes_its_kind();
+	if (both.empty()) GTEST_SKIP() << "this FFmpeg has no MPEG audio Layer II encoder";
+	QuickStations quick;
+	fake::StationOptions o;
+	o.file = both;
+	o.file_type = "audio/mpeg";
+	o.ranges = true;
+	fake::Station station(o);
+	const std::unique_ptr<Source> song = open_station(station.url());
+	const auto to_the_end = [&](size_t& frames) {
+		std::vector<uint8_t> bytes(65536);
+		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		try {
+			while (std::chrono::steady_clock::now() < until) {
+				const size_t n = song->read(bytes.data(), bytes.size());
+				if (n == 0 && !song->waiting()) return std::string("ended");
+				frames += n / song->format().frame_bytes();
+			}
+		} catch (const SourceError& e) {
+			return std::string(e.what());
+		}
+		return std::string("no end");
+	};
+	size_t first = 0, again = 0;
+	EXPECT_NE(to_the_end(first).find("audio changes its kind"), std::string::npos);
+	EXPECT_EQ(first, 58u * 1152u);
+	ASSERT_TRUE(song->seek(1.0));
+	EXPECT_NE(to_the_end(again).find("audio changes its kind"), std::string::npos);
+	EXPECT_NEAR((double)again, 58.0 * 1152 - 44100, 1200);
+}
+
+// A station that takes every connection and breaks off a moment later has not come back: it is given up in the time a
+// lost one has, and reached less and less often until then. Every such connection used to begin that time anew.
+TEST(Radio, AStationThatBreaksOffAtOnceEveryTimeIsGivenUp) {
+	QuickStations quick(3, 3);
+	fake::StationOptions o;
+	o.drop_after = 96000;
+	o.drop_after_return = 4096;
+	fake::Station station(o);
+	Rig rig;
+	rig.run({station.url()});
+	EXPECT_TRUE(rig.until([&] { return rig.done.load(); }, 12)) << station.connections() << " connections so far";
+	EXPECT_LE(station.connections(), 8);
+	ASSERT_EQ(rig.errors_now().size(), 1u);
+	EXPECT_NE(rig.errors_now()[0].find("stopped sending audio"), std::string::npos) << rig.errors_now()[0];
+}
+
+// What is read ahead is held to a number of bytes, not of seconds alone: the seconds are the station's to say.
+TEST(Radio, WhatIsReadAheadOfAStationIsBounded) {
+	StationTimes t = station_times();
+	const QuickStations quick;                // (puts the usual times back at the end)
+	t.ahead = 1000;                           // 1000 s of 48 kHz in two channels: 366 MiB
+	t.cushion = 0.2;
+	set_station_times(t);
+	fake::StationOptions o;
+	fake::Station station(o);
+	const std::unique_ptr<Source> source = open_station(station.url());
+	uint64_t before = 0;
+	for (int i = 0; i < 100; ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		const uint64_t now = station.frames_sent();
+		if (now == before) break;
+		before = now;
+	}
+	EXPECT_GT(before, 48000u * 30);
+	EXPECT_LT(before, (uint64_t(160) << 20) / source->format().frame_bytes());
+}
+
+// A rate no music has (a damaged or a made-up head): refused, not taken as the measure of what is to be read at once.
+TEST(Radio, ARateNoMusicHasIsRefused) {
+	QuickStations quick;
+	fake::StationOptions o;
+	o.file = test_files::wav(8, 2000000000, 16, test_files::Bytes(1 << 20, 3));
+	o.file_type = "audio/wav";
+	o.no_length = true;
+	fake::Station station(o);
+	Rig rig;
+	rig.run({station.url()});
+	ASSERT_TRUE(rig.until([&] { return rig.done.load(); }, 15));
+	EXPECT_EQ(rig.heard_frames(), 0u);
+	ASSERT_EQ(rig.errors_now().size(), 1u);
+	EXPECT_NE(rig.errors_now()[0].find("no rate of music"), std::string::npos) << rig.errors_now()[0];
 }

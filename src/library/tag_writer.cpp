@@ -37,6 +37,7 @@
 #include <mpegfile.h>
 #include <popularimeterframe.h>
 #include <textidentificationframe.h>
+#include <tfilestream.h>
 #include <tpropertymap.h>
 #include <trueaudiofile.h>
 #include <tvariant.h>
@@ -47,6 +48,7 @@
 #include "engine/numbers.h"
 #include "engine/source.h"
 #include "engine/text_in.h"
+#include "library/checked_stream.h"
 #include "library/flac_tags.h"
 #include "library/tag_texts.h"
 #include "library/tags.h"
@@ -181,10 +183,16 @@ bool says_the_star_above(TagLib::File* file, int rating) {
 	}
 	return true;
 }
+bool says_the_star_above(TagLib::IOStream& stream, const Field& f, const std::string& value) {
+	if (f.kind != Field::Rating) return false;
+	stream.seek(0);
+	TagLib::FileRef ref(&stream, false);
+	return !ref.isNull() && says_the_star_above(ref.file(), std::min(number_in(value), 10));
+}
 bool says_the_star_above(const std::string& path, const Field& f, const std::string& value) {
 	if (f.kind != Field::Rating) return false;
-	TagLib::FileRef ref(path.c_str(), false);
-	return !ref.isNull() && says_the_star_above(ref.file(), std::min(number_in(value), 10));
+	TagLib::FileStream stream(path.c_str(), true);
+	return stream.isOpen() && says_the_star_above(stream, f, value);
 }
 
 // The tags as the reader gets them, without what is empty.
@@ -474,8 +482,58 @@ void edit_id3(TagLib::File* file, TagLib::ID3v2::Tag* tag, const TagLib::Propert
 // room for them, and everything else of its own as it is.
 void edit_other(TagLib::Tag* tag, const Edits& edits) {
 	TagLib::PropertyMap own = tag->properties();
-	edit_map(own, edits, true);
+	Edits fitting = edits;
+	// ID3v1 has room for a track's number and four figures of a year, and takes nothing it cannot read as
+	// such ("3/12", "1973-05-01"): it lost both.
+	if (dynamic_cast<TagLib::ID3v1::Tag*>(tag))
+		for (auto& [key, values] : fitting)
+			for (std::string& value : values) {
+				if (key == "TRACKNUMBER") value = value.substr(0, value.find('/'));
+				if (key == "DATE" && value.size() > 4 && std::all_of(value.begin(), value.begin() + 4, [](unsigned char c) { return std::isdigit(c); })) value.resize(4);
+			}
+	edit_map(own, fitting, true);
 	tag->setProperties(own);
+}
+
+// The 128 bytes of an ID3v1 tag, which are a file's last; empty: it ends otherwise.
+constexpr unsigned kOldTag = 128;
+TagLib::ByteVector old_tag_of(TagLib::IOStream& stream) {
+	if (stream.length() < (TagLib::offset_t)kOldTag) return {};
+	stream.seek(-(TagLib::offset_t)kOldTag, TagLib::IOStream::End);
+	const TagLib::ByteVector tag = stream.readBlock(kOldTag);
+	return tag.size() == kOldTag && tag.startsWith("TAG") ? tag : TagLib::ByteVector();
+}
+
+// Whether it is one to TagLib, which writes it anew then: with a comment of 28 letters at most, the zeros of a
+// track that has no number behind it, and nothing at all of one that says nothing.
+bool has_old_tag(TagLib::File* file) {
+	using namespace TagLib;
+	if (const auto* f = dynamic_cast<MPEG::File*>(file)) return f->hasID3v1Tag();
+	if (const auto* f = dynamic_cast<TrueAudio::File*>(file)) return f->hasID3v1Tag();
+	if (const auto* f = dynamic_cast<FLAC::File*>(file)) return f->hasID3v1Tag();
+	if (const auto* f = dynamic_cast<APE::File*>(file)) return f->hasID3v1Tag();
+	if (const auto* f = dynamic_cast<WavPack::File*>(file)) return f->hasID3v1Tag();
+	if (const auto* f = dynamic_cast<MPC::File*>(file)) return f->hasID3v1Tag();
+	return false;
+}
+
+// The same tag with the names in it that were asked about, and every other byte as it is. A track's number lies
+// in the comment's last two bytes, and goes there only where the comment leaves them free.
+TagLib::ByteVector old_tag_with(const TagLib::ByteVector& was, const Edits& edits) {
+	TagLib::ID3v1::Tag names;
+	edit_other(&names, edits);
+	const TagLib::ByteVector is = names.render();
+	TagLib::ByteVector out = was;
+	const auto take = [&](unsigned from, unsigned to) { std::copy(is.begin() + from, is.begin() + to, out.begin() + from); };
+	for (const auto& [key, values] : edits) {
+		if (key == "TITLE") take(3, 33);
+		if (key == "ARTIST") take(33, 63);
+		if (key == "ALBUM") take(63, 93);
+		if (key == "DATE") take(93, 97);
+		if (key == "GENRE") take(127, 128);
+		if (key == "TRACKNUMBER" && was[125] == 0) take(126, 127);
+	}
+	return out;
 }
 
 // A rating in an ID3v2 tag's POPM frames: each that is there gets it in its owner's scale
@@ -702,14 +760,14 @@ bool set_and_save(TagLib::File* file, const TagLib::PropertyMap& wanted, const E
 	popm_added = false;
 	// Not File::setProperties() and save() as they are: for several kinds of file those fill in
 	// and write a second, older tag the file never had (an ID3v1 tag at the end of an MP3, an
-	// INFO list in a WAV file), and write ID3v2.4 where the file has ID3v2.3.
+	// INFO list in a WAV file), and write ID3v2.4 where the file has ID3v2.3. (An ID3v1 tag that is there
+	// gets its names behind all this, byte by byte: old_tag_with.)
 	if (auto* f = dynamic_cast<MPEG::File*>(file)) {
-		const bool v1 = f->hasID3v1Tag(), ape = f->hasAPETag();
+		const bool ape = f->hasAPETag();
 		edit_id3(file, f->ID3v2Tag(true), wanted, edits, custom, rest);
 		popm_added = edit_popm(f->ID3v2Tag(), popm);
-		if (v1) edit_other(f->ID3v1Tag(), edits);
 		if (ape) edit_other(f->APETag(), edits);
-		return f->save(MPEG::File::ID3v2 | (v1 ? MPEG::File::ID3v1 : 0) | (ape ? MPEG::File::APE : 0), File::StripNone, custom.version, File::DoNotDuplicate);
+		return f->save(MPEG::File::ID3v2 | (ape ? MPEG::File::APE : 0), File::StripNone, custom.version, File::DoNotDuplicate);
 	}
 	if (auto* f = dynamic_cast<RIFF::WAV::File*>(file)) {
 		const bool info = f->hasInfoTag();
@@ -736,10 +794,8 @@ bool set_and_save(TagLib::File* file, const TagLib::PropertyMap& wanted, const E
 		return f->save(DSDIFF::File::ID3v2 | (own ? DSDIFF::File::DIIN : 0), File::StripNone, custom.version);
 	}
 	if (auto* f = dynamic_cast<TrueAudio::File*>(file)) {
-		const bool v1 = f->hasID3v1Tag();
 		edit_id3(file, f->ID3v2Tag(true), wanted, edits, custom, rest);
 		popm_added = edit_popm(f->ID3v2Tag(), popm);
-		if (v1) edit_other(f->ID3v1Tag(), edits);
 		return f->save();
 	}
 	// The other kinds of tag are a list of names and values and nothing besides: handing
@@ -749,21 +805,15 @@ bool set_and_save(TagLib::File* file, const TagLib::PropertyMap& wanted, const E
 		return f->save();
 	}
 	if (auto* f = dynamic_cast<APE::File*>(file)) {
-		const bool v1 = f->hasID3v1Tag();
 		rest = f->APETag(true)->setProperties(wanted);
-		if (v1) edit_other(f->ID3v1Tag(), edits);
 		return f->save();
 	}
 	if (auto* f = dynamic_cast<WavPack::File*>(file)) {
-		const bool v1 = f->hasID3v1Tag();
 		rest = f->APETag(true)->setProperties(wanted);
-		if (v1) edit_other(f->ID3v1Tag(), edits);
 		return f->save();
 	}
 	if (auto* f = dynamic_cast<MPC::File*>(file)) {
-		const bool v1 = f->hasID3v1Tag();
 		rest = f->APETag(true)->setProperties(wanted);
-		if (v1) edit_other(f->ID3v1Tag(), edits);
 		return f->save();
 	}
 	if (auto* f = dynamic_cast<MP4::File*>(file)) {
@@ -957,14 +1007,12 @@ bool same_audio(const std::string& one, const std::string& other, std::string* p
 	}
 }
 
-NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>& changes, const std::function<bool()>& cancelled) {
+NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>& changes, const std::function<bool()>& cancelled, const std::string& copy) {
 	NamesWrite out;
+	std::unique_ptr<WorkingFile> work;             // the copy, written through this opening alone, and gone with it
 	const auto fail = [&](const std::string& why) {
-		if (!out.copy.empty()) {
-			std::error_code gone;
-			fs::remove(out.copy, gone);
-			out.copy.clear();
-		}
+		work.reset();
+		out.copy.clear();
 		out.ok = false;
 		out.same = false;
 		out.written.clear();
@@ -1013,11 +1061,16 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 		if (!ec && room.available < out.seen.size + (uint64_t)(8u << 20)) return fail("there is not enough room on the disk for a copy of it");
 		if (stopped()) return fail("stopped");
 
-		out.copy = working_copy_name(out.file);
-		if (!copy_with_everything(out.file, out.copy, &why)) {
-			out.copy.clear();
-			return fail(why);
-		}
+		if (!copy.empty() && !is_working_copy_name(copy, out.file)) return fail("a copy cannot be made under that name");
+		work = WorkingFile::copy(out.file, copy.empty() ? working_copy_name(out.file) : copy, &why);
+		if (!work) return fail(why);
+		out.copy = work->name();
+		// Can the file be changed here without its mark telling? On FAT, where only the one time is kept that every
+		// program may set back: then what it holds is looked at, before and after.
+		std::string held;
+		FileMark back;
+		fs::last_write_time(out.copy, fs::file_time_type::clock::now() - std::chrono::hours(48), ec);
+		if (ec || !work->mark(back) || back.changed == back.written) held = sum_of(out.file);
 		if (stopped()) return fail("stopped");
 
 		// What its tags say by our own reading: nothing of it may be missing from the copy (see 2 below).
@@ -1032,12 +1085,14 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 		bool popm_added = false;
 		int own_rating = -1;                         // for MP4's "rate" and WMA's attributes
 		bool rating = false;                         // a rating is being written
+		CheckedStream stream(work->file(), work->name());
+		TagLib::ByteVector old_tag;                  // the ID3v1 tag at its end, as it is to be
 		{
 			// The copy is the file, so far: what is read here is what the file holds.
-			TagLib::FileRef ref(out.copy.c_str(), true, TagLib::AudioProperties::Average);
+			TagLib::FileRef ref(&stream, true, TagLib::AudioProperties::Average);
 			if (ref.isNull() || !ref.file() || !ref.file()->isValid()) return fail("its tags cannot be read");
 			TagLib::File* file = ref.file();
-			if (file->readOnly()) return fail("the copy beside it cannot be written to");
+			if (has_old_tag(file)) old_tag = old_tag_of(stream);
 			const Custom custom = custom_of(file);
 			if (!custom.problem.empty()) return fail(custom.problem);
 			for (const std::string& tag : tags_with_texts(file))
@@ -1093,6 +1148,8 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 				edits.emplace_back(field->key, std::move(values));
 			}
 			edit_map(wanted, edits, false);
+			// (At a FLAC file's end it is no tag anybody reads its names from, and keeps what it says.)
+			if (!old_tag.isEmpty() && !dynamic_cast<TagLib::FLAC::File*>(file)) old_tag = old_tag_with(old_tag, edits);
 			wanted_props = props_of(wanted);
 			my_frames = frames_of(edits);
 			my_atoms = atoms_of(edits);
@@ -1107,21 +1164,31 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 					if (rest.contains(TagLib::String(key))) return fail("this kind of file has no tag for that name (" + key + ")");
 			}
 		}
-		if (own_flac && !rewrite_flac_comments(out.file, out.copy, edits, &why)) return fail(why);
+		if (own_flac && !rewrite_flac_comments(out.file, work->file(), edits, &why)) return fail(why);
+		if (!own_flac && !old_tag.isEmpty()) {
+			// In the place of the one TagLib made, or where it left it out.
+			stream.seek(old_tag_of(stream).isEmpty() ? 0 : -(TagLib::offset_t)kOldTag, TagLib::IOStream::End);
+			stream.writeBlock(old_tag);
+		}
+		stream.close();                              // throws where anything of it was not read or written
 		if (stopped()) return fail("stopped");
 
-		// 1. The names read back as they were asked for, by the library's own reader.
+		// 1. The names read back as they were asked for, by the library's own reader. (Through the same opening: TagLib
+		// opens no file on Windows that is open for writing.)
+		CheckedStream written(work->file(), work->name());
 		Tags after;
-		if (!read_tags(out.copy, after, nullptr, nullptr, &why)) return fail("the copy's tags cannot be read back");
+		if (!read_tags(written, after, nullptr, nullptr, &why)) return fail("the copy's tags cannot be read back");
 		if (rating) out.rating = after.rating;
 		for (const auto& [field, value] : todo)
-			if (!says(after, *field, value, kind) && !says_the_star_above(out.copy, *field, value)) return fail(std::string("written into this kind of file, the ") + field->name + " would not read back as it was typed");
+			if (!says(after, *field, value, kind) && !says_the_star_above(written, *field, value)) return fail(std::string("written into this kind of file, the ") + field->name + " would not read back as it was typed");
 		// 2. Everything else is as it was.
 		{
-			TagLib::FileRef ref(out.copy.c_str(), true, TagLib::AudioProperties::Average);
+			written.seek(0);
+			TagLib::FileRef ref(&written, true, TagLib::AudioProperties::Average);
 			if (ref.isNull() || !ref.file() || !ref.file()->isValid()) return fail("the copy's tags cannot be read back");
 			is = look_at(ref.file(), ref.audioProperties(), my_frames, rating, my_atoms);
 		}
+		written.close();
 		if (popm_added && was.has_frames) {
 			// The one frame that was to come: no owner, no count.
 			was.frames.push_back("POPM=\x01" "0");
@@ -1166,11 +1233,17 @@ NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>&
 		if (own_flac && !only_comments_differ(out.file, out.copy, edits, &why)) return fail(why);
 		// 3. The audio, sample for sample.
 		if (!same_audio(out.file, out.copy, &why, cancelled)) return fail(why);
-		// 4. On the disk, and the file still the one that was copied.
-		if (!flush_to_disk(out.copy)) return fail("the copy could not be brought to the disk");
-		FileMark now;
-		if (!mark_of(out.file, now) || !(now == out.seen)) return fail("the file changed while its copy was being made");
-		if (!mark_of(out.copy, out.made)) return fail("the copy beside it is gone");
+		// 4. On the disk, all of the above found of this very copy, and the file still the one that was copied.
+		if (!work->flush()) return fail("the copy could not be brought to the disk");
+		FileMark now, made;
+		if (!mark_of(out.file, now) || !(now == out.seen) || (!held.empty() && sum_of(out.file) != held)) return fail("the file changed while its copy was being made");
+		if (!work->mark(made) || !work->in_place()) return fail("the copy beside it is gone (is another program at work there?)");
+		if (!work->leave()) return fail("the copy could not be brought to the disk");
+		// (Looked at once more by its name, since some systems note a file's time as it is closed.)
+		if (!mark_of(out.copy, out.made) || out.made.id != made.id || out.made.size != made.size) {
+			out.copy.clear();                    // what is there now is not ours to remove
+			return fail("the copy beside it is gone (is another program at work there?)");
+		}
 		out.ok = true;
 		return out;
 	} catch (const std::exception& e) {
@@ -1186,10 +1259,8 @@ bool put_in_place(const NamesWrite& prepared, std::string* problem) {
 	};
 	if (!prepared.ok) return no(prepared.problem);
 	if (prepared.same) return true;
-	if (prepared.copy.empty() || prepared.file.empty() || prepared.copy != working_copy_name(prepared.file)) return no("there is no copy to put in its place");
-	// What is under the copy's name must be the very file that was checked. Two programs at work
-	// on the same file use the same name for their copies, and the one that comes second throws
-	// the first one's copy away to make its own: a copy that is half written then.
+	if (prepared.copy.empty() || prepared.file.empty() || !is_working_copy_name(prepared.copy, prepared.file)) return no("there is no copy to put in its place");
+	// What is under the copy's name must be the very file that was checked.
 	FileMark now;
 	if (!mark_of(prepared.copy, now) || !(now == prepared.made)) {
 		if (problem) *problem = "the copy that was checked is no longer there (is another program writing to this file?)";
@@ -1203,7 +1274,7 @@ bool put_in_place(const NamesWrite& prepared, std::string* problem) {
 
 void give_up(const NamesWrite& prepared) {
 	// Only ever a file of the name working copies have: this is a removal.
-	if (prepared.file.empty() || prepared.copy.empty() || prepared.copy != working_copy_name(prepared.file)) return;
+	if (prepared.file.empty() || prepared.copy.empty() || !is_working_copy_name(prepared.copy, prepared.file)) return;
 	// And only the copy that was made: another program's, under the same name, is its own. Known
 	// by the whole mark, not its number alone: a file system may give a new file the number of
 	// one just removed (ext4 does, at once), and did so to another program's copy in a test.

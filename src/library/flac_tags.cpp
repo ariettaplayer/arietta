@@ -6,7 +6,11 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
+
+#include "engine/file_seek.h"
+#include "engine/file_swap.h"
 
 namespace arietta {
 
@@ -182,18 +186,8 @@ bool copy_rest(std::FILE* from, std::FILE* to) {
 	}
 }
 
-}  // namespace
-
-bool read_flac_blocks(const std::string& path, FlacBlocks& out, std::string* problem) {
-	const File f(std::fopen(path.c_str(), "rb"));
-	if (!f) {
-		say(problem, "it cannot be opened");
-		return false;
-	}
-	return read_blocks(f.get(), out, problem);
-}
-
-bool rewrite_flac_comments(const std::string& from, const std::string& to, const std::vector<FlacEdit>& edits, std::string* problem) {
+// `into` opens what it is written into, once it is known that there is something to write.
+bool rewrite(const std::string& from, const std::function<std::FILE*()>& into, const std::vector<FlacEdit>& edits, std::string* problem) {
 	const File in(std::fopen(from.c_str(), "rb"));
 	if (!in) {
 		say(problem, "it cannot be opened");
@@ -242,23 +236,45 @@ bool rewrite_flac_comments(const std::string& from, const std::string& to, const
 		blocks.push_back(std::move(padding));
 	}
 
-	// `to` may be a copy of the file with rights and owner that are to stay: its content is replaced, not the file.
-	const File out(std::fopen(to.c_str(), "wb"));
+	// It may be a copy of the file with rights and owner that are to stay: its content is replaced, not the file.
+	std::FILE* const out = into();
 	if (!out) {
 		say(problem, "the copy beside it cannot be written to");
 		return false;
 	}
-	bool ok = was.front.empty() || std::fwrite(was.front.data(), 1, was.front.size(), out.get()) == was.front.size();
-	ok = ok && std::fwrite("fLaC", 1, 4, out.get()) == 4;
+	bool ok = seek_to(out, 0) && (was.front.empty() || std::fwrite(was.front.data(), 1, was.front.size(), out) == was.front.size());
+	ok = ok && std::fwrite("fLaC", 1, 4, out) == 4;
 	for (size_t i = 0; ok && i < blocks.size(); ++i) {
 		const size_t length = blocks[i].content.size();
 		const uint8_t head[4] = {(uint8_t)(blocks[i].kind | (i + 1 == blocks.size() ? 0x80 : 0)), (uint8_t)(length >> 16), (uint8_t)(length >> 8), (uint8_t)length};
-		ok = std::fwrite(head, 1, 4, out.get()) == 4 && (length == 0 || std::fwrite(blocks[i].content.data(), 1, length, out.get()) == length);
+		ok = std::fwrite(head, 1, 4, out) == 4 && (length == 0 || std::fwrite(blocks[i].content.data(), 1, length, out) == length);
 	}
 	// The audio, as it is: the reading stands where it begins.
-	ok = ok && copy_rest(in.get(), out.get()) && std::fflush(out.get()) == 0;
+	ok = ok && copy_rest(in.get(), out) && std::fflush(out) == 0;
+	const int64_t end = ok ? told(out) : -1;
+	ok = end >= 0 && cut_to(out, (uint64_t)end);
 	if (!ok) say(problem, "the copy beside it could not be written (is the disk full?)");
 	return ok;
+}
+
+}  // namespace
+
+bool read_flac_blocks(const std::string& path, FlacBlocks& out, std::string* problem) {
+	const File f(std::fopen(path.c_str(), "rb"));
+	if (!f) {
+		say(problem, "it cannot be opened");
+		return false;
+	}
+	return read_blocks(f.get(), out, problem);
+}
+
+bool rewrite_flac_comments(const std::string& from, const std::string& to, const std::vector<FlacEdit>& edits, std::string* problem) {
+	File out;
+	return rewrite(from, [&] { return out.reset(std::fopen(to.c_str(), "wb")), out.get(); }, edits, problem);
+}
+
+bool rewrite_flac_comments(const std::string& from, std::FILE* to, const std::vector<FlacEdit>& edits, std::string* problem) {
+	return rewrite(from, [&] { return to; }, edits, problem);
 }
 
 bool only_comments_differ(const std::string& before, const std::string& after, const std::vector<FlacEdit>& edits, std::string* problem) {

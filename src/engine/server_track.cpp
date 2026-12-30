@@ -63,7 +63,7 @@ std::unique_ptr<Source> open_server_track(const std::string& path) {
 	const std::string address = addresses ? addresses(key, item) : std::string();
 	if (address.empty()) throw SourceError("the server this track is on is not known here (any more)");
 	try {
-		return open_station(address);
+		return open_station(address, true);
 	} catch (const OpeningGivenUp&) {
 		throw;
 	} catch (const SourceError& e) {

@@ -8,20 +8,21 @@
 // reading every file's tags takes, and later ones as long as listing the folders.
 //
 // - A file that is gone from one place and found in another (moved, renamed, copied, or tagged and
-//   renamed in one go) keeps its tracks, with their ratings, counts, corrections and places in
-//   playlists, where it is the only one either way: by its bytes (file_signature.h), or after reading
-//   it by what it says about its music (Library::fingerprint). Different recordings can share a size,
-//   a time and a name: those are never enough by themselves (scan() says what is). So does one that
-//   was copied, scanned, and then deleted at its first place, as a move to another disk goes.
+//   renamed in one go) keeps its tracks, with their ratings, counts, corrections and places in playlists; and what is found
+//   under a known name goes on with them only where it can be the same song. Which recording lies in which file is decided in
+//   whereabouts.h, by what the files hold now. What is found nowhere is missing, and has everything again when it comes back.
 // - A folder that cannot be reached, or that is empty where the library knows files (a drive that
 //   is not mounted), is left alone: nothing in it is marked as missing. One that goes while its
 //   files are read is left alone from then on, and a file that cannot be opened is asked for again
-//   at the next scan: only a file that was there and harms its reader is noted for what it is.
-// - A file that stays gone is forgotten after 30 days, but not while its folder is still there and
-//   empty: that is what is left of a disk mounted inside a library folder when it is not.
+//   at the next scan: only a file that was there and harms its reader is noted for what it is. A scan that could not look
+//   at something says so, does not count as one that did, and forgets nothing.
+// - A file that stays gone is forgotten after 30 days (as the scans count them: Library::finish_changes),
+//   but not while its folder is still there and empty, or was a place where a disk was mounted that is gone with it:
+//   that is what is left of a disk mounted inside a library folder when it is not.
 // - Files are read by helper processes (probe_pool.h).
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +30,11 @@
 #include "library/library.h"
 
 namespace arietta {
+
+// A cue sheet says which tracks the audio files beside it hold: when one comes, goes or changes they are to be read again.
+// So the library keeps, as the time of each audio file of a folder, the file's own and this number of the folder's sheets, added
+// (0: there are none). Nothing where it cannot be said just now.
+std::optional<uint64_t> sheets_in(const std::string& folder);
 
 struct ScanProgress {
 	enum class Stage { Listing, Reading, Finishing } stage = Stage::Listing;
@@ -63,6 +69,9 @@ struct ScanResult {
 	// Folders that could not be listed (wholly or partly: permissions, a link that leads nowhere now,
 	// an error of the disk) with files of the library under them, which were left as they were.
 	std::vector<std::string> unlisted;
+	// Files the library knows that a folder lists and the system can say nothing of just now (or a sheet beside them
+	// that says which tracks they hold): what is known of them was left as it was.
+	std::vector<std::string> unseen;
 	// Music and folders left out because their name has no text (listed_name in engine/path_text.h),
 	// as near as it can be shown.
 	std::vector<std::string> nameless;

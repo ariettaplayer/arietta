@@ -123,6 +123,7 @@ async function look() {
     said.textContent = state.message || "";
     if (view === "now") drawNow();
     else if (view === "queue" && state.queueChanges !== queueSeen) show("queue");
+    else if (view === "queue") markQueue();
   } catch (e) {
     if (key) where.textContent = "Arietta does not answer";
   }
@@ -196,6 +197,11 @@ function drawPair() {
   } else field.focus();
 }
 
+// A slider brought back to where it was says nothing of a change when it is let go of.
+function letGo(slider) {
+  for (const over of ["pointerup", "pointercancel", "touchend", "touchcancel", "blur"]) slider.addEventListener(over, () => { holding = false; });
+}
+
 // What plays, with the keys.
 let nowParts = null;
 function drawNow() {
@@ -213,6 +219,7 @@ function drawNow() {
     p.at = el("span");
     p.length = el("span");
     p.seek.addEventListener("input", () => { holding = true; p.at.textContent = time(+p.seek.value); fill(p.seek); });
+    letGo(p.seek);
     p.seek.addEventListener("change", () => { holding = false; tell("seek", { to: +p.seek.value }); });
     p.play = el("button", "play");
     p.play.addEventListener("click", () => tell("toggle"));
@@ -226,7 +233,7 @@ function drawNow() {
       const b = el("button", "", null, [shape("mark")]);
       b.setAttribute("aria-label", n === 1 ? "1 mark" : n + " marks");
       // A tap on the mark the track has takes its rating away, as in Arietta's window.
-      b.addEventListener("click", () => tell("rate", { marks: state && state.rating === n * 2 ? 0 : n }));
+      b.addEventListener("click", () => tell("rate", { track: state ? state.track : 0, marks: state && state.rating === n * 2 ? 0 : n }));
       p.marks.appendChild(b);
       return b;
     });
@@ -250,6 +257,7 @@ function drawNow() {
     p.volume.step = 0.5;
     p.loud = el("span", "own small dim");
     p.volume.addEventListener("input", () => { holding = true; p.loud.textContent = loudness(+p.volume.value); fill(p.volume); });
+    letGo(p.volume);
     p.volume.addEventListener("change", () => { holding = false; tell("volume", { db: +p.volume.value <= -40 ? -100 : +p.volume.value }); });
     p.output = el("div", "grow");
     p.bars = el("span", "bars", null, [el("i"), el("i")]);
@@ -380,17 +388,25 @@ setInterval(() => {
 }, 250);
 
 let queueSeen = -1;
+let queueFrom = 0, queueRows = [];
+// The entry heard now, in the list as it is.
+function markQueue() {
+  queueRows.forEach((li, i) => li.classList.toggle("current", !!state && queueFrom + i === state.index));
+}
 async function drawQueue() {
   const q = await ask("/api/queue").catch(() => null);
   if (view !== "queue" || !q) return;
   queueSeen = state ? state.queueChanges : -1;
+  queueFrom = q.from;
   const list = el("ul", "list");
+  queueRows = [];
   q.entries.forEach((e, i) => {
     const li = el("li", e.current ? "current" : "", null, [
       el("span", "n", String(q.from + i + 1)),
       el("div", "what", null, [el("div", "", e.title), el("div", "dim small", e.artist)]),
       el("span", "t", time(e.seconds))]);
     li.addEventListener("click", () => tell("entry", { id: e.id }).then(() => show("queue")));
+    queueRows.push(li);
     list.appendChild(li);
   });
   main.replaceChildren(el("h1", "", q.total ? "Queue · " + q.total : "The queue is empty"), list);
@@ -509,7 +525,7 @@ async function drawPlaylist() {
       el("span", "n", String(i + 1)),
       el("div", "what", null, [el("div", "", t.title), el("div", "dim small", t.there ? [t.artist, t.albumTitle].filter(x => x).join(" · ") : "its file is gone")]),
       el("span", "t", time(t.seconds))]);
-    if (t.there) li.addEventListener("click", () => tell("playlist", { id: pl.id, index: i }).then(() => show("now")));
+    if (t.there) li.addEventListener("click", () => tell("playlist", { id: pl.id, index: i, entry: t.entry }).then(() => show("now")));
     list.appendChild(li);
   });
   const shown = [back, el("h1", "", pl.name),

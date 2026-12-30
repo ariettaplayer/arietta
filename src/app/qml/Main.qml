@@ -31,13 +31,47 @@ ApplicationWindow {
     // The title bar and the window's edge in the same colours, where the system lets a program
     // say them (frame_colours.h): the bar is the night (or paper's ground), its words paper.
     function dressFrames() {
-        desktop.setFrameColours(Theme.night, Theme.paper, Theme.dim, Theme.line, Theme.light, window.themeChosen === "system")
+        desktop.setFrameColours(Theme.plainNight, Theme.paper, Theme.plainDim, Theme.plainLine, Theme.light, window.themeChosen === "system")
     }
     onThemeChosenChanged: dressFrames()
     Connections {
         target: Theme
         function onLightChanged() { window.dressFrames() }
         function onMoreChanged() { window.dressFrames() }
+    }
+
+    // The window in the colour of the cover that plays: all of it on "Now playing" and in the mini player, a
+    // hint elsewhere, so that a page of covers stays a page of covers; nothing beside the visuals, which have colours
+    // of their own.
+    // The pages of a CD, and those of one album (`ownPicture`: its address), are in the colour of its own picture, all
+    // of it, whether it plays or not.
+    readonly property bool discMood: stack.currentItem?.ofDisc === true && discColour.file.length > 0 && !desktop.mini
+    CoverColour { id: discColour; objectName: "discColour"; file: discs.pictureFile; onToneChanged: if (window.discMood) window.takeTone(350) }
+    onDiscMoodChanged: takeTone(350)
+    readonly property string ownPicture: desktop.mini ? "" : stack.currentItem?.ownPicture ?? ""
+    CoverColour { id: ownColour; objectName: "ownColour"; picture: window.ownPicture; onToneChanged: if (window.ownPicture.length > 0) window.takeTone(350) }
+    onOwnPictureChanged: takeTone(350)
+    readonly property real mood: !Theme.artTint || Theme.more || (place === "visuals" && !desktop.mini) ? 0 : desktop.mini || (place === "now" && stack.depth === 1) ? 1 : 0.38
+    CoverColour { id: coverColour; objectName: "coverColour"; onToneChanged: window.takeTone(900) }
+    onMoodChanged: takeTone(350)
+    function takeTone(glide) {
+        // (Until its picture has been looked at the colour of before stays.)
+        const own = ownPicture.length > 0
+        if (own && !(ownColour.picture === ownPicture && ownColour.known)) return
+        Theme.glide = glide
+        Theme.tone = discMood || own ? (own ? ownColour : discColour).tone.times(Theme.artTint && !Theme.more ? 1 : 0) : coverColour.tone.times(mood)
+    }
+    // (The picture's file comes a moment after the track: until then the colour of before stays.)
+    function lookAtCover() {
+        const file = playback.coverFile
+        if (file.length > 0 || playback.cover.length === 0) coverColour.file = file
+        else noCover.restart()
+    }
+    Timer { id: noCover; interval: 2500; onTriggered: if (playback.coverFile.length === 0) coverColour.file = "" }
+    Connections {
+        target: playback
+        function onTrackChanged() { window.lookAtCover() }
+        function onCoverFileChanged() { window.lookAtCover() }
     }
 
     property bool listeningOnly: false
@@ -97,15 +131,25 @@ ApplicationWindow {
     onActiveFocusItemChanged: showFocused(activeFocusItem)
     function showFocused(item) {
         if (!item || !item.visible) return
-        let shown = item, inAPanel = false
+        let shown = item.shownWith ?? item, inAPanel = false
         for (let p = item.parent; p; p = p.parent) {
-            if (p instanceof ListView || p instanceof GridView) { shown = p; continue }
+            // (One as tall as all its rows does not move them itself: there it is the row that is shown.)
+            if ((p instanceof ListView || p instanceof GridView) && !inFootOf(p, item)) {
+                if (p.interactive) shown = p
+                continue
+            }
             if (!(p instanceof Flickable)) continue
             if (inAPanel && clicking) return           // (the page does not move under a text being marked)
             scrollTo(p, shown)
             shown = p
             inAPanel = true
         }
+    }
+    // What stands under the last row of a list and goes with the rows (a song's words: the buttons for their times).
+    function inFootOf(list, item) {
+        if (!list.interactive || !list.footerItem || list.footerPositioning !== ListView.InlineFooter) return false
+        for (let i = item; i && i !== list; i = i.parent) if (i === list.footerItem) return true
+        return false
     }
     function scrollTo(flick, shown) {
         const top = shown.mapToItem(flick.contentItem, 0, 0).y, bottom = top + shown.height
@@ -175,9 +219,16 @@ ApplicationWindow {
     function openAlbum(albumId) {
         leaving(() => {
             if (stack.currentItem?.albumKey === albumId) return
+            stack.currentItem?.note?.()          // (an album's page: where it is, before the other album has the model)
             library.openAlbum(albumId)
             stack.push(albumPage, { albumKey: albumId }, StackView.Immediate)
         })
+    }
+    // Where what plays is from: its album, the CD in the drive (at the song), or, for a disc that is in no drive any
+    // more and for what is of no album of the library, "Now playing".
+    function openPlayed() {
+        if (playback.albumId > 0) openAlbum(playback.albumId)
+        else show(playback.discId.length > 0 && playback.discId === discs.discId ? "disc" : "now")
     }
     // The settings at one of their parts ("general", "library", "output", "sound").
     function showSettings(part) {
@@ -248,8 +299,9 @@ ApplicationWindow {
     }
     Component {
         id: relatedPage
-        Item {
+        BrowsePage {
             id: results
+            navigationViews: [relatedList]
             required property string linkKind
             required property string linkValue
             readonly property string heading: linkKind === "artist" || linkKind === "credited" ? qsTr("Tracks by %1").arg(linkValue)
@@ -298,8 +350,9 @@ ApplicationWindow {
     Component.onCompleted: {
         indexArtists()
         Theme.compact = playback.setting("compactRows", false)
-        Theme.artTint = playback.setting("artTint", false)
+        Theme.artTint = playback.setting("artTint", true) !== false
         Theme.more = playback.setting("contrast", false) === true
+        lookAtCover()
         dressFrames()
         stack.push(keptPage("albums"), {}, StackView.Immediate)
         if (releases.askFirst) Qt.callLater(() => releasesQuestion.open())
@@ -555,7 +608,15 @@ ApplicationWindow {
             FontMetrics { id: railFace; font.family: Theme.face; font.pixelSize: 17 }
             Layout.preferredWidth: 200
             Layout.fillHeight: true
-            color: Theme.panel
+            color: Theme.deep
+            // Where one is: a bar at the window's edge, beside the word.
+            component Here: Rectangle {
+                x: -20
+                width: 4
+                height: parent.height
+                color: Theme.signal
+            }
+            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.line }
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 20
@@ -565,6 +626,14 @@ ApplicationWindow {
                     source: Theme.logotype
                     sourceSize.width: 150
                     Layout.bottomMargin: rail.gap
+                    opacity: markPress.containsMouse ? 0.8 : 1
+                    // As on most pages of the web: the name leads to the first page.
+                    Press {
+                        id: markPress
+                        anchors.margins: -6
+                        name: qsTr("Arietta, to the home page")
+                        onActivated: window.show("home")
+                    }
                 }
                 Repeater {
                     id: places
@@ -583,6 +652,7 @@ ApplicationWindow {
                         color: here ? Theme.signal : railArea.containsMouse ? Theme.paper : Theme.dim
                         font.family: Theme.face
                         font.pixelSize: 17
+                        Here { visible: parent.here }
                         Press { id: railArea; role: Accessible.PageTab; checkable: true; checked: parent.here; ring: -2; onActivated: window.show(modelData.name) }
                     }
                 }
@@ -615,6 +685,7 @@ ApplicationWindow {
                     color: window.place === "settings" ? Theme.signal : settingsArea.containsMouse ? Theme.paper : Theme.dim
                     font.family: Theme.face
                     font.pixelSize: 15
+                    Here { visible: window.place === "settings" }
                     Press { id: settingsArea; role: Accessible.PageTab; checkable: true; checked: window.place === "settings"; ring: -2; onActivated: window.show("settings") }
                 }
             }
@@ -628,7 +699,7 @@ ApplicationWindow {
             RowLayout {
                 id: head
                 // What the page's heading and the search have between them beside the buttons there.
-                readonly property real room: width - [backWord, focusButton, popButton, wholeButton].reduce((sum, item) => sum + (item.visible ? item.implicitWidth + spacing : 0), spacing)
+                readonly property real room: width - [backWord, focusButton, paceButton, popButton, wholeButton].reduce((sum, item) => sum + (item.visible ? item.implicitWidth + spacing : 0), spacing)
                 Layout.fillWidth: true
                 visible: !window.focusedPlayer
                 Layout.preferredHeight: 60
@@ -664,6 +735,21 @@ ApplicationWindow {
                     text: qsTr("Focus")
                     name: qsTr("Hide navigation (F11)")
                     onClicked: window.listeningOnly = true
+                }
+                // The way to the other kind of picture. Says what a press does, not what is on; in a small window in one word.
+                TextButton {
+                    id: paceButton
+                    objectName: "paceSwitch"
+                    readonly property var page: window.onVisualsPage ? stack.currentItem : null
+                    readonly property bool lively: page?.lively === true
+                    readonly property string whole: lively ? qsTr("Calm") : qsTr("Lively (may flash)")
+                    visible: page !== null && page?.asks === false
+                    text: paceWords.advanceWidth + 28 <= head.width - pageHeading.implicitWidth - popButton.implicitWidth - wholeButton.implicitWidth - 4 * head.spacing - 120 ? whole : lively ? qsTr("Calm") : qsTr("Lively")
+                    name: whole
+                    tip: lively ? qsTr("Holds the pictures back wherever they would flash too often.")
+                                : qsTr("Quicker and brighter. With some music it flashes many times a second, which can trigger seizures in people with photosensitive epilepsy, even in some who never had one before.")
+                    onClicked: page.setPace(lively ? "calm" : "fast")
+                    TextMetrics { id: paceWords; text: paceButton.whole; font.family: Theme.face; font.pixelSize: Theme.small; font.capitalization: Font.AllUppercase; font.letterSpacing: 1.2 }
                 }
                 TextButton {
                     id: popButton
@@ -755,12 +841,21 @@ ApplicationWindow {
                 }
             }
             Rectangle { visible: !window.visualsOnly; Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.line }
-            StackView {
-                id: stack
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
-                onCurrentItemChanged: window.changedUnderTheClick()
+                StackView {
+                    id: stack
+                    objectName: "pages"
+                    // What comes and goes below takes its room from the page, but lies over a picture to the music, which
+                    // would jump to another size each time.
+                    width: parent.width
+                    height: parent.height + (currentItem && currentItem.keepsItsSize === true ? below : 0)
+                    readonly property real below: (scanStrip.visible ? scanStrip.height : 0) + (said.visible ? said.height : 0)
+                    clip: true
+                    onCurrentItemChanged: window.changedUnderTheClick()
+                }
+                Binding { target: stack.currentItem; when: stack.currentItem !== null && stack.currentItem.keepsItsSize === true; property: "covered"; value: stack.below }
             }
             // A scan of the library, on every page while it runs: what it is doing, and how far it has
             // read the files it has to read (a bar that moves back and forth while that is not known).
@@ -829,6 +924,8 @@ ApplicationWindow {
             }
             // Something the player had to say (a file that could not be played, a conversion), or the library.
             Rectangle {
+                id: said
+                objectName: "said"
                 Layout.fillWidth: true
                 Layout.preferredHeight: visible ? notice.implicitHeight + 20 : 0
                 visible: notice.text.length > 0 && !window.visualsOnly
@@ -891,11 +988,13 @@ ApplicationWindow {
         visible: !window.visualsOnly
         focusedPlayer: window.focusedPlayer
         onOutputSettingsAsked: window.showSettings("output")
+        // (An equaliser changed and not kept belongs to the output that is left: asked first.)
+        onOutputAsked: (kind, id) => window.leaving(() => playback.chooseOutput(kind, id))
         onExitFocus: window.listeningOnly = false
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        onAlbumAsked: albumId => window.openAlbum(albumId)
+        onPlayedAsked: window.openPlayed()
         onQueueAsked: window.show("queue")
         onNowAsked: window.show("now")
         onMiniAsked: desktop.mini = true
@@ -948,16 +1047,16 @@ ApplicationWindow {
     readonly property var miniPlayer: mini
     MiniPlayer {
         id: mini
-        // Back to the full window, on a page of it ("now", an album) or as it was left.
-        onFullAsked: (page, albumId) => {
+        // Back to the full window, on a page of it ("now", or "played": openPlayed()) or as it was left.
+        onFullAsked: page => {
             desktop.mini = false
-            if (page === "album") window.openAlbum(albumId)
+            if (page === "played") window.openPlayed()
             else if (page.length > 0) window.show(page)
         }
         onQuitAsked: window.quitAsked()
     }
 
-    Component { id: albumsPage; AlbumsPage { onAlbumOpened: albumId => window.openAlbum(albumId); onSettingsAsked: window.showSettings("library") } }
+    Component { id: albumsPage; AlbumsPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
     Component { id: tracksPage; TracksPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
     // Where the kept pages are while another is shown.
     Item { id: pageKeeper; visible: false }
@@ -1028,7 +1127,7 @@ ApplicationWindow {
     Component { id: convertPage; ConvertPage {} }
     Component { id: ripPage; RipPage {} }
     Component { id: discNamesPage; DiscNamesPage {} }
-    Component { id: nowPage; NowPage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
+    Component { id: nowPage; NowPage {} }
     Component { id: homePage; HomePage { onAlbumOpened: albumId => window.openAlbum(albumId) } }
     Component { id: discPage; DiscPage {} }
     PlaylistChooser { id: playlistChooser; objectName: "playlistChooser" }
@@ -1149,7 +1248,7 @@ ApplicationWindow {
             Row {
                 spacing: 8
                 TextButton { text: qsTr("Stay"); strong: true; onClicked: quitQuestion.close() }
-                TextButton { text: qsTr("Quit"); onClicked: { quitQuestion.close(); Qt.quit() } }
+                TextButton { text: qsTr("Quit"); onClicked: { quitQuestion.close(); window.leaving(() => Qt.quit()) } }
             }
         }
     }

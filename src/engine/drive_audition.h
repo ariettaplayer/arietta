@@ -9,6 +9,7 @@
 // the first way of read_ways() that gives the same audio, at a third of that pace at least,
 // without a stall and without flags on sectors that came rightly, is the drive's.
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,7 @@ struct Audition {
 	bool q_slow = false;       // but the drive reads much slower where it is asked for
 	double plain_pace = 0, pace = 0, q_pace = 0;     // timed from the first read's end, the way to it left out
 	std::vector<WayTried> tried;
+	std::map<int32_t, bool> slow;                    // what came after seconds meanwhile, and may lie in the drive's memory now (DriveTraits::slow_gave)
 	std::string words() const; // for the log, one line
 };
 

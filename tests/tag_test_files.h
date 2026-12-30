@@ -3,6 +3,7 @@
 #pragma once
 // Files with tags, written byte by byte for the tests of the library: the tags are in the layouts
 // taggers really write, not made with the library that reads them.
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,10 +48,11 @@ inline Bytes flac_picture(unsigned kind, const std::string& mime, const std::str
 	return b;
 }
 
-// A short FLAC file with metadata blocks (type, content) behind its stream information.
-inline Bytes flac_with(const std::vector<std::pair<unsigned, Bytes>>& blocks, unsigned frames = 2000) {
+// A short FLAC file with metadata blocks (type, content) behind its stream information. `sound`: which recording it is.
+inline Bytes flac_with(const std::vector<std::pair<unsigned, Bytes>>& blocks, unsigned frames = 2000, unsigned sound = 0) {
 	Bytes samples(frames * 4);
-	for (size_t i = 0; i < samples.size(); ++i) samples[i] = (uint8_t)(i * 7);
+	std::minstd_rand noise(sound);
+	for (size_t i = 0; i < samples.size(); ++i) samples[i] = (uint8_t)(sound == 0 ? i * 7 : noise() >> 8);
 	Bytes f = flac_verbatim(2, 44100, samples);
 	if (blocks.empty()) return f;
 	f[4] = 0x00;                               // the stream information is no longer the last block
@@ -63,7 +65,13 @@ inline Bytes flac_with(const std::vector<std::pair<unsigned, Bytes>>& blocks, un
 	f.insert(f.begin() + 42, extra.begin(), extra.end());
 	return f;
 }
-inline Bytes flac_tagged(const Fields& fields) { return flac_with({{4, vorbis_comments(fields)}}); }
+inline Bytes flac_tagged(const Fields& fields, unsigned sound = 0, unsigned frames = 2000) { return flac_with({{4, vorbis_comments(fields)}}, frames, sound); }
+// A sound of its own for each name.
+inline unsigned sound_of(const std::string& name) {
+	unsigned sound = 2166136261u;
+	for (const char c : name) sound = (sound ^ (uint8_t)c) * 16777619u;
+	return sound | 1;
+}
 
 // --- ID3v2 --------------------------------------------------------------------------------------
 

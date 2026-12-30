@@ -163,11 +163,9 @@ void ReleaseWatch::lookNow() {
 		say(tr("This Arietta does not know where its releases are published."), true);
 		return;
 	}
-	QNetworkRequest request(QUrl(address_ + QStringLiteral("/releases/latest")));
-	request.setHeader(QNetworkRequest::UserAgentHeader, web_agent());
+	QNetworkRequest request = web_request(QUrl(address_ + QStringLiteral("/releases/latest")));
 	request.setRawHeader("Accept", "application/vnd.github+json");
 	request.setTransferTimeout(kWait);
-	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 	QNetworkReply* reply = net_.get(request);
 	reply_ = reply;
 	since_try_.start();

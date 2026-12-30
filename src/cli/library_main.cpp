@@ -67,7 +67,7 @@ const char* const kUsage =
 	"  loudness [--again]   measure how loud the music is, for playing it equally loud (only what\n"
 	"                       is new, or with --again everything; it can be stopped with Ctrl+C)\n"
 	"  where RULE           the tracks a rule finds: where 'rating >= 4 and not played in 30 days'\n"
-	"                       (see the README, \"Rules\", for what a rule can say)\n"
+	"                       (docs/rules.md in Arietta's sources says what a rule can say)\n"
 	"  smart NAME RULE      make a playlist that keeps itself by a rule, or give one another rule\n"
 	"  playlists            the playlists, each with a number\n"
 	"  playlist NAME        what is in a playlist (its name or its number)\n"
@@ -127,7 +127,7 @@ const char* const kUsage =
 	"                       replaces a file: where one of its names is there, it goes into\n"
 	"                       \"Album (2)\" and so on. Ctrl+C stops it.\n"
 	"  drive-test [--drive DEVICE] [--log FILE]   reads one stretch of the audio CD in the drive in\n"
-	"                       twelve ways (speeds, sizes, with and without error pointers) and says\n"
+	"                       many ways (speeds, sizes, with and without error pointers) and says\n"
 	"                       where the drive stalls or gives nothing: a few minutes, without a sound,\n"
 	"                       and nothing is ripped. For a drive that rips slowly or wrongly.\n"
 	"  listened [DAYS]      what was listened to, in all or in the last so many days: how long,\n"
@@ -152,14 +152,23 @@ std::string size_text(int64_t bytes) {
 	return text;
 }
 
-// A playlist by its number or its name; 0 and a word about it if there is none.
-int64_t playlist_named(Library& library, const std::string& said) {
-	PlaylistRow row;
+// A playlist by its number or its name; 0 and a word about it if there is none. To look at one the nearest name will do
+// ("C?" for "C#"); `exactly`: where something is changed or removed by it, only its own.
+int64_t playlist_named(Library& library, const std::string& said, bool exactly = false) {
+	PlaylistRow row, other;
 	const bool number = !said.empty() && std::all_of(said.begin(), said.end(), [](char c) { return c >= '0' && c <= '9'; });
-	if (number && library.playlist(std::atoll(said.c_str()), row)) return row.id;
-	const int64_t id = library.find_playlist(said);
-	if (id == 0) std::fprintf(stderr, "arietta-library: there is no playlist called \"%s\" ('arietta-library playlists' lists them)\n", said.c_str());
-	return id;
+	int64_t nearest = 0;
+	const int64_t id = library.find_playlist(said, false, &nearest);
+	if (number && library.playlist(std::atoll(said.c_str()), row)) {
+		if (!exactly || id == 0 || id == row.id) return row.id;
+		std::fprintf(stderr, "arietta-library: %s is the number of \"%s\" and the name of another, number %lld: nothing is done, since either could be meant\n", said.c_str(), row.name.c_str(), (long long)id);
+		return 0;
+	}
+	if (id != 0) return id;
+	if (nearest != 0 && !exactly) return nearest;
+	std::fprintf(stderr, "arietta-library: there is no playlist called \"%s\" ('arietta-library playlists' lists them)\n", said.c_str());
+	if (nearest != 0 && library.playlist(nearest, other)) std::fprintf(stderr, "Did you mean \"%s\" (number %lld)?\n", other.name.c_str(), (long long)other.id);
+	return 0;
 }
 
 std::string joined(char** words, int count) {
@@ -219,6 +228,7 @@ int scan_and_report(Library& library, int64_t only_root) {
 	            r.moved, r.back, r.missing, r.unchanged, r.seconds);
 	for (const auto& [folder, why] : r.skipped_roots) std::printf("left alone: %s (%s)\n", folder.c_str(), why.c_str());
 	for (const std::string& folder : r.unlisted) std::printf("could not be read: %s (the files the library knows there are left as they were)\n", folder.c_str());
+	for (const std::string& file : r.unseen) std::printf("could not be looked at: %s (what the library knows of it is left as it was)\n", file.c_str());
 	for (const std::string& name : r.nameless) std::printf("left out: %s (part of its name is not a letter; give it another name)\n", name.c_str());
 	if (!r.unreadable.empty()) std::printf("%zu of the files read could not be made sense of ('arietta-library unreadable' lists them)\n", r.unreadable.size());
 	if (!r.isolated) std::printf("note: the helper program arietta-probe was not found; the files were read without it\n");
@@ -412,7 +422,7 @@ int main(int argc, char** argv) {
 			names.discs = discs;
 		}
 		if (!offline) options.fetch = plain_fetch();
-		const std::string memory = drive_memory_path(db_path.empty() ? default_library_path() : db_path);
+		const std::string memory = drive_memory_path(db_path.empty() ? library_in_use() : db_path);
 		// Told to end from here on: with the read the drive is in, whatever it is read for.
 		static std::atomic<bool> stop{false};
 		std::signal(SIGINT, [](int) { stop = true; });
@@ -521,7 +531,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	try {
-		Library library(db_path.empty() ? default_library_path() : db_path);
+		Library library(db_path.empty() ? library_in_use() : db_path);
 		if (command == "add") {
 			if (count == 0) {
 				std::fputs(kUsage, stderr);
@@ -868,7 +878,7 @@ int main(int argc, char** argv) {
 		if (command == "smart" && count >= 2) {
 			const std::string rule = joined(rest + 1, count - 1);
 			QueryError error;
-			int64_t id = library.find_playlist(rest[0]);
+			int64_t nearest = 0, id = library.find_playlist(rest[0], false, &nearest);      // (only its own name: another gets another playlist)
 			PlaylistRow row;
 			if (id != 0 && library.playlist(id, row) && !row.smart) {
 				std::fprintf(stderr, "arietta-library: \"%s\" is a playlist made by hand; one that keeps itself needs a name of its own\n", row.name.c_str());
@@ -935,7 +945,7 @@ int main(int argc, char** argv) {
 					job.tracks.push_back(std::atoll(rest[++i]));
 					job.owners.emplace_back();
 				} else if (a == "--playlist") {
-					const int64_t id = playlist_named(library, rest[++i]);
+					const int64_t id = playlist_named(library, rest[++i], true);      // (files of others can be removed for it)
 					if (id == 0) return 1;
 					PlaylistRow row;
 					if (library.playlist(id, row)) list_name = row.name;
@@ -1058,15 +1068,18 @@ int main(int argc, char** argv) {
 			const int64_t id = playlist_named(library, rest[0]);
 			if (id == 0) return 1;
 			std::string error;
-			if (!export_playlist(library, id, rest[1], &error)) {
-				std::fprintf(stderr, "arietta-library: %s\n", error.c_str());
-				return 1;
-			}
-			return 0;
+			const bool written = export_playlist(library, id, rest[1], &error);
+			if (!error.empty()) std::fprintf(stderr, "arietta-library: %s\n", error.c_str());
+			return written ? 0 : 1;
 		}
 		if (command == "playlist-remove" && count == 1) {
-			const int64_t id = playlist_named(library, rest[0]);
+			const int64_t id = playlist_named(library, rest[0], true);
 			if (id == 0) return 1;
+			for (const PlaylistRow& row : library.playlists())
+				if (row.id == id && row.found) {
+					std::fprintf(stderr, "arietta-library: \"%s\" is what the file %s says; it goes when the file goes\n", row.name.c_str(), row.file.c_str());
+					return 1;
+				}
 			library.remove_playlist(id);
 			return 0;
 		}

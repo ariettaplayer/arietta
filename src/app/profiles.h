@@ -20,6 +20,7 @@ class Profiles : public QObject {
 	Q_OBJECT
 	Q_PROPERTY(QVariantMap status READ status NOTIFY changed)
 	Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
+	Q_PROPERTY(bool canGoToFirst READ canGoToFirst NOTIFY changed)
 	Q_PROPERTY(QString current READ current CONSTANT)
 public:
 	Profiles(const QString& library, const QString& state, QObject* parent = nullptr);
@@ -28,12 +29,15 @@ public:
 	QString current() const;
 	QString state() const;
 	bool canUndo() const { return previous_ != active_ && available(previous_); }
+	// The library there was before any backup was restored, where "previous" is another.
+	bool canGoToFirst() const { return !active_.isEmpty() && !previous_.isEmpty() && available(QString()); }
 	QVariantMap status() const { return status_; }
 	Q_INVOKABLE void backup(const QUrl& parent);
 	Q_INVOKABLE void inspect(const QUrl& source);
 	Q_INVOKABLE void cancel();
 	Q_INVOKABLE void restore();
 	Q_INVOKABLE bool switchProfile(bool undo);
+	Q_INVOKABLE bool switchToFirst();
 signals:
 	void changed();
 private:
@@ -43,6 +47,7 @@ private:
 	void run(const QString& action, std::function<arietta::BackupSummary()> work);
 	void finish(const QString& action, const QVariantMap& summary, const QString& error);
 	void fail(const QString& reason);
+	bool choose(const QString& id);
 	QString original_, state_, active_, previous_, source_, destination_, candidate_;
 	QByteArray manifest_;
 	QVariantMap status_;

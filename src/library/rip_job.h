@@ -79,12 +79,13 @@ enum class RipVerdict {
 	Stopped,           // not finished
 	Repaired,          // put right with the CUETools database's parity, then proven (the disc's CRC, or the track's sums)
 	Mended,            // put right as far as the parity reaches, which is not all of it: not proven
-	ReadOnce           // not in the databases; read once (RipOptions::read_once), every doubt settled
+	ReadOnce           // read once for certain, every doubt settled: as chosen (RipOptions::read_once) and not in the databases, or
+	                   // on a disc too short to empty the drive's memory before a second reading (RipTrack::unconfirmed)
 };
 
 struct RipTrack {
 	int number = 0;                          // 0: music hidden before track 1
-	std::string title, artist, isrc;
+	std::string title, artist, composer, isrc;
 	int32_t start = 0, end = 0;              // sectors (LSN) of what is in its file
 	int32_t pause = 0;                       // sectors of the pause before it (its INDEX 00 to INDEX 01)
 	bool preemphasis = false;
@@ -97,6 +98,7 @@ struct RipTrack {
 	bool ar_pressing = false;                // AccurateRip has this pressing: the track's sector 450 as read is among its rips' sums
 	int ctdb_confidence = 0;                 // rips in the CUETools database with this track's CRC
 	std::vector<Suspect> suspects;
+	std::vector<int32_t> unconfirmed;        // the sectors no database covers whose second reading may be the first again (SecureReader::unconfirmed)
 	int64_t silent_frames = 0;
 	std::vector<std::string> changes;        // the way the drive is read, changed in this track (DriveTraits::changes)
 	int64_t stalls = 0;                      // SecureReader::stalls()

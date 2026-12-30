@@ -12,10 +12,12 @@
 #include <exception>
 #include <filesystem>
 
+#include "engine/m3u.h"
 #include "engine/cue.h"
 #include "library/cover.h"
 #include "library/guess.h"
 #include "engine/ffmpeg_source.h"
+#include "engine/dither.h"
 #include "engine/dvd_image.h"
 #include "engine/game_music.h"
 #include "engine/sacd_text.h"
@@ -153,9 +155,8 @@ FileRecord probe_game_music(const std::string& path) {
 // says of the part. False, and nothing taken, if it names fewer than two parts of this file.
 bool take_parts(const std::string& path, const TrackRecord& t, const CueSheet& sheet, FileRecord& record) {
 	std::vector<const CueTrack*> mine;
-	const std::string name = path.substr(path.rfind('/') + 1);
 	for (const CueTrack& c : sheet.tracks)
-		if (c.file.substr(c.file.rfind('/') + 1) == name) mine.push_back(&c);
+		if (in_file(c, path)) mine.push_back(&c);
 	if (mine.size() > 1) {
 		for (size_t i = 0; i < mine.size(); ++i) {
 			const CueTrack& c = *mine[i];
@@ -176,6 +177,8 @@ bool take_parts(const std::string& path, const TrackRecord& t, const CueSheet& s
 			}
 			if (!sheet.date.empty()) part.tags.date = sheet.date;
 			if (!sheet.genre.empty()) part.tags.genres = {sheet.genre};
+			if (part.tags.disc == 0) part.tags.disc = sheet.disc;
+			if (part.tags.disc_total == 0) part.tags.disc_total = sheet.discs;
 			part.tags.track = c.number > 0 ? c.number : (int)i + 1;
 			part.tags.track_total = (int)mine.size();
 			part.tags.lyrics.clear();
@@ -351,6 +354,11 @@ bool is_video_file(std::string_view name) {
 
 bool is_cue_file(std::string_view name) { return lower_ending(name) == ".cue"; }
 
+bool watched_name(std::string_view name) {
+	const std::string ending = lower_ending(name);
+	return is_audio_file(name) || is_image_file(name) || is_cue_file(name) || is_playlist_file(name) || ending == ".m2ts" || ending == ".mpls";
+}
+
 bool is_image_file(std::string_view name) {
 	const std::string e = lower_ending(name);
 	return e == ".jpg" || e == ".jpeg" || e == ".png" || e == ".webp" || e == ".gif" || e == ".bmp";
@@ -371,6 +379,17 @@ FileRecord probe_contents(const std::string& path) {
 		TrackRecord t;
 		std::string error;
 		if (!read_tags(path, t.tags, &t.audio, nullptr, &error, &record.has_picture)) return probe_with_decoder(path, error);
+		if (t.audio.rate == 0) {
+			// It has tags, or could have, and no sound that the tag reader knows of: a few bytes under a name, while another program writes the rest,
+			// are no song. The decoder says.
+			const FileRecord heard = probe_with_decoder(path, {});
+			if (!heard.problem.empty()) return heard;
+			if (heard.tracks.size() == 1) {
+				const FileAudio& is = heard.tracks[0].audio;
+				t.audio.rate = is.rate, t.audio.channels = is.channels, t.audio.bits = is.bits;
+				if (t.audio.seconds <= 0) t.audio.seconds = is.seconds;
+			}
+		}
 		t.isrc = t.tags.isrc;
 		// A cue sheet kept inside the file is no tag to show or to search by: it is taken out of
 		// the tags, and used if no sheet lies beside the file.
@@ -658,10 +677,11 @@ constexpr char kNamesMagic[4] = {'A', 'R', 'w', '2'};
 
 }  // namespace
 
-std::string names_question(const std::string& path, const std::vector<NameChange>& changes) {
+std::string names_question(const std::string& path, const std::vector<NameChange>& changes, const std::string& copy) {
 	Writer w;
 	w.out.append(kNamesQuestion, 2);
 	w.text(path);
+	w.text(copy);
 	w.number((int64_t)changes.size());
 	for (const NameChange& c : changes) {
 		w.text(c.field);
@@ -682,6 +702,7 @@ std::string pack(const NamesWrite& p) {
 		w.number((int64_t)m->id);
 		w.number((int64_t)m->size);
 		w.number(m->written);
+		w.number(m->changed);
 		w.number((int64_t)m->names);
 	}
 	w.list(p.written);
@@ -702,6 +723,7 @@ bool unpack(std::string_view bytes, NamesWrite& p) {
 		m->id = (uint64_t)in.number();
 		m->size = (uint64_t)in.number();
 		m->written = in.number();
+		m->changed = in.number();
 		m->names = (uint64_t)in.number();
 	}
 	p.written = in.list();
@@ -714,7 +736,9 @@ bool unpack(std::string_view bytes, NamesWrite& p) {
 }
 
 constexpr char kConvertQuestion[2] = {'\x04', 'C'};
-constexpr char kConvertMagic[4] = {'A', 'R', 'c', '1'};
+constexpr char kConvertEvenly = 'E';          // in the place of the 'C': with dither whose hiss is even
+constexpr char kConvertUnder[2] = {'\x04', 'W'};     // the same with a working file's name in front
+constexpr char kConvertMagic[4] = {'A', 'R', 'c', '2'};
 
 static void put_ref(Writer& w, const TrackRef& ref) {
 	w.text(ref.path);
@@ -760,6 +784,16 @@ std::string convert_question(const ConvertTrack& job, const ConvertOptions& opti
 	return std::move(w.out);
 }
 
+std::string convert_question_now(const ConvertTrack& job, const ConvertOptions& options) {
+	std::string question = convert_question(job, options);
+	question[1] = noise_shaping() ? kConvertQuestion[1] : kConvertEvenly;
+	if (job.work.empty()) return question;
+	Writer w;
+	w.out.append(kConvertUnder, 2);
+	w.text(job.work);
+	return w.out + question;
+}
+
 std::string pack(const ConvertResult& r) {
 	Writer w;
 	w.out.append(kConvertMagic, 4);
@@ -767,6 +801,7 @@ std::string pack(const ConvertResult& r) {
 	w.text(r.problem);
 	w.text(r.made);
 	w.real(r.seconds);
+	w.text(r.sum);
 	w.list(r.notes);
 	return std::move(w.out);
 }
@@ -779,17 +814,26 @@ bool unpack(std::string_view bytes, ConvertResult& r) {
 	r.problem = in.text();
 	r.made = in.text();
 	r.seconds = in.real();
+	r.sum = in.text();
 	r.notes = in.list();
 	return in.ok && in.at == in.in.size();
 }
 
-std::string answer_question(const std::string& question) {
-	if (question.size() >= 2 && std::memcmp(question.data(), kConvertQuestion, 2) == 0) {
+std::string answer_question(const std::string& asked) {
+	std::string work, question = asked;
+	if (question.size() >= 2 && std::memcmp(question.data(), kConvertUnder, 2) == 0) {
+		Reader in{std::string_view(asked).substr(2)};
+		work = in.text();
+		question = in.ok && !work.empty() ? asked.substr(2 + in.at) : std::string(kConvertQuestion, 2);
+	}
+	if (question.size() >= 2 && question[0] == kConvertQuestion[0] && (question[1] == kConvertQuestion[1] || question[1] == kConvertEvenly)) {
+		set_noise_shaping(question[1] == kConvertQuestion[1]);      // (each time: one helper answers many)
 		Reader in{std::string_view(question).substr(2)};
 		ConvertTrack job;
 		ConvertOptions options;
 		job.ref = take_ref(in);
 		job.out = in.text();
+		job.work = work;
 		for (size_t n = in.count(); n > 0 && in.ok; --n) {
 			NameChange c;
 			c.field = in.text();
@@ -817,7 +861,7 @@ std::string answer_question(const std::string& question) {
 	}
 	if (question.size() >= 2 && std::memcmp(question.data(), kNamesQuestion, 2) == 0) {
 		Reader in{std::string_view(question).substr(2)};
-		const std::string path = in.text();
+		const std::string path = in.text(), copy = in.text();
 		std::vector<NameChange> changes;
 		for (size_t n = in.count(); n > 0 && in.ok; --n) {
 			NameChange c;
@@ -830,7 +874,7 @@ std::string answer_question(const std::string& question) {
 			none.problem = "the question makes no sense";
 			return pack(none);
 		}
-		return pack(prepare_names(path, changes));
+		return pack(prepare_names(path, changes, {}, copy));
 	}
 	if (question.size() >= 2 && std::memcmp(question.data(), kPictureQuestion, 2) == 0) {
 		Picture picture;

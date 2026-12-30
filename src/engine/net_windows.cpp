@@ -102,6 +102,10 @@ void Stream::close() {
 	fd_ = -1;
 }
 
+void Stream::hang_up() const {
+	if (fd_ >= 0) ::shutdown(s(fd_), SD_BOTH);
+}
+
 void Stream::finish(int timeout_ms) {
 	if (fd_ < 0) return;
 	::shutdown(s(fd_), SD_SEND);
@@ -338,6 +342,22 @@ bool Packets::receive(std::string& data, std::string& from, int timeout_ms, uint
 void Packets::close() {
 	if (fd_ >= 0) ::closesocket(s(fd_));
 	fd_ = -1;
+}
+
+std::string outward_address() {
+	// A socket for packets that is told where they would go: the system chooses the address they would leave
+	// from. (192.0.2.1 is set aside for examples, and nobody's.)
+	const SOCKET fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd == INVALID_SOCKET) return {};
+	sockaddr_in to{};
+	to.sin_family = AF_INET;
+	to.sin_port = htons(9);
+	::inet_pton(AF_INET, "192.0.2.1", &to.sin_addr);
+	sockaddr_in mine{};
+	int length = sizeof mine;
+	const bool known = ::connect(fd, (const sockaddr*)&to, sizeof to) == 0 && ::getsockname(fd, (sockaddr*)&mine, &length) == 0;
+	::closesocket(fd);
+	return known ? text_of(mine) : std::string();
 }
 
 std::vector<std::string> own_addresses() {

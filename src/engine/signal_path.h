@@ -10,6 +10,7 @@
 
 #include "engine/audio_format.h"
 #include "engine/output.h"
+#include "engine/phrase.h"
 
 namespace arietta {
 
@@ -66,36 +67,57 @@ struct PathFacts {
 	bool own_reduces = false;           // it is at work at full volume too: the audio has more bits than the device takes
 	bool own_shaped = false;            // its dither is noise-shaped (dither.h)
 
-	// A DSD over PCM stream to "the default output": the one it is allowed for (its target_id).
-	// The default may become another device, and nobody has said that this one understands it.
-	// Empty: any, the stream is tied to the output that was chosen.
+	// DSD over PCM goes to one output alone (`dop_tied`), the one it is allowed for (its target_id):
+	// the one that was chosen, or for "the default output" the one that was meant. The default may
+	// become another device, a stream can be linked to another by hand, and nobody has said that
+	// this one understands it. Tied and without a name: none is known yet, and it waits.
+	bool dop_tied = false;
 	std::string dop_for;
+	uint64_t target_serial = 0;         // the target's other name there: an output can be chosen by it too
+	// Further outputs our own stream is linked to beside the target, and those that are given what
+	// the target is given (by hand in a patch bay, by a filter or a program behind it), by their names.
+	std::vector<std::string> also_to, passed_on_to;
+	// Where a graph of links leads there: how many of our channels have one of the target's to
+	// themselves (-1: not told, or no such graph), and whether any are added up, sent twice or exchanged.
+	int linked_channels = -1;
+	bool crossed_channels = false;
+
+	// What an ALSA device makes of the samples on their way to the wire ("Dolby Digital"), which no format
+	// of it tells; empty: nothing known of.
+	std::string encoded_to;
+	// What the sound system's own converter in front of the device is set to do beyond that.
+	std::vector<Fact> converter;
 
 	std::vector<std::string> others;    // other programs whose audio is mixed into the same device
 	// What the sound system may do to the samples that cannot be checked from here (Windows' sound
-	// effects for a device, where they are not known to be off), in words for the listener.
-	std::vector<std::string> unchecked;
+	// effects for a device, where they are not known to be off).
+	std::vector<Fact> unchecked;
 };
 
 // What changes the samples (`changes`) and what could not be checked yet (`unknown`).
 struct PathFindings {
-	std::vector<std::string> changes, unknown;
+	std::vector<Fact> changes, unknown;
 	bool resampled = false;
 };
 PathFindings examine_path(const PathFacts& facts);
 
-// The line for the listener, and the flags.
-// `way`: how the output reaches the device, in words that go in brackets behind the rest
+// The lowest and the highest of a device's channels, in dB, as what the sound system does to its level.
+void volume_of_channels(const std::vector<double>& levels_db, PathFacts& facts);
+
+// The line for the listener, the same in its parts (OutputPath::way), and the flags.
+// `how`: how the output reaches the device, which goes in brackets behind the rest
 // ("direct and exclusive, no sound system in between"); empty: nothing.
-OutputPath describe_path(const PathFacts& facts, const std::string& way = {});
+OutputPath describe_path(const PathFacts& facts, const Fact& how = {});
 // `unchecked` for a stream through Windows' shared audio engine. Never empty: the engine is known
 // to hold down peaks near full scale at its end, whatever is switched off (not measured by this
 // project), and whether it did so to the music cannot be seen from here. `effects_off`: the device
 // says that its sound effects are off.
-std::vector<std::string> windows_engine_unchecked(bool effects_off, const std::string& device);
+std::vector<Fact> windows_engine_unchecked(bool effects_off, const std::string& device);
 // What the device's own volume control does, for the path line ("the device's own volume at
-// -12.0 dB"), or "" if it is at full or not known.
-std::string hardware_volume_words(const PathFacts& facts);
+// -12.0 dB"), or nothing if it is at full or not known.
+Fact hardware_volume_said(const PathFacts& facts);
+// The end of the path line to a player elsewhere on the network, said once: what it does there is its own affair.
+inline constexpr const char* kPlayedThere = "; its own program plays it from there, and may change the rate or the level, which cannot be seen from here";
 
 // DSD over PCM may only be sent if nothing touches the samples. Returns what stands in the way, or an
 // empty string if DoP can go out. `facts.stream` must be the PCM format that would carry it.

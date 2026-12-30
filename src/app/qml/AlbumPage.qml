@@ -10,7 +10,27 @@ BrowsePage {
     id: page
     // The store shares one detail model. Restore it when Back uncovers this page.
     required property var albumKey
-    StackView.onActivated: if (album.albumId !== albumKey) library.openAlbum(albumKey)
+    // (Another album opened over it had the one model: where this one was, and what was chosen in it, is put back.)
+    property var place: null
+    function note() {
+        if (album.albumId === albumKey)
+            place = { y: tracks.contentY, at: tracks.currentIndex, chosen: tracks.chosenKeys, many: tracks.chosenCount, anchor: tracks.anchor }
+    }
+    StackView.onDeactivating: note()
+    StackView.onActivated: {
+        if (album.albumId === albumKey) return
+        library.openAlbum(albumKey)
+        if (!place || album.albumId !== albumKey) return
+        const was = place
+        Qt.callLater(() => {
+            if (was.at < tracks.count) tracks.currentIndex = was.at
+            tracks.setChosen(was.chosen, was.many)
+            tracks.anchor = was.anchor
+            tracks.prune()
+            tracks.forceLayout()
+            tracks.contentY = Math.max(tracks.originY, Math.min(was.y, tracks.originY + tracks.contentHeight - tracks.height))
+        })
+    }
     // Names put right can make it another album of the library, with a number of its own, once the
     // files have been read again: the page goes with its first track. (It stood there empty.)
     property var firstTrack: 0
@@ -30,9 +50,10 @@ BrowsePage {
     readonly property var album: library.album
     readonly property string heading: ""
     readonly property string pageName: album.title ?? ""   // (the title stands on the page itself, not in the head)
+    readonly property string ownPicture: album.albumId === albumKey ? album.cover ?? "" : library.coverOfAlbum(albumKey)     // (the window is in its colour)
     property bool otherForm: false     // the multichannel form of a disc that has two
     // The picture as large as the page allows, within reason.
-    readonly property int side: Math.round(Math.max(308, Math.min(420, (page.width - 48) * 0.3)))
+    readonly property int side: Math.round(Math.max(308, Math.min(420, (page.width - 2 * Theme.edge) * 0.3)))
     readonly property bool shortPage: height < 550
     // What is done with an album less often: under "More…", a menu as an album tile's.
     function offerMore(over) {
@@ -48,7 +69,9 @@ BrowsePage {
 
     RowLayout {
         anchors.fill: parent
-        anchors.margins: page.shortPage ? 14 : 24
+        anchors.margins: Theme.edge
+        anchors.topMargin: page.shortPage ? 14 : Theme.edge
+        anchors.bottomMargin: anchors.topMargin
         spacing: 14                        // (and the room of the scroll bar beside the column)
 
         // The column scrolls where it is higher than the page (booklets, a note, longer words in a small window): its
@@ -106,7 +129,9 @@ BrowsePage {
                         Layout.topMargin: 8
                         text: page.album.title ?? ""
                         color: Theme.paper
-                        font.pixelSize: Theme.large
+                        font.pixelSize: page.shortPage ? Theme.large : text.length > 40 ? Theme.large : 28
+                        font.weight: Font.Bold
+                        lineHeight: 1.05
                         wrapMode: Text.Wrap
                         maximumLineCount: page.shortPage ? 2 : 3
                         elide: Text.ElideRight
@@ -115,8 +140,8 @@ BrowsePage {
                         id: credit
                         Layout.fillWidth: true
                         text: page.album.artist ?? ""
-                        ink: Theme.signal
-                        font.pixelSize: Theme.normal + 1
+                        ink: Theme.paper
+                        font.pixelSize: page.shortPage ? Theme.normal + 1 : Theme.normal + 3
                         elide: Text.ElideRight
                     }
                     Flow {
@@ -225,6 +250,7 @@ BrowsePage {
             id: tracks
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.rightMargin: -12          // (its rows have that much of their own)
             model: library.albumTracks
             albumArtist: page.album.artist ?? ""
             withFormat: page.album.formats === true

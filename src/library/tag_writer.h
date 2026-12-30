@@ -27,7 +27,9 @@
 // - a tag keeps its kind and version (an ID3v2.3 tag is written as ID3v2.3; a file without
 //   tags gets the kind its format has by custom, MP3 and DSD files ID3v2.3);
 // - older tags a file carries beside its main one (ID3v1, the INFO list of a WAV file) get
-//   the names too, as far as they have room for them, and none is added or removed;
+//   the names too, as far as they have room for them, and none is added or removed (an ID3v1
+//   tag's other bytes stay to the letter: the last two of its comment, which a newer form of it
+//   has the track's number in, too);
 // - several artists or genres are written the way the file writes several already; else as
 //   one value each where the kind of tag has that custom (Vorbis comments, APE tags,
 //   ID3v2.4), and as one value with "; " between the names elsewhere, which every program
@@ -53,7 +55,7 @@
 #include <string_view>
 #include <vector>
 
-#include "library/file_swap.h"
+#include "engine/file_swap.h"
 
 namespace arietta {
 
@@ -93,7 +95,9 @@ struct NamesWrite {
 
 // The first step, which may run in a helper process (probe.h): the copy, the writing, and
 // all the checks. Nothing is changed but the copy's own name coming into being.
-NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>& changes, const std::function<bool()>& cancelled = {});
+// `copy`: the name the copy is to have (working_copy_name of the file itself), for whoever has to clear up
+// behind a helper that breaks off; empty: one of its own.
+NamesWrite prepare_names(const std::string& path, const std::vector<NameChange>& changes, const std::function<bool()>& cancelled = {}, const std::string& copy = {});
 // The second: the copy takes the file's place, unless the file has changed since. The copy
 // is gone either way.
 bool put_in_place(const NamesWrite& prepared, std::string* problem = nullptr);

@@ -3,8 +3,10 @@
 // After what CUETools (GPL-2.0-or-later) asks and works out, as its sources show; written anew.
 #include "engine/ctdb.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <cstring>
 #include <string_view>
 
 namespace arietta {
@@ -161,6 +163,35 @@ int ctdb_track_confidence(const std::vector<CtdbEntry>& entries, size_t track, u
 	for (const CtdbEntry& e : entries)
 		if (track < e.tracks.size() && e.tracks[track] == crc) n += e.confidence;
 	return n;
+}
+
+bool ctdb_tells_place(const uint8_t* samples, size_t frames, const std::vector<int64_t>& changed, int witnesses) {
+	constexpr size_t kFarthest = 5880;
+	std::vector<bool> out(frames, false);
+	for (const int64_t f : changed)
+		if (f >= 0 && (size_t)f < frames) out[(size_t)f] = true;
+	const auto at = [&](size_t i) {
+		uint32_t v;
+		std::memcpy(&v, samples + i * 4, 4);
+		return v;
+	};
+	// Where it stops being what it begins with: for any distance up to there the frames before that place are enough.
+	size_t first = 0;
+	while (first < frames && out[first]) ++first;
+	size_t other = first;
+	while (other < frames && (out[other] || at(other) == at(first))) ++other;
+	if (other >= frames) return false;
+	// (Music is told within a few frames. What is not after so many is next to silent, and is not taken for a proof.)
+	size_t steps = std::max<size_t>(200000000, 4 * frames);
+	for (size_t by = 1; by <= kFarthest; ++by) {
+		int seen = 0;
+		for (size_t i = other > by ? other - by : 0; i + by < frames && seen < witnesses; ++i) {
+			if (steps-- == 0) return false;
+			if (!out[i] && !out[i + by] && at(i) != at(i + by)) ++seen;
+		}
+		if (seen < witnesses) return false;
+	}
+	return true;
 }
 
 }  // namespace arietta

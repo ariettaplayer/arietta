@@ -145,3 +145,20 @@ std::unique_ptr<DeviceReservation> DeviceReservation::acquire(int, const std::st
 }  // namespace arietta
 
 #endif
+
+namespace arietta {
+
+void CardClaim::ask(int card, const std::string& application, const std::string& device, int64_t now_ms) {
+	if (held_ || nobody_ || card < 0 || (asked_ && now_ms - answered_ms_ < 1000)) return;
+	refusal_.clear();
+	DeviceReservation::Result result = DeviceReservation::Result::NoBus;
+	std::string detail;
+	const auto began = std::chrono::steady_clock::now();
+	held_ = DeviceReservation::acquire(card, application, device, &result, &detail);
+	asked_ = true;
+	answered_ms_ = now_ms + std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+	nobody_ = result == DeviceReservation::Result::NoBus;
+	if (result == DeviceReservation::Result::Refused) refusal_ = detail;
+}
+
+}  // namespace arietta

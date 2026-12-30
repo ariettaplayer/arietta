@@ -4,6 +4,7 @@
 
 #include <sqlite3.h>
 
+#include <filesystem>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -127,7 +128,9 @@ Db::Db(const std::string& path) : Db(path, Opening::ReadWrite) {}
 namespace {
 // A file's name as SQLite's address of it ("file:///C:/x%20y.db"): every byte but letters,
 // figures, "-._~", "/" and ":" written as %XX, so that a "?" or "#" in a name stays part of it.
-std::string file_address(const std::string& path) {
+std::string file_address(const std::string& given) {
+	// (An address has no place it begins at: "backup/library.db" would be sought at the top of the disk.)
+	const std::string path = std::filesystem::absolute(std::filesystem::path(given)).generic_string();
 	std::string out = "file://";
 	if (path.empty() || path[0] != '/') out += '/';
 	static const char kFigures[] = "0123456789ABCDEF";

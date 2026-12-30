@@ -10,9 +10,9 @@
 #include <vector>
 
 #include "engine/drive_audition.h"
+#include "engine/file_swap.h"
 #include "engine/http_lite.h"
 #include "engine/version.h"
-#include "library/file_swap.h"
 
 namespace arietta {
 
@@ -206,14 +206,10 @@ void remember_drive(const std::string& memory, const DriveIdentity& drive, const
 	kept += "\n";
 	std::error_code e;
 	fs::create_directories(fs::path(memory).parent_path(), e);
-	const std::string work = working_copy_name(memory);
-	{
-		std::ofstream out(work, std::ios::binary | std::ios::trunc);
-		out << kept;
-		if (!out) return;
-	}
-	fs::rename(work, memory, e);
-	if (e) fs::remove(work, e);
+	const std::unique_ptr<WorkingFile> work = WorkingFile::make(working_copy_name(memory), nullptr);
+	if (!work || std::fwrite(kept.data(), 1, kept.size(), work->file()) != kept.size() || !work->leave()) return;
+	fs::rename(work->name(), memory, e);
+	if (e) fs::remove(work->name(), e);
 }
 
 DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipFetch& fetch, std::string* how, const std::function<void()>& told, const std::function<bool()>& stop) {
@@ -222,6 +218,7 @@ DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipF
 		if (drive.identity().model == "a disc image") return;
 		if (told) told();
 		const Audition a = audition(drive, stop);
+		for (const auto& [lsn, gave] : a.slow) t.slow_gave[lsn] |= gave;
 		if (!a.sure) return;                       // no two readings alike anywhere it was tried: the next disc may do
 		t.way = a.way;
 		t.q = a.q;
@@ -259,7 +256,7 @@ DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipF
 		if (t.caches && t.cache_sectors > 0 && (t.cache_sectors & (t.cache_sectors - 1)) != 0) {
 			bool caches = true;
 			int sectors = 0;
-			if (measure_cache(drive, caches, sectors, stop)) {
+			if (measure_cache(drive, caches, sectors, stop, &t.slow_gave)) {
 				t.caches = caches;
 				t.cache_sectors = sectors;
 			}
@@ -279,7 +276,6 @@ DriveTraits prepare_drive(RipDrive& drive, const std::string& memory, const RipF
 	if (t.tried) t.c2 = pointers;
 	if (drive.identity().model == "a disc image") {        // (it has no memory to be emptied)
 		t.caches = false;
-		t.emptied = true;
 	}
 	if (!t.examined) return t;
 	words = "examined now";

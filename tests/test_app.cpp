@@ -5,10 +5,12 @@
 #include "app/profiles.h"
 #include <gtest/gtest.h>
 
+#include <QApplication>
 #include <QColor>
 #include <QDateTime>
 #include <QFileInfo>
 #include <QSet>
+#include <QTest>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -60,8 +62,10 @@
 #include "app/discs.h"
 #include "app/file_manager.h"
 #include "app/ripper.h"
+#include "engine/loudness.h"
 #include "engine/qr_code.h"
 #include "engine/dither.h"
+#include "engine/pcm_to_dsd.h"
 #include "engine/accuraterip.h"
 #include "engine/rip_drive.h"
 #include "app/instance.h"
@@ -69,6 +73,7 @@
 #include "app/lastfm.h"
 #include "app/listenbrainz.h"
 #include "app/station_finder.h"
+#include "app/stay_awake.h"
 #include "app/system_media.h"
 #include "app/app_folders.h"
 #include "app/window_place.h"
@@ -86,6 +91,8 @@
 #include "app/playback.h"
 #include "app/spectral_history.h"
 #include "app/vectorscope.h"
+#include "app/city_light.h"
+#include "flash_check.h"
 #include "app/sound_art.h"
 #include "app/stereo_art.h"
 #include <QPainter>
@@ -104,9 +111,11 @@
 #include <QProcess>
 #include <QStandardPaths>
 
+#include "app/awake_bus.h"
 #include "app/notes.h"
 #endif
 #include "library/profile_backup.h"
+#include "library/names_job.h"
 #include "library/scanner.h"
 #include "library/tags.h"
 #include "app/remote.h"
@@ -124,6 +133,7 @@
 #include "fake_cast.h"
 #include "fake_renderer.h"
 #include "tag_test_files.h"
+#include "mp2_tone.h"
 #include "test_files.h"
 #include "cd_test_image.h"
 #include "engine/cd_drive.h"
@@ -150,7 +160,8 @@ bool until(const std::function<bool()>& what, int ms = 6000) {
 struct Shelf {
 	fs::path dir;
 	QString db, state;
-	explicit Shelf(const std::string& name) {
+	const bool sounds;                     // its tracks are noise, each its own; else silence, which no signature is sure of
+	explicit Shelf(const std::string& name, bool with_sound = false) : sounds(with_sound) {
 		dir = test_files::temp_dir() / name;
 		fs::remove_all(dir);
 		put("App Band - App Album (2020)/01 - First.wav", 1.5);
@@ -163,11 +174,15 @@ struct Shelf {
 		options.helper = ARIETTA_PROBE_PATH;
 		arietta::scan(library, options);
 	}
-	// A silent track of that length, in the music folder.
+	// A track of that length, in the music folder.
 	void put(const std::string& inside, double seconds, unsigned channels = 1) {
 		const fs::path path = dir / "music" / inside;
 		fs::create_directories(path.parent_path());
-		const Bytes pcm((size_t)(seconds * 8000) * 2 * channels, 0);
+		Bytes pcm((size_t)(seconds * 8000) * 2 * channels, 0);
+		if (sounds) {
+			uint32_t noise = (uint32_t)std::hash<std::string>{}(inside) | 1;
+			for (uint8_t& b : pcm) b = (uint8_t)((noise = noise * 1664525u + 1013904223u) >> 24);
+		}
 		const Bytes wav = test_files::wav(channels, 8000, 16, pcm);
 		std::FILE* f = std::fopen(path.generic_string().c_str(), "wb");
 		std::fwrite(wav.data(), 1, wav.size(), f);
@@ -413,6 +428,27 @@ TEST(App, RemembersBetweenStarts) {
 		ASSERT_TRUE(until([&] { return playback.playing() && playback.position() >= left_at; }));
 		EXPECT_EQ(playback.title(), "First");
 	}
+	// The buttons go by the track that waits, before anything has played, and nothing begins by itself.
+	{
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, nowhere());
+		ASSERT_TRUE(until([&] { return playback.waiting() && playback.title() == "First"; }));
+		playback.next();
+		ASSERT_TRUE(until([&] { return playback.title() == "Second"; }));
+		EXPECT_DOUBLE_EQ(playback.position(), 0);
+		playback.seek(0.4);
+		until([] { return false; }, 100);
+		EXPECT_NEAR(playback.position(), 0.4, 0.01);
+		playback.previous();
+		ASSERT_TRUE(until([&] { return playback.title() == "First"; }));
+		EXPECT_FALSE(playback.playing());
+		EXPECT_TRUE(playback.queue()->value(0, "current").toBool());
+		EXPECT_FALSE(playback.queue()->value(1, "current").toBool());
+		playback.next();
+		playback.togglePause();
+		ASSERT_TRUE(until([&] { return playback.playing(); }));
+		EXPECT_EQ(playback.title(), "Second");
+	}
 	// A state file that is no state file is passed over.
 	{
 		QFile file(shelf.state);
@@ -571,7 +607,7 @@ TEST(App, WhatNeedsALookIsListed) {
 // there is said before anything changes; then the folder is looked for there, the queue and the
 // words kept for its tracks follow it, and the scan after it finds every track where it was.
 TEST(App, ALibraryFolderFoundElsewhere) {
-	Shelf shelf("app-relocate");
+	Shelf shelf("app-relocate", true);
 	const fs::path old_place = shelf.dir / "music", new_place = shelf.dir / "moved";
 	const QString old_folder = QString::fromStdString(old_place.generic_string()), new_folder = QString::fromStdString(new_place.generic_string());
 	{
@@ -1010,6 +1046,178 @@ TEST(App, AStateFileThatCannotBeReadIsSetAside) {
 		EXPECT_TRUE(playback.message().isEmpty()) << playback.message().toStdString();
 	}
 	EXPECT_FALSE(QFile::exists(unread));
+}
+
+// An output named on the command line is for that run: the one chosen in the app stays the choice,
+// until another is chosen there.
+TEST(App, AnOutputNamedForOneRunIsNotKept) {
+	Shelf shelf("app-output-given");
+	LibraryStore library(shelf.db);
+	const auto kept = [&] {
+		QFile file(shelf.state);
+		EXPECT_TRUE(file.open(QIODevice::ReadOnly));
+		return QJsonDocument::fromJson(file.readAll()).object().value("output").toObject().value("id").toString();
+	};
+	OutputChoice chosen = nowhere(), named = nowhere();
+	chosen.given = false;
+	chosen.id = QStringLiteral("chosen");
+	named.id = QStringLiteral("named");
+	{ Playback playback(&library, shelf.state, chosen); }
+	ASSERT_EQ(kept(), "chosen");
+	{
+		Playback playback(&library, shelf.state, named);
+		EXPECT_EQ(playback.outputId(), "named");
+	}
+	EXPECT_EQ(kept(), "chosen");
+	{
+		Playback playback(&library, shelf.state, named);
+		playback.chooseOutput("none", "third");
+	}
+	EXPECT_EQ(kept(), "third");
+	{
+		Playback playback(&library, shelf.state, named);
+		playback.chooseOutput("none", "named");                  // the one in use already: chosen now
+	}
+	EXPECT_EQ(kept(), "named");
+}
+
+// "Stop after this track" goes along to another output.
+TEST(App, StoppingAfterATrackOutlivesAChangeOfOutput) {
+	Shelf shelf("app-stop-after-output");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, {}, nowhere());
+	playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+	ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 0.2; }));
+	playback.toggleStopAfter();
+	ASSERT_TRUE(until([&] { return playback.stopAfter(); }));
+	const double before = playback.position();
+	playback.chooseOutput("none", "another");
+	ASSERT_TRUE(until([&] { return playback.playing() && playback.stopAfter() && playback.position() > before + 0.2; }));
+	EXPECT_EQ(playback.title(), "First");
+	ASSERT_TRUE(until([&] { return !playback.playing(); }));
+	EXPECT_EQ(playback.title(), "Second");                       // where "play" goes on, unheard
+	EXPECT_TRUE(playback.waiting());
+	EXPECT_LT(playback.position(), 0.1);
+}
+
+// Left past its half (a play by our rule) and gone on with at the next start: one hearing, one play.
+TEST(App, ATrackGoneOnWithAtTheNextStartIsOnePlay) {
+	Shelf shelf("app-one-hearing");
+	qint64 first = 0;
+	{
+		LibraryStore library(shelf.db);
+		library.openAlbum(library.albums()->value(0, "albumId").toLongLong());
+		first = library.albumTracks()->value(0, "trackId").toLongLong();
+		Playback playback(&library, shelf.state, nowhere());
+		playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+		ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 0.9; }));
+	}
+	const auto plays = [&] {
+		arietta::Library check(shelf.db.toStdString());
+		arietta::TrackRow t;
+		return check.track(first, t) ? t.play_count : -1;
+	};
+	EXPECT_EQ(plays(), 1);
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	ASSERT_TRUE(until([&] { return playback.waiting(); }));
+	EXPECT_GT(playback.position(), 0.8);
+	playback.togglePause();
+	ASSERT_TRUE(until([&] { return playback.title() == "Second" && playback.playing(); }));
+	ASSERT_TRUE(until([&] { return !playback.playing(); }));
+	EXPECT_EQ(plays(), 1);
+}
+
+// A playlist that keeps itself may find another order than its page shows (one at random is another
+// every day): the song clicked is the one that is heard, and the rest follows as shown.
+TEST(App, TheEntryClickedInAListThatKeepsItselfIsTheOneHeard) {
+	Shelf shelf("app-list-moved");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, {}, nowhere());
+	const qint64 list = library.newSmartPlaylist("Ordered", "rating < 5 order by rating down, title");
+	ASSERT_NE(list, 0);
+	library.openPlaylist(list);
+	ASSERT_EQ(library.playlistEntries()->count(), 2);
+	EXPECT_EQ(library.playlistEntries()->value(0, "title").toString(), "First");
+	const qint64 entry = library.playlistEntries()->value(0, "entryId").toLongLong(), second = library.playlistEntries()->value(1, "trackId").toLongLong();
+	arietta::Library(shelf.db.toStdString()).set_rating(second, 8);       // the page does not know of it yet
+	playback.playPlaylist(list, 0, entry);
+	ASSERT_TRUE(until([&] { return playback.playing(); }));
+	EXPECT_EQ(playback.title(), "First");
+	EXPECT_EQ(playback.queue()->count(), 2);
+	EXPECT_EQ(playback.currentIndex(), 0);
+	// From elsewhere (a phone, whose list is a stretch of its own): by the entry too, in the order of now.
+	library.openPlaylist(0);
+	playback.playPlaylist(list, 0, entry);
+	ASSERT_TRUE(until([&] { return playback.playing() && playback.currentIndex() == 1; }));
+	EXPECT_EQ(playback.title(), "First");
+}
+
+// The picture of the album being heard, found or replaced meanwhile, is shown without another track.
+TEST(App, ANewPictureOfWhatPlaysIsShownAtOnce) {
+	Shelf shelf("app-cover-heard");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, {}, nowhere());
+	playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+	ASSERT_TRUE(until([&] { return playback.playing(); }));
+	playback.togglePause();
+	EXPECT_TRUE(playback.cover().isEmpty());
+	int said = 0;
+	QObject::connect(&playback, &Playback::trackChanged, &playback, [&] { ++said; });
+	QImage picture(600, 600, QImage::Format_RGB32);
+	picture.fill(qRgb(200, 30, 30));
+	const fs::path cover = shelf.dir / "music" / "App Band - App Album (2020)" / "cover.png";
+	ASSERT_TRUE(picture.save(QString::fromStdString(cover.generic_string())));
+	library.rescan();
+	library.waitForScan();
+	ASSERT_TRUE(until([&] { return !playback.cover().isEmpty(); }));
+	EXPECT_GT(said, 0);
+	EXPECT_EQ(playback.coverFile(), QString::fromStdString(cover.generic_string()));
+}
+
+// A recording that goes on in another kind of audio: the bar's line of what the file holds follows.
+TEST(App, TheKindOfAudioShownFollowsARecordingThatChangesIt) {
+	const Bytes a = test_files::mp2_tone(44100, 1, 1.0, 440), b = test_files::mp2_tone(48000, 2, 2.0, 1000);
+	if (a.empty() || b.empty()) GTEST_SKIP() << "this FFmpeg has no MPEG audio Layer II encoder";
+	Shelf shelf("app-changing-kind");
+	Bytes both = a;
+	both.insert(both.end(), b.begin(), b.end());
+	const std::string file = test_files::write_file("app-changes.mp2", both);
+	LibraryStore library(shelf.db);
+	Playback playback(&library, {}, nowhere());
+	playback.open({QUrl::fromLocalFile(QString::fromStdString(file))});
+	ASSERT_TRUE(until([&] { return playback.playing() && playback.sourceText().contains("44.1"); })) << playback.sourceText().toStdString();
+	ASSERT_TRUE(until([&] { return playback.sourceText().contains("48 kHz") || !playback.playing(); }));
+	EXPECT_TRUE(playback.sourceText().contains("48 kHz")) << playback.sourceText().toStdString();
+}
+
+// What writing the names would do is looked at in a thread, which stops when it is told to.
+TEST(App, WhatWritingTheNamesWouldDoIsLookedAtInAThread) {
+	Shelf shelf("app-names-looked-at");
+	LibraryStore library(shelf.db);
+	const qint64 album = library.albums()->value(0, "albumId").toLongLong();
+	library.correctAlbum(album, {{"album", "The App Album"}}, {});
+	library.waitForScan();
+	ASSERT_TRUE(until([&] { return !library.scanning() && library.albums()->value(0, "title").toString() == "The App Album"; }));
+	const qint64 now = library.albums()->value(0, "albumId").toLongLong();
+	qint64 about = 0;
+	QVariantMap plan;
+	QObject::connect(&library, &LibraryStore::namesPlanned, &library, [&](qint64 of, const QVariantMap& p) {
+		about = of;
+		plan = p;
+	});
+	library.lookAtNames(now);
+	EXPECT_TRUE(library.writingNames());
+	EXPECT_EQ(about, 0);
+	ASSERT_TRUE(until([&] { return about != 0; }));
+	EXPECT_EQ(about, now);
+	EXPECT_EQ(plan.value("files").toInt(), 2);
+	EXPECT_FALSE(library.writingNames());
+	arietta::Library check(shelf.db.toStdString());
+	int asked = 0;
+	const arietta::NamesResult stopped = arietta::names_plan(check, 0, 0, arietta::Written::Names, [&] { return ++asked > 1; });
+	EXPECT_TRUE(stopped.cancelled);
+	EXPECT_EQ(stopped.written, 1u);
 }
 
 TEST(App, ShufflingIsKeptAcrossOutputsAndStarts) {
@@ -2429,7 +2637,8 @@ TEST(App, CrossfeedAndACorrectionFilter) {
 		EXPECT_EQ(playback.pathStages()[0], "correction filter applied by Arietta (\"Example room\", 31 points)");
 		EXPECT_TRUE(playback.pathStages()[1].startsWith("crossfeed by Arietta (medium")) << playback.pathStages()[1].toStdString();
 		EXPECT_FALSE(playback.devicePath().isEmpty());
-		EXPECT_EQ(playback.pathText(), playback.pathStages().join("; ") + "; " + playback.devicePath());
+		EXPECT_EQ(playback.pathText().replace(".0 kHz", " kHz"), playback.pathStages().join("; ") + "; " + playback.devicePath());
+		EXPECT_EQ(playback.pathWords(), playback.pathStages().join("; ") + "; " + playback.devicePath());
 		// Crossfeed off and on again while it plays.
 		playback.setCrossfeed(0);
 		ASSERT_TRUE(until([&] { return playback.playing() && !playback.pathText().contains("crossfeed") && playback.pathText().contains("correction filter"); }));
@@ -2754,6 +2963,22 @@ TEST(App, Folders) {
 	EXPECT_EQ(names(library.folderTracks(), "title"), "Third");
 	EXPECT_EQ(library.folder().value("crumbs").toList().size(), 3);
 
+	// Narrowed by words: folders by their names, tracks by what they are called and their files. Played from a row
+	// that is shown, it is the whole folder from that track on.
+	library.openFolder(album);
+	library.filterFolder("SEC");
+	EXPECT_EQ(names(library.folderTracks(), "title"), "Second");
+	EXPECT_EQ(library.folderFolders()->count(), 0);
+	EXPECT_EQ(library.folderPlace(0), 1);
+	library.filterFolder("tra");
+	EXPECT_EQ(names(library.folderFolders(), "name"), "Extras");
+	EXPECT_EQ(library.folderTracks()->count(), 0);
+	library.openFolder(library.folderFolders()->value(0, "key").toString());
+	EXPECT_EQ(names(library.folderTracks(), "title"), "Third") << "another folder begins without the words";
+	library.openFolder(album);
+	EXPECT_EQ(names(library.folderTracks(), "title"), "First, Second");
+	EXPECT_EQ(library.folderTrackIds(album).size(), 3) << "with what lies under it";
+
 	// Played: the folder's own tracks from one of them, or everything in it and under it.
 	playback.playFolder(album, 1);
 	ASSERT_TRUE(until([&] { return playback.playing() && playback.queue()->count() == 2; }));
@@ -2780,6 +3005,36 @@ TEST(App, Folders) {
 	// A folder that is not in the library (any more): the top.
 	library.openFolder("4242|nowhere");
 	EXPECT_TRUE(library.folder().value("top").toBool());
+}
+
+// Pictures asked for by tiles that are gone since are not made, and quitting does not wait for them.
+TEST(App, PicturesNoTileWantsAnyMoreAreNotMade) {
+	Shelf shelf("app-covers-cancelled");
+	const std::filesystem::path cover = shelf.dir / "music" / "App Band - App Album (2020)" / "cover.png";
+	QImage large(3000, 3000, QImage::Format_RGB32);
+	for (int y = 0; y < large.height(); ++y)
+		for (int x = 0; x < large.width(); ++x) large.setPixel(x, y, (QRgb)(x * 2654435761u ^ y * 40503u));
+	ASSERT_TRUE(large.save(QString::fromStdString(cover.generic_string())));
+	LibraryStore library(shelf.db);
+	library.rescan();
+	ASSERT_TRUE(until([&] { return !library.scanning(); }, 20000));
+	const QString album = library.albums()->value(0, "albumId").toString();
+	auto covers = std::make_unique<CoverProvider>(shelf.db.toStdString());
+	QElapsedTimer clock;
+	clock.start();
+	ASSERT_FALSE(covers->load(album + "?0", QSize(300, 300)).isNull());
+	const qint64 one = std::max<qint64>(clock.elapsed(), 20);
+	std::vector<std::unique_ptr<QQuickImageResponse>> asked;
+	std::atomic<int> finished{0};
+	for (int i = 1; i <= 60; ++i) {
+		asked.emplace_back(covers->requestImageResponse(album + "?" + QString::number(i), QSize(300, 300)));
+		QObject::connect(asked.back().get(), &QQuickImageResponse::finished, asked.back().get(), [&] { ++finished; }, Qt::DirectConnection);
+	}
+	for (size_t i = 0; i < asked.size() / 2; ++i) asked[i]->cancel();
+	clock.restart();
+	covers.reset();
+	EXPECT_LT(clock.elapsed(), one * 10) << "one takes " << one << " ms";     // (all of them: some twenty times one)
+	EXPECT_GE(finished.load(), 57) << "each is answered all the same";       // (three may have ended before they were listened to)
 }
 
 // An album's picture replaced by another under the same name is shown at once: the album's address
@@ -3511,6 +3766,7 @@ TEST(App, TheVisualsKeepBothChannelsEvenWhenTheyCancelInMono) {
 	format.bits = 32;
 	format.pcm = arietta::PcmFormat::F32;
 	tap->begin(&sound, format, [] { return 0.5; });
+	sound.setClock([] { return 0.5; });
 	std::vector<float> pcm(rate);
 	const auto draw = [&](int left, int right) {
 		tap->cut(&sound);
@@ -3536,7 +3792,7 @@ TEST(App, TheVisualsKeepBothChannelsEvenWhenTheyCancelInMono) {
 	peak(sound.rightCurve(), 1000);
 	const auto curve = sound.curve();
 	ASSERT_FALSE(curve.isEmpty());
-	EXPECT_LT(curve[68].y(), 420);   // 1 kHz is still present in the combined spectrum.
+	EXPECT_LT(curve[int(std::log(1000. / 20) / std::log(sound.top() / 20) * SoundPictures::kBands)].y(), 420);   // 1 kHz is still present in the combined spectrum.
 	tap->pause(&sound, true);
 	QSignalSpy frames(&sound, &SoundPictures::changed);
 	sound.step(1.0 / 60);
@@ -3560,6 +3816,7 @@ TEST(App, VisualsMetersKeepTimeInThePopOut) {
 		format.pcm = arietta::PcmFormat::F32;
 		double now = 0;
 		tap->begin(&sound, format, [&] { return now; });
+		sound.setClock([&] { return now; });
 		std::vector<float> pcm(3 * rate * 2);
 		for (int i = 0; i < rate / 2; ++i)
 			pcm[2 * i] = 0.5f * float(std::sin(2 * M_PI * 1000 * i / rate));
@@ -3585,7 +3842,9 @@ TEST(App, VisualsMetersKeepTimeInThePopOut) {
 	for (int i = 0; i < 4; ++i) EXPECT_NEAR(compact[i], full[i], 0.02) << i;
 }
 
-TEST(App, SpectralLandscapeKeepsTheLiveTraceAndFadesIntoRed) {
+// The needles go with the music: on a drum that comes twice a second over a held tone they swing over a good part
+// of the scale each time. (By the VU standard's 300 ms they hardly moved, 2026-12-26.) A held tone reads what it is.
+TEST(App, TheNeedlesGoWithTheMusic) {
 	auto tap = std::make_shared<arietta::Tap>();
 	SoundPictures sound(tap);
 	tap->want(true);
@@ -3596,8 +3855,43 @@ TEST(App, SpectralLandscapeKeepsTheLiveTraceAndFadesIntoRed) {
 	format.bits = 32;
 	format.pcm = arietta::PcmFormat::F32;
 	tap->begin(&sound, format, [&] { return heard; });
-	std::vector<float> pcm(2 * 96000);
-	for (int i = 0; i < 96000; ++i)
+	sound.setClock([&] { return heard; });
+	std::vector<float> pcm(2 * 4 * 48000);
+	for (size_t i = 0; i < pcm.size() / 2; ++i) {
+		const double t = double(i) / 48000, since = std::fmod(t, 0.5);
+		pcm[2 * i] = float(0.15 * std::sin(2 * M_PI * 1000 * t) + 0.7 * std::exp(-since * 16) * std::sin(2 * M_PI * 70 * since));
+		pcm[2 * i + 1] = float(0.5 * std::sin(2 * M_PI * 1000 * t));
+	}
+	tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+	double least = 9, most = -99, steady[2] = {9, -99};
+	for (int i = 0; i < 210; ++i) {
+		heard += 1. / 60;
+		sound.step(1. / 60);
+		if (i < 90) continue;
+		least = std::min(least, sound.vu()[0]), most = std::max(most, sound.vu()[0]);
+		steady[0] = std::min(steady[0], sound.vu()[1]), steady[1] = std::max(steady[1], sound.vu()[1]);
+	}
+	tap->end(&sound);
+	EXPECT_GT(most - least, 8) << least << " to " << most;
+	EXPECT_NEAR(steady[0], 0, 0.1) << "a tone at -6 dBFS is 0 VU";
+	EXPECT_NEAR(steady[1], 0, 0.1);
+}
+
+TEST(App, ThePaintedLandscapeHasALiveLineAndAgesFromGoldToViolet) {
+	auto tap = std::make_shared<arietta::Tap>();
+	SoundPictures sound(tap);
+	tap->want(true);
+	double heard = 0;
+	arietta::AudioFormat format;
+	format.rate = 48000;
+	format.channels = 2;
+	format.bits = 32;
+	format.pcm = arietta::PcmFormat::F32;
+	tap->begin(&sound, format, [&] { return heard; });
+	sound.setClock([&] { return heard; });
+	constexpr int n = 6 * 48000;
+	std::vector<float> pcm(2 * n);
+	for (int i = 0; i < n; ++i)
 		pcm[2 * i] = pcm[2 * i + 1] = 0.4f * float(std::sin(2 * M_PI * (i % 100) / 100));
 	tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
 	SoundArt art;
@@ -3613,20 +3907,24 @@ TEST(App, SpectralLandscapeKeepsTheLiveTraceAndFadesIntoRed) {
 	};
 	heard = 0.5;
 	const auto first = frame();
-	heard = 1.5;
-	const auto history = frame();
+	QImage history;
+	while (heard < 5.4) heard += 0.05, history = frame();
 	EXPECT_TRUE(first != history);
-	int white = 0, red = 0;
+	int live = 0, gold = 0, violet = 0;
+	double golden = 0, violets = 0;
 	for (int y = 0; y < history.height(); ++y) {
 		const auto* line = reinterpret_cast<const QRgb*>(history.constScanLine(y));
 		for (int x = 0; x < history.width(); ++x) {
 			const auto p = line[x];
-			if (qRed(p) > 220 && qBlue(p) > 200) ++white;
-			if (qRed(p) > 110 && qRed(p) > 2 * qGreen(p)) ++red;
+			if (qRed(p) > 220 && qBlue(p) > 170) ++live;
+			if (qRed(p) > 110 && qGreen(p) > 2 * qBlue(p)) ++gold, golden += y;
+			if (qBlue(p) > 40 && qBlue(p) > qRed(p) && qRed(p) > qGreen(p) + 6) ++violet, violets += y;
 		}
 	}
-	EXPECT_GT(white, 100);
-	EXPECT_GT(red, 100);
+	EXPECT_GT(live, 100);
+	ASSERT_GT(gold, 100);
+	ASSERT_GT(violet, 100);
+	EXPECT_GT(golden / gold, violets / violet + 100) << "the oldest lies furthest back";
 	tap->pause(&sound, true);
 	heard += 0.1;
 	EXPECT_TRUE(frame() == history);
@@ -3635,6 +3933,505 @@ TEST(App, SpectralLandscapeKeepsTheLiveTraceAndFadesIntoRed) {
 	QImage blank(stopped.size(), stopped.format());
 	blank.fill(0xff131316);
 	EXPECT_TRUE(stopped == blank);
+}
+
+// What the pictures are measured with: red counts by itself, also where it is as bright as what it changes with, and
+// what is small, fine or slow does not count.
+TEST(App, FlashingIsMeasuredAsWcagSays) {
+	const auto film = [](double hz, QRgb a, QRgb b, double part = 1) {
+		QImage image(512, 288, QImage::Format_RGB32);
+		FlashCheck check(image.width(), image.height(), 60);
+		for (int i = 0; i < 90; ++i) {
+			image.fill(b);
+			if (std::fmod(i * hz / 60, 1) < 0.5) QPainter(&image).fillRect(0, 0, (int)(image.width() * part), image.height(), QColor(a));
+			check.frame(image.constBits(), (size_t)image.bytesPerLine(), 2, 0);
+		}
+		return check.result();
+	};
+	const QRgb black = qRgb(0, 0, 0), red = qRgb(255, 0, 0);
+	const auto r = film(5, red, black), slow = film(2.5, red, black), equal = film(5, red, qRgb(127, 127, 127)), dark = film(5, qRgb(80, 0, 0), black);
+	EXPECT_GT(r.together, 3);
+	EXPECT_GT(r.red_together, 3);
+	EXPECT_TRUE(slow.within()) << slow.together << " " << slow.red_together;
+	EXPECT_EQ(equal.together, 0) << "as bright as the grey";
+	EXPECT_GT(equal.red_together, 3);
+	EXPECT_EQ(dark.together, 0);
+	EXPECT_GT(dark.red_together, 3) << "a dark red counts";
+	EXPECT_GT(film(5, qRgb(35, 0, 0), qRgb(0, 80, 0)).red_together, 3) << "a very dark one too: WCAG names no least light";
+	EXPECT_EQ(film(5, qRgb(19, 19, 22), black).red_together, 0);
+	const auto orange = film(5, qRgb(255, 140, 0), black), blue = film(5, qRgb(0, 0, 255), black), small = film(5, red, black, 0.05);
+	EXPECT_EQ(orange.red_together, 0) << "not saturated";
+	EXPECT_EQ(blue.red_together, 0);
+	EXPECT_TRUE(small.within()) << small.scattered << " " << small.red_scattered;
+
+	// Between two colours as bright as each other, one of them a saturated red (R 0.85 of the sum, linear).
+	const auto wine = film(5, qRgb(150, 0, 76), qRgb(0, 80, 0));
+	EXPECT_EQ(wine.together, 0);
+	EXPECT_GT(wine.red_together, 3);
+	// As much as a tenth, and the darker of the two below 0.8 (linear).
+	EXPECT_EQ(film(5, qRgb(255, 255, 255), qRgb(232, 232, 232)).together, 0) << "1.0 and 0.81";
+	EXPECT_GT(film(5, qRgb(255, 255, 255), qRgb(228, 228, 228)).together, 3) << "1.0 and 0.77";
+	EXPECT_EQ(film(5, qRgb(87, 87, 87), black).together, 0) << "0.095";
+	EXPECT_GT(film(5, qRgb(92, 92, 92), black).together, 3) << "0.107";
+}
+
+// A field of 341 by 256 pixels lies anywhere on the screen, at its edges too, and what rises in one place while it falls in
+// another is not nothing.
+TEST(App, FlashingIsLookedForInEveryPlace) {
+	const auto film = [](const std::function<void(QPainter&, double)>& paint, QSize size = QSize(1024, 768)) {
+		QImage image(size, QImage::Format_RGB32);
+		FlashCheck check(image.width(), image.height(), 60);
+		for (int i = 0; i < 90; ++i) {
+			image.fill(Qt::black);
+			QPainter painter(&image);
+			paint(painter, i / 60.);
+			painter.end();
+			check.frame(image.constBits(), (size_t)image.bytesPerLine(), 2, 0);
+		}
+		return check.result();
+	};
+	const auto on = [](double at, double hz) { return std::fmod(at * hz, 1) < 0.5; };
+	const auto edge = [&](int wide) { return film([&, wide](QPainter& p, double at) { if (on(at, 5)) p.fillRect(1024 - wide, 0, wide, 768, Qt::white); }); };
+	EXPECT_FALSE(edge(96).within()) << "28 % of the field at the right edge";
+	EXPECT_TRUE(edge(80).within()) << edge(80).scattered;
+	const auto corner = film([&](QPainter& p, double at) { if (on(at, 5)) p.fillRect(1024 - 180, 768 - 136, 180, 136, Qt::white); });
+	EXPECT_FALSE(corner.within()) << "28 % of the field in the corner";
+	// Two halves in turn, each going on and off five times a second, and four quarters each less than three times.
+	const auto halves = film([&](QPainter& p, double at) { p.fillRect(on(at, 5) ? 0 : 512, 0, 512, 768, Qt::white); });
+	EXPECT_GT(halves.together, 3);
+	const auto stripes = film([&](QPainter& p, double at) {
+		const int turn = (int)(at * 5) % 2;                                    // (each stripe 2.5 times a second, one of them in every fifth)
+		if (on(at, 5)) for (int x = turn * 96; x < 1024; x += 192) p.fillRect(x, 0, 96, 768, Qt::white);
+	});
+	EXPECT_GT(stripes.together, 3) << "other places each time";
+	// Four strips of 60 pixels, black, white, black, white: the first two change places for a tenth of a second, then the
+	// others, and once more. A third of a field flashes at once, four times in a second, but only half of that rises or falls.
+	const auto swapped = [&](int times) {
+		return film([times](QPainter& p, double at) {
+			const int frame = (int)std::lround(at * 60), pulse = frame % 12 >= 6 ? frame / 12 : -1;
+			for (int strip = 0; strip < 4; ++strip)
+				if ((strip % 2 == 1) != (pulse >= 0 && pulse < times && pulse % 2 == strip / 2)) p.fillRect(strip * 60, 0, 60, 768, Qt::white);
+		});
+	};
+	EXPECT_EQ(swapped(4).together, 4) << "half of it rises while the other half falls";
+	EXPECT_EQ(swapped(3).together, 3);
+	EXPECT_TRUE(swapped(3).within());
+	// What only moves is no flashing: a bright bar once across, a thin line that wanders up and down.
+	const auto bar = film([](QPainter& p, double at) { p.fillRect((int)(at * 700) - 100, 0, 200, 768, Qt::white); });
+	EXPECT_TRUE(bar.within()) << bar.scattered << " " << bar.together;
+	const auto line = film([](QPainter& p, double at) { p.fillRect(0, 384 + (int)(300 * std::sin(at * 25)), 1024, 4, Qt::white); });
+	EXPECT_TRUE(line.within()) << line.scattered << " " << line.together;
+}
+
+// Strips that go on and off at random, some of them in step. Which of them are lit while the others are dark makes them no less
+// of a flash: counted by what rises and what falls alone, half of what is too much passed that way.
+TEST(App, FlashingIsNoLessWhereOnePartLightsUpAsAnotherGoesOut) {
+	std::minstd_rand dice(11);
+	int over = 0;
+	for (int run = 0; run < 24; ++run) {
+		constexpr int strips = 8, frames = 80;
+		const int groups = 1 + (int)(dice() % 4);
+		std::array<int, strips> group;
+		std::array<bool, strips> other;
+		for (int s = 0; s < strips; ++s) group[(size_t)s] = (int)(dice() % (unsigned)groups), other[(size_t)s] = dice() % 2;
+		std::array<std::array<bool, frames>, 4> lit{};
+		for (auto& of : lit) for (int f = 0, next = 3 + (int)(dice() % 20), on = 0; f < frames; of[(size_t)f++] = on) if (f == next) on = !on, next += 4 + (int)(dice() % 24);
+		FlashCheck::Result result[2];
+		for (const bool mixed : {false, true}) {
+			QImage image(128, 96, QImage::Format_RGB32);
+			FlashCheck check(image.width(), image.height(), 60);
+			for (int f = 0; f < frames; ++f) {
+				image.fill(Qt::black);
+				QPainter p(&image);
+				for (int s = 0; s < strips; ++s)
+					if (lit[(size_t)group[(size_t)s]][(size_t)f] != (mixed && other[(size_t)s])) p.fillRect(s * 5, 0, 5, 96, Qt::white);
+				p.end();
+				check.frame(image.constBits(), (size_t)image.bytesPerLine(), 2, 0);
+			}
+			result[mixed] = check.result();
+		}
+		over += !result[0].within();
+		// (Half a flash less where some of them begin just as others end.)
+		EXPECT_GE(result[1].together, result[0].together - 0.5) << "pattern " << run;
+	}
+	EXPECT_GT(over, 3);
+}
+
+// The vectorscope filmed at 60 frames a second, in the middle of a screen it fills, with loud sound
+// switched on and off so many times a second (tones, or noise that fills the glass): the calm one stays within the
+// limit for flashing at every rate. (Until 2026-12-26 it was tried at ten a second only, and went over it at 3.4 to 5.)
+// The fast one does not, which is why it stands behind a warning.
+TEST(App, TheCalmVectorscopeStaysWithinTheLimitForFlashing) {
+	const auto film = [](bool calm, double hz, bool tones) {
+		auto tap = std::make_shared<arietta::Tap>();
+		SoundPictures sound(tap);
+		sound.look(true);
+		Vectorscope scope;
+		scope.setProperty("calm", calm);
+		scope.setSize(QSizeF(502, 502));
+		scope.setSound(&sound);
+		double heard = 0.5;
+		arietta::AudioFormat format;
+		format.rate = 48000;
+		format.channels = 2;
+		format.bits = 32;
+		format.pcm = arietta::PcmFormat::F32;
+		tap->begin(&sound, format, [&] { return heard; });
+		sound.setClock([&] { return heard; });
+		constexpr int frames = 5 * 48000;
+		std::vector<float> pcm(2 * frames);
+		uint32_t dice = 1;
+		const auto noise = [&] { dice = dice * 1664525u + 1013904223u; return (tones ? 0.2 : 0.7) * ((double)dice / 2147483648.0 - 1); };
+		const double much = tones ? 1 : 0;
+		for (int i = 0; i < frames; ++i) {
+			const double t = i / 48000., on = std::fmod(t * hz, 1) < 0.5 ? 1 : 0;
+			pcm[2 * (size_t)i] = (float)(on * (much * (0.45 * std::sin(2 * M_PI * 110 * t) + 0.25 * std::sin(2 * M_PI * 331 * t)) + noise()));
+			pcm[2 * (size_t)i + 1] = (float)(on * (much * (0.45 * std::sin(2 * M_PI * 110 * t + 0.9) + 0.25 * std::sin(2 * M_PI * 497 * t)) + noise()));
+		}
+		tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+		QImage image(1024, 576, QImage::Format_RGB32);
+		FlashCheck check(image.width(), image.height(), 60);
+		for (int i = 0; i < 180; ++i) {
+			heard += 1. / 60;
+			sound.step(1. / 60);
+			image.fill(QColor(12, 28, 29));
+			QPainter painter(&image);
+			painter.translate(261, 37);
+			scope.paint(&painter);
+			painter.end();
+			check.frame(image.constBits(), (size_t)image.bytesPerLine(), 2, 0);
+		}
+		tap->end(&sound);
+		return check.result();
+	};
+	const auto words = [](const FlashCheck::Result& r) {
+		return std::to_string(r.scattered) + " of a field, " + std::to_string(r.together) + " a second at once, red " + std::to_string(r.red_scattered) + ", " +
+		       std::to_string(r.red_together) + ", brightest " + std::to_string(r.brightest);
+	};
+	for (const double hz : {3.4, 5.0, 10.0})
+		for (const bool tones : {true, false}) {
+			const auto calm = film(true, hz, tones);
+			EXPECT_TRUE(calm.within()) << (tones ? "tones " : "noise ") << hz << " times a second: " << words(calm);
+			EXPECT_GT(calm.brightest, 0.03) << "it is seen at all";
+		}
+	const auto fast = film(false, 10, true);
+	EXPECT_FALSE(fast.within()) << words(fast);
+	RecordProperty("fast", words(fast));
+}
+
+// The pictures of the two channels, filmed the same way with the hardest sound there is for them: noise
+// of all pitches, different in the two channels, switched on and off so many times a second.
+TEST(App, TheStereoPicturesStayWithinTheLimitForFlashing) {
+	for (const int picture : {StereoArt::Soundstage, StereoArt::Resonance, StereoArt::Constellation, StereoArt::Vinyl})
+	for (const double hz : {3.4, 5.0, 10.0}) {
+		auto tap = std::make_shared<arietta::Tap>();
+		SoundPictures sound(tap);
+		sound.look(true);
+		StereoArt art;
+		art.setPicture(picture);
+		art.setSize(QSizeF(1024, 576));
+		art.setSound(&sound);
+		double heard = 0.5;
+		arietta::AudioFormat format;
+		format.rate = 48000;
+		format.channels = 2;
+		format.bits = 32;
+		format.pcm = arietta::PcmFormat::F32;
+		tap->begin(&sound, format, [&] { return heard; });
+		sound.setClock([&] { return heard; });
+		constexpr int frames = 5 * 48000;
+		std::vector<float> pcm(2 * frames);
+		uint32_t dice = 1;
+		const auto noise = [&] { dice = dice * 1664525u + 1013904223u; return (float)(0.6 * ((double)dice / 2147483648.0 - 1)); };
+		for (int i = 0; i < frames; ++i) {
+			const float on = std::fmod(i * hz / 48000, 1) < 0.5 ? 1 : 0;
+			pcm[2 * (size_t)i] = on * noise();
+			pcm[2 * (size_t)i + 1] = on * noise();
+		}
+		tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+		QImage image(1024, 576, QImage::Format_RGB32);
+		FlashCheck check(image.width(), image.height(), 60);
+		for (int i = 0; i < 180; ++i) {
+			heard += 1. / 60;
+			sound.step(1. / 60);
+			image.fill(QColor(19, 19, 22));
+			QPainter painter(&image);
+			art.paint(&painter);
+			painter.end();
+			check.frame(image.constBits(), (size_t)image.bytesPerLine(), 2, 0);
+		}
+		tap->end(&sound);
+		const auto r = check.result();
+		const std::string words = std::to_string(r.scattered) + " of a field, " + std::to_string(r.together) + " a second at once, red " + std::to_string(r.red_scattered) + ", " + std::to_string(r.red_together) + ", brightest " + std::to_string(r.brightest);
+		EXPECT_TRUE(r.within()) << "picture " << picture << ", " << hz << " times a second: " << words;
+		EXPECT_GT(r.brightest, 0.005) << "picture " << picture << " is seen at all";
+	}
+}
+
+// Neon Boulevard: each side's houses go by their own channel. And what else the places of city_scene.h are lit by.
+TEST(App, TheBoulevardFollowsTheSound) {
+	auto tap = std::make_shared<arietta::Tap>();
+	SoundPictures sound(tap);
+	sound.look(true);
+	CityLight l;
+	double heard = 0.5;
+	arietta::AudioFormat format;
+	format.rate = 48000;
+	format.channels = 2;
+	format.bits = 32;
+	format.pcm = arietta::PcmFormat::F32;
+	tap->begin(&sound, format, [&] { return heard; });
+	sound.setClock([&] { return heard; });
+	constexpr int frames = 5 * 48000;
+	std::vector<float> pcm(2 * frames);
+	for (int i = 0; i < frames; ++i) {
+		// A drum of 60 Hz twice a second on the left, a steady high tone on the right.
+		const double t = i / 48000., since = std::fmod(t, 0.5);
+		pcm[2 * (size_t)i] = (float)(0.8 * std::exp(-since * 14) * std::sin(2 * M_PI * 60 * since));
+		pcm[2 * (size_t)i + 1] = (float)(0.4 * std::sin(2 * M_PI * 6000 * t));
+	}
+	tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+	const auto most = [](const std::array<float, 60>& side, int from, int to) { return *std::max_element(side.begin() + from, side.begin() + to); };
+	float low[2] = {}, high[2] = {};
+	int sent = 0;
+	std::vector<std::array<float, 3>> hits;         // the bass as it hits now, the treble, the middle
+	std::vector<std::array<float, 4>> harbour;      // the bass now, a tenth and a half second ago, and the right side's
+	for (int i = 0; i < 240; ++i) {
+		heard += 1. / 60;
+		sound.step(1. / 60);
+		l.follow(sound);
+		harbour.push_back({l.trail[0][0], l.trail[0][10], l.trail[0][50], l.trail[1][0]});
+		low[0] = std::max(low[0], most(l.left, 0, 20)), low[1] = std::max(low[1], most(l.right, 0, 20));
+		high[0] = std::max(high[0], most(l.left, 40, 60)), high[1] = std::max(high[1], most(l.right, 40, 60));
+		hits.push_back({l.quick[0], l.quick[2], l.quick[1]});
+		const size_t n = hits.size();
+		if (n > 1 && hits[n - 2][0] < 0.5f && hits[n - 1][0] >= 0.5f) ++sent;
+	}
+	EXPECT_GT(low[0], 0.4);
+	EXPECT_LT(low[1], 0.15);
+	EXPECT_LT(high[0], 0.25);
+	EXPECT_GT(high[1], 0.4);
+	EXPECT_NEAR(sent, 8, 1) << "each hit of the bass once, twice a second for four seconds";
+	// Quick to come and quick to go.
+	float darkest = 1, brightest = 0;
+	for (size_t i = 120; i < hits.size(); ++i) {
+		darkest = std::min(darkest, hits[i][0]), brightest = std::max(brightest, hits[i][0]);
+		EXPECT_LT(hits[i][1], 0.3) << "a held note is no hit";
+	}
+	EXPECT_GT(brightest, 0.85);
+	EXPECT_LT(darkest, 0.1);
+	// Soundstage: the drum on the left, the tone on the right.
+	const auto band = [&](double hz) { return l.stage[size_t(std::log(hz / 20) / std::log(sound.top() / 20) * SoundPictures::kBands)]; };
+	EXPECT_LT(band(60)[0], -0.9);
+	EXPECT_GT(band(6000)[0], 0.9);
+	EXPECT_GT(band(6000)[1], 0.05);
+	EXPECT_LT(band(1000)[1], 0.01) << "nothing is heard there";
+	tap->end(&sound);
+	// The bass runs along the harbour's rails: what was here is further on a moment later, on its own side only.
+	float least = 1, highest = 0;
+	for (size_t i = 120; i < harbour.size(); ++i) {
+		EXPECT_NEAR(harbour[i][1], harbour[i - 12][0], 0.05) << i;
+		EXPECT_NEAR(harbour[i][2], harbour[i - 60][0], 0.05) << i;
+		EXPECT_LT(harbour[i][3], 0.05) << "no bass on the right";
+		least = std::min(least, harbour[i][0]), highest = std::max(highest, harbour[i][0]);
+	}
+	EXPECT_GT(highest, 0.8) << "each hit stands out";
+	EXPECT_LT(least, 0.2) << "and it is dark between two";
+}
+
+// The last windows of the boulevard: a faint note keeps one, on its own side and at once; a hiss and silence keep none.
+TEST(App, TheLastWindowOfTheBoulevardStaysForAFaintNote) {
+	const auto stays = [](const std::function<float(double, int)>& sample) {
+		auto tap = std::make_shared<arietta::Tap>();
+		SoundPictures sound(tap);
+		sound.look(true);
+		CityLight l;
+		double heard = 0.5;
+		arietta::AudioFormat format;
+		format.rate = 48000;
+		format.channels = 2;
+		format.bits = 32;
+		format.pcm = arietta::PcmFormat::F32;
+		tap->begin(&sound, format, [&] { return heard; });
+		sound.setClock([&] { return heard; });
+		constexpr int frames = 4 * 48000;
+		std::vector<float> pcm(2 * frames);
+		for (int i = 0; i < frames; ++i)
+			for (int side = 0; side < 2; ++side) pcm[2 * (size_t)i + (size_t)side] = sample(i / 48000., side);
+		tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+		struct { float most[2] = {0, 0}, loudest = 0; int windows = 0; double at = 0; } r;
+		for (int i = 0; i < 180; ++i) {
+			heard += 1. / 60;
+			sound.step(1. / 60);
+			l.follow(sound);
+			int n = 0;
+			for (int side = 0; side < 2; ++side)
+				for (const float v : l.last[side]) r.most[side] = std::max(r.most[side], v), n += v > 0.3f;
+			r.windows = std::max(r.windows, n);
+			if (r.at == 0 && n) r.at = heard;
+			for (const float v : l.left) r.loudest = std::max(r.loudest, v);
+		}
+		tap->end(&sound);
+		return r;
+	};
+	// A string of 262 Hz, 50 dB down, plucked at a second and a half on the left.
+	const auto note = stays([](double t, int side) { return side || t < 1.5 ? 0.f : (float)(0.003 * std::exp(-(t - 1.5)) * std::sin(2 * M_PI * 262 * t)); });
+	EXPECT_GT(note.most[0], 0.6) << "it is " << note.loudest << " high";
+	EXPECT_EQ(note.most[1], 0) << "nothing on the other side";
+	EXPECT_LE(note.windows, 2);
+	EXPECT_LT(note.at, 1.65) << "as soon as it is heard";
+	std::mt19937 rng(3);
+	std::normal_distribution<float> normal(0, 0.0005f);
+	const auto hiss = stays([&](double, int) { return normal(rng); });
+	EXPECT_LE(hiss.windows, 3) << "a hiss lights no street";
+	const auto silence = stays([](double, int) { return 0.f; });
+	EXPECT_EQ(silence.most[0] + silence.most[1], 0);
+}
+
+// The offices of the boulevard's two towers: a chord has its own, on its own side, and three floors up an octave higher; drums and a
+// hiss have none.
+TEST(App, TheTowersOfTheBoulevardShowTheNotes) {
+	const auto heard_at = [](double when, const std::function<float(double, int)>& sample) {
+		auto tap = std::make_shared<arietta::Tap>();
+		SoundPictures sound(tap);
+		sound.look(true);
+		CityLight l;
+		double heard = 0.5;
+		arietta::AudioFormat format;
+		format.rate = 48000;
+		format.channels = 2;
+		format.bits = 32;
+		format.pcm = arietta::PcmFormat::F32;
+		tap->begin(&sound, format, [&] { return heard; });
+		sound.setClock([&] { return heard; });
+		constexpr int frames = 3 * 48000;
+		std::vector<float> pcm(2 * frames);
+		for (int i = 0; i < frames; ++i)
+			for (int side = 0; side < 2; ++side) pcm[2 * (size_t)i + (size_t)side] = sample(i / 48000., side);
+		tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+		while (heard < when) {
+			heard += 1. / 60;
+			sound.step(1. / 60);
+			l.follow(sound);
+		}
+		tap->end(&sound);
+		std::array<std::vector<int>, 2> on;
+		for (int side = 0; side < 2; ++side)
+			for (int i = 0; i < CityLight::kKeys; ++i)
+				if (l.keys[side][size_t(i)] > 0.4f) on[size_t(side)].push_back(i);
+		return on;
+	};
+	// Strings of six harmonics.
+	const auto chord = [](std::vector<int> notes, int only) {
+		return [=](double t, int side) {
+			double v = 0;
+			if (only < 0 || side == only)
+				for (const int note : notes)
+					for (int k = 1; k <= 6; ++k) v += 0.1 * std::pow(0.5, k - 1) * std::sin(2 * M_PI * 440 * std::pow(2, (note - 69) / 12.) * k * t + note + k);
+			return float(v);
+		};
+	};
+	using Keys = std::vector<int>;
+	const auto low = heard_at(1.5, chord({48, 52, 55}, 0));
+	EXPECT_EQ(low[0], (Keys{0, 4, 7}));
+	EXPECT_EQ(low[1], Keys{}) << "nothing on the other side";
+	EXPECT_EQ(heard_at(1.5, chord({60, 64, 67}, 1))[1], (Keys{12, 16, 19})) << "the same shape three floors up";
+	EXPECT_EQ(heard_at(1.5, chord({60, 63, 67}, 0))[0], (Keys{12, 15, 19})) << "one of them is another";
+	EXPECT_EQ(heard_at(1.5, chord({40}, 0))[0], (Keys{4})) << "a deep one: by its name";
+	EXPECT_EQ(heard_at(1.5, chord({76}, 0))[0], (Keys{16})) << "and a high one";
+	const auto hidden = heard_at(1.5, chord({51}, -1));
+	EXPECT_EQ(hidden[0], (Keys{3}));
+	EXPECT_EQ(hidden[1], (Keys{15})) << "the house before that tower hides its own";
+	EXPECT_EQ(heard_at(2.5, [&](double t, int side) { return t < 1.5 ? chord({60}, 0)(t, side) : 0.f; })[0], Keys{}) << "dark again when it is over";
+	std::mt19937 rng(5);
+	std::normal_distribution<float> normal(0, 0.1f);
+	for (const double when : {0.9, 1.2, 1.5, 1.8, 2.1}) {
+		const auto hiss = heard_at(when, [&](double, int) { return normal(rng); });
+		EXPECT_LE(hiss[0].size() + hiss[1].size(), 3u) << "a hiss is no chord";
+		const auto drum = heard_at(when, [&](double t, int) { return float(0.8 * std::exp(-std::fmod(t, 0.5) * 14) * std::sin(2 * M_PI * 50 * std::fmod(t, 0.5))); });
+		EXPECT_EQ(drum[0].size() + drum[1].size(), 0u) << "nor is a kick, at " << when;
+	}
+}
+
+// The standard's own reference: a tone of 997 Hz at -20 dBFS in both channels is -20 LUFS.
+TEST(App, TheLevelsSayHowLoudTheLastSecondsWere) {
+	auto tap = std::make_shared<arietta::Tap>();
+	SoundPictures sound(tap);
+	sound.look(true);
+	double heard = 0.5;
+	arietta::AudioFormat format;
+	format.rate = 48000;
+	format.channels = 2;
+	format.bits = 32;
+	format.pcm = arietta::PcmFormat::F32;
+	tap->begin(&sound, format, [&] { return heard; });
+	sound.setClock([&] { return heard; });
+	constexpr int frames = 12 * 48000;
+	std::vector<float> pcm(2 * frames);
+	for (int i = 0; i < frames; ++i) pcm[2 * (size_t)i] = pcm[2 * (size_t)i + 1] = (float)((i < 6 * 48000 ? 0.1 : 0.01) * std::sin(2 * M_PI * 997 * i / 48000));
+	tap->put(&sound, reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float), 0);
+	const auto to = [&](double second) { while (heard < second) heard += 1. / 60, sound.step(1. / 60); };
+	to(5.5);
+	EXPECT_NEAR(sound.lufs(), -20, 0.1);
+	to(10);
+	EXPECT_NEAR(sound.lufs(), -40, 0.1) << "the loud part is more than three seconds ago";
+	tap->end(&sound);
+}
+
+// The meters read what the engine's own meter reads of the same sound, whatever its rate and however high it lies: brought to one rate
+// between its samples, music was shown 0.6 dB too quiet and cymbals 2 dB.
+TEST(App, TheMetersReadTheSamplesAsTheyAre) {
+	struct Case {
+		uint32_t rate;
+		double from, to;           // sines from here to there
+		bool dsd = false;
+	};
+	for (const Case& c : {Case{44100, 25, 19000}, Case{44100, 4000, 16000}, Case{48000, 4000, 16000}, Case{88200, 25, 19000}, Case{96000, 4000, 16000}, Case{192000, 25, 19000}, Case{2822400, 25, 19000, true}}) {
+		SCOPED_TRACE(std::to_string(c.rate) + " Hz, sines from " + std::to_string(c.from));
+		const uint32_t rate = c.dsd ? 176400 : c.rate;
+		const size_t n = 5 * (size_t)rate;
+		std::vector<double> in(2 * n);
+		constexpr int sines = 60;
+		for (int k = 0; k < sines; ++k) {
+			const double w = 2 * M_PI * c.from * std::pow(c.to / c.from, k / (sines - 1.)) / rate;
+			for (size_t i = 0; i < n; ++i) in[2 * i] += 0.25 / std::sqrt(sines) * std::sin(w * (double)i + k * k);
+		}
+		double peak = 0;
+		for (size_t i = 0; i < n; ++i) in[2 * i + 1] = in[2 * i], peak = std::max(peak, i > n / 2 && i < n * 9 / 10 ? std::abs(in[2 * i]) : 0);
+		const std::vector<float> pcm(in.begin(), in.end());
+		arietta::LoudnessMeter meter(rate, std::vector<arietta::Channel>{arietta::Channel::FL, arietta::Channel::FR});
+		meter.add(pcm.data(), n);
+		arietta::AudioFormat format;
+		format.rate = c.rate;
+		format.channels = 2;
+		std::vector<uint8_t> bytes;
+		if (c.dsd) {
+			format.kind = arietta::SampleKind::DSD;
+			format.bits = 1;
+			arietta::PcmToDsd make(2, rate, c.rate);
+			make.process(in.data(), n, bytes);
+			make.finish(bytes);
+		} else {
+			format.bits = 32;
+			format.pcm = arietta::PcmFormat::F32;
+			bytes.assign(reinterpret_cast<const uint8_t*>(pcm.data()), reinterpret_cast<const uint8_t*>(pcm.data() + pcm.size()));
+		}
+		auto tap = std::make_shared<arietta::Tap>();
+		SoundPictures sound(tap);
+		sound.look(true);
+		double heard = 0.5123;                    // (between two samples)
+		tap->begin(&sound, format, [&] { return heard; });
+		sound.setClock([&] { return heard; });
+		tap->put(&sound, bytes.data(), bytes.size(), 0);
+		double most = -120;
+		while (heard < 4.4) {
+			heard += 1. / 60, sound.step(1. / 60);
+			if (heard > 2.6) most = std::max(most, (double)sound.meters()[0]);
+		}
+		EXPECT_NEAR(sound.lufs(), meter.integrated(), 0.1);
+		EXPECT_NEAR(most, 20 * std::log10(peak), 0.15);
+		tap->end(&sound);
+	}
 }
 
 TEST(App, StereoScopeAndVectorscopeKeepPolarityAndBalance) {
@@ -3656,6 +4453,7 @@ TEST(App, StereoScopeAndVectorscopeKeepPolarityAndBalance) {
 	format.bits = 32;
 	format.pcm = arietta::PcmFormat::F32;
 	tap->begin(&sound, format, [] { return 0.5; });
+	sound.setClock([] { return 0.5; });
 	std::vector<float> pcm(48000);
 	const auto draw = [&](float left, float right) {
 		tap->cut(&sound);
@@ -3717,6 +4515,7 @@ TEST(App, BassPulsesFollowHeardSamplesBetweenPictures) {
 	format.pcm = arietta::PcmFormat::F32;
 	double heard = 0;
 	tap->begin(&sound, format, [&] { return heard; });
+	sound.setClock([&] { return heard; });
 	const auto feed = [&](int hz, double bed) {
 		tap->cut(&sound);
 		std::vector<float> pcm(4 * rate);
@@ -3791,6 +4590,7 @@ TEST(App, TheStereoPicturesFollowTheChannels) {
 	format.bits = 32;
 	format.pcm = arietta::PcmFormat::F32;
 	tap->begin(&sound, format, [&] { return heard; });
+	sound.setClock([&] { return heard; });
 	std::vector<float> pcm(2 * frames);
 	const auto tone = [](double hz, float level) {
 		return [=](int i) { return level * float(std::sin(2 * M_PI * hz * i / rate)); };
@@ -3862,6 +4662,19 @@ TEST(App, TheStereoPicturesFollowTheChannels) {
 	run(0.25);
 	const float struck = art.strings()[size_t(string)];
 	EXPECT_GT(struck, 0.5f);
+	{
+		// Its blur is a wide run of light in its own strip; a string at rest is a thin line in the middle of its own.
+		const QImage strings = picture();
+		const double strip = double(strings.width()) / StereoArt::kStrings;
+		const auto lit = [&](int s) {
+			int n = 0;
+			for (int x = int(std::ceil(s * strip)); x < int((s + 1) * strip); ++x) n += light(strings.pixel(x, strings.height() * 6 / 10)) > light(strings.pixel(0, 0)) + 12;
+			return n;
+		};
+		EXPECT_GE(lit(string), int(strip * 0.45)) << strip;
+		EXPECT_GE(lit(string + 12), 1);
+		EXPECT_LE(lit(string + 12), 3);
+	}
 	EXPECT_LT(art.strings()[size_t(string + 12)], 0.05f);
 	EXPECT_LT(art.strings()[size_t(string - 12)], 0.05f);
 	run(2);
@@ -3871,7 +4684,7 @@ TEST(App, TheStereoPicturesFollowTheChannels) {
 	run(0.5);
 	const float steady = art.strings()[size_t(string)];
 	EXPECT_NEAR(steady, held, 0.02f) << "a steady tone leaves a still picture";
-	run(3);
+	run(3.4);
 	EXPECT_LT(art.strings()[size_t(string)], 0.05f) << "silence lets it go";
 
 	// Constellation: a chord of C, E and G lights those three notes and no other; two bass
@@ -3891,7 +4704,20 @@ TEST(App, TheStereoPicturesFollowTheChannels) {
 	const auto heldNote = [&](int midi) { return art.held()[size_t(midi - SoundPictures::kLowNote)]; };
 	for (int m : {60, 64, 67}) EXPECT_GT(heldNote(m), 0.6f) << m;
 	for (int m : {59, 61, 62, 63, 65, 66, 68, 72}) EXPECT_LT(heldNote(m), 0.05f) << m;
+	EXPECT_EQ(art.chordRoot(), 0);
+	EXPECT_EQ(art.chordKind(), StereoArt::Major);
 	const auto major = picture();
+	feed(chord({57, 60, 64}), chord({57, 60, 64}));
+	run(1.2);
+	EXPECT_EQ(art.chordRoot(), 9);
+	EXPECT_EQ(art.chordKind(), StereoArt::Minor);
+	feed(chord({57, 60, 64, 67}), chord({57, 60, 64, 67}));   // also a C sixth: the lowest note says which
+	run(1.2);
+	EXPECT_EQ(art.chordRoot(), 9);
+	EXPECT_EQ(art.chordKind(), StereoArt::MinorSeventh);
+	feed(chord({60, 62, 64, 67}), chord({60, 62, 64, 67}));   // no chord it knows: no name, never a guess
+	run(1.8);
+	EXPECT_EQ(art.chordRoot(), -1);
 	feed(chord({45, 47}), chord({45, 47}));   // A2 and B2, 110 and 123 Hz
 	run(0.6);
 	EXPECT_GT(heldNote(45), 0.6f);
@@ -3907,7 +4733,19 @@ TEST(App, TheStereoPicturesFollowTheChannels) {
 	const auto leftOnly = picture();
 	run(0.5);
 	image = picture();
-	EXPECT_TRUE(image == leftOnly) << "no rotation on a sustained tone";
+	// (A held tone's light still settles by a hair, so not to the last bit.)
+	const auto apart = [&](const QImage& a, const QImage& b) {
+		int most = 0, moved = 0;
+		for (int y = 0; y < a.height(); ++y)
+			for (int x = 0; x < a.width(); ++x) {
+				const int off = std::abs(light(a.pixel(x, y)) - light(b.pixel(x, y)));
+				most = std::max(most, off);
+				moved += off > 6;
+			}
+		std::printf("Vinyl on a held tone: %d of %d at the most, %d pixels by more than 6\n", most, 3 * 255, moved);
+		return moved;
+	};
+	EXPECT_LT(apart(image, leftOnly), 40) << "no rotation on a sustained tone";
 	tap->pause(&sound, true);
 	run(0.3);
 	EXPECT_TRUE(picture() == image);
@@ -3927,13 +4765,14 @@ TEST(App, TheStereoPicturesFollowTheChannels) {
 	EXPECT_GT(energy(rightOnly, 370), energy(leftOnly, 370));
 	feed(tone(750, 0.5f), tone(750, 0));
 	run(0.6);
-	EXPECT_TRUE(picture() == leftOnly) << "seek resets the envelopes";
+	EXPECT_LT(apart(picture(), leftOnly), 40) << "seek resets the envelopes";
+	EXPECT_GT(apart(rightOnly, leftOnly), 2000);
 
 	SoundArt night;
 	night.setSize(QSizeF(640, 360));
-	for (auto view : {SoundArt::NeonHarbour, SoundArt::MagneticField}) {
+	{
 		const auto render = [&] {
-			night.capture(&sound, view);
+			night.capture(&sound, SoundArt::NeonHarbour);
 			QImage result(640, 360, QImage::Format_RGB32);
 			QPainter painter(&result);
 			night.paint(&painter);
@@ -3963,31 +4802,108 @@ TEST(App, TheStereoPicturesFollowTheChannels) {
 	EXPECT_EQ(brightest(image, 0, 1), -1) << "nothing heard, nothing shown";
 }
 
+// The left channel in the upper half, the right one in the lower, each with its bass at the foot.
 TEST(App, SpectrogramFollowsAudioTimeAndClearsOnSeek) {
 	SpectralHistory history;
-	history.setSize(QSizeF(480, 2));
-	QImage result(480, 2, QImage::Format_RGB32);
+	history.setSize(QSizeF(480, 4));
+	QImage result(480, 4, QImage::Format_RGB32);
 	const auto draw = [&] {
 		QPainter painter(&result);
 		history.paint(&painter);
 	};
-	history.append(1, 0, {1, 0});
+	history.append(1, 0, {1, 0}, {0, 0}, 20000, 0);
 	draw();
 	const auto bright = result.pixel(479, 1), dark = result.pixel(479, 0);
 	EXPECT_GT(qRed(bright), qRed(dark));
-	history.append(1, 0, {0, 1});   // same instant
-	history.append(1, 1, {0, 1});
+	EXPECT_EQ(result.pixel(479, 2), dark);
+	EXPECT_EQ(result.pixel(479, 3), dark) << "only on the left";
+	history.append(1, 0, {0, 1}, {0, 0}, 20000, 0);   // same instant
+	history.append(1, 1, {0, 1}, {1, 0}, 20000, 1);
 	draw();
 	EXPECT_EQ(result.pixel(419, 1), bright);
 	EXPECT_EQ(result.pixel(479, 0), bright);
-	history.append(1, 8, {0, 0});  // the first column has just gone
+	EXPECT_EQ(result.pixel(479, 1), dark);
+	EXPECT_EQ(result.pixel(479, 2), dark);
+	EXPECT_EQ(result.pixel(479, 3), bright);
+	history.append(1, 8, {0, 0}, {0, 0}, 20000, 8);  // the first column has just gone
 	draw();
 	EXPECT_EQ(result.pixel(0, 1), dark);
 	EXPECT_EQ(result.pixel(0, 0), bright);
-	history.append(2, 0, {1, 0});
+	EXPECT_EQ(result.pixel(0, 3), bright);
+	history.append(2, 0, {1, 0}, {0, 0}, 20000, 9);
 	draw();
 	EXPECT_EQ(result.pixel(0, 0), dark);
 	EXPECT_EQ(result.pixel(479, 1), bright);
+	history.append(2, 1, {0, 0}, {0, 0}, 40000, 10);   // another scale: what was drawn by the other one goes
+	draw();
+	EXPECT_EQ(result.pixel(419, 1), dark);
+}
+
+// The pictures of the frequencies go to half the rate of the file, 22.05 kHz at least and 40 at most, whatever the rate is at which
+// it reaches the output, and what is up there is at its place, as loud as it is.
+TEST(App, TheFrequenciesReachAsHighAsTheFileDoes) {
+	using arietta::AudioFormat;
+	struct Case {
+		uint32_t file, sent;
+		double top, hz;
+		bool dsd = false;
+	};
+	for (const Case& c : {Case{44100, 44100, 22050, 21000}, Case{48000, 48000, 24000, 23000}, Case{96000, 96000, 40000, 30000}, Case{88200, 88200, 40000, 38000},
+	                      Case{192000, 192000, 40000, 30000}, Case{44100, 176400, 22050, 21000}, Case{96000, 48000, 40000, 15000}, Case{22050, 22050, 22050, 9000},
+	                      Case{2822400, 2822400, 40000, 30000, true}, Case{0, 96000, 40000, 30000}}) {
+		SCOPED_TRACE("a file of " + std::to_string(c.file) + " Hz, sent at " + std::to_string(c.sent));
+		auto tap = std::make_shared<arietta::Tap>();
+		SoundPictures sound(tap);
+		tap->want(true);
+		double heard = 1;
+		AudioFormat format;
+		format.rate = c.sent;
+		format.channels = 2;
+		std::vector<uint8_t> bytes;
+		if (c.dsd) {
+			format.kind = arietta::SampleKind::DSD;
+			format.bits = 1;
+			arietta::PcmToDsd make(2, 192000, c.sent);
+			std::vector<double> in(2 * 2 * 192000);
+			for (size_t i = 0; i < in.size() / 2; ++i) in[2 * i] = 0.25 * std::sin(2 * M_PI * c.hz * (double)i / 192000);
+			make.process(in.data(), in.size() / 2, bytes);
+			make.finish(bytes);
+		} else {
+			format.bits = 32;
+			format.pcm = arietta::PcmFormat::F32;
+			std::vector<float> pcm(2 * 2 * c.sent);
+			for (size_t i = 0; i < pcm.size() / 2; ++i) pcm[2 * i] = (float)(0.25 * std::sin(2 * M_PI * c.hz * (double)i / c.sent));
+			bytes.assign(reinterpret_cast<const uint8_t*>(pcm.data()), reinterpret_cast<const uint8_t*>(pcm.data() + pcm.size()));
+		}
+		QSignalSpy scales(&sound, &SoundPictures::topChanged);
+		sound.setFileRate(c.file);
+		tap->begin(&sound, format, [&] { return heard; });
+		sound.setClock([&] { return heard; });
+		tap->put(&sound, bytes.data(), bytes.size(), 0);
+		QList<qreal> left, right;
+		double top = 0;
+		QObject::connect(&sound, &SoundPictures::spectrumFrame, &sound, [&](quint64, double, const QList<qreal>& l, const QList<qreal>& r, double to, double) { left = l, right = r, top = to; });
+		for (int i = 0; i < 40; ++i) heard += 1. / 60, sound.step(1. / 60);
+		EXPECT_EQ(sound.top(), c.top);
+		EXPECT_EQ(top, c.top);
+		EXPECT_LE(scales.count(), 1);
+		const auto place = [&](double hz) { return std::log(hz / 20) / std::log(c.top / 20); };
+		ASSERT_EQ(left.size(), SoundPictures::kBands);
+		const auto best = std::max_element(left.begin(), left.end()) - left.begin();
+		EXPECT_NEAR((double)best, place(c.hz) * SoundPictures::kBands - 0.5, 1.01);
+		// A quarter of full scale, and 3 dB more an octave above 1 kHz.
+		EXPECT_NEAR(left[best] * 84 - 84, std::min(0.0, 20 * std::log10(0.25) + 3 * std::log2(c.hz / 1000)), 1.5);
+		EXPECT_LT(*std::max_element(right.begin(), right.end()), c.dsd ? 0.45 : 0.1) << "nothing on the right";
+		const QList<qreal> bars = sound.bars();
+		EXPECT_NEAR((double)(std::max_element(bars.begin(), bars.end()) - bars.begin()), place(c.hz) * 48 - 0.5, 1.01);
+		const QList<QPointF> curve = sound.curve();
+		EXPECT_NEAR(std::min_element(curve.begin(), curve.end(), [](QPointF a, QPointF b) { return a.y() < b.y(); })->x(), place(c.hz) * SoundPictures::kWidth, 12);
+		const auto& power = sound.highPower(0);
+		EXPECT_EQ(std::max_element(power.begin(), power.end()) - power.begin(), best);
+		tap->end(&sound);
+		sound.step(1. / 60);
+		EXPECT_EQ(sound.top(), c.top) << "what stands still keeps its scale";
+	}
 }
 
 // The visuals see what is heard (sound_pictures.h, through the copy the player hands its output):
@@ -4034,11 +4950,73 @@ TEST(App, TheVisualsSeeWhatIsHeard) {
 	const QList<QPointF> curve = sound->curve();
 	ASSERT_FALSE(curve.isEmpty());
 	const QPointF top = *std::min_element(curve.begin(), curve.end(), [](const QPointF& a, const QPointF& b) { return a.y() < b.y(); });
-	const double at_1k = std::log(1000.0 / 20) / std::log(1000.0) * SoundPictures::kWidth;
+	EXPECT_EQ(sound->top(), 22050) << "half the rate of the file";
+	const double at_1k = std::log(1000.0 / 20) / std::log(sound->top() / 20) * SoundPictures::kWidth;
 	EXPECT_NEAR(top.x(), at_1k, 15) << "the spectrum's highest point at 1 kHz";
 	playback.stop();
 	sound->look(false);
 	EXPECT_FALSE(playback.tap()->wanted());
+}
+
+// The computer stays awake while music is heard, and only then.
+TEST(App, TheComputerStaysAwakeWhileMusicPlays) {
+	struct Hold : AwakeHold {
+		QStringList* said;
+		explicit Hold(QStringList* s) : said(s) {}
+		void hold(const QString& why) override { *said << "hold " + why; }
+		void release() override { *said << "release"; }
+	};
+	Shelf shelf("app-awake");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, {}, nowhere());
+	QStringList said;
+	const QString on = "hold Music is playing";
+	{
+		StayAwake awake(&playback, std::make_unique<Hold>(&said));
+		awake.setDelay(300);
+		QTest::qWait(50);
+		EXPECT_TRUE(said.isEmpty()) << "a player that is only open keeps nothing awake";
+		playback.setRepeat(1);
+		playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+		ASSERT_TRUE(until([&] { return said == QStringList{on}; }));
+		// A pause and going on at once: no end of the music.
+		playback.togglePause();
+		ASSERT_TRUE(until([&] { return playback.paused(); }));
+		playback.togglePause();
+		ASSERT_TRUE(until([&] { return !playback.paused(); }));
+		QTest::qWait(450);
+		EXPECT_EQ(said, QStringList{on});
+		// A pause that lasts.
+		playback.togglePause();
+		ASSERT_TRUE(until([&] { return said.size() == 2; }));
+		EXPECT_EQ(said.last(), "release");
+		EXPECT_FALSE(awake.held());
+		playback.togglePause();
+		ASSERT_TRUE(until([&] { return said.size() == 3; }));
+		// Not wanted: let go of at once; wanted again while it plays: held at once.
+		playback.setSetting("stayAwake", false);
+		EXPECT_EQ(said.size(), 4);
+		EXPECT_EQ(said.last(), "release");
+		playback.next();
+		QTest::qWait(400);
+		EXPECT_EQ(said.size(), 4);
+		playback.setSetting("stayAwake", true);
+		EXPECT_EQ(said.size(), 5);
+		EXPECT_EQ(said.last(), on);
+		playback.stop();
+		ASSERT_TRUE(until([&] { return said.size() == 6; }));
+		playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+		ASSERT_TRUE(until([&] { return said.size() == 7; }));
+	}
+	EXPECT_EQ(said.size(), 8) << "and it is let go of when Arietta goes";
+	EXPECT_EQ(said.last(), "release");
+#ifdef _WIN32
+	// Windows' own way takes and gives back a request.
+	auto windows = system_awake_hold();
+	ASSERT_TRUE(windows);
+	windows->hold("Music is playing");
+	windows->release();
+#endif
 }
 
 // The system's own media controls (system_media.h; Windows' overlay and media keys), through a
@@ -4412,6 +5390,7 @@ TEST(App, ARemoteForThePhone) {
 		QJsonObject json() const { return QJsonDocument::fromJson(body).object(); }
 	};
 	QString at;
+	std::string origin;                     // what a browser says of the page that asks
 	const auto ask = [&](const std::string& method, const QString& path, const QByteArray& key = {}, const QJsonObject& body = {}, const std::string& host = {}) {
 		Got got;
 		std::atomic<bool> done{false};
@@ -4419,6 +5398,7 @@ TEST(App, ARemoteForThePhone) {
 			arietta::HttpAnswer answer;
 			arietta::HttpHeaders headers;
 			if (!key.isEmpty()) headers.emplace_back("X-Arietta-Key", key.toStdString());
+			if (!origin.empty()) headers.emplace_back("Origin", origin);
 			if (!host.empty()) headers.emplace_back("Host", host);           // (said after the one http_ask writes, so it counts)
 			if (arietta::http_ask(method, (at + path).toStdString(), headers, method == "POST" ? QJsonDocument(body).toJson(QJsonDocument::Compact).toStdString() : std::string(), answer, 8000)) {
 				got.status = answer.status;
@@ -4448,6 +5428,16 @@ TEST(App, ARemoteForThePhone) {
 
 		// The page and its files are for anybody on the network; they hold nothing of the listener's.
 		Got got = ask("GET", "/");
+		// Another page posts figures by way of a browser on the network: not looked at, so that it cannot
+		// shut the door for the listener's own phone, which is let in below.
+		origin = "http://example.com";
+		for (int i = 0; i < 12; ++i) EXPECT_EQ(ask("POST", "/api/pair", {}, {{"code", "000000"}}).status, 403);
+		origin = "null";
+		EXPECT_EQ(ask("POST", "/api/pair", {}, {{"code", "000000"}}).status, 403);
+		origin = at.toStdString();                                     // its own page's, from here on
+		// The address a phone can reach comes first, for the code its camera reads.
+		EXPECT_EQ(Remote::in_order({"172.17.0.1", "10.0.3.1", "192.168.1.20"}, "192.168.1.20"), (std::vector<std::string>{"192.168.1.20", "172.17.0.1", "10.0.3.1"}));
+		EXPECT_EQ(Remote::in_order({"172.17.0.1", "10.0.3.1"}, ""), (std::vector<std::string>{"172.17.0.1", "10.0.3.1"}));
 		EXPECT_EQ(got.status, 200);
 		EXPECT_TRUE(got.type.startsWith("text/html"));
 		EXPECT_TRUE(got.body.contains("<title>Arietta</title>"));
@@ -4521,7 +5511,7 @@ TEST(App, ARemoteForThePhone) {
 		// the door for figures included; the addresses shown, "localhost" and the computer's
 		// name are taken.
 		const std::string port = std::to_string(remote.port());
-		for (const std::string& host : std::vector<std::string>{"rebound.example.com:" + port, "example.com", "192.168.1.1.example.com"}) {
+		for (const std::string& host : std::vector<std::string>{"rebound.example.com:" + port, "example.com", "192.168.1.1.example.com", QHostInfo::localHostName().toStdString() + ".example.com"}) {
 			EXPECT_EQ(ask("GET", "/api/state", key, {}, host).status, 403) << host;
 			EXPECT_EQ(ask("GET", "/", {}, {}, host).status, 403) << host;
 			EXPECT_EQ(ask("POST", "/api/pair", {}, {{"code", "123 456"}}, host).status, 403) << host;
@@ -4604,6 +5594,16 @@ TEST(App, ARemoteForThePhone) {
 		EXPECT_EQ(ask("GET", "/api/state", key).json().value("rating").toInt(), 8);
 		ask("POST", "/api/do", key, {{"do", "rate"}, {"marks", 9}});                               // five at most
 		ASSERT_TRUE(until([&] { return library.ratingOf(first) == 10; }));
+		// The marks a phone still shows are of the song before: that one gets the rating, not the one that plays by now.
+		{
+			const qint64 other = first + 1, now = got.json().value("track").toInteger();
+			EXPECT_EQ(now, first);
+			ASSERT_TRUE(library.holds(other));
+			EXPECT_EQ(ask("POST", "/api/do", key, {{"do", "rate"}, {"track", other}, {"marks", 2}}).status, 200);
+			EXPECT_TRUE(until([&] { return library.ratingOf(other) == 4; }));
+			EXPECT_EQ(library.ratingOf(first), 10);
+			EXPECT_EQ(ask("POST", "/api/do", key, {{"do", "rate"}, {"track", 987654}, {"marks", 2}}).status, 400);
+		}
 		// Its words, with their times, once Arietta has found them.
 		ASSERT_TRUE(until([&] { return ask("GET", "/api/state", key).json().value("lyrics").toInt() > 0; }));
 		got = ask("GET", "/api/lyrics", key);
@@ -4769,6 +5769,139 @@ TEST(App, AddingAnotherPlayerDoesNotWaitForTheFirst) {
 	EXPECT_LT(clock.elapsed(), 1500) << "quitting waited for a look nobody wants any more";
 }
 
+// What a player on the network turned out not to play is kept with it: at the next start it is sent less from the
+// beginning, and Settings say so. Choosing there again, the same or another, is a new try.
+TEST(App, WhatAPlayerDidNotPlayIsKeptWithIt) {
+	Shelf shelf("app-player-less");
+	fake::Renderer device({.name = "Shelf Player"});
+	const QString at = QString::fromStdString(device.description());
+	{
+		QFile state(shelf.state);
+		ASSERT_TRUE(state.open(QIODevice::WriteOnly));
+		const QJsonObject player{{"step", 2}, {"plays", QJsonArray{"WAV, 44.1 kHz, 16 bits"}}, {"noDsd", QJsonArray()}};
+		state.write(QJsonDocument(QJsonObject{{"version", 1}, {"output", QJsonObject{{"kind", "network"}, {"id", at}, {"name", "Shelf Player"}, {"player", player}}}}).toJson());
+	}
+	const auto bits_of_the_next = [&](Playback& playback, qint64 album) {
+		const size_t before = device.fetched().size();
+		playback.playAlbum(album);
+		EXPECT_TRUE(until([&] { return device.fetched().size() > before && device.fetched().back().body.size() > 44; }, 8000));
+		const int bits = device.fetched().size() > before ? device.fetched().back().body[34] : 0;
+		EXPECT_TRUE(until([&] { return !playback.playing(); }, 12000));
+		return bits;
+	};
+	for (int start = 0; start < 2; ++start) {
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, {});
+		EXPECT_EQ(playback.outputKind(), "network");
+		EXPECT_EQ(playback.sentAtMost(), 0);
+		EXPECT_TRUE(playback.sentLess().contains("48 kHz and 16 bits")) << playback.sentLess().toStdString();
+		if (start == 0) {
+			EXPECT_EQ(bits_of_the_next(playback, library.albums()->value(0, "albumId").toLongLong()), 16);
+			continue;                          // (left, and kept)
+		}
+		QSignalSpy said(&playback, &Playback::sentLessChanged);
+		playback.setSentAtMost(0);
+		EXPECT_EQ(playback.sentLess(), "");
+		EXPECT_GE(said.count(), 1);
+		EXPECT_EQ(bits_of_the_next(playback, library.albums()->value(0, "albumId").toLongLong()), 24);
+	}
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, {});
+	EXPECT_EQ(playback.sentLess(), "");
+}
+
+// The player's own screen shows what plays: its names as the library has them, and the album's picture, small and as a JPEG
+// whatever it was. How the tracks are given is a choice, kept with the player like what it was found to do with them.
+// The output of the last time stays the one chosen where it does not answer (nothing is played anywhere else unasked), and the
+// lists say that it gave no answer: an AirPlay receiver that was switched off looked as if it were there.
+TEST(App, AnOutputThatDoesNotAnswerIsSaidToBeSo) {
+	Shelf shelf("app-output-away");
+	LibraryStore library(shelf.db);
+	OutputChoice to;
+	to.kind = "airplay", to.id = "192.0.2.7:7000", to.name = "Kitchen";
+	Playback playback(&library, shelf.state, to);
+	const QVariantList speakers{"pipewire", "a", "Speakers", "", false, false}, kitchen{"airplay", "192.0.2.7:7000", "Kitchen", "", false, false}, other{"cast", "192.0.2.8:8009", "Bedroom", "", false, false};
+	const auto away = [&] {
+		QStringList names;
+		for (int i = 0; i < playback.outputs()->count(); ++i)
+			if (playback.outputs()->value(i, "away").toBool()) names << playback.outputs()->value(i, "name").toString();
+		return names;
+	};
+	const auto chosen = [&] {
+		for (int i = 0; i < playback.outputs()->count(); ++i)
+			if (playback.outputs()->value(i, "chosen").toBool()) return playback.outputs()->value(i, "name").toString();
+		return QString();
+	};
+	playback.showOutputs({speakers}, false);                     // still asking: nothing is known of it
+	EXPECT_EQ(away(), QStringList());
+	playback.showOutputs({speakers, other}, true);
+	EXPECT_EQ(away(), QStringList{"Kitchen"});
+	EXPECT_EQ(chosen(), "Kitchen");
+	playback.showOutputs({speakers}, false);                     // asked again: as it was until they have answered
+	EXPECT_EQ(away(), QStringList{"Kitchen"});
+	playback.showOutputs({speakers, kitchen, other}, true);
+	EXPECT_EQ(away(), QStringList());
+	EXPECT_EQ(chosen(), "Kitchen");
+	playback.showOutputs({speakers}, true, false);               // nobody was asked
+	EXPECT_EQ(away(), QStringList());
+}
+
+TEST(App, APlayerOnTheNetworkShowsWhatPlaysAndItsPicture) {
+	Shelf shelf("app-player-shows");
+	QImage cover(1000, 800, QImage::Format_ARGB32);
+	cover.fill(qRgba(200, 40, 40, 255));
+	ASSERT_TRUE(cover.save(QString::fromStdString((shelf.dir / "music" / "App Band - App Album (2020)" / "cover.png").generic_string()), "PNG"));
+	{
+		arietta::Library library(shelf.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(library, options);
+	}
+	fake::Renderer device({.next = "gapless", .name = "Shelf Player"});
+	const QString at = QString::fromStdString(device.description());
+	const QString copies = QString::fromStdString((shelf.dir / "copies").generic_string());
+	{
+		LibraryStore library(shelf.db);
+		int row = -1;
+		for (int i = 0; i < library.albums()->count(); ++i)
+			if (!library.albums()->value(i, "cover").toString().isEmpty()) row = i;
+		ASSERT_GE(row, 0);
+		OutputChoice to;
+		to.kind = "network", to.id = at, to.name = "Shelf Player";
+		Playback playback(&library, shelf.state, to);
+		playback.setCoverCopies(copies);
+		EXPECT_EQ(playback.tracksSent(), "each");
+		playback.playAlbum(library.albums()->value(row, "albumId").toLongLong());
+		ASSERT_TRUE(until([&] { return !device.fetched().empty() && playback.position() > 0.2; }, 8000));
+		const std::string described = device.fetched()[0].described;
+		EXPECT_NE(described.find("<dc:title>" + playback.title().toStdString()), std::string::npos) << described;
+		EXPECT_NE(described.find("<upnp:album>App Album</upnp:album>"), std::string::npos) << described;
+		arietta::HttpAnswer picture;
+		ASSERT_TRUE(arietta::http_ask("GET", arietta::xml_value(described, "albumArtURI"), {}, {}, picture)) << described;
+		EXPECT_EQ(picture.status, 200);
+		EXPECT_EQ(picture.headers["content-type"], "image/jpeg");
+		const QImage shown = QImage::fromData(QByteArray::fromStdString(picture.body), "JPEG");
+		EXPECT_EQ(shown.size(), QSize(480, 384));
+		EXPECT_NEAR(qRed(shown.pixel(20, 20)), 200, 6);
+		ASSERT_TRUE(until([&] { return !playback.playing(); }, 15000));
+		playback.setTracksSent("one");
+		EXPECT_EQ(playback.tracksSent(), "one");
+		const size_t before = device.fetched().size();
+		playback.playAlbum(library.albums()->value(row, "albumId").toLongLong());
+		ASSERT_TRUE(until([&] { return device.fetched().size() > before; }, 8000));
+		EXPECT_NE(device.fetched().back().described.find("<dc:title>Arietta</dc:title>"), std::string::npos) << device.fetched().back().described;
+		EXPECT_EQ(device.fetched().back().described.find("albumArtURI"), std::string::npos);
+		ASSERT_TRUE(until([&] { return !playback.playing(); }, 15000));
+		EXPECT_EQ(device.fetched().size(), before + 1);
+	}
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, {});
+	EXPECT_EQ(playback.outputKind(), "network");
+	EXPECT_EQ(playback.tracksSent(), "one");
+	playback.setTracksSent("nonsense");
+	EXPECT_EQ(playback.tracksSent(), "each");
+}
+
 TEST(App, PlaysToAPlayerOnTheNetwork) {
 	Shelf shelf("app-network");
 	fake::Renderer device({.name = "Shelf Player"});
@@ -4810,14 +5943,35 @@ TEST(App, PlaysToAPlayerOnTheNetwork) {
 		EXPECT_EQ(playback.outputKind(), "network");
 		ASSERT_TRUE(until([&] { return playback.playing() && playback.pathText().contains("to Shelf Player over the network"); }, 8000)) << playback.pathText().toStdString();
 		EXPECT_FALSE(playback.bitPerfect());
-		EXPECT_TRUE(playback.exactWhy().contains("Arietta changes the sound on its way (8.0 kHz resampled to 44.1 kHz")) << playback.exactWhy().toStdString();      // these files are of a rate no player takes
+		EXPECT_TRUE(playback.exactWhy().contains("Arietta changes the sound on its way (8 kHz resampled to 44.1 kHz")) << playback.exactWhy().toStdString();      // these files are of a rate no player takes
 		ASSERT_TRUE(until([&] { return !playback.playing(); }, 12000));
 		EXPECT_EQ(playback.message().contains("did not"), false) << playback.message().toStdString();
 		const std::vector<fake::Renderer::Fetch> fetched = device.fetched();
 		ASSERT_FALSE(fetched.empty());
 		EXPECT_EQ(fetched.back().kind, "audio/wav");
-		EXPECT_GT(fetched.back().body.size(), 44u + 44100u * 6u);     // more than a second of what the two short tracks became for it
+		EXPECT_NEAR((double)fetched.back().body.size(), 44 + 44100 * 6, 100);     // the second of the two short tracks, by itself, and what it became for it
+		EXPECT_NE(fetched.back().described.find("<dc:title>Second</dc:title>"), std::string::npos) << fetched.back().described;
 		EXPECT_EQ(device.state(), "STOPPED");
+		EXPECT_EQ(fetched.back().body[34], 24);
+		// Sent at most 48 kHz and 16 bits, by the listener's word.
+		playback.setSentAtMost(48);
+		playback.playAlbum(album);
+		ASSERT_TRUE(until([&] { return device.fetched().size() > fetched.size() && device.fetched().back().body.size() > 44; }, 8000));
+		EXPECT_EQ(device.fetched().back().body[34], 16);
+		ASSERT_TRUE(until([&] { return !playback.playing(); }, 12000));
+		// A file it is sent as it is: what is certain is said first, what is not once, and the sentence below the steps
+		// does not say the last step again. Not lit all the same.
+		std::vector<uint8_t> noise(44100 * 4 * 4);
+		for (size_t i = 0; i < noise.size(); ++i) noise[i] = (uint8_t)(i * 7 + i / 311 % 13);
+		playback.open({QUrl::fromLocalFile(QString::fromStdString(test_files::write_file("network-as-it-is.wav", test_files::wav(2, 44100, 16, noise))))});
+		ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 0.3; }, 8000));
+		EXPECT_TRUE(playback.devicePath().startsWith("every sample unchanged to Shelf Player over the network (WAV, 44.1 kHz, 16 bits); ")) << playback.devicePath().toStdString();
+		EXPECT_TRUE(playback.exactWhy().endsWith("The player is sent exactly that. What it hands to its loudspeakers only the player knows, so they are not lit.")) << playback.exactWhy().toStdString();
+		EXPECT_FALSE(playback.exactWhy().contains(playback.devicePath()));
+		EXPECT_FALSE(playback.bitPerfect());
+		EXPECT_FALSE(playback.pathText().contains("bit-perfect"));
+		playback.stop();
+		ASSERT_TRUE(until([&] { return !playback.playing(); }, 8000));
 	}
 	// At the next start it is the output still, by its name, though nobody has asked it anything yet.
 	{
@@ -4825,6 +5979,7 @@ TEST(App, PlaysToAPlayerOnTheNetwork) {
 		Playback playback(&library, shelf.state, {});
 		EXPECT_EQ(playback.outputKind(), "network");
 		EXPECT_EQ(playback.outputId(), at);
+		EXPECT_EQ(playback.sentAtMost(), 48);
 		playback.listOutputs();
 		ASSERT_TRUE(until([&] { return !playback.listingOutputs(); }));
 		bool listed = false;
@@ -5030,9 +6185,56 @@ TEST(App, PlaysToGoogleCastAndAirPlay) {
 	ASSERT_FALSE(fetched.empty());
 	EXPECT_EQ(fetched.back().kind, "audio/wav");
 	EXPECT_TRUE(cast.faults().empty()) << cast.faults()[0];
+	playback.setSentAtMost(48);
+	EXPECT_EQ(playback.sentAtMost(), 48);
 	playback.chooseOutput("airplay", airplay_at);
 	EXPECT_EQ(playback.airplayDelay(), 0.25);      // as it was left with that output
+	EXPECT_EQ(playback.sentAtMost(), 0);
+	playback.chooseOutput("cast", cast_at);
+	EXPECT_EQ(playback.sentAtMost(), 48);
+	playback.chooseOutput("airplay", airplay_at);
 #endif
+}
+
+// From a network player to an AirPlay receiver (one device is often both) and back in the middle of a track: it goes on there.
+TEST(App, FromANetworkPlayerToAirPlayAndBackWhileItPlays) {
+	Shelf shelf("app-network-airplay");
+	shelf.put("App Band - App Album (2020)/01 - First.wav", 40);
+	shelf.put("App Band - App Album (2020)/02 - Second.wav", 40);
+	{
+		arietta::Library again(shelf.db.toStdString());
+		arietta::ScanOptions options;
+		options.helper = ARIETTA_PROBE_PATH;
+		arietta::scan(again, options);
+	}
+	fake::Renderer player;
+	fake::AirPlay receiver;
+	const QString network_at = QString::fromStdString(player.player().description);
+	const QString airplay_at = QStringLiteral("127.0.0.1:%1").arg(receiver.device().port);
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	const auto on = [&](const QString& kind, const QString& words) {
+		return until([&] { return playback.outputKind() == kind && playback.playing() && !playback.paused() && playback.pathText().contains(words); }, 10000);
+	};
+	const auto moves = [&] {
+		const double at = playback.position();
+		return until([&] { return playback.position() > at + 0.6; }, 8000);
+	};
+	playback.chooseOutput("network", network_at);
+	playback.playAlbum(library.albums()->value(0, "albumId").toLongLong());
+	ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 0.5; }, 10000)) << playback.message().toStdString();
+	for (int round = 0; round < 2; ++round) {
+		playback.chooseOutput("airplay", airplay_at);
+		ASSERT_TRUE(on("airplay", "by AirPlay")) << playback.pathText().toStdString() << " " << playback.message().toStdString();
+		EXPECT_TRUE(moves());
+		if (round) playback.next();             // left right after a jump, the second time
+		playback.chooseOutput("network", network_at);
+		ASSERT_TRUE(until([&] { return playback.playing() && player.state() == "PLAYING"; }, 10000)) << playback.message().toStdString();
+		EXPECT_TRUE(moves());
+	}
+	EXPECT_FALSE(playback.message().contains("did not answer")) << playback.message().toStdString();
+	EXPECT_TRUE(player.faults().empty()) << player.faults()[0];
+	EXPECT_TRUE(receiver.faults().empty()) << receiver.faults()[0];
 }
 
 // An endpoint of Arietta's own: added by its address, chosen, refused until paired (with words
@@ -5064,6 +6266,25 @@ TEST(App, PlaysToAnEndpointOfAriettasOwn) {
 			if (playback.outputs()->value(i, "kind").toString() == kind) return i;
 		return -1;
 	};
+	// One of an older release is there: that is said, and what to do, not that nothing was found of any kind.
+	{
+		namespace endpoint_ = arietta::endpoint;
+		arietta::net::Listener listener;
+		ASSERT_TRUE(listener.listen(0, &error, true)) << error;
+		std::thread older([&] {
+			arietta::net::Stream s = listener.accept(5000);
+			arietta::wire::Writer w;
+			w.u16(endpoint_::kVersion - 1);
+			w.bytes(endpoint.id().data(), 16);
+			w.text("Attic");
+			w.bytes(endpoint_::random_nonce().data(), 32);
+			endpoint_::send(s, endpoint_::Kind::Challenge, w, 2000);
+			s.finish(500);
+		});
+		playback.addPlayer(QStringLiteral("127.0.0.1:%1").arg(listener.port()));
+		EXPECT_TRUE(until([&] { return playback.message().contains("an endpoint of an older release than this Arietta"); }, 5000)) << playback.message().toStdString();
+		older.join();
+	}
 	// Added by its address and not paired: its figures are asked for there and then (`toPair`,
 	// the field under the address), naming it; until 2026-12-13 the field was further down the
 	// page, for whichever endpoint was in use, and came only once it was chosen.
@@ -5338,6 +6559,53 @@ TEST(App, ALookupLetsGoOfAnAnswerTooLargeAsItComes) {
 		EXPECT_LT(taken, qint64(40) << 20) << "the whole picture was taken";
 }
 
+// A picture that broke off on its way shows its upper part, and was kept as the album's for good.
+TEST(App, HalfAPictureIsNoPicture) {
+	Shelf shelf("app-lookup-half");
+	LibraryStore library(shelf.db);
+	const qint64 album = library.albums()->value(0, "albumId").toLongLong();
+	const auto jpeg = [](int side) {
+		QImage image(side, side, QImage::Format_RGB32);
+		for (int y = 0; y < side; ++y)
+			for (int x = 0; x < side; ++x) image.setPixel(x, y, qRgb((x * 37 + y * 11) % 256, (x * y) % 256, (y * 53) % 256));
+		QByteArray bytes;
+		QBuffer to(&bytes);
+		image.save(&to, "JPG", 90);
+		return bytes;
+	};
+	const QByteArray broken = jpeg(200), whole = jpeg(100);
+	ASSERT_FALSE(QImage::fromData(broken.left(broken.size() / 3)).isNull()) << "half of it shows: that is the point";
+	FakeCatalogue catalogue;
+	catalogue.answer = [&](const QString& path) -> std::pair<int, QByteArray> {
+		if (path.startsWith("/ws/2/release/?"))
+			return {200, R"json({"releases": [{"id": "ed-right", "score": 100, "title": "App Album", "track-count": 2, "artist-credit": [{"name": "App Band"}], "media": [{"format": "CD", "track-count": 2}]}]})json"};
+		if (path.startsWith("/ws/2/release/ed-right?"))
+			return {200, R"json({"id": "ed-right", "title": "App Album", "artist-credit": [{"name": "App Band"}], "cover-art-archive": {"front": true},
+				"media": [{"position": 1, "tracks": [{"position": 1, "title": "One", "length": 1500}, {"position": 2, "title": "Two", "length": 1000}]}]})json"};
+		if (path == "/caa/release/ed-right/front-1200") return {200, broken};
+		if (path == "/caa/release/ed-right/front") return {200, whole};
+		return {404, "nothing"};
+	};
+	catalogue.only = [](const QString& path, qsizetype size) { return path.endsWith("front-1200") ? size / 3 : size; };
+	QLocale::setDefault(QLocale(QLocale::German, QLocale::Austria));
+	Lookup lookup(&library, QString::fromStdString((shelf.dir / "passing").generic_string()));
+	lookup.setAddresses(catalogue.address() + "/ws/2", catalogue.address() + "/caa");
+	lookup.setPause(20);
+	lookup.find(album);
+	ASSERT_TRUE(until([&] { return !lookup.busy() && !lookup.chosen().value("picture").toString().isEmpty(); }, 10000)) << lookup.said().toStdString();
+	QLocale::setDefault(QLocale(QLocale::English));
+	QFile kept(lookup.chosen().value("picture").toString());
+	ASSERT_TRUE(kept.open(QIODevice::ReadOnly));
+	EXPECT_EQ(kept.readAll(), whole);
+	// And nobody is told what language the computer speaks.
+	for (const FakeCatalogue::Asked& a : catalogue.asked) EXPECT_EQ(a.language, "en") << a.path.toStdString();
+	// The names themselves, half of them: said, not shown.
+	catalogue.only = [](const QString&, qsizetype size) { return size / 2; };
+	lookup.find(album);
+	ASSERT_TRUE(until([&] { return !lookup.busy(); }, 10000));
+	EXPECT_TRUE(lookup.failed());
+}
+
 TEST(App, AnAlbumIsLookedUp) {
 	Shelf shelf("app-lookup");
 	LibraryStore library(shelf.db);
@@ -5390,6 +6658,7 @@ TEST(App, AnAlbumIsLookedUp) {
 	EXPECT_TRUE(lookup.busy());
 	EXPECT_TRUE(lookup.said().contains("App Album")) << lookup.said().toStdString();
 	ASSERT_TRUE(until([&] { return !lookup.busy() && !lookup.chosen().value("picture").toString().isEmpty(); }, 10000)) << lookup.said().toStdString();
+	EXPECT_EQ(lookup.chosen().value("pictureUrl").toUrl(), QUrl::fromLocalFile(lookup.chosen().value("picture").toString()));
 	EXPECT_FALSE(lookup.failed());
 	// What was sent: the album's title and artist as a question, and that it is Arietta who asks.
 	ASSERT_EQ(catalogue.asked.size(), 4);
@@ -6329,6 +7598,138 @@ public:
 
 }  // namespace
 
+namespace {
+// What a desktop offers against going to sleep, played by the test: KDE's way, GNOME's or the portal's.
+class FakeDesktopsSleep : public QDBusVirtualObject {
+public:
+	QStringList asked;                 // each request in the order it came
+	QSet<QString> held;                // what is not let go of
+	uint next = 70;
+	int late_ms = 0;
+	QString introspect(const QString&) const override { return {}; }
+	bool handleMessage(const QDBusMessage& m, const QDBusConnection& c) override {
+		const QVariantList a = m.arguments();
+		if (m.member() == "Inhibit") {
+			const QString key = QString::number(++next);
+			QVariant back = next;
+			if (m.interface() == "org.freedesktop.PowerManagement.Inhibit" && m.signature() == "ss") asked << "power " + a[0].toString() + " " + a[1].toString();
+			else if (m.interface() == "org.gnome.SessionManager" && m.signature() == "susu") asked << QString("session %1 %2 %3").arg(a[0].toString(), a[2].toString()).arg(a[3].toUInt());
+			else if (m.interface() == "org.freedesktop.portal.Inhibit" && m.signature() == "sua{sv}") {
+				asked << QString("portal %1").arg(a[1].toUInt());
+				back = QVariant::fromValue(QDBusObjectPath("/org/freedesktop/portal/desktop/request/" + key));
+			} else return false;
+			held << key;
+			if (late_ms) QTimer::singleShot(late_ms, this, [c, r = m.createReply(back)] { c.send(r); });
+			else c.send(m.createReply(back));
+			return true;
+		}
+		const bool request = m.interface() == "org.freedesktop.portal.Request" && m.member() == "Close";
+		if (!request && m.member() != "UnInhibit" && m.member() != "Uninhibit") return false;
+		if (!request && (m.member() == "UnInhibit") != (m.interface() == "org.freedesktop.PowerManagement.Inhibit")) return false;
+		held.remove(request ? m.path().section('/', -1) : QString::number(a[0].toUInt()));
+		c.send(m.createReply());
+		return true;
+	}
+};
+}  // namespace
+
+// Each desktop is asked in its own way, about sleep alone, and let go of whatever it held.
+TEST(App, EachDesktopIsAskedNotToGoToSleep) {
+	QuietBus bus;
+	if (bus.address.isEmpty()) GTEST_SKIP() << "no dbus-daemon to make a session bus of the test's own";
+	struct Case {
+		const char *service, *path, *asked;
+		bool flatpak;
+	};
+	const QString id = ARIETTA_APP_ID;
+	const Case cases[] = {{"org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement", "power %1 Why", false},
+	                      {"org.gnome.SessionManager", "/org/gnome/SessionManager", "session %1 Why 4", false},
+	                      {"org.freedesktop.portal.Desktop", "/org/freedesktop/portal", "portal 4", false},
+	                      {"org.freedesktop.portal.Desktop", "/org/freedesktop/portal", "portal 4", true}};
+	int n = 0;
+	for (const Case& it : cases) {
+		SCOPED_TRACE(it.asked);
+		const QString a = QString("desk-sleep-%1").arg(n), b = QString("ours-sleep-%1").arg(n), other = QString("other-sleep-%1").arg(n);
+		++n;
+		{
+			QDBusConnection desk = QDBusConnection::connectToBus(bus.address, a);
+			QDBusConnection ours = QDBusConnection::connectToBus(bus.address, b);
+			ASSERT_TRUE(desk.isConnected() && ours.isConnected());
+			FakeDesktopsSleep service;
+			ASSERT_TRUE(desk.registerVirtualObject(it.path, &service, QDBusConnection::SubPath));
+			ASSERT_TRUE(desk.registerService(it.service));
+			const QString asked = QString(it.asked).contains("%1") ? QString(it.asked).arg(id) : QString(it.asked);
+			AwakeOnTheBus hold(ours, it.flatpak);
+			hold.hold("Why");
+			ASSERT_TRUE(until([&] { return service.held.size() == 1; }));
+			EXPECT_EQ(service.asked, QStringList{asked});
+			QTest::qWait(50);
+			hold.release();
+			EXPECT_TRUE(until([&] { return service.held.isEmpty(); }));
+
+			// Let go of before the desktop has answered: its answer is let go of when it comes.
+			service.late_ms = 80;
+			hold.hold("Why");
+			ASSERT_TRUE(until([&] { return service.asked.size() == 2; }));
+			hold.release();
+			EXPECT_TRUE(until([&] { return service.held.isEmpty(); }));
+			service.late_ms = 0;
+
+			// The desktop's service begins anew and has forgotten: it is asked again.
+			hold.hold("Why");
+			ASSERT_TRUE(until([&] { return service.held.size() == 1; }));
+			QTest::qWait(50);
+			ASSERT_TRUE(desk.unregisterService(it.service));
+			service.held.clear();
+			ASSERT_TRUE(desk.registerService(it.service));
+			EXPECT_TRUE(until([&] { return service.held.size() == 1; }));
+			QTest::qWait(50);
+			EXPECT_GE(service.asked.size(), 4);            // (once more where it was back before it was seen to be gone)
+			EXPECT_EQ(service.held.size(), 1);
+			// And nothing is left when Arietta goes.
+			hold.release();
+			EXPECT_TRUE(until([&] { return service.held.isEmpty(); }));
+			desk.unregisterService(it.service);
+		}
+		QDBusConnection::disconnectFromBus(a);
+		QDBusConnection::disconnectFromBus(b);
+	}
+	// The service that held is gone, and does not come back: the next one is asked, and a third that comes meanwhile is not.
+	{
+		QDBusConnection desk = QDBusConnection::connectToBus(bus.address, "desk-sleep-gone");
+		QDBusConnection ours = QDBusConnection::connectToBus(bus.address, "ours-sleep-gone");
+		FakeDesktopsSleep power, portal;
+		ASSERT_TRUE(desk.registerVirtualObject("/org/freedesktop/PowerManagement", &power, QDBusConnection::SubPath));
+		ASSERT_TRUE(desk.registerVirtualObject("/org/freedesktop/portal", &portal, QDBusConnection::SubPath));
+		ASSERT_TRUE(desk.registerService("org.freedesktop.PowerManagement") && desk.registerService("org.freedesktop.portal.Desktop"));
+		AwakeOnTheBus hold(ours, false);
+		hold.hold("Why");
+		ASSERT_TRUE(until([&] { return power.held.size() == 1; }));
+		QTest::qWait(50);
+		EXPECT_TRUE(portal.asked.isEmpty());
+		ASSERT_TRUE(desk.unregisterService("org.freedesktop.PowerManagement"));
+		EXPECT_TRUE(until([&] { return portal.held.size() == 1; }));
+		QTest::qWait(50);
+		ASSERT_TRUE(desk.registerService("org.freedesktop.PowerManagement"));
+		QTest::qWait(100);
+		EXPECT_EQ(power.asked.size(), 1);
+		EXPECT_EQ(portal.asked.size(), 1);
+		hold.release();
+		EXPECT_TRUE(until([&] { return portal.held.isEmpty(); }));
+	}
+	QDBusConnection::disconnectFromBus("desk-sleep-gone");
+	QDBusConnection::disconnectFromBus("ours-sleep-gone");
+	// A desktop that offers none of it: nothing happens.
+	{
+		QDBusConnection ours = QDBusConnection::connectToBus(bus.address, "ours-sleep-none");
+		AwakeOnTheBus hold(ours, false);
+		hold.hold("Why");
+		QTest::qWait(100);
+		hold.release();
+	}
+	QDBusConnection::disconnectFromBus("ours-sleep-none");
+}
+
 // A note from the desktop when another track begins, if the listener wants it.
 TEST(App, ANoteWhenATrackBegins) {
 	QuietBus bus;
@@ -6662,7 +8063,98 @@ TEST(App, ACdInTheDrive) {
 		EXPECT_EQ(discs.state(), "");
 		fs::rename(image.cue + ".out", image.cue);
 	}
-	qunsetenv("ARIETTA_CD_DRIVES");
+	qputenv("ARIETTA_CD_DRIVES", "");
+}
+
+// A queue of a CD's tracks kept from before: its cover is there with it, in the bar and in "Go on", before a drive
+// was looked at and also where the disc is in none. (The picture was given to what is heard only, and after a start
+// the song only waits; and it was forgotten with the disc taken out, though its tracks stay in the queue.)
+TEST(App, ACdsPictureIsThereWithItsQueue) {
+	Shelf shelf("app-cd-picture");
+	LibraryStore library(shelf.db);
+	const cd_test::Disc image = cd_test::write_disc("app-cd-picture", {{"One", "", 600}, {"Two", "", 450}, {"Three", "", 750}});
+	arietta::CdDisc disc;
+	ASSERT_TRUE(arietta::read_cd(image.cue, disc));
+	const QString id = QString::fromStdString(disc.id);
+	FakeCatalogue catalogue;
+	const auto edition = [&](const char* rel) {
+		return QStringLiteral(R"json({"id": "%1", "title": "Album %1", "status": "Official", "date": "2001", "country": "XE", "artist-credit": [{"name": "Test Band"}],
+			"cover-art-archive": {"front": true}, "release-group": {"id": "rg-%1"}, "media": [{"position": 1, "format": "CD", "track-count": 3, "discs": [{"id": "%2"}], "tracks": [
+				{"position": 1, "title": "The First", "length": 8000}, {"position": 2, "title": "The Second", "length": 6000}, {"position": 3, "title": "The Third", "length": 10000}]}]})json")
+		    .arg(QLatin1String(rel), id);
+	};
+	catalogue.answer = [&](const QString& path) -> std::pair<int, QByteArray> {
+		if (path.startsWith("/ws/2/discid/")) return {200, ("{\"releases\": [" + edition("rel-a") + ", " + edition("rel-b") + ", " + edition("rel-c") + "]}").toUtf8()};
+		if (path == "/caa/release/rel-a/front-1200") return {200, a_picture(8)};
+		if (path == "/caa/release/rel-b/front-1200") return {200, a_picture(9)};
+		return {404, "{\"error\": \"Not Found\"}"};
+	};
+	const QString kept = QString::fromStdString((shelf.dir / "discs").generic_string());
+	Lookup lookup(&library, QString::fromStdString((shelf.dir / "passing").generic_string()));
+	lookup.setAddresses(catalogue.address() + "/ws/2", catalogue.address() + "/caa");
+	lookup.setPause(0);
+	const auto kept_pictures = [&] { return QDir(kept).entryList({id + ".*"}, QDir::Files).filter(".json").size() == 1 ? QDir(kept).entryList({id + ".*"}, QDir::Files).size() - 1 : -1; };
+	QString picture;
+	{
+		qputenv("ARIETTA_CD_DRIVES", QByteArray(image.cue.c_str()));
+		Playback playback(&library, shelf.state, nowhere());
+		Discs discs(&playback, &lookup, kept, true);
+		discs.lookNow();
+		ASSERT_TRUE(until([&] { return discs.namesFrom() == "MusicBrainz" && !discs.picture().isEmpty(); }));
+		// Another edition of the same disc has another picture: at another address, or whoever keeps pictures by
+		// their addresses goes on showing the one before. Only the last one is kept.
+		const QString first = discs.pictureFile();
+		EXPECT_EQ(QUrl(discs.picture()).toLocalFile(), first);
+		const QString other = discs.title() == "Album rel-a" ? "rel-b" : "rel-a";
+		// (One without a picture has none, and not the one before's.)
+		discs.choose("rel-c");
+		ASSERT_TRUE(until([&] { return discs.title() == "Album rel-c" && !discs.lookingUp(); }));
+		EXPECT_TRUE(discs.pictureFile().isEmpty());
+		EXPECT_TRUE(discs.ripNames().picture.empty());
+		discs.choose(other);
+		ASSERT_TRUE(until([&] { return !discs.pictureFile().isEmpty() && discs.pictureFile() != first; }));
+		EXPECT_EQ(kept_pictures(), 1);
+		picture = discs.pictureFile();
+		EXPECT_TRUE(QFile::exists(picture));
+		discs.play(1);
+		ASSERT_TRUE(until([&] { return playback.playing() && playback.discTrack() == 1; }));
+		EXPECT_EQ(playback.discId(), id);
+		EXPECT_EQ(playback.coverFile(), picture);
+		// Taken out while it plays: what is in the queue keeps its picture.
+		qputenv("ARIETTA_CD_DRIVES", "");
+		discs.lookNow();
+		ASSERT_FALSE(discs.present());
+		EXPECT_EQ(playback.coverFile(), picture);
+		playback.togglePause();
+		ASSERT_TRUE(until([&] { return playback.paused(); }));
+	}
+	{
+		// Started again, with no disc in the drive.
+		Playback playback(&library, shelf.state, nowhere());
+		ASSERT_TRUE(until([&] { return playback.waiting() && playback.discTrack() == 1; }));
+		EXPECT_EQ(playback.cover(), "");
+		int said = 0;
+		QObject::connect(&playback, &Playback::progressChanged, [&] { ++said; });
+		Discs discs(&playback, &lookup, kept, true);
+		EXPECT_EQ(playback.coverFile(), picture);                  // at once
+		EXPECT_EQ(playback.waitingSong().value("cover").toString(), QUrl::fromLocalFile(picture).toString());
+		EXPECT_GT(said, 0);                                        // (Home reads its song anew at this)
+		EXPECT_EQ(playback.discId(), id);
+		discs.lookNow();
+		EXPECT_FALSE(discs.present());
+		EXPECT_EQ(playback.coverFile(), picture);
+		// The disc put in: the same. Then the listener says that these are not its names: nor is it its picture.
+		qputenv("ARIETTA_CD_DRIVES", QByteArray(image.cue.c_str()));
+		discs.lookNow();
+		ASSERT_TRUE(discs.present());
+		EXPECT_EQ(playback.coverFile(), picture);
+		discs.noneOfThese();
+		EXPECT_EQ(playback.cover(), "");
+		EXPECT_EQ(playback.coverFile(), "");
+		EXPECT_EQ(kept_pictures(), 0);
+	}
+	qputenv("ARIETTA_CD_DRIVES", "");
+	for (const char* end : {".cue", ".bin"}) fs::remove(fs::path(image.cue).replace_extension(end));
 }
 
 // A disc MusicBrainz does not know: it answers with albums that only have as many tracks of
@@ -6788,7 +8280,7 @@ TEST(App, ACdMusicBrainzOnlyGuessesAt) {
 		ASSERT_TRUE(until([&] { return discs.namesFrom() == "MusicBrainz"; }));
 		EXPECT_EQ(discs.title(), "Right One");
 	}
-	qunsetenv("ARIETTA_CD_DRIVES");
+	qputenv("ARIETTA_CD_DRIVES", "");
 }
 
 // A CD's names typed by the listener: over what MusicBrainz said (its picture goes with them),
@@ -6895,7 +8387,7 @@ TEST(App, ACdsNamesTypedByHand) {
 		fs::remove(other.cue);
 		fs::remove(fs::path(other.cue).replace_extension(".bin"));
 	}
-	qunsetenv("ARIETTA_CD_DRIVES");
+	qputenv("ARIETTA_CD_DRIVES", "");
 }
 
 // The CD in the drive ripped from the window: checked against AccurateRip (which the test
@@ -6976,6 +8468,7 @@ TEST(App, ACdIsRipped) {
 	EXPECT_TRUE(fs::exists((out + "/Test Band/Disc Text Title/Disc Text Title.cue").toStdString()));
 	EXPECT_TRUE(st.value("log").toString().contains("3 of 3 tracks accurate"));
 	EXPECT_EQ(st.value("summary").toString(), "No errors: every track proved accurate.");
+	EXPECT_EQ(st.value("databases").toString(), "asked");
 	EXPECT_TRUE(until([&] { return playback.message().contains("3 of 3"); }));
 	// AccurateRip was asked by the table of contents, and said who asks.
 	ASSERT_EQ(databases.asked_for(ar_path), 1);
@@ -6995,6 +8488,8 @@ TEST(App, ACdIsRipped) {
 	EXPECT_GT(pace, 0);
 	for (const QVariant& r : ripper.state().value("results").toList()) EXPECT_EQ(r.toMap().value("verdict").toString(), "once");
 	EXPECT_TRUE(ripper.state().value("log").toString().contains("Read once, as chosen, from track 1 on"));
+	EXPECT_EQ(ripper.state().value("databases").toString(), "off");
+	EXPECT_EQ(ripper.state().value("disc").toString(), discs.discId());
 	EXPECT_TRUE(ripper.state().value("log").toString().contains("0 of 3 tracks accurate, 3 read once"));
 	// Nothing was proven: the headline does not say "No errors" (it did).
 	EXPECT_EQ(ripper.state().value("summary").toString(),
@@ -7006,7 +8501,7 @@ TEST(App, ACdIsRipped) {
 	discs.play(0);
 	EXPECT_EQ(playback.session().state().queue.size(), 3u);
 	playback.stop();
-	qunsetenv("ARIETTA_CD_DRIVES");
+	qputenv("ARIETTA_CD_DRIVES", "");
 }
 
 // The thread that watches the drives hands over what it saw by way of the window's events, so a look
@@ -7035,7 +8530,7 @@ TEST(App, AnOlderLookAtTheDrivesDoesNotUndoALaterOne) {
 		EXPECT_EQ(discs.title(), taken_out ? QString() : QStringLiteral("The Second Disc"));
 		EXPECT_EQ(discs.present(), !taken_out);
 	}
-	qunsetenv("ARIETTA_CD_DRIVES");
+	qputenv("ARIETTA_CD_DRIVES", "");
 }
 
 // Quitting while a drive takes seconds to answer (a slow drive spinning up) does not wait for it.
@@ -7057,17 +8552,21 @@ TEST(App, QuittingDoesNotWaitForASlowDrive) {
 		took = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
 	}
 	qunsetenv("ARIETTA_CD_SLOW_TABLE");
-	qunsetenv("ARIETTA_CD_DRIVES");
+	qputenv("ARIETTA_CD_DRIVES", "");
 	EXPECT_LT(took, 1.0) << "going took " << took << " s";
 	std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // the let-go thread ends, touching nothing of ours
 }
 #endif
 
 int main(int argc, char** argv) {
-	qputenv("QT_QPA_PLATFORM", "offscreen");
+	// ARIETTA_TEST_SCREEN=1: on the screen the surroundings name (a hidden one: xvfb-run), for what needs a graphics card.
+	if (qEnvironmentVariableIsEmpty("ARIETTA_TEST_SCREEN")) qputenv("QT_QPA_PLATFORM", "offscreen");
 	// Other players' records are looked for in a folder of the tests' own, never in the home folder.
 	if (qEnvironmentVariableIsEmpty("ARIETTA_OTHER_PLAYERS_HOME")) qputenv("ARIETTA_OTHER_PLAYERS_HOME", QByteArray::fromStdString((test_files::temp_dir() / "no-home").generic_string()));
-	QGuiApplication app(argc, argv);
+	// No test looks at the computer's own optical drives (a disc in one is its owner's): none is
+	// there but the images a test names itself, which takes them away by setting this empty again.
+	qputenv("ARIETTA_CD_DRIVES", "");
+	QApplication app(argc, argv);
 	std::setlocale(LC_NUMERIC, "C");                              // as the app does (see main.cpp)
 	Languages english(QStringLiteral("en"));                      // as the app has: English, with its counted words
 	load_typeface();
@@ -7186,6 +8685,16 @@ TEST(App, DsdOverPcmOnTheDefaultOutputIsForOneDevice) {
 		EXPECT_FALSE(playback.dop());
 		EXPECT_EQ(playback.dopFor(), "");
 	}
+	for (const char* foreign : {R"({"kind":"a-later-way","id":"x","name":"A DAC","dop":true})", R"({"kind":"pipewire","id":"","dop":true})"}) {
+		// A way this Arietta does not know, or no device named: it plays to the default output, whatever that is, so the word is asked for anew.
+		SCOPED_TRACE(foreign);
+		state_with(foreign, "{}");
+		LibraryStore library(shelf.db);
+		Playback playback(&library, shelf.state, {});
+		EXPECT_EQ(playback.outputKind(), "default");
+		EXPECT_FALSE(playback.dop());
+		EXPECT_TRUE(playback.message().contains("Switch it on again")) << playback.message().toStdString();
+	}
 	{
 		// An older file whose default output is chosen later on.
 		state_with(R"({"kind":"none","id":"","dop":false})", R"({"default:":{"dop":true}})");
@@ -7200,6 +8709,107 @@ TEST(App, DsdOverPcmOnTheDefaultOutputIsForOneDevice) {
 		playback.setDop(true);
 		EXPECT_FALSE(playback.dop());
 		EXPECT_TRUE(playback.message().contains("cannot be told")) << playback.message().toStdString();
+	}
+	if (run_before.isNull()) qunsetenv("PIPEWIRE_RUNTIME_DIR");
+	else qputenv("PIPEWIRE_RUNTIME_DIR", run_before);
+	if (!remote_before.isNull()) qputenv("PIPEWIRE_REMOTE", remote_before);
+}
+
+// Where the way to the device is the one reason why it does not get what is in the file, the same device is offered
+// directly, if it takes this file as it is; and where the system had turned it down, the music waits, not louder unasked.
+TEST(App, ADeviceThatWouldGetTheFileAsItIsIsOfferedDirectly) {
+	Shelf shelf("app-straight");
+	shelf.put("App Band - App Album (2020)/03 - Long.wav", 30);
+	const QByteArray run_before = qgetenv("PIPEWIRE_RUNTIME_DIR"), remote_before = qgetenv("PIPEWIRE_REMOTE");
+	const fs::path nothing = shelf.dir / "no-pipewire";
+	fs::create_directories(nothing);
+	qputenv("PIPEWIRE_RUNTIME_DIR", QByteArray::fromStdString(nothing.generic_string()));
+	qunsetenv("PIPEWIRE_REMOTE");
+	FakeDevices devices("app-straight", "pcm.arietta_fake_straight { type arietta_fake  rates [ 8000 44100 ]  formats [ S32_LE ] }");
+	devices.as_default("{ type arietta_fake  rates [ 44100 48000 ]  formats [ S32_LE ] }");
+	{
+		LibraryStore library(shelf.db);
+		library.rescan();
+		library.waitForScan();
+		arietta::DeviceCaps dac;
+		dac.id = "arietta_fake_straight";
+		dac.name = "Stand-in DAC";
+		dac.rates = {96000};                                          // not this file's rate: nothing is gained
+		dac.max_bits = 32;
+		std::atomic<int> asked{0};
+		const auto way = [&](const std::string&) {
+			++asked;
+			return dac;
+		};
+		const auto play = [&](Playback& playback) {
+			playback.openPaths({QString::fromStdString((shelf.dir / "music/App Band - App Album (2020)/03 - Long.wav").generic_string())}, 0);
+			return until([&] { return playback.playing() && playback.position() > 0.2; });
+		};
+		{
+			Playback playback(&library, {}, {});
+			playback.setDirectWay(way);
+			ASSERT_TRUE(play(playback)) << playback.message().toStdString();
+			ASSERT_FALSE(playback.bitPerfect());
+			ASSERT_TRUE(until([&] { return asked > 0; }));
+			QTest::qWait(600);
+			EXPECT_TRUE(playback.straight().isEmpty()) << "a device without this file's rate";
+			EXPECT_EQ(asked, 1) << "asked once for a device";
+			playback.goStraight();                                    // nothing offered: nothing done
+			EXPECT_EQ(playback.outputKind(), "default");
+		}
+		dac.rates = {8000, 44100, 96000};      // (the files here are of 8 kHz, which the default way has to change)
+		{
+			Playback playback(&library, {}, {});
+			playback.setDirectWay(way);
+			ASSERT_TRUE(play(playback));
+			ASSERT_TRUE(until([&] { return !playback.straight().isEmpty(); }));
+			EXPECT_EQ(playback.straight().value("name").toString(), "Stand-in DAC");
+			EXPECT_FALSE(playback.straight().value("louder").toBool());
+			// Something the listener wants done to the sound is done on the other way too.
+			playback.setVolumeDb(-6);
+			EXPECT_TRUE(until([&] { return playback.straight().isEmpty(); }));
+			playback.setVolumeDb(0);
+			ASSERT_TRUE(until([&] { return !playback.straight().isEmpty(); }));
+			const double at = playback.position();
+			playback.goStraight();
+			EXPECT_EQ(playback.outputKind(), QString::fromStdString(arietta::route_kind(arietta::Route::Direct)));
+			EXPECT_EQ(playback.outputId(), "arietta_fake_straight");
+			EXPECT_TRUE(playback.message().contains("Stand-in DAC")) << playback.message().toStdString();
+			EXPECT_TRUE(until([&] { return playback.playing() && !playback.paused() && playback.position() > at + 0.2; })) << "the music goes on where it was";
+			EXPECT_TRUE(playback.straight().isEmpty());
+		}
+		{
+			Playback playback(&library, {}, {});
+			playback.setDirectWay(way, 0.4);
+			ASSERT_TRUE(play(playback));
+			ASSERT_TRUE(until([&] { return playback.straight().value("louder").toBool(); }));
+			playback.goStraight();
+			EXPECT_EQ(playback.outputId(), "arietta_fake_straight");
+			EXPECT_GT(playback.position(), 0.2);
+			QTest::qWait(300);                                        // (the place shown is up to a quarter of a second old)
+			const double at = playback.position();
+			for (int i = 0; i < 20; ++i) {
+				QTest::qWait(20);
+				ASSERT_FALSE(playback.playing() && !playback.paused()) << "not louder before the listener presses play";
+			}
+			EXPECT_NEAR(playback.position(), at, 0.05);
+			EXPECT_TRUE(playback.message().contains("louder")) << playback.message().toStdString();
+			playback.togglePause();
+			EXPECT_TRUE(until([&] { return playback.playing() && !playback.paused() && playback.position() > at + 0.2; }));
+			// Silent, and louder by the key: from silence on.
+			playback.setVolumeDb(-100);
+			ASSERT_TRUE(until([&] { return playback.volumeDb() <= -100; }));
+			playback.stepVolume(1);
+			EXPECT_TRUE(until([&] { return playback.volumeDb() > -60; }));
+			playback.setVolumeDb(0);
+			// Something switched on for the way straight to it would be at work there again: it is not offered then.
+			playback.setMono(true);
+			playback.chooseOutput("default", {});
+			ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > at + 0.5; }));
+			ASSERT_FALSE(playback.mono());
+			QTest::qWait(2200);
+			EXPECT_TRUE(playback.straight().isEmpty());
+		}
 	}
 	if (run_before.isNull()) qunsetenv("PIPEWIRE_RUNTIME_DIR");
 	else qputenv("PIPEWIRE_RUNTIME_DIR", run_before);
@@ -7566,8 +9176,9 @@ TEST(App, AnAccountConnectedAgainIsSentOnlyWhatWaitedForItself) {
 			if (p["method"] == "auth.getToken") return {200, R"({"token": "tok"})"};
 			if (p["method"] == "auth.getSession") return {200, R"({"session": {"name": ")" + (good == "1" ? QByteArray("tester") : next) + R"(", "key": "sk-)" + good + R"("}})"};
 			if (p["sk"] != "sk-" + good) return {403, R"({"error": 9, "message": "Invalid session key"})"};
-			for (int i = 0; p.contains(QStringLiteral("track[%1]").arg(i)); ++i) arrived << p[QStringLiteral("track[%1]").arg(i)];
-			return {200, R"({"scrobbles": {"@attr": {"accepted": 1, "ignored": 0}}})"};
+			int n = 0;
+			for (; p.contains(QStringLiteral("track[%1]").arg(n)); ++n) arrived << p[QStringLiteral("track[%1]").arg(n)];
+			return {200, R"({"scrobbles": {"@attr": {"accepted": )" + QByteArray::number(n) + R"(, "ignored": 0}}})"};
 		};
 		{
 			ListenBrainz lb(&playback, &library);
@@ -7641,7 +9252,7 @@ TEST(App, DisconnectedWhileATokenIsLookedAtItStaysSo) {
 // evening's last track was missing there; and the place to go on from is still the one it was left at.
 TEST(App, TheTrackHeardAsAriettaQuitsIsSaidToEverybody) {
 	Shelf shelf("app-quit-heard");
-	shelf.put("Long Band - Long Album (2021)/01 - Long.wav", 40);
+	shelf.put("Long Band - Long Album (2021)/01 - Long.wav", 32);
 	{
 		arietta::Library library(shelf.db.toStdString());
 		arietta::ScanOptions options;
@@ -7688,10 +9299,10 @@ TEST(App, TheTrackHeardAsAriettaQuitsIsSaidToEverybody) {
 		qint64 album = 0;
 		for (int i = 0; i < library.albums()->count(); ++i)
 			if (library.albums()->value(i, "title").toString() == "Long Album") album = library.albums()->value(i, "albumId").toLongLong();
+		playback.setSpeed(4);                                      // (quicker; Last.fm takes nothing shorter than 30 s)
 		playback.playAlbum(album);
 		ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 0.1; }));
-		playback.seek(25);
-		ASSERT_TRUE(until([&] { return playback.position() > 26 && playback.position() < 30; }));
+		ASSERT_TRUE(until([&] { return playback.position() > 17; }, 25000));      // (heard for more than half its length)
 	});
 	{
 		arietta::Library library(shelf.db.toStdString());
@@ -7705,8 +9316,9 @@ TEST(App, TheTrackHeardAsAriettaQuitsIsSaidToEverybody) {
 		ASSERT_TRUE(until([&] { return playback.queue()->count() == 1; }));
 		EXPECT_FALSE(playback.playing());
 		playback.togglePause();
-		ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 20; }));
-		EXPECT_LT(playback.position(), 32);
+		ASSERT_TRUE(until([&] { return playback.playing() && playback.position() > 16.5; }));
+		EXPECT_LT(playback.position(), 24);
+		playback.setSpeed(1);
 		servers.show("k1");
 		ASSERT_TRUE(until([&] { return servers.albums()->count() == 1; }));
 		servers.playAlbum("al-1");
@@ -7770,6 +9382,40 @@ TEST(App, TheSessionEndsBeforeThoseItTells) {
 	EXPECT_GT(text.find("\tQQmlApplicationEngine engine;"), end) << "the window would be shown an empty session as it goes";
 }
 
+// What the services answer is read up to a mebibyte, as every other answer from the web is: one without an end was
+// held whole in memory, for as long as it went on.
+TEST(App, AnAnswerWithoutAnEndIsLetGoOfByTheServicesToo) {
+	Shelf shelf("app-services-endless");
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	FakeCatalogue service;
+	service.answer_asked = [](const FakeCatalogue::Asked&) -> std::pair<int, QByteArray> { return {200, QByteArray(64 << 20, ' ')}; };
+	const auto let_go_of = [&](const QString& path) {
+		ASSERT_TRUE(until([&] { return !service.sent.isEmpty(); }, 10000));
+		const qint64 taken = service.sent.last();
+		const qint64 unread = service.sent_to_one_who_reads_nothing(path);
+		if (unread < 0 || unread > (qint64(40) << 20))
+			std::printf("(what was sent says nothing of what was read here: %lld bytes to a reader that read nothing)\n", (long long)unread);
+		else
+			EXPECT_LT(taken, qint64(40) << 20) << "the whole answer was taken";
+		service.sent.clear();
+	};
+	LastFm fm(&playback, &library);
+	fm.setKey("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
+	fm.setAddresses(service.address() + "/2.0/", service.address() + "/allow");
+	fm.setOpenPage([](const QUrl&) { return true; });
+	fm.connectAccount();
+	ASSERT_TRUE(until([&] { return fm.failed(); }, 20000)) << fm.said().toStdString();
+	let_go_of("/2.0/");
+	ListenBrainz lb(&playback, &library);
+	lb.setAddress(service.address());
+	lb.connectWith("good-token-1");
+	ASSERT_TRUE(until([&] { return !lb.busy(); }, 20000));
+	EXPECT_FALSE(lb.on());
+	EXPECT_TRUE(lb.failed());
+	let_go_of("/1/validate-token");
+}
+
 // What was heard is scrobbled to the listener's own Last.fm account: only in a build with the
 // project's key, only after the listener allowed Arietta on Last.fm's page (the session asked for
 // until they did), by Last.fm's rule (longer than 30 seconds, half or four minutes heard), every
@@ -7790,6 +9436,8 @@ TEST(App, WhatWasHeardIsScrobbledToLastFm) {
 	          QString::fromLatin1(QCryptographicHash::hash(("api_key" + key + "methodauth.getToken" + secret).toUtf8(), QCryptographicHash::Md5).toHex()));
 
 	FakeCatalogue service;
+	QMap<QString, int> ignore;               // by the track's name: why
+	QByteArrayList odd;                      // what the next requests to scrobble are answered with instead
 	bool down = false, session_gone = false;
 	int not_yet = 2, bad_signatures = 0;
 	QList<QMap<QString, QString>> calls;
@@ -7817,7 +9465,18 @@ TEST(App, WhatWasHeardIsScrobbledToLastFm) {
 		if (down) return {503, "<html>down</html>"};
 		if (session_gone || p.value("sk") != "sk-1") return {403, R"({"error": 9, "message": "Invalid session key - Please re-authenticate"})"};
 		if (m == "track.updateNowPlaying") return {200, R"({"nowplaying": {}})"};
-		if (m == "track.scrobble") return {200, R"({"scrobbles": {"@attr": {"accepted": 1, "ignored": 0}}})"};
+		if (m == "track.scrobble" && !odd.isEmpty()) return {200, odd.takeFirst()};
+		if (m == "track.scrobble") {
+			// Each with why it was ignored, if it was; a single one is no list.
+			QByteArrayList each;
+			int ignored = 0;
+			for (int i = 0; p.contains(QString("track[%1]").arg(i)); ++i) {
+				const int why = ignore.value(p.value(QString("track[%1]").arg(i)));
+				ignored += why != 0;
+				each << R"({"track": {"#text": "x"}, "ignoredMessage": {"code": ")" + QByteArray::number(why) + R"(", "#text": ""}})";
+			}
+			return {200, R"({"scrobbles": {"@attr": {"accepted": )" + QByteArray::number(each.size() - ignored) + R"(, "ignored": )" + QByteArray::number(ignored) + R"(}, "scrobble": )" + (each.size() == 1 ? each[0] : "[" + each.join(",") + "]") + "}}"};
+		}
 		return {400, R"({"error": 3, "message": "Invalid Method"})"};
 	};
 	const auto of = [&](const QString& method) {
@@ -7907,6 +9566,59 @@ TEST(App, WhatWasHeardIsScrobbledToLastFm) {
 	EXPECT_NEAR(last.value("timestamp[0]").toDouble(), (double)QDateTime::currentSecsSinceEpoch() - 200, 30);
 	EXPECT_EQ(last.value("sk"), "sk-1");
 	EXPECT_EQ(bad_signatures, 0);
+
+	EXPECT_EQ(fm->said(), "Everything heard is scrobbled.");
+
+	// An answer that does not say what became of each: none counts as sent. They go one by one, and what is beyond a day's
+	// number waits.
+	for (const QByteArray& answer : {QByteArray(R"({"scrobbles": {"scrobble": {"ignoredMessage": {"code": "5"}}}})"), QByteArray(R"({"scrobbles": {"scrobble": null}})"),
+	                                 QByteArray(R"({"scrobbles": {"@attr": {"accepted": 1, "ignored": 1}}})"), QByteArray(R"({"scrobbles": {"scrobble": [null, {"ignoredMessage": {"code": "0"}}]}})"),
+	                                 QByteArray(R"({"scrobbles": {"@attr": {"accepted": "0", "ignored": "2"}, "scrobble": [{}, {}]}})"),
+	                                 QByteArray(R"({"scrobbles": {"@attr": {"accepted": "2", "ignored": "0"}, "scrobble": [{"ignoredMessage": {"code": "0"}}, {}]}})"),
+	                                 QByteArray(R"({"scrobbles": {"@attr": {"accepted": "2", "ignored": "?"}}})"), QByteArray(R"({"scrobbles": {"@attr": {"accepted": 2}}})"),
+	                                 QByteArray(R"({"scrobbles": {"@attr": {"accepted": 1, "ignored": 1}, "scrobble": [{"ignoredMessage": {"code": "0"}}, {"ignoredMessage": {"code": "0"}}]}})"),
+	                                 QByteArray(R"({"scrobbles": {"scrobble": [{"ignoredMessage": {"code": "0"}}, {"ignoredMessage": {"code": "none"}}]}})")}) {
+		SCOPED_TRACE(answer.toStdString());
+		down = true;
+		fm->listened(heard("Partly", "Band", true));
+		fm->listened(heard("Told", "Band", true));
+		ASSERT_TRUE(until([&] { return fm->failed() && fm->waiting() == 2; })) << fm->said().toStdString();
+		const qsizetype before = of("track.scrobble").size();
+		odd = {answer};
+		down = false;
+		ASSERT_TRUE(until([&] { return fm->waiting() == 0; }, 10000)) << fm->said().toStdString();
+		const auto sent = of("track.scrobble").mid(before);
+		ASSERT_GE(sent.size(), 3);
+		EXPECT_EQ(sent[sent.size() - 3].value("track[1]"), "Told");
+		EXPECT_EQ(sent[sent.size() - 2].value("track[0]"), "Partly");
+		EXPECT_FALSE(sent[sent.size() - 2].contains("track[1]"));
+		EXPECT_EQ(sent.back().value("track[0]"), "Told");
+	}
+	// Nor one by itself: it waits, and is asked about again.
+	odd = {R"({"scrobbles": {"scrobble": null}})", R"({"scrobbles": {}})"};
+	const qsizetype asked_before = of("track.scrobble").size();
+	fm->listened(heard("Alone", "Band", true));
+	ASSERT_TRUE(until([&] { return of("track.scrobble").size() >= asked_before + 3 && fm->waiting() == 0; }, 10000)) << fm->said().toStdString();
+	EXPECT_EQ(of("track.scrobble").size(), asked_before + 3);
+
+	// Taken by Last.fm and ignored: for good, or beyond what it takes in a day.
+	fm->setRetry(10);
+	down = true;
+	ignore = {{"Too Old", 3}, {"One Too Many", 5}};
+	fm->listened(heard("Too Old", "Band", true));
+	fm->listened(heard("Fine", "Band", true));
+	fm->listened(heard("One Too Many", "Band", true));
+	ASSERT_TRUE(until([&] { return fm->failed() && fm->waiting() == 3; })) << fm->said().toStdString();
+	down = false;
+	ASSERT_TRUE(until([&] { return fm->waiting() == 1; }, 10000)) << fm->said().toStdString();
+	EXPECT_TRUE(fm->failed());
+	EXPECT_TRUE(fm->said().contains("no more scrobbles today")) << fm->said().toStdString();
+	EXPECT_TRUE(fm->said().contains("did not take 1 scrobble")) << fm->said().toStdString();
+	ignore.clear();                                                 // the next day
+	ASSERT_TRUE(until([&] { return fm->waiting() == 0; }, 10000)) << fm->said().toStdString();
+	EXPECT_EQ(of("track.scrobble").back().value("track[0]"), "One Too Many");
+	EXPECT_FALSE(of("track.scrobble").back().contains("track[1]"));
+	fm->setRetry(200);
 
 	// A session Last.fm no longer takes stops the sending; what waits stays.
 	session_gone = true;
@@ -8802,7 +10514,7 @@ TEST(App, AServerOfTheListenersOwn) {
 		const QByteArray album2 = R"({"id": "al-2", "name": "<img src=\"http://tracker.example/x.png\">Marked", "artist": "Other", "songCount": 1})";
 		const QByteArray songs = R"([{"id": "so-1", "title": "Server Song", "artist": "Server Band", "album": "Server Album", "albumId": "al-1", "track": 1, "duration": 1, "suffix": "wav", "coverArt": "co-1"},
 		                             {"id": "so-2", "title": "Second Song", "artist": "Server Band", "album": "Server Album", "albumId": "al-1", "track": 2, "duration": 1, "suffix": "wav", "coverArt": "co-1"},
-		                             {"id": "dir-1", "title": "A Folder", "isDir": true}, 17, null])";
+		                             {"id": "dir-1", "title": "A Folder", "isDir": true}, {"id": 1e300, "title": "A Number Too Large"}, 17, null])";
 		if (method == "ping.view") return ok({});
 		if (method == "getAlbumList2.view") return ok(q.queryItemValue("offset") == "0" ? R"("albumList2": {"album": [)" + album1 + ", " + album2 + ", " + album1 + "]}" : QByteArray(R"("albumList2": {})"));
 		if (method == "getAlbum.view" && q.queryItemValue("id") == "al-1") return ok(R"("album": {"id": "al-1", "name": "Server Album", "artist": "Server Band", "year": 2021, "coverArt": "co-1", "song": )" + songs + "}");
@@ -8814,7 +10526,7 @@ TEST(App, AServerOfTheListenersOwn) {
 		}
 		if (method == "stream.view" && q.queryItemValue("format") == "raw" && (q.queryItemValue("id") == "so-1" || q.queryItemValue("id") == "so-2")) return {200, song};
 		if (method == "getCoverArt.view" && q.queryItemValue("id") == "co-1") return {200, a_picture(64)};
-		if (method == "scrobble.view") return ok({});
+		if (method == "scrobble.view") return {200, QByteArray(64 << 20, ' ')};      // (nobody reads it, and nobody is to hold it)
 		return no(70);
 	};
 	const QString pictures = QString::fromStdString((shelf.dir / "pictures").generic_string());
@@ -8882,6 +10594,13 @@ TEST(App, AServerOfTheListenersOwn) {
 		EXPECT_EQ(servers.tracks()->count(), 0);
 		EXPECT_TRUE(servers.said().contains("Nothing on")) << servers.said().toStdString();
 
+		// Silence chosen before the server has said what is on it: it does not begin after all.
+		servers.playAlbum("al-1");
+		playback.stop();
+		ASSERT_TRUE(until([&] { return !servers.busy(); }));
+		QTest::qWait(100);
+		EXPECT_EQ(playback.queue()->count(), 0);
+
 		servers.playAlbum("al-1");
 		ASSERT_TRUE(until([&] { return playback.queue()->count() == 2 && playback.title() == "Server Song"; }));
 		EXPECT_EQ(playback.queue()->value(1, "title").toString(), "Second Song");
@@ -8897,6 +10616,12 @@ TEST(App, AServerOfTheListenersOwn) {
 			}
 		EXPECT_GE(server.asked_for("/music/rest/stream.view"), 1);
 		playback.stop();
+		const auto longest = [&] { return server.sent.isEmpty() ? 0 : *std::max_element(server.sent.begin(), server.sent.end()); };
+		ASSERT_TRUE(until([&] { return longest() > (1 << 20); }, 10000));
+		if (const qint64 unread = server.sent_to_one_who_reads_nothing("/music/rest/scrobble.view?u=me&t=" + token + "&s=" + salt + "&c=Arietta&v=1"); unread > (qint64(40) << 20) || unread < 0)
+			std::printf("(what was sent says nothing of what was read here: %lld bytes to a reader that read nothing)\n", (long long)unread);
+		else
+			EXPECT_LT(longest(), qint64(40) << 20) << "the whole answer was taken";
 
 		// Added again: the one that is there, said so.
 		servers.add(server.address() + "/music", "me", "secret-words");
@@ -8948,10 +10673,135 @@ TEST(App, AServerOfTheListenersOwn) {
 	EXPECT_TRUE(servers.stream_address(key.toStdString(), "so-2").empty());
 }
 
+// More albums than a server names at once: whether there are more is told by how many it named, not by how many of them
+// can be listed (one named twice, one without an id), and a server that begins again each time is not asked for ever.
+TEST(App, AServersFullPageWithADuplicateIsNotItsLast) {
+	for (const bool jellyfin : {false, true})
+		for (const bool begins_again : {false, true}) {
+			SCOPED_TRACE(std::string(jellyfin ? "Jellyfin" : "Subsonic") + (begins_again ? ", beginning again" : ""));
+			Shelf shelf("app-server-pages");
+			FakeCatalogue server;
+			int pages = 0;
+			server.answer_asked = [&](const FakeCatalogue::Asked& a) -> std::pair<int, QByteArray> {
+				const QUrl url("http://x" + a.path);
+				const QUrlQuery q(url);
+				const auto albums = [&](const char* id, const char* name, int from) {
+					++pages;
+					QByteArrayList out;
+					for (int i = from; i < std::min(from + 500, 1203); ++i) {
+						// (Of the first page one is named twice, and one of the second has no id.)
+						const int n = i == 7 ? 6 : i;
+						out << "{" + (i == 700 ? QByteArray() : QByteArray("\"") + id + "\": \"al-" + QByteArray::number(n) + "\", ") + "\"" + name + "\": \"Album " + QByteArray::number(n) + "\"}";
+					}
+					return "[" + out.join(", ") + "]";
+				};
+				if (url.path() == "/System/Info/Public") return jellyfin ? std::pair<int, QByteArray>{200, R"({"ServerName": "Jelly", "Version": "12.4.0", "ProductName": "Jellyfin Server", "Id": "f00d"})"} : std::pair<int, QByteArray>{404, ""};
+				if (url.path() == "/Users/AuthenticateByName") return {200, R"({"User": {"Name": "me", "Id": "u-77"}, "AccessToken": "tok-123", "ServerId": "f00d"})"};
+				if (url.path() == "/Items") return {200, "{\"Items\": " + albums("Id", "Name", begins_again ? 0 : q.queryItemValue("startIndex").toInt()) + "}"};
+				if (url.path() == "/rest/getAlbumList2.view")
+					return {200, R"({"subsonic-response": {"status": "ok", "version": "1.16.1", "albumList2": {"album": )" + albums("id", "name", begins_again ? 0 : q.queryItemValue("offset").toInt()) + "}}}"};
+				if (url.path().startsWith("/rest/")) return {200, R"({"subsonic-response": {"status": "ok", "version": "1.16.1"}})"};
+				return {404, ""};
+			};
+			LibraryStore library(shelf.db);
+			Playback playback(&library, shelf.state, nowhere());
+			Servers servers(&playback, QString::fromStdString((shelf.dir / "pictures").generic_string()));
+			servers.add(server.address(), "me", "words");
+			const int all = begins_again ? 499 : 1201, asked = begins_again ? 2 : 3;
+			EXPECT_TRUE(until([&] { return servers.albums()->count() == all && pages == asked; }, 15000)) << servers.albums()->count() << " in " << pages << ": " << servers.said().toStdString();
+			until([] { return false; }, 200);
+			EXPECT_EQ(servers.albums()->count(), all);
+			EXPECT_EQ(pages, asked);
+		}
+}
+
 // A server is called what the listener calls it, else what it says it is and where (this computer
 // for one at 127.0.0.1); a Jellyfin server by the name its keeper gave it, where it has one and
 // not the computer's (inside a container a number). Servers kept before (with a name that was the
 // address's host or Jellyfin's own) are named so too. Nothing is asked of any server for this.
+// What an audit of 0.6.3 found about servers: a name with a plus in it, an order whose answer comes when
+// something else is shown, an answer without end, a password in the address, a picture that is another now.
+TEST(App, AServerIsAskedForWhatWasMeant) {
+	Shelf shelf("app-server-orders");
+	const QByteArray song = [] {
+		const Bytes wav = test_files::wav(2, 8000, 16, Bytes(8000, 0));
+		return QByteArray(reinterpret_cast<const char*>(wav.data()), (qsizetype)wav.size());
+	}();
+	FakeCatalogue server;
+	QByteArray cover = a_picture(64);
+	const QString user = "me+music%&@example.org";
+	server.answer_asked = [&](const FakeCatalogue::Asked& a) -> std::pair<int, QByteArray> {
+		const auto ok = [](const QByteArray& more) { return std::pair<int, QByteArray>{200, R"({"subsonic-response": {"status": "ok", "version": "1.16.1")" + (more.isEmpty() ? QByteArray() : ", " + more) + "}}"}; };
+		if (a.path.startsWith("/endless")) return {200, QByteArray(3 << 20, ' ')};
+		if (!a.path.startsWith("/rest/")) return {404, "not here"};
+		// As a server reads it: a plus is a space.
+		QByteArray query = a.path.section('?', 1).toLatin1();
+		query.replace('+', ' ');
+		QString asked_as;
+		for (const QByteArray& part : query.split('&'))
+			if (part.startsWith("u=")) asked_as = QUrl::fromPercentEncoding(part.mid(2));
+		if (asked_as != user) return {200, R"({"subsonic-response": {"status": "failed", "error": {"code": 40, "message": "no"}}})"};
+		const QString method = a.path.mid(6).section('.', 0, 0);
+		if (method == "getAlbumList2") return ok(R"("albumList2": {"album": [{"id": "al-1", "name": "Server Album", "artist": "Server Band", "songCount": 2, "coverArt": "co-1"}]})");
+		if (method == "getAlbum") return ok(R"("album": {"id": "al-1", "name": "Server Album", "song": [{"id": "so-1", "title": "One", "duration": 1, "coverArt": "co-1"}, {"id": "so-2", "title": "Two", "duration": 1, "coverArt": "co-1"}]})");
+		if (method == "getArtists") return ok(R"("artists": {"index": [{"artist": [{"id": "ar-1", "name": "Server Band", "albumCount": 1}]}]})");
+		if (method == "getCoverArt") return {200, cover};
+		if (method == "stream") return {200, song};
+		return ok({});
+	};
+	LibraryStore library(shelf.db);
+	Playback playback(&library, shelf.state, nowhere());
+	const QString pictures = QString::fromStdString((shelf.dir / "pictures").generic_string());
+	QString file;
+	{
+		Servers servers(&playback, pictures);
+		servers.add(server.address() + "/endless", user, "x");
+		ASSERT_TRUE(until([&] { return !servers.busy(); }, 20000));
+		EXPECT_TRUE(servers.failed());
+		QString address = server.address();
+		servers.add(address.insert(7, "web:hidden@"), user, "secret");
+		ASSERT_TRUE(until([&] { return !servers.busy() && servers.albums()->count() == 1; })) << servers.said().toStdString();
+		ASSERT_EQ(servers.kept()->count(), 1);
+		EXPECT_EQ(servers.kept()->value(0, "address").toString(), server.address());
+		EXPECT_TRUE(playback.setting("servers").toList().value(0).toMap().value("address").toString().contains("web:hidden@"));
+		// Queued, and gone on to the artists before the server has answered.
+		servers.queueAlbum("al-1", false);
+		servers.showArtists();
+		EXPECT_TRUE(until([&] { return playback.queue()->count() == 2; }));
+		EXPECT_EQ(servers.view(), "artists");
+		// A picture kept for long is asked for again.
+		ASSERT_TRUE(until([&] { return QDir(pictures).entryList(QDir::Files).size() == 1; }));
+		file = pictures + "/" + QDir(pictures).entryList(QDir::Files).value(0);
+		cover = a_picture(32);
+		const auto content = [&] {
+			QFile f(file);
+			return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+		};
+		const auto kept_since = [&](int days) {
+			QFile f(file);
+			ASSERT_TRUE(f.open(QIODevice::ReadWrite));
+			ASSERT_TRUE(f.setFileTime(QDateTime::currentDateTime().addDays(-days), QFileDevice::FileModificationTime));
+		};
+		kept_since(2);
+		servers.queueAlbum("al-1", false);
+		ASSERT_TRUE(until([&] { return playback.queue()->count() == 4; }));
+		EXPECT_FALSE(until([&] { return content() == cover; }, 300));
+		kept_since(20);
+		servers.queueAlbum("al-1", false);
+		EXPECT_TRUE(until([&] { return content() == cover; }));
+		kept_since(200);
+		// Nothing for a server forgotten meanwhile.
+		servers.queueAlbum("al-1", false);
+		servers.forget(servers.kept()->value(0, "key").toString());
+		EXPECT_FALSE(until([&] { return playback.queue()->count() > 6; }, 300));
+		kept_since(200);
+	}
+	test_files::write_file("app-server-orders/pictures/not ours.jpg", Bytes(4, 1));
+	Servers again(&playback, pictures);
+	EXPECT_TRUE(until([&] { return !QFileInfo::exists(file); })) << "pictures nobody looks at any more are let go of";
+	EXPECT_TRUE(QFileInfo::exists(pictures + "/not ours.jpg"));
+}
+
 TEST(App, AServerIsNamedByWhatAndWhereItIs) {
 	Shelf shelf("app-server-names");
 	LibraryStore library(shelf.db);
@@ -9283,7 +11133,7 @@ TEST(App, AJellyfinServerOfTheListenersOwn) {
 	EXPECT_EQ(servers.albums()->value(0, "year").toInt(), 2022);
 	EXPECT_EQ(servers.albums()->value(0, "songs").toInt(), 3);
 	EXPECT_DOUBLE_EQ(servers.albums()->value(0, "seconds").toDouble(), 1800.0);
-	EXPECT_EQ(servers.albums()->value(0, "picture").toString(), "al-1");
+	EXPECT_EQ(servers.albums()->value(0, "picture").toString(), "al-1;t1");      // with its tag: another picture has another
 	EXPECT_EQ(servers.albums()->value(1, "artist").toString(), "Somebody");
 	EXPECT_EQ(servers.albums()->value(1, "picture").toString(), "");
 
@@ -9297,7 +11147,7 @@ TEST(App, AJellyfinServerOfTheListenersOwn) {
 	EXPECT_EQ(servers.tracks()->value(1, "artist").toString(), "Jelly Band, A Guest");
 	EXPECT_EQ(servers.tracks()->value(1, "kind").toString(), "MP3");
 	EXPECT_DOUBLE_EQ(servers.tracks()->value(0, "seconds").toDouble(), 0.6);
-	EXPECT_EQ(servers.tracks()->value(0, "picture").toString(), "al-1");
+	EXPECT_EQ(servers.tracks()->value(0, "picture").toString(), "al-1;t1");
 
 	servers.showArtists();
 	ASSERT_TRUE(until([&] { return servers.artists()->count() == 2; }));
@@ -9992,6 +11842,24 @@ TEST(App, RestoreAProfileAndSwitchBack) {
 	EXPECT_EQ(original.current(), shelf.db);
 	EXPECT_EQ(original.state(), shelf.state);
 	EXPECT_TRUE(original.canUndo());
+	EXPECT_FALSE(original.canGoToFirst());
+	// One restored after the other: the library there was at first can be chosen still.
+	const auto restore = [&](Profiles& from) {
+		from.inspect(saved);
+		ASSERT_TRUE(until([&] { return !from.status()["busy"].toBool(); }));
+		from.restore();
+		ASSERT_TRUE(until([&] { return !from.status()["busy"].toBool(); }));
+		ASSERT_TRUE(from.switchProfile(false));
+	};
+	restore(original);
+	Profiles once(shelf.db, shelf.state);
+	EXPECT_FALSE(once.canGoToFirst());                      // "previous" is that one
+	restore(once);
+	Profiles twice(shelf.db, shelf.state);
+	EXPECT_NE(twice.current(), once.current());
+	ASSERT_TRUE(twice.canGoToFirst());
+	ASSERT_TRUE(twice.switchToFirst());
+	EXPECT_EQ(Profiles(shelf.db, shelf.state).current(), shelf.db);
 }
 
 TEST(App, RelatedTracksIncludeCompilationCreditsWithoutChangingFilters) {

@@ -11,6 +11,7 @@
 #include <QSaveFile>
 
 #include <algorithm>
+#include <atomic>
 
 #include "library/cover.h"
 
@@ -20,8 +21,10 @@ class Response : public QQuickImageResponse, public QRunnable {
 public:
 	Response(CoverProvider* provider, QString id, const QSize& requested) : provider_(provider), id_(std::move(id)), requested_(requested) { setAutoDelete(false); }
 	QQuickTextureFactory* textureFactory() const override { return QQuickTextureFactory::textureFactoryForImage(image_); }
+	// Its tile is gone (scrolled away), or the window is.
+	void cancel() override { cancelled_ = true; }
 	void run() override {
-		image_ = provider_->load(id_, requested_);
+		if (!cancelled_ && !provider_->closing()) image_ = provider_->load(id_, requested_);
 		// Now Playing asks for one pixel to tint its background. Average a cached thumbnail.
 		if (requested_ == QSize(1, 1) && !image_.isNull()) image_ = image_.scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 		emit finished();
@@ -32,6 +35,7 @@ private:
 	QString id_;
 	QSize requested_;
 	QImage image_;
+	std::atomic<bool> cancelled_{false};
 };
 
 // Reads an image no larger than `side` (0: as it is), scaled while it is read where the format
@@ -81,7 +85,10 @@ CoverProvider::CoverProvider(std::string library_file, QString copies) : file_(s
 	}
 }
 
-CoverProvider::~CoverProvider() { pool_.waitForDone(); }
+CoverProvider::~CoverProvider() {
+	closing_ = true;                               // (what has not begun yet is not made any more)
+	pool_.waitForDone();
+}
 
 int CoverProvider::kept_side(int side) {
 	if (side <= 0) return 0;

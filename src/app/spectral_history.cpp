@@ -24,6 +24,24 @@ const auto palette = [] {
 	}
 	return colours;
 }();
+// The relative luminance of each, and the same colours so dark that they may come and go as often as they like.
+const auto lights = [] {
+	std::array<float, 256> light{};
+	for (size_t i = 0; i < light.size(); ++i) {
+		const QColor c = QColor::fromRgb(palette[i]);
+		const auto linear = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+		light[i] = 0.2126f * linear(c.redF()) + 0.7152f * linear(c.greenF()) + 0.0722f * linear(c.blueF());
+	}
+	return light;
+}();
+const auto dark = [] {
+	auto colours = palette;
+	for (size_t i = 0; i < colours.size(); ++i) {
+		const double less = std::min(1., std::pow(0.085 / lights[i], 1 / 2.3));
+		colours[i] = qRgb(int(qRed(palette[i]) * less), int(qGreen(palette[i]) * less), int(qBlue(palette[i]) * less));
+	}
+	return colours;
+}();
 }  // namespace
 
 SpectralHistory::SpectralHistory(QQuickItem* parent) : QQuickPaintedItem(parent) {
@@ -32,39 +50,67 @@ SpectralHistory::SpectralHistory(QQuickItem* parent) : QQuickPaintedItem(parent)
 	connect(this, &QQuickItem::visibleChanged, this, [this] { if (isVisible()) update(); });
 }
 
-void SpectralHistory::append(quint64 stretch, double seconds, const QList<qreal>& bands) {
-	if (bands.isEmpty()) return;
+void SpectralHistory::append(quint64 stretch, double seconds, const QList<qreal>& left, const QList<qreal>& right, double top, double clock) {
+	if (left.isEmpty() || left.size() != right.size()) return;
 	// Eight seconds across. Count audio time, so pauses freeze the picture
 	// and a slower display does not change the speed at which it travels.
 	const qint64 now = qRound64(seconds * 60);
-	const int height = int(bands.size());
-	if (height != history_.height() || stretch != stretch_ || now < column_ || now - column_ >= kColumns) {
+	const int bands = int(left.size()), height = 2 * bands;
+	if (height != history_.height() || top != top_ || stretch != stretch_ || now < column_ || now - column_ >= kColumns) {
 		history_ = QImage(kColumns, height, QImage::Format_RGB32);
 		history_.fill(floor_colour);
 		setTextureSize(history_.size());
 		next_ = 0;
+		for (auto& column : past_) column.fill(0);
 		stretch_ = stretch;
+		top_ = top;
 		column_ = now - 1;
 	}
 	if (now == column_) return;
 	const int count = int(now - column_);
-	for (int y = 0; y < height; ++y) {
-		auto* row = reinterpret_cast<QRgb*>(history_.scanLine(height - 1 - y));
-		const auto colour = palette[qRound(std::clamp(bands[y], 0., 1.) * 255)];
-		for (int i = 0; i < count; ++i) row[(next_ + i) % kColumns] = colour;
+	// (A little darker below the loudest: the lines stand out of what is broad, and drums passing by are no flashing.)
+	std::vector<int> of(static_cast<size_t>(height));              // from the top down
+	for (int y = 0; y < height; ++y) of[size_t(y)] = qRound(std::pow(std::clamp(y < bands ? left[bands - 1 - y] : right[height - 1 - y], 0., 1.), 1.2) * 255);
+	// How bright that is, so many places down.
+	const auto light = [&](auto& to, float most) {
+		std::fill(to.begin(), to.end(), 0.f);
+		const int down = int(to.size());
+		for (int y = 0; y < height; ++y) to[size_t(y * down / height)] += std::min(most, lights[size_t(of[size_t(y)])]) * down / float(height);
+	};
+	bool hold = false;
+	if (calm_) {
+		light(light_, 1);
+		if (const double wide = std::max(screen_, width()), tall = this->height(); wide > 0 && tall > 0) limit_.shape(tall / wide), gate_.field(wide / 3 / width(), wide / 4 / tall);
+		hold = limit_.holds(clock, light_);
 	}
+	const auto& colours = hold ? dark : palette;
+	for (int y = 0; y < height; ++y) {
+		auto* row = reinterpret_cast<QRgb*>(history_.scanLine(y));
+		for (int i = 0; i < count; ++i) row[(next_ + i) % kColumns] = colours[size_t(of[size_t(y)])];
+	}
+	std::array<float, kRows> bright;
+	light(bright, hold ? 0.085f : 1);
+	for (int i = 0; i < count; ++i) past_[size_t((next_ + i) % kColumns)] = bright;
 	next_ = (next_ + count) % kColumns;
 	column_ = now;
+	// (Every other column: a cell of the meter is one and a half of them wide, and two taken together change less than that.)
+	if (calm_)
+		for (int x = 0; x < kAcross; ++x) {
+			const auto& column = past_[size_t(next_ + 2 * x) % kColumns];
+			for (int y = 0; y < kRows; ++y) all_[size_t(y * kAcross + x)] = column[size_t(y)];
+		}
+	if (!calm_ || gate_.lets(clock, all_)) shown_ = history_, from_ = next_;
 	if (isVisible()) update();
 }
 
 void SpectralHistory::paint(QPainter* painter) {
-	if (history_.isNull()) {
-		painter->fillRect(boundingRect(), QColor::fromRgb(floor_colour));
-		return;
-	}
+	painter->fillRect(boundingRect(), QColor::fromRgb(floor_colour));
+	if (shown_.isNull()) return;
 	// Unwrap the ring into the texture without shifting a whole image on every tick.
-	const double seam = width() * (kColumns - next_) / kColumns;
-	painter->drawImage(QRectF(0, 0, seam, height()), history_, QRectF(next_, 0, kColumns - next_, history_.height()));
-	if (next_) painter->drawImage(QRectF(seam, 0, width() - seam, height()), history_, QRectF(0, 0, next_, history_.height()));
+	const double seam = width() * (kColumns - from_) / kColumns, half = shown_.height() / 2., high = (height() - gap_) / 2;
+	for (int c = 0; c < 2; ++c) {
+		const double y = c * (high + gap_);
+		painter->drawImage(QRectF(0, y, seam, high), shown_, QRectF(from_, c * half, kColumns - from_, half));
+		if (from_) painter->drawImage(QRectF(seam, y, width() - seam, high), shown_, QRectF(0, c * half, from_, half));
+	}
 }
