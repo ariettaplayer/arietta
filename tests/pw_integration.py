@@ -33,6 +33,7 @@ pw-cli, pw-dump, pw-record, pw-cat, pw-metadata, pw-top, wpctl.
 import argparse
 import array
 import contextlib
+import functools
 import glob
 import json
 import math
@@ -248,6 +249,12 @@ class StreamVolume:
         self.leave(1.0)
 
 
+@functools.lru_cache(maxsize=None)
+def may_have_realtime():
+    """Whether a program started here may be given real-time priority."""
+    return shutil.which('chrt') is not None and subprocess.run(['chrt', '-f', '20', 'true'], stderr=subprocess.DEVNULL).returncode == 0
+
+
 class Recorder:
     """Records what the test sink receives (its monitor), as 32-bit stereo."""
 
@@ -257,8 +264,9 @@ class Recorder:
         self.path = os.path.join(inst.work, name + '.raw')
         # The recorder is an ordinary program: on a machine kept busy on purpose it falls behind and
         # loses blocks, which would look like a fault of the player. The load tests give it
-        # real-time priority (below the audio threads), so that it measures instead of suffering.
-        prefix = ['chrt', '-f', '20'] if realtime and shutil.which('chrt') else []
+        # real-time priority (below the audio threads), so that it measures instead of suffering. Where the
+        # system does not allow that (GitHub's machines), chrt would end without starting the recorder at all.
+        prefix = ['chrt', '-f', '20'] if realtime and may_have_realtime() else []
         layout = ['--channel-map', channel_map] if channel_map else []
         # Bare samples on its output, not a WAV file: the libsndfile of some systems (Ubuntu 26.04)
         # makes no WAV of more than two channels for it, and the recording was then empty.
